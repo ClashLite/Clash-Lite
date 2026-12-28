@@ -9,7 +9,6 @@ import android.os.Bundle;
 import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 
@@ -29,9 +28,9 @@ public final class FilePickerActivity extends Activity {
     private long generation;
     private static final int REQUEST_OPEN = 4201;
     private static final int REQUEST_CREATE = 4202;
-    private static final long MAX_IMPORT_BYTES = 32L * 1024L * 1024L;
 
     private boolean reported;
+    private boolean copying;
     private String srcPath;
 
     @Override
@@ -44,6 +43,16 @@ public final class FilePickerActivity extends Activity {
             return;
         }
         generation = incoming.getLongExtra(EXTRA_GENERATION, 0);
+        srcPath = incoming.getStringExtra(EXTRA_SRC_PATH);
+        // Android redelivers the outstanding document result after recreation.
+        if (savedInstanceState != null) {
+            if (savedInstanceState.getBoolean("copying")) {
+                // The worker attached to the previous instance owns the callback.
+                reported = true;
+                finish();
+            }
+            return;
+        }
         String action = incoming.getAction();
         String mime = incoming.getStringExtra(EXTRA_MIME_TYPE);
         if (mime == null || mime.isEmpty()) {
@@ -56,7 +65,6 @@ public final class FilePickerActivity extends Activity {
                 picker.setType(mime);
                 startActivityForResult(picker, REQUEST_OPEN);
             } else if (ACTION_CREATE.equals(action)) {
-                srcPath = incoming.getStringExtra(EXTRA_SRC_PATH);
                 String defaultName = incoming.getStringExtra(EXTRA_DEFAULT_NAME);
                 Intent saver = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 saver.addCategory(Intent.CATEGORY_OPENABLE);
@@ -79,17 +87,19 @@ public final class FilePickerActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-            report(false, "");
+            report(false, resultCode == RESULT_CANCELED ? "" : "io");
             finish();
             return;
         }
+        copying = true;
         Uri uri = data.getData();
         new Thread(() -> {
             boolean[] oversized = {false};
             File copied = requestCode == REQUEST_OPEN ? copyIncomingToCache(this, uri, oversized) : null;
             boolean saved = requestCode == REQUEST_CREATE && copySourceToUri(uri);
             runOnUiThread(() -> {
-                if (copied != null) report(true, copied.getAbsolutePath());
+                if (reported && copied != null) copied.delete();
+                else if (copied != null) report(true, copied.getAbsolutePath());
                 else if (saved) report(true, uri.toString());
                 else report(false, oversized[0] ? "large" : "io");
                 finish();
@@ -98,8 +108,14 @@ public final class FilePickerActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("copying", copying);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override
     protected void onDestroy() {
-        if (!reported) {
+        if (!reported && !isChangingConfigurations()) {
             report(false, "");
         }
         super.onDestroy();
@@ -112,10 +128,10 @@ public final class FilePickerActivity extends Activity {
     private static File copyIncomingToCache(Context context, Uri uri, boolean[] oversized) {
         if (uri == null || !"content".equals(uri.getScheme())) return null;
         File dir = new File(context.getCacheDir(), "picked");
-        if (!dir.exists() && !dir.mkdirs()) {
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
             return null;
         }
-        String displayName = sanitizeFileName(resolveDisplayName(context, uri));
+        String displayName = DocumentCache.sanitizeFileName(resolveDisplayName(context, uri));
         File dest = new File(dir, System.currentTimeMillis() + "-" + displayName);
         try {
             if (!dest.createNewFile()) return null;
@@ -124,35 +140,8 @@ public final class FilePickerActivity extends Activity {
         }
         try (InputStream in = context.getContentResolver().openInputStream(uri)) {
             if (in == null) { dest.delete(); return null; }
-            return stage(in, dest, oversized);
+            return DocumentCache.stage(in, dest, oversized);
         } catch (Exception ignored) {
-            dest.delete();
-            return null;
-        }
-    }
-
-    static File stage(InputStream in, File dest) {
-        return stage(in, dest, new boolean[1]);
-    }
-
-    private static File stage(InputStream in, File dest, boolean[] oversized) {
-        long total = 0;
-        try (FileOutputStream out = new FileOutputStream(dest, false)) {
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                total += n;
-                if (total > MAX_IMPORT_BYTES) {
-                    oversized[0] = true;
-                    //noinspection ResultOfMethodCallIgnored
-                    dest.delete();
-                    return null;
-                }
-                out.write(buf, 0, n);
-            }
-            return dest;
-        } catch (Exception ignored) {
-            //noinspection ResultOfMethodCallIgnored
             dest.delete();
             return null;
         }
@@ -198,17 +187,6 @@ public final class FilePickerActivity extends Activity {
             // Fall back to default filename.
         }
         return "document";
-    }
-
-    private static String sanitizeFileName(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "document";
-        }
-        String base = raw.replace('\\', '_').replace('/', '_').replace("..", "_").trim();
-        if (base.isEmpty()) {
-            return "document";
-        }
-        return base.length() > 120 ? base.substring(base.length() - 120) : base;
     }
 
     private void report(boolean ok, String path) {

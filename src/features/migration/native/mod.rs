@@ -98,6 +98,15 @@ struct NativeStore {
 
 static NATIVE: Mutex<Option<NativeStore>> = Mutex::new(None);
 
+#[cfg(any(target_os = "android", test))]
+fn load_picked(path: &Path, files: Option<&Path>) -> Result<Loaded, String> {
+    let label =
+        crate::platform::android::picked_document_name(path, files).ok_or("source_read_failed")?;
+    let result = source::load_with_name(path, Some(label));
+    let _ = std::fs::remove_file(path);
+    result
+}
+
 fn key_path(root: &Path) -> PathBuf {
     root.join(WEBDAV_KEY_FILE)
 }
@@ -432,7 +441,11 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
                 crate::session::poke();
                 return err("source_missing");
             }
-            match source::load(Path::new(&path)) {
+            #[cfg(target_os = "android")]
+            let result = load_picked(Path::new(&path), crate::platform::android::data_dir());
+            #[cfg(not(target_os = "android"))]
+            let result = source::load(Path::new(&path));
+            match result {
                 Ok(loaded) => {
                     let mut guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(s) = guard.as_mut() {

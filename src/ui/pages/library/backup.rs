@@ -83,20 +83,29 @@ pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl Into
                                 }
                             } else {
                                 let _ = std::fs::remove_file(&staging);
+                                i.notify_error(t().files.picker_io);
                             }
                         });
                     }
                 }))
                 .child(action(b.restore, ready, move || {
                     run_task(i.owner, async move {
-                        if let Ok(Some(path)) = crate::ui::platform_io::open_file_filtered(
+                        match crate::ui::platform_io::open_file_filtered(
                             b.restore_title,
                             "JSON",
                             &["json"],
                         )
                         .await
                         {
-                            restore.set(Some(path));
+                            Ok(Some(path)) => {
+                                #[cfg(target_os = "android")]
+                                if let Some(old) = restore.get_untracked() {
+                                    clashlite::platform::android::discard_picked_document(&old);
+                                }
+                                restore.set(Some(path));
+                            }
+                            Ok(None) => {}
+                            Err(reason) => i.notify_warn(&reason),
                         }
                     });
                 })),
@@ -107,6 +116,13 @@ pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl Into
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            #[cfg(target_os = "android")]
+            let name = clashlite::platform::android::picked_document_name(
+                &path,
+                clashlite::platform::android::data_dir(),
+            )
+            .map(str::to_owned)
+            .unwrap_or(name);
             v.child(
                 text(b.restore_confirm(name))
                     .text_size(px(TEXT_CAPTION))
@@ -116,7 +132,13 @@ pub(in crate::ui::pages) fn backup_controls(i: Inputs, ready: bool) -> impl Into
                 view()
                     .flex_row()
                     .gap_2()
-                    .child(action(t().common.cancel, true, move || restore.set(None)))
+                    .child(action(t().common.cancel, true, move || {
+                        #[cfg(target_os = "android")]
+                        if let Some(old) = restore.get_untracked() {
+                            clashlite::platform::android::discard_picked_document(&old);
+                        }
+                        restore.set(None)
+                    }))
                     .child(danger_action(b.restore_apply, ready, move || {
                         restore.set(None);
                         session::send(Message::Restore(path.clone()));

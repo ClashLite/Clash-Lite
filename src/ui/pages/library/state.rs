@@ -421,6 +421,7 @@ pub(super) fn pick(i: Inputs, replace: Option<(u64, String)>) {
                         )
                     })
                 {
+                    clashlite::platform::android::discard_picked_document(&path);
                     i.notify_warn(t().files.picker_extension);
                     return;
                 }

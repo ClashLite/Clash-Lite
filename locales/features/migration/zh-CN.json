@@ -171,6 +171,7 @@
   "notice.webdav_restore_done": "远程备份已恢复。",
   "notice.webdav_test_done": "WebDAV 连接成功。",
   "ui.heading": "导入配置",
+  "ui.file_intro": "选择 Clash Lite 备份、YAML 或 ZIP 文件，预览后确认导入。",
   "ui.intro": "选择 Clash Lite 备份、YAML、ZIP 或旧客户端目录。先预览，再确认导入。",
   "ui.busy_hint": "任务在后台继续运行。你仍可查看本页，完成前大部分操作不可用。",
   "ui.cancelling": "正在取消…",

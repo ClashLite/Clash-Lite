@@ -2134,12 +2134,17 @@ fn serve_with_geo(
                 }
                 Message::Restore(path) => {
                     if pending.is_some() {
+                        #[cfg(target_os = "android")]
+                        crate::platform::android::discard_picked_document(&path);
                         continue;
                     }
                     view.library.automatic = false;
                     view.library.result = None;
                     publish(&view, true, &updater);
-                    let bundle = match crate::backup::read(&path) {
+                    let result = crate::backup::read(&path);
+                    #[cfg(target_os = "android")]
+                    crate::platform::android::discard_picked_document(&path);
+                    let bundle = match result {
                         Ok(bundle) => bundle,
                         Err(e) => {
                             view.library.result = Some(Err(e.into()));

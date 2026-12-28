@@ -208,8 +208,23 @@ pub fn save_vpn_settings(dir: &Path, settings: &AndroidVpnSettings) -> Result<()
     })
 }
 
+/// Only files copied into this app's picker cache belong to us.
+pub fn picked_document_name<'a>(path: &'a Path, files: Option<&Path>) -> Option<&'a str> {
+    let dir = files?.parent()?.join("cache/picked");
+    let file = path.file_name()?.to_str()?;
+    let label = crate::subscriptions::picked_label(path, file);
+    (path.parent() == Some(dir.as_path()) && label != file).then_some(label)
+}
+
+pub fn discard_picked_document(path: &Path) {
+    if picked_document_name(path, data_dir()).is_some() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[derive(Default)]
 struct PickerState {
+    expired: bool,
     generation: u64,
     result: Option<Result<Option<String>, String>>,
 }
@@ -230,14 +245,27 @@ impl FilePickerWaiter {
     fn begin(&self) -> u64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.generation = st.generation.wrapping_add(1);
-        st.result = None;
+        st.expired = false;
+        let previous = st.result.take();
         self.changed.notify_all();
-        st.generation
+        let generation = st.generation;
+        drop(st);
+        if let Some(Ok(Some(path))) = previous {
+            discard_picked_document(Path::new(&path));
+        }
+        generation
     }
 
     fn complete(&self, generation: u64, result: Result<Option<String>, String>) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.generation != generation || st.result.is_some() {
+        if st.generation != generation || st.expired {
+            drop(st);
+            if let Ok(Some(path)) = result {
+                discard_picked_document(Path::new(&path));
+            }
+            return;
+        }
+        if st.result.is_some() {
             return;
         }
         st.result = Some(result);
@@ -255,17 +283,15 @@ impl FilePickerWaiter {
                 return res;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            if st.expired || remaining.is_zero() {
+                st.expired = true;
                 return Err(crate::i18n::t().files.picker_timeout.into());
             }
-            let (guard, timed_out) = self
+            st = self
                 .changed
                 .wait_timeout(st, remaining)
-                .unwrap_or_else(|e| e.into_inner());
-            st = guard;
-            if timed_out.timed_out() && st.result.is_none() {
-                return Err(crate::i18n::t().files.picker_timeout.into());
-            }
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 }
@@ -288,19 +314,30 @@ pub fn wait_file_picker(generation: u64, timeout: Duration) -> Result<Option<Str
 
 /// Invoked from JNI when `FilePickerActivity` returns a picked path or completes a save.
 pub fn on_file_picker_result(generation: u64, ok: bool, path: String) {
-    picker_waiter().complete(
-        generation,
-        if ok {
-            let trimmed = path.trim().to_owned();
-            Ok((!trimmed.is_empty()).then_some(trimmed))
-        } else if path == "large" {
-            Err(crate::i18n::t().files.picker_large.into())
-        } else if !path.is_empty() {
-            Err(crate::i18n::t().files.picker_io.into())
-        } else {
-            Ok(None)
-        },
-    );
+    picker_waiter().complete(generation, picker_result(ok, path));
+}
+
+fn picker_result(ok: bool, path: String) -> Result<Option<String>, String> {
+    let files = &crate::i18n::t().files;
+    match (ok, path.as_str()) {
+        (true, s) if !s.trim().is_empty() => Ok(Some(path)),
+        (false, "") => Ok(None),
+        (false, "large") => Err(files.picker_large.into()),
+        _ => Err(files.picker_io.into()),
+    }
+}
+
+#[test]
+fn picker_distinguishes_cancel_from_malformed_success_and_io() {
+    let files = &crate::i18n::t().files;
+    assert_eq!(picker_result(false, String::new()), Ok(None));
+    for (ok, value, reason) in [
+        (true, "", files.picker_io),
+        (false, "large", files.picker_large),
+        (false, "io", files.picker_io),
+    ] {
+        assert_eq!(picker_result(ok, value.to_owned()).unwrap_err(), reason);
+    }
 }
 
 /// Paths supplied by the Android `Application` context at startup.
@@ -1055,7 +1092,7 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn open_document(_mime_type: &str) -> Result<(), String> {
+pub fn open_document(_generation: u64, _mime_type: &str) -> Result<(), String> {
     Err("File picker is unavailable on this platform".into())
 }
 
@@ -1091,6 +1128,7 @@ pub fn http_get(
 
 #[cfg(not(target_os = "android"))]
 pub fn create_document(
+    _generation: u64,
     _default_name: &str,
     _mime_type: &str,
     _src_path: &Path,
@@ -1173,6 +1211,11 @@ mod tests {
         w.complete(g2, Ok(None));
         assert_eq!(w.wait(g2, Duration::from_secs(1)).unwrap(), None);
         let old = w.begin();
+        assert_eq!(
+            w.wait(old, Duration::ZERO).unwrap_err(),
+            crate::i18n::t().files.picker_timeout
+        );
+        w.complete(old, Ok(Some("late before next request".into())));
         assert_eq!(
             w.wait(old, Duration::ZERO).unwrap_err(),
             crate::i18n::t().files.picker_timeout

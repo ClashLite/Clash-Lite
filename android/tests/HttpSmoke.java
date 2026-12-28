@@ -97,27 +97,6 @@ public final class HttpSmoke {
         for (int n = LIMIT-1; n <= LIMIT+1; n++) probe(dir,"/size",n,n > LIMIT ? -3 : 200);
         probe(dir,"/timeout",0,-5);
         probe(dir,"/drip",6,-5);
-        int max = 32 * 1024 * 1024;
-        for (int size = max - 1; size <= max + 1; size++) {
-            final int count = size;
-            File file = File.createTempFile("stage", ".tmp", dir);
-            try (InputStream source = new InputStream() {
-                int left = count;
-                public int read() { return left-- > 0 ? 0 : -1; }
-                public int read(byte[] b, int off, int len) {
-                    if (left == 0) return -1;
-                    int n = Math.min(left, len);
-                    left -= n;
-                    return n;
-                }
-            }) {
-                File result = FilePickerActivity.stage(source, file);
-                check(size > max ? result == null && !file.exists()
-                    : file.equals(result) && file.length() == size, "stage " + size);
-                System.out.println("PASS stage " + size);
-            } finally {
-                file.delete();
-            }
-        }
+        DocumentSmoke.main(args);
     }
 }

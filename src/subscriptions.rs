@@ -316,7 +316,7 @@ fn locked(url: &str) -> bool {
 // FilePickerActivity stages documents as cache/picked/<millis>-<displayName>.
 // Never strip numbers from ordinary files or names the user has edited.
 #[cfg(any(target_os = "android", test))]
-fn picked_label<'a>(path: &Path, label: &'a str) -> &'a str {
+pub(crate) fn picked_label<'a>(path: &Path, label: &'a str) -> &'a str {
     if path
         .parent()
         .is_some_and(|dir| dir.ends_with("cache/picked"))

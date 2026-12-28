@@ -103,9 +103,9 @@ fn mime_for_exts(exts: &[&str]) -> &'static str {
 #[cfg(target_os = "android")]
 async fn android_open_mime(mime: &'static str) -> Result<Option<PathBuf>, String> {
     let generation = clashlite::platform::android::begin_file_picker();
-    if let Err(err) = clashlite::platform::android::open_document(generation, mime) {
+    if clashlite::platform::android::open_document(generation, mime).is_err() {
         clashlite::platform::android::on_file_picker_result(generation, false, String::new());
-        return Err(err);
+        return Err(clashlite::i18n::t().files.picker_io.into());
     }
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
@@ -157,15 +157,17 @@ pub(super) async fn export_staged_file(
     staging: PathBuf,
 ) -> Result<bool, String> {
     let generation = clashlite::platform::android::begin_file_picker();
-    if let Err(err) = clashlite::platform::android::create_document(
+    if clashlite::platform::android::create_document(
         generation,
         default_name,
         mime_for_exts(exts),
         &staging,
-    ) {
+    )
+    .is_err()
+    {
         let _ = std::fs::remove_file(&staging);
         clashlite::platform::android::on_file_picker_result(generation, false, String::new());
-        return Err(err);
+        return Err(clashlite::i18n::t().files.picker_io.into());
     }
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {

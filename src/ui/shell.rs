@@ -1126,7 +1126,7 @@ pub(super) fn page_body(
     match page.get() {
         Page::Home => home(page, inputs).into_element(),
         Page::Proxy => proxies(inputs, page).into_element(),
-        Page::Files => features::section(Page::Files, page, sections[0], move || {
+        Page::Files => features::section(Page::Files, inputs, sections[0], move || {
             let content = files(inputs, sections[0]);
             #[cfg(target_os = "android")]
             let content = view()
@@ -1160,7 +1160,7 @@ pub(super) fn page_body(
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => pages::logs::logs_with(inputs, rev).into_element(),
         Page::Test => tests(inputs, page).into_element(),
-        Page::Settings => features::section(Page::Settings, page, sections[1], move || {
+        Page::Settings => features::section(Page::Settings, inputs, sections[1], move || {
             settings(inputs, rev, sections[1]).into_element()
         }),
     }

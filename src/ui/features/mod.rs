@@ -1,4 +1,4 @@
-use super::Page;
+use super::{Inputs, Page};
 use crate::ui::components::{TEXT_TITLE, action, divider, ink, modal_shell};
 use clashlite::i18n::t;
 use nsh_core::prelude::*;
@@ -18,11 +18,10 @@ pub(super) enum Tab {
 
 pub(super) fn section(
     parent: Page,
-    page: Signal<Page>,
+    inputs: Inputs,
     selected: Signal<Option<Tab>>,
     native: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
-    let _ = (parent, page);
     let modal = dynamic(move || {
         let Some(tab) = selected.get() else {
             return view().into_element();
@@ -72,7 +71,7 @@ pub(super) fn section(
             Tab::Nodes => nodes::panel(),
             Tab::Enhance => view().into_element(),
             Tab::Network => network::panel(),
-            Tab::Migration => migration::panel(),
+            Tab::Migration => migration::panel(move |reason| inputs.notify_warn(reason)),
         };
         modal_shell(
             860.,
