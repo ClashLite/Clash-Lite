@@ -402,6 +402,7 @@
     "repair_blocked_config": "Nothing to repair: no configuration yet. Add a subscription first",
     "repair_blocked_kernel": "The built-in core is missing, so nothing can be repaired. Reinstall the app",
     "settings_moved": "The settings file could not be read. It was saved as {file} and default settings are used for now.",
+    "android_upgrade_failed": "Could not migrate the previous configuration. Original data was kept. Check the old key, profiles and custom rules.",
     "settings_stuck": "The settings file could not be read or moved aside. Check permissions for the data folder.",
     "links_locked": "Subscription links are still locked. Unlock the system keyring and reopen the app. Cached copies remain usable.",
     "windows_proxy_changed": "The Windows system proxy was turned off or changed. Clash Lite stopped managing it.",

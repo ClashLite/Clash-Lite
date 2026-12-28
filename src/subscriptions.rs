@@ -13,6 +13,8 @@ use std::{
 use url::Url;
 
 mod fetch;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod legacy;
 pub(crate) mod links;
 #[cfg(windows)]
 pub(crate) mod protected;

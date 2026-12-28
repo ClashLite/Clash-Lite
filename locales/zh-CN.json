@@ -402,6 +402,7 @@
     "repair_blocked_config": "没有可修复的配置，请先添加订阅",
     "repair_blocked_kernel": "内置内核缺失，无法修复，请重新安装",
     "settings_moved": "设置文件无法读取，已另存为 {file}，本次使用默认设置。",
+    "android_upgrade_failed": "旧版配置迁移失败，原始数据仍保留。请检查旧版密钥、订阅内容或自定义规则。",
     "settings_stuck": "设置文件无法读取，也无法另存，请检查数据目录权限。",
     "links_locked": "订阅链接尚未解锁，请解锁系统密钥环后重新打开。缓存仍可使用。",
     "windows_proxy_changed": "Windows 系统代理已被关闭或更改，Clash Lite 已停止接管。",

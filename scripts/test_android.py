@@ -15,6 +15,23 @@ import android
 
 
 class AndroidHelperTests(unittest.TestCase):
+    def test_dev_and_upgrade_identity_are_isolated(self):
+        cfg = json.loads((android.ROOT / "nsh.json").read_text(encoding="utf-8"))
+        before = json.dumps(cfg)
+        android.configure_identity(cfg, None)
+        self.assertEqual(json.dumps(cfg), before)
+        for code in (0, 7, 2_100_000_001):
+            with self.assertRaises(SystemExit):
+                android.configure_identity(cfg, code)
+        android.configure_identity(cfg, 8)
+        self.assertEqual((cfg["id"], cfg["build"]), ("app.clashlite", 8))
+        manifest = "".join(cfg["android"]["application"])
+        self.assertIn("app.clashlite.android.ClashLiteVpnService", manifest)
+        self.assertIn("app.clashlite.permission.AUTOMATION", manifest)
+        self.assertNotIn("app.clashlite.android.permission.AUTOMATION", manifest)
+        with self.assertRaises(SystemExit):
+            android.configure_identity(cfg, None)
+
     def test_workflow_abis_match_every_command(self):
         workflow = (SCRIPTS_DIR.parent / ".github/workflows/android.yml").read_text(encoding="utf-8")
         matrix = json.loads(re.search(r"abis=(\[.*?\])", workflow).group(1))
@@ -30,6 +47,22 @@ class AndroidHelperTests(unittest.TestCase):
                     with mock.patch.object(android, "cmd_" + command.replace("-", "_")) as run:
                         android.main(args)
                         self.assertEqual(run.call_args.args[0].abi, abi)
+
+    def test_upgrade_changes_only_permission_names_in_aar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "test.so"
+            fake.write_bytes(b"ELF")
+            dev, upgrade = root / "dev.aar", root / "candidate.aar"
+            android.package_concord_aar(fake, "arm64-v8a", dev, fake, fake)
+            original = dev.read_bytes()
+            android.upgrade_aar(dev, upgrade)
+            self.assertEqual(dev.read_bytes(), original)
+            with zipfile.ZipFile(upgrade) as zf:
+                self.assertEqual(zf.read("AndroidManifest.xml").count(b"app.clashlite.permission.AUTOMATION"), 2)
+                self.assertEqual(zf.read("jni/arm64-v8a/libconcord_mobile.so"), b"ELF")
+            with self.assertRaises(SystemExit):
+                android.upgrade_aar(upgrade, root / "bad.aar")
 
     def test_validate_android_concord_elf_accepts_bionic_and_rejects_musl(self):
         bionic_out = (

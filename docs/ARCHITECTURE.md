@@ -114,7 +114,8 @@ flowchart TD
 | 应用分类 | Android 读取 `assets/smart/android.yaml` 中的包名，复用桌面端分类顺序和国内、海外预设。规则仓库仅有桌面应用表，Android 独立更新域名库。 |
 | 系统接管 | 包名白名单和黑名单控制哪些应用进入 VPN。含应用规则时，`ClashLiteVpnService` 将 TUN 描述符交给 Concord，由 Android 按连接查询 UID，唯一包名用于匹配应用规则。其余配置沿用 hev。切换配置时保留原接口直至新接口接管，启动失败则释放。 |
 | 网络请求 | `src/subscriptions/fetch.rs`、`src/smart.rs`、`src/geo.rs` 等仍依赖外部 curl。Android 包未附带该程序。优先适配远程订阅与规则下载，保留超时、代理选择、大小限制、响应头和错误分类，随后覆盖出口 IP、测速、备份等调用点。 |
-| 安装与升级 | 实验包使用 `app.clashlite.android`，最低 API 29。正式版使用 `app.clashlite`，最低 API 26。切换前验证隧道库兼容性、原签名、递增版本号和旧数据迁移，单独安装实验包无法验证覆盖升级。 |
+| 安装与升级 | 默认构建只生成 `app.clashlite.android`。旧版 `app.clashlite` 支持 API 26，NSH 候选包当前要求 API 29。使用 `build --upgrade-code` 和独立输出目录生成候选包时保留 Java 类名并隔离自动化权限。发布前仍须使用 `scripts/check-android-upgrade.ps1` 核对最新正式 APK、0.1.2 证书和递增版本码。 |
+| 旧版迁移 | 仅同包升级且没有 `files.json` 时读取旧偏好和 Android Keystore。校验所有订阅后统一保存，原偏好保持不变。远程链接使用新客户端的本地密钥加密，运行时 YAML 保存在应用私有目录。未支持的外部规则集或无法解析的目标会中止本次导入。正式签名的免卸载升级仍需在独立测试设备验证。 |
 
 **回归验证顺序（待执行）**
 

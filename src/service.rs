@@ -574,7 +574,28 @@ fn serve_with_geo(
         let mut session = Session::new(&dir);
         let recovery_error = session.recover_startup().err().map(String::from);
         let path = dir.join("files.json");
+        #[cfg(target_os = "android")]
+        crate::subscriptions::vault::set_android_dir(&dir);
+        #[cfg(all(target_os = "android", not(test)))]
+        let failed_upgrade = crate::subscriptions::legacy::migrate(
+            &dir,
+            &exe,
+            || crate::platform::android::legacy_snapshot().map_err(|_| ()),
+            true,
+            |files| {
+                files.prefs.vault =
+                    Some(crate::subscriptions::vault::create(None).map_err(|_| ())?);
+                persist(&path, files).map_err(|_| ())
+            },
+        )
+        .is_err();
         let (mut files, load_error) = load_files(&path);
+        #[cfg(all(target_os = "android", not(test)))]
+        let load_error = if failed_upgrade {
+            Some(t().service.android_upgrade_failed.into())
+        } else {
+            load_error
+        };
         #[cfg(not(test))]
         {
             crate::features::init(&dir);
@@ -584,8 +605,6 @@ fn serve_with_geo(
         // fixture must not replace every module's temporary data directory.
         #[cfg(test)]
         let feature_init = std::sync::Once::new();
-        #[cfg(target_os = "android")]
-        crate::subscriptions::vault::set_android_dir(&dir);
         #[cfg(unix)]
         let locked = crate::subscriptions::vault::unlock(&mut files).is_err();
         files.exe = exe;

@@ -522,6 +522,10 @@ mod jni_bridge {
         })
     }
 
+    pub fn legacy_snapshot() -> Result<String, String> {
+        with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "legacySnapshot"))
+    }
+
     pub struct EmbeddedCore;
 
     impl EmbeddedCore {
@@ -809,10 +813,10 @@ mod jni_bridge {
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
     EmbeddedCore, create_document, extract_bundled_geo, http_get, init as init_bridge,
-    installed_package, is_ignoring_battery_optimizations, list_installed_apps, open_document,
-    open_url, paths, prepare_vpn_intent, read_clipboard_text, request_ignore_battery_optimizations,
-    request_vpn_permission, set_auto_connect_on_boot, start_vpn_service, stop_vpn_service,
-    update_notification, vpn_prepared,
+    installed_package, is_ignoring_battery_optimizations, legacy_snapshot, list_installed_apps,
+    open_document, open_url, paths, prepare_vpn_intent, read_clipboard_text,
+    request_ignore_battery_optimizations, request_vpn_permission, set_auto_connect_on_boot,
+    start_vpn_service, stop_vpn_service, update_notification, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]

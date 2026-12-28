@@ -161,6 +161,10 @@ public final class AndroidBridge {
         context.startActivity(intent);
     }
 
+    public static String legacySnapshot(Context context) throws Exception {
+        return LegacyProfiles.snapshot(context);
+    }
+
     public static void startEmbedded(String home, String profile, String address, String secret)
             throws Exception {
         Concord.launch(home, profile, address, secret);

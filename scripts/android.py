@@ -30,6 +30,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+DEV_PACKAGE = "app.clashlite.android"
+UPGRADE_PACKAGE = "app.clashlite"
+LAST_RELEASE_CODE = 7  # Android 0.1.4. The signed preflight also requires the latest APK.
 ROOT = Path(__file__).resolve().parent.parent
 ANDROID_JAVA_DIR = ROOT / "android" / "java" / "src"
 ANDROID_BUILD_DIR = ROOT / "android" / "build"
@@ -457,6 +460,8 @@ def inspect_apk(
     ndk: Path,
     require_concord: bool,
     require_geodata: bool = False,
+    package: str = DEV_PACKAGE,
+    version_code: int | None = None,
 ) -> dict[str, object]:
     libnsh_entry = f"lib/{abi}/libnsh.so"
     with zipfile.ZipFile(apk_path, "r") as zf:
@@ -496,6 +501,10 @@ def inspect_apk(
         [str(aapt2), "dump", "xmltree", str(apk_path), "--file", "AndroidManifest.xml"],
         text=True,
     )
+    identity = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
+    match = re.search(r"^package: name='([^']+)' versionCode='(\d+)'", identity, re.M)
+    if not match or match[1] != package or (version_code is not None and int(match[2]) != version_code):
+        raise SystemExit("APK identity does not match the requested package and version code")
     for token in (
         "app.clashlite.android.VpnPermissionActivity",
         "app.clashlite.android.FilePickerActivity",
@@ -509,13 +518,15 @@ def inspect_apk(
         "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "android.permission.QUERY_ALL_PACKAGES",
         "com.android.permission.GET_INSTALLED_APPS",
-        "app.clashlite.android.permission.AUTOMATION",
+        f"{package}.permission.AUTOMATION",
         "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
     ):
         if token not in xmltree:
             raise SystemExit(f"APK AndroidManifest.xml missing required entry: {token}")
     return {
         "apk": str(apk_path),
+        "package": package,
+        "version_code": int(match[2]),
         "size_bytes": apk_path.stat().st_size,
         "dex": dex,
         "native_libs": native_libs,
@@ -595,6 +606,35 @@ def cmd_build_concord(args: argparse.Namespace) -> None:
     print(f"Built and packaged {CONCORD_AAR.relative_to(ROOT)} (sha256={digest})")
 
 
+def configure_identity(cfg: dict, upgrade_code: int | None) -> None:
+    if cfg["id"] != DEV_PACKAGE:
+        raise SystemExit("Keep the checked-in nsh.json on the independent Dev identity")
+    if upgrade_code is None:
+        return
+    if not LAST_RELEASE_CODE < upgrade_code <= 2_100_000_000:
+        raise SystemExit("Upgrade versionCode must exceed the latest Android release")
+    cfg["id"] = UPGRADE_PACKAGE
+    cfg["build"] = upgrade_code
+    # Keep JNI and Java class names stable. Custom permissions must be unique
+    # across the two installed apps, even when they have different signers.
+    cfg["android"]["application"] = [
+        item.replace(f"{DEV_PACKAGE}.permission.", f"{UPGRADE_PACKAGE}.permission.")
+        for item in cfg["android"]["application"]
+    ]
+
+
+def upgrade_aar(source: Path, output: Path) -> None:
+    with zipfile.ZipFile(source) as src, zipfile.ZipFile(output, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item)
+            if item.filename == "AndroidManifest.xml":
+                old = f"{DEV_PACKAGE}.permission.AUTOMATION".encode()
+                if data.count(old) != 2:
+                    raise SystemExit("Unexpected Android automation permission declaration")
+                data = data.replace(old, f"{UPGRADE_PACKAGE}.permission.AUTOMATION".encode())
+            dst.writestr(item, data)
+
+
 def cmd_build(args: argparse.Namespace) -> None:
     sdk, ndk = resolve_sdk_and_ndk()
     nsh = resolve_nsh_cli(args.nsh)
@@ -608,13 +648,24 @@ def cmd_build(args: argparse.Namespace) -> None:
     cfg_path = ROOT / "nsh.json"
     original_cfg = cfg_path.read_text(encoding="utf-8")
     cfg = json.loads(original_cfg)
+    configure_identity(cfg, args.upgrade_code)
+    upgrade = args.upgrade_code is not None
+    if upgrade and (not args.out or not has_concord or not has_geodata or not args.concord_sha256):
+        raise SystemExit("Upgrade candidate requires a separate --out, Concord hash, runtime and Geo assets")
+    if upgrade and (Path(args.out).resolve() == (ROOT / ".nsh/out").resolve() or any(Path(args.out).glob("*.apk"))):
+        raise SystemExit("Use an empty candidate output directory, separate from the Dev build")
     libs = list(cfg["android"]["libraries"])
     extras: list[str] = []
     if has_concord:
-        extras.append("android/libs/concord-bundle.aar")
+        if upgrade:
+            candidate_aar = ANDROID_LIBS_DIR / "concord-upgrade.aar"
+            upgrade_aar(CONCORD_AAR, candidate_aar)
+            extras.append(candidate_aar.relative_to(ROOT).as_posix())
+        else:
+            extras.append("android/libs/concord-bundle.aar")
     if has_geodata:
         extras.append("android/libs/geodata-bundle.aar")
-    changed = False
+    changed = upgrade
     for rel in extras:
         if rel not in libs:
             libs.append(rel)
@@ -651,6 +702,8 @@ def cmd_build(args: argparse.Namespace) -> None:
         ndk,
         require_concord=has_concord,
         require_geodata=has_geodata,
+        package=cfg["id"],
+        version_code=cfg["build"],
     )
     print(json.dumps(report, indent=2))
     if os.getenv("GITHUB_ACTIONS") == "true":
@@ -675,6 +728,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p_build = sub.add_parser("build", help="Package and inspect Android APK via nsh")
     p_build.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
+    p_build.add_argument("--upgrade-code", type=int, help="Stage the legacy app identity for offline upgrade checks only")
     p_build.add_argument("--out", help="Output directory (defaults to .nsh/out)")
     p_build.add_argument("--nsh", help="Path to nsh CLI executable (or set NSH_BIN)")
     p_build.add_argument("--concord-sha256", help="Override CLASHLITE_CONCORD_SHA256")
