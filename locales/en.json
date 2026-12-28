@@ -611,8 +611,8 @@
       "tun": "Virtual network adapter (TUN)",
       "vault": "Protect subscription links",
       "vault_unavailable": "The system keyring is unavailable. Subscriptions were not changed",
-      "vault_mac": "The key is stored in Keychain. When turned off, links are saved in plain text.",
-      "vault_linux": "Requires secret-tool and an unlocked keyring. When turned off, links are saved in plain text.",
+      "vault_mac": "Uses the macOS Keychain to store the key. When off, subscription links are saved in plain text.",
+      "vault_linux": "Uses the key service to store the key. When off, subscription links are saved in plain text.",
       "vault_off_confirm": "Subscription links will be stored in plain text on this computer. Turn off protection?",
       "vault_off_apply": "Turn off protection",
       "keywords": "keyring login encrypted doh dot tun",
@@ -627,14 +627,15 @@
       "startup_proxy": "Restore system proxy at startup",
       "startup_proxy_hint": "Home and tray proxy switches update this setting. Reopening after quitting, updating or rebooting restores the previous service state. A manually stopped service stays stopped.",
       "auto_restart": "Restart the core after a crash",
-      "auto_restart_hint": "When the core exits unexpectedly, restart it up to 3 times in 5 minutes and restore the previous system proxy or TUN."
+      "auto_restart_hint": "When the core exits unexpectedly, restart it up to 3 times in 5 minutes and restore the previous system proxy or TUN.",
+      "vault_windows": "Uses Credential Manager to store the key. When off, subscription links are saved in plain text."
     },
     "network": {
       "title": "Proxy & network",
       "port": "Mixed port",
       "follow_profile": "From profile",
       "save_port": "Save port",
-      "fallback_hint": "When the port is taken, later ports are tried. Takes effect the next time the service starts.",
+      "fallback_hint": "Shifts to the next available port when occupied; takes effect next startup.",
       "port_hint": "Save an empty value to use the profile's port. Changing it briefly interrupts connections.",
       "port_invalid": "Enter a port between 1 and 65535.",
       "listening": "Listening on  {ports}",
@@ -657,11 +658,11 @@
       "sniffer": "Domain sniffing",
       "sniffer_hint": "Recognizes domains in HTTP, TLS and QUIC traffic to aid routing. Changes restart the service.",
       "sniffer_keywords": "sniffer",
-      "bypass": "Bypass proxy for",
+      "bypass": "Addresses bypassing the system proxy",
       "bypass_apply": "Saving reapplies the system proxy immediately",
       "bypass_hint_windows": "Separate with commas or spaces, such as *.corp.example or 192.168.*. Local addresses always skip the proxy. A change applies right away while the system proxy is on.",
       "bypass_hint_linux": "Separate with commas or spaces, such as *.corp.example or 192.168.0.0/16. Added to the desktop’s exception list while the system proxy is on and removed when it turns off. A change applies right away while the system proxy is on.",
-      "bypass_placeholder": "*.corp.example, 192.168.*",
+      "bypass_placeholder": "e.g. *.corp.example / 192.168.*",
       "bypass_invalid": "Use only letters, digits and . - * : / [ ] _, with at most 64 entries.",
       "traffic": "Traffic handling",
       "bypass_tun_hint": "This list does not affect TUN. To bypass TUN, set excluded routes in Advanced DNS & TUN.",
@@ -671,14 +672,16 @@
       "port_custom": "Custom",
       "port_pending": "Service is not running. The listening address appears after startup.",
       "port_configured": "Configured port {port}",
-      "port_change_hint": "Changing the port briefly interrupts connections."
+      "port_change_hint": "Changing the port briefly interrupts connections.",
+      "advanced_subtitle": "DNS servers, Fake-IP, TUN stack and excluded routes",
+      "listening_label": "Listening"
     },
     "lan": {
       "mac": "Not supported on macOS yet. System proxy detection requires the port to listen on this computer only.",
-      "off": "Only this computer can connect. When on, devices on the same LAN can use this port. Changing it restarts the service.",
-      "address": "Other devices can use {ip}:{port}. Make sure the firewall allows it.",
-      "pending": "The LAN address appears once the service is running.",
-      "private_only": "Only private network addresses are accepted."
+      "off": "Local only. When on, devices on the same LAN can use this proxy. Changes restart the service.",
+      "address": "LAN address {ip}:{port}",
+      "pending": "LAN address appears after startup",
+      "private_only": " Devices on the same LAN can connect through this port; allow it in the local firewall."
     },
     "basic": {
       "title": "General",
@@ -758,7 +761,7 @@
       "mode_custom": "Custom",
       "follow_hint": "Uses the current profile resolution settings and keeps saved custom DNS.",
       "secure_detail": "Uses Cloudflare DoH / DoT (https://1.1.1.1/dns-query, tls://1.0.0.1:853) and keeps profile domain policies. TUN is not enabled automatically.",
-      "custom_hint": "Custom servers take priority; uncovered domains follow profile policies. Applying changes restarts the service.",
+      "custom_hint": "Custom servers take priority; uncovered domains follow the profile. Saving restarts the service.",
       "edit_custom": "Edit custom DNS",
       "custom_unset": "Not configured",
       "custom_configured": "Configured · {count} primary DNS",

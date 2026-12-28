@@ -15,6 +15,16 @@ struct Options {
     fixture: String,
     duration: u64,
     settings_tab: usize,
+    state: String,
+    scroll_bottom: bool,
+}
+
+pub(crate) fn enabled() -> bool {
+    OPTIONS.get().is_some()
+}
+
+pub(crate) fn scroll_bottom() -> bool {
+    OPTIONS.get().is_some_and(|o| o.scroll_bottom)
 }
 
 impl Options {
@@ -27,6 +37,8 @@ impl Options {
             fixture: "normal".into(),
             duration: 15000,
             settings_tab: 0,
+            state: String::new(),
+            scroll_bottom: false,
         };
         while let Some(key) = args.next() {
             let value = args
@@ -57,6 +69,24 @@ impl Options {
                     ) =>
                 {
                     options.fixture = value
+                }
+                "--state"
+                    if matches!(
+                        value.as_str(),
+                        "dns-follow"
+                            | "dns-secure"
+                            | "dns-modified"
+                            | "policy-structured"
+                            | "policy-batch"
+                            | "policy-error"
+                            | "filter-modal"
+                            | "network-edit"
+                    ) =>
+                {
+                    options.state = value
+                }
+                "--scroll-bottom" => {
+                    options.scroll_bottom = value == "true";
                 }
                 "--settings-tab" => {
                     options.settings_tab = value
@@ -155,7 +185,12 @@ fn fixture(dir: &Path, options: &Options) -> Result<service::Status, String> {
         .samples
         .back()
         .map(|&(down, up)| core::Rate { down, up });
-    if options.page == Page::Settings {
+    if options.page == Page::Settings && options.state == "dns-follow" {
+        state.dns = clashlite::dns::Settings::default();
+    } else if options.page == Page::Settings && options.state == "dns-secure" {
+        state.prefs.secure_dns = true;
+        state.dns = clashlite::dns::Settings::default();
+    } else if options.page == Page::Settings {
         state.bypass = vec![
             "*.corp.example".into(),
             "192.168.*".into(),
@@ -298,6 +333,7 @@ mod tests {
             "--theme system",
             "--duration-ms 0",
             "--language bogus",
+            "--state bogus",
             "--page",
         ] {
             assert!(options(s).is_err(), "{s}");
@@ -332,6 +368,22 @@ mod tests {
                     .all(|p| p["server"] == "127.0.0.1" && p["port"] == 9)
             );
         }
+    }
+
+    #[test]
+    fn settings_states_select_dns_fixture_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let follow = options("--page Settings --state dns-follow").unwrap();
+        let state = fixture(dir.path(), &follow).unwrap();
+        assert!(!state.dns.custom && !state.prefs.secure_dns);
+        let secure = options("--page Settings --state dns-secure").unwrap();
+        let state = fixture(dir.path(), &secure).unwrap();
+        assert!(!state.dns.custom && state.prefs.secure_dns);
+        let custom = options("--page Settings --state dns-modified --scroll-bottom true").unwrap();
+        assert!(custom.scroll_bottom);
+        let state = fixture(dir.path(), &custom).unwrap();
+        assert!(state.dns.custom);
+        assert_eq!(state.dns.nameserver.len(), 2);
     }
 
     #[test]

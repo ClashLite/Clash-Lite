@@ -48,6 +48,13 @@ pub(in crate::ui) fn settings(
     let stacked = signal(false);
     let scroll_y = signal(0f32);
     let scroll_ref = element_ref();
+    #[cfg(feature = "ui-preview")]
+    if crate::ui::preview::scroll_bottom() {
+        let bottom_ref = scroll_ref.clone();
+        set_timeout(std::time::Duration::from_millis(400), move || {
+            bottom_ref.scroll_to_offset(px(100000.), false);
+        });
+    }
     let prev_searching = stored(false);
     effect(move || {
         let searching = i.settings_search_open.get() || !i.settings_query.get().is_empty();
@@ -155,6 +162,28 @@ pub(in crate::ui) fn settings(
             }
         })
         .child(scroll_body)
+        .child(dynamic(move || {
+            let searching = i.settings_search_open.get() || !i.settings_query.get().is_empty();
+            if searching || i.settings_tab.get() != 2 {
+                return view().into_element();
+            }
+            view()
+                .test_id("settings-dns-footer-bar")
+                .w_full()
+                .px_5()
+                .items_center()
+                .bg(backdrop())
+                .border_t_1()
+                .border_color(edge())
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(px(SETTINGS_MAX_W))
+                        .py_3()
+                        .child(network::dns_footer(i, &session::status())),
+                )
+                .into_element()
+        }))
         .child(top_fade)
         .child(floating_header)
 }

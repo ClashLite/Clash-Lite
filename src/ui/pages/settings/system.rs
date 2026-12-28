@@ -692,6 +692,8 @@ pub(super) fn security_section(
                     Some(
                         if cfg!(target_os = "macos") {
                             st.vault_mac
+                        } else if cfg!(target_os = "windows") {
+                            st.vault_windows
                         } else {
                             st.vault_linux
                         }
@@ -1062,6 +1064,19 @@ const UP_TO_DATE_HOLD_MS: u64 = 1800;
 
 /// Centered About brand header with one-shot staggered entrance and an
 /// animated update-check button bound to the real updater lifecycle.
+/// Release-only update UI is also shown in the synthetic preview so its
+/// screenshots can cover the full About page without changing real builds.
+pub(super) fn preview_release() -> bool {
+    #[cfg(feature = "ui-preview")]
+    {
+        crate::ui::preview::enabled()
+    }
+    #[cfg(not(feature = "ui-preview"))]
+    {
+        false
+    }
+}
+
 pub(super) fn about_hero(i: Inputs) -> AnyElement {
     let manual_pending = signal(false);
     let hold_up_to_date = signal(false);
@@ -1121,7 +1136,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
 
     let logo = view()
         .bind_motion(&logo_motion)
-        .child(svg(cached_svg(LOGO)).w(px(54.)).h(px(54.)));
+        .child(svg(cached_svg(LOGO)).w(px(64.)).h(px(64.)));
 
     let app_name = text("Clash Lite")
         .text_size(px(22.))
@@ -1133,7 +1148,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
     let version_line = dynamic(move || {
         let _ = i.locale_rev.get();
         let a = &t().settings.about;
-        let ver_str = if clashlite::IS_RELEASE {
+        let ver_str = if clashlite::IS_RELEASE || preview_release() {
             a.version(clashlite::DISPLAY_VERSION)
         } else {
             clashlite::DISPLAY_VERSION.to_owned()
@@ -1154,7 +1169,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
             let u = &t().update;
             let status = session::status();
             let state = &status.update;
-            if !clashlite::IS_RELEASE {
+            if !clashlite::IS_RELEASE && !preview_release() {
                 return view().into_element();
             }
             let visual = check_button_visual(state.as_ref(), hold_up_to_date.get());
@@ -1359,9 +1374,9 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
     let scene_dark = session::status().prefs.dark == Some(true);
     let scene = view()
         .test_id("about-scene")
-        .w(px(320.))
-        .max_w_full()
-        .h(px(112.))
+        .flex_1()
+        .min_w(px(240.))
+        .h(px(150.))
         .rounded(px(CONTROL_RADIUS))
         .overflow_hidden()
         .flex_shrink(0.)
@@ -1371,8 +1386,8 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
             } else {
                 ABOUT_SCENE_LIGHT
             }))
-            .w(px(320.))
-            .h(px(112.)),
+            .w_full()
+            .h(px(150.)),
         );
 
     view()
@@ -1386,13 +1401,13 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
         .child(
             view()
                 .flex_1()
-                .min_w(px(230.))
+                .min_w(px(240.))
                 .gap(px(4.))
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(12.))
+                        .gap(px(14.))
                         .child(logo)
                         .child(app_name),
                 )
@@ -1436,10 +1451,11 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
     let link_color = tone(0xb8c1cf, 0x4b5563);
     let arrow_idle = tone(0x858d9a, 0x7b8391);
     let mut links_row = view()
+        .w_full()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap_x(px(26.))
+        .justify_between()
         .gap_y(px(8.))
         .py(px(6.));
     for (idx, (label, url)) in [
@@ -1477,8 +1493,10 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
         links_row = links_row.child(
             button()
                 .h(px(32.))
+                .flex_1()
                 .flex_row()
                 .items_center()
+                .justify_center()
                 .gap(px(5.))
                 .cursor_pointer()
                 .accessibility_label(label)

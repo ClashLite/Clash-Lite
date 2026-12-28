@@ -611,8 +611,8 @@
       "tun": "虚拟网卡模式（TUN）",
       "vault": "保护订阅链接",
       "vault_unavailable": "系统密钥服务不可用，未修改订阅",
-      "vault_mac": "钥匙串保存密钥。关闭后链接将以明文保存。",
-      "vault_linux": "需要 secret-tool 和已解锁的密钥环。关闭后链接将以明文保存。",
+      "vault_mac": "使用 macOS 钥匙串保存密钥。关闭时，订阅链接以明文保存。",
+      "vault_linux": "使用密钥服务保存密钥。关闭时，订阅链接以明文保存。",
       "vault_off_confirm": "关闭后订阅链接将以明文保存在本机。确定关闭保护？",
       "vault_off_apply": "关闭保护",
       "keywords": "密钥环 登录 加密 doh dot tun",
@@ -627,14 +627,15 @@
       "startup_proxy": "启动时恢复系统代理",
       "startup_proxy_hint": "首页和托盘的系统代理开关会同步此设置。退出、更新或重启电脑后，下次打开会恢复上次的运行状态。手动停止服务后保持停止。",
       "auto_restart": "内核崩溃后自动重启",
-      "auto_restart_hint": "内核意外退出时，5 分钟内最多自动重启 3 次，并恢复原来的系统代理或 TUN。"
+      "auto_restart_hint": "内核意外退出时，5 分钟内最多自动重启 3 次，并恢复原来的系统代理或 TUN。",
+      "vault_windows": "使用凭据管理器保存密钥。关闭时，订阅链接以明文保存。"
     },
     "network": {
       "title": "代理与网络",
       "port": "混合端口",
       "follow_profile": "跟随配置",
       "save_port": "保存端口",
-      "fallback_hint": "端口被占用时向后尝试其他端口，下次启动服务时生效。",
+      "fallback_hint": "端口被占用时顺延到下一个可用端口，仅下次启动生效。",
       "port_hint": "清空后保存可跟随配置，修改会短暂中断连接。",
       "port_invalid": "请输入 1 到 65535 之间的端口。",
       "listening": "正在监听  {ports}",
@@ -657,11 +658,11 @@
       "sniffer": "域名嗅探",
       "sniffer_keywords": "sniffer 嗅探",
       "sniffer_hint": "识别 HTTP、TLS 和 QUIC 流量中的域名，辅助分流。更改会重启服务。",
-      "bypass": "不走代理的地址",
+      "bypass": "不走系统代理的地址",
       "bypass_apply": "保存后立即重新应用系统代理",
       "bypass_hint_windows": "用逗号或空格分隔，例如 *.corp.example、192.168.*。本机地址始终不走代理；系统代理开着时修改会立即重新接管。",
       "bypass_hint_linux": "用逗号或空格分隔，例如 *.corp.example、192.168.0.0/16。开启系统代理时追加到桌面的例外列表，关闭时恢复；系统代理开着时修改会立即重新接管。",
-      "bypass_placeholder": "*.corp.example, 192.168.*",
+      "bypass_placeholder": "例如 *.corp.example / 192.168.*",
       "bypass_invalid": "地址只能包含字母、数字和 . - * : / [ ] _，最多 64 项。",
       "traffic": "流量处理",
       "bypass_tun_hint": "此列表不影响 TUN。要绕过 TUN，请在「高级 DNS 与 TUN」中设置排除路由。",
@@ -671,14 +672,16 @@
       "port_custom": "自定义",
       "port_pending": "服务未运行，启动后显示监听地址。",
       "port_configured": "配置端口 {port}",
-      "port_change_hint": "修改端口会短暂中断连接。"
+      "port_change_hint": "修改端口会短暂中断连接。",
+      "advanced_subtitle": "DNS 服务器、Fake-IP、TUN 协议栈和排除路由",
+      "listening_label": "正在监听"
     },
     "lan": {
       "mac": "macOS 暂不支持。系统代理检测要求端口只监听本机。",
-      "off": "仅本机可用。开启后同一局域网的设备可通过本机端口上网，修改会重启服务。",
-      "address": "其他设备可使用 {ip}:{port}，请确认防火墙已放行。",
-      "pending": "服务运行后显示局域网地址。",
-      "private_only": "仅接受私有网段地址。"
+      "off": "仅本机可用。开启后，同一局域网的设备可使用此代理。更改会重启服务。",
+      "address": "局域网地址 {ip}:{port}",
+      "pending": "服务运行后显示局域网地址",
+      "private_only": "。同一局域网设备可经此端口连接，仍需使用本机防火墙规则放行。"
     },
     "basic": {
       "title": "通用",
@@ -758,7 +761,7 @@
       "mode_custom": "自定义",
       "follow_hint": "使用当前配置的解析设置，保留已保存的自定义内容。",
       "secure_detail": "使用 Cloudflare DoH / DoT（https://1.1.1.1/dns-query、tls://1.0.0.1:853），保留订阅域名策略。不会自动开启 TUN。",
-      "custom_hint": "自定义服务器优先，未覆盖的域名沿用订阅策略。应用更改会重启服务。",
+      "custom_hint": "自定义服务器优先，未覆盖域名沿用订阅策略。保存后重启服务。",
       "edit_custom": "编辑自定义 DNS",
       "custom_unset": "未配置",
       "custom_configured": "已配置 · {count} 个主 DNS",

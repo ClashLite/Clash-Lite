@@ -5,7 +5,11 @@ use clashlite::updater::{Action as Update, Package, State};
 pub(super) fn update_controls() -> impl IntoElement {
     let s = session::status();
     let u = &t().update;
-    if !clashlite::IS_RELEASE {
+    #[cfg(feature = "ui-preview")]
+    let release_ui = clashlite::IS_RELEASE || crate::ui::preview::enabled();
+    #[cfg(not(feature = "ui-preview"))]
+    let release_ui = clashlite::IS_RELEASE;
+    if !release_ui {
         return view()
             .min_h(px(32.))
             .pt(px(14.))

@@ -52,9 +52,11 @@ pub(super) fn network_tab(
                 )))
             },
         ))
-        .child(b4_nav_sub(t().studio.network, None, move || {
-            selected.set(Some(Tab::Network))
-        }));
+        .child(b4_nav_sub(
+            t().studio.network,
+            Some(st.network.advanced_subtitle.to_owned()),
+            move || selected.set(Some(Tab::Network)),
+        ));
 
     view()
         .child(split_section(
@@ -527,10 +529,8 @@ fn policy_entry_count(text: &str) -> usize {
 
 impl Inputs {
     pub(in crate::ui) fn reset_dns(self, dns: &clashlite::dns::Settings) {
-        self.dns_main
-            .set(clashlite::dns::format_servers(&dns.nameserver));
-        self.dns_fallback
-            .set(clashlite::dns::format_servers(&dns.fallback));
+        self.dns_main.set(dns.nameserver.join("\n"));
+        self.dns_fallback.set(dns.fallback.join("\n"));
         self.dns_policy
             .set(clashlite::dns::format_policy(&dns.policy));
         self.dns_filter
@@ -741,6 +741,7 @@ fn policy_modal(i: Inputs) -> AnyElement {
                         .child(
                             nsh_base::input()
                                 .test_id("dns-policy-pattern")
+                                .font_family("monospace")
                                 .value(move || {
                                     pattern_rc
                                         .borrow()
@@ -767,6 +768,7 @@ fn policy_modal(i: Inputs) -> AnyElement {
                         .child(
                             nsh_base::input()
                                 .test_id("dns-policy-servers")
+                                .font_family("monospace")
                                 .value(move || {
                                     server_rc
                                         .borrow()
@@ -921,6 +923,7 @@ fn policy_modal(i: Inputs) -> AnyElement {
                 .child(subtle(d.policy_hint))
                 .child(body_area)
                 .when(!error.is_empty(), |v| v.child(warning(error.clone())))
+                .child(view().w_full().h(px(1.)).bg(edge()))
                 .child(
                     view()
                         .flex_row()
@@ -1042,6 +1045,7 @@ fn filter_modal(i: Inputs) -> AnyElement {
                         .child(scroll().max_h(px(110.)).child(subtle(builtin_text))),
                 )
                 .when(!error.is_empty(), |v| v.child(warning(error.clone())))
+                .child(view().w_full().h(px(1.)).bg(edge()))
                 .child(
                     view()
                         .flex_row()
@@ -1081,7 +1085,6 @@ pub(super) fn dns_section(
     let saved = s.dns.clone();
     let saved_mode = dns_mode_of(saved.custom, s.prefs.secure_dns);
     let draft_mode = i.dns_mode_draft.get().unwrap_or(saved_mode);
-    let running = s.phase == Phase::Running;
     let saving = i.dns_saving.get();
     let ready = !s.library.busy && s.phase != Phase::Starting && !saving;
     let d = &t().settings.dns;
@@ -1221,55 +1224,13 @@ pub(super) fn dns_section(
         );
     }
 
-    body = body.child(b4_nav_sub(t().studio.network, None, move || {
-        selected.set(Some(Tab::Network))
-    }));
+    body = body.child(b4_nav_sub(
+        t().studio.network,
+        Some(t().settings.network.advanced_subtitle.to_owned()),
+        move || selected.set(Some(Tab::Network)),
+    ));
 
-    let fields_edited = draft_mode == 2
-        && (i.dns_main.get() != clashlite::dns::format_servers(&saved.nameserver)
-            || i.dns_fallback.get() != clashlite::dns::format_servers(&saved.fallback)
-            || i.dns_policy.get() != clashlite::dns::format_policy(&saved.policy)
-            || i.dns_filter.get() != clashlite::dns::format_filter(&saved.fake_ip_filter)
-            || i.dns_fake_ip.get() != saved.fake_ip);
-    let edited = draft_mode != saved_mode || fields_edited;
-    let error = i.dns_error.get();
-    let content = body
-        .when(!error.is_empty(), |v| v.child(warning(error)))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .pt_2()
-                .child(action(d.flush, running && !saving, || {
-                    session::send(Message::FlushDns)
-                }))
-                .child(view().flex_1())
-                .when(edited, |v| {
-                    let original = saved.clone();
-                    let base = saved.clone();
-                    v.child(action(t().common.cancel, !saving, move || {
-                        i.reset_dns(&original)
-                    }))
-                    .child(primary_action(d.save, ready, move || {
-                        if i.dns_saving.get_untracked() {
-                            return;
-                        }
-                        let mode = i.dns_mode_draft.get_untracked().unwrap_or_else(|| {
-                            dns_mode_of(base.custom, session::status().prefs.secure_dns)
-                        });
-                        match i.edited_dns_mode(mode, &base) {
-                            Ok((secure, settings)) => {
-                                i.dns_error.set(String::new());
-                                i.dns_saving.set(true);
-                                session::send(Message::DnsMode(secure, settings));
-                            }
-                            Err(e) => i.dns_error.set(e.into()),
-                        }
-                    }))
-                }),
-        );
+    let content = body;
 
     view()
         .child(split_section(
@@ -1395,7 +1356,7 @@ fn dns_draft_round_trips_through_reset_and_edit() {
     i.reset_dns(&saved);
     assert_eq!(
         i.dns_main.get_untracked(),
-        "223.5.5.5, https://dns.example/dns-query"
+        "223.5.5.5\nhttps://dns.example/dns-query"
     );
     assert_eq!(i.dns_fallback.get_untracked(), "1.1.1.1");
     assert_eq!(i.dns_policy.get_untracked(), "+.corp.example=192.0.2.1");
