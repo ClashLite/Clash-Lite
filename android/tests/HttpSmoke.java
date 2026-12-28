@@ -39,6 +39,13 @@ public final class HttpSmoke {
                         }
                         String result = expected == 429 ? "429 Busy" : "200 OK";
                         out.write(("HTTP/1.1 " + result + "\r\nSubscription-Userinfo: upload=7\r\nConnection: close\r\nContent-Length: " + size + "\r\n\r\n").getBytes());
+                        if (path.equals("/drip")) {
+                            for (int sent = 0; sent < size; sent++) {
+                                Thread.sleep(1100);
+                                try { out.write(65); out.flush(); } catch (IOException closed) { break; }
+                            }
+                            continue;
+                        }
                         byte[] block = new byte[8192];
                         for (int rest = size; rest > 0; rest -= block.length)
                             out.write(block, 0, Math.min(rest,block.length));
@@ -50,8 +57,10 @@ public final class HttpSmoke {
             worker.setDaemon(true);
             worker.start();
             String url = proxy ? "http://example.invalid/proxy" : "http://127.0.0.1:" + server.getLocalPort() + path;
+            long start = System.nanoTime();
             int status = AndroidBridge.httpGet(url, proxy ? server.getLocalPort() : 0, !proxy,
                     "ClashLite-test", 5, LIMIT, body.getPath(), headers.getPath());
+            if (path.equals("/drip")) check(System.nanoTime()-start < 6000000000L, "total timeout");
             fixture.get();
             check(status == expected, path + " status " + status);
             if (status == 200) {
@@ -87,6 +96,7 @@ public final class HttpSmoke {
         probe(dir,"/busy",0,429);
         for (int n = LIMIT-1; n <= LIMIT+1; n++) probe(dir,"/size",n,n > LIMIT ? -3 : 200);
         probe(dir,"/timeout",0,-5);
+        probe(dir,"/drip",6,-5);
         int max = 32 * 1024 * 1024;
         for (int size = max - 1; size <= max + 1; size++) {
             final int count = size;

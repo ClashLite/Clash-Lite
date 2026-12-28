@@ -24,6 +24,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLException;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -221,6 +226,17 @@ public final class AndroidBridge {
         return array.toString();
     }
 
+    // Bound stale DNS/connect calls even when platform networking ignores interruption.
+    private static final ThreadPoolExecutor HTTP = new ThreadPoolExecutor(
+            4, 4, 15, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16), task -> {
+                Thread thread = new Thread(task, "clashlite-http");
+                thread.setDaemon(true);
+                return thread;
+            });
+    static {
+        HTTP.allowCoreThreadTimeOut(true);
+    }
+
     public static int httpGet(
             String urlString,
             int proxyPort,
@@ -234,7 +250,32 @@ public final class AndroidBridge {
             return -4;
         }
         int clampedRead = Math.max(5, Math.min(120, timeoutSecs));
-        int clampedConnect = Math.max(5, Math.min(8, timeoutSecs));
+        // Open outputs once. After timeout a late worker cannot recreate Rust's
+        // deleted temporary files, even if the Android resolver was still busy.
+        try (FileOutputStream body = new FileOutputStream(outBodyPath, false);
+                FileOutputStream headers = outHeadersPath == null || outHeadersPath.isEmpty()
+                        ? null : new FileOutputStream(outHeadersPath, false)) {
+            Future<Integer> task = HTTP.submit(() -> download(urlString, proxyPort, directOnly,
+                    userAgent, clampedRead, maxBytes, body, headers));
+            try {
+                return task.get(clampedRead, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                return -5;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return -1;
+            } finally {
+                task.cancel(true);
+            }
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private static int download(String urlString, int proxyPort, boolean directOnly,
+            String userAgent, int clampedRead, int maxBytes,
+            FileOutputStream out, FileOutputStream headers) {
+        int clampedConnect = Math.min(8, clampedRead);
         boolean requireHttps = urlString.startsWith("https://");
         String current = urlString;
         Proxy proxy = Proxy.NO_PROXY;
@@ -285,10 +326,10 @@ public final class AndroidBridge {
                     continue;
                 }
 
-                writeHeaders(conn, code, outHeadersPath);
+                if (Thread.currentThread().isInterrupted()) return -5;
+                writeHeaders(conn, code, headers);
                 if (code >= 200 && code < 300) {
-                    try (InputStream in = conn.getInputStream();
-                            FileOutputStream out = new FileOutputStream(outBodyPath, false)) {
+                    try (InputStream in = conn.getInputStream()) {
                         byte[] buf = new byte[16384];
                         int total = 0;
                         int n;
@@ -317,8 +358,8 @@ public final class AndroidBridge {
         return -4;
     }
 
-    private static void writeHeaders(HttpURLConnection conn, int statusCode, String outHeadersPath) {
-        if (outHeadersPath == null || outHeadersPath.isEmpty()) {
+    private static void writeHeaders(HttpURLConnection conn, int statusCode, FileOutputStream out) {
+        if (out == null) {
             return;
         }
         StringBuilder sb = new StringBuilder();
@@ -341,7 +382,7 @@ public final class AndroidBridge {
                 }
             }
         }
-        try (FileOutputStream out = new FileOutputStream(outHeadersPath, false)) {
+        try {
             out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
             // Headers are optional metadata (usage/title).

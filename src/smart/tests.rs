@@ -186,6 +186,39 @@ fn live_profile_toggle() {
     }
 }
 
+/// Standalone Android tests run outside the JVM. Replay the native HTTP
+/// bridge's files, with only the two known preset paths allowed.
+#[cfg(target_os = "android")]
+#[test]
+#[ignore = "requires manifest.json and presets-{mainland,overseas}.yaml in the ADB test directory"]
+fn live_android_downloaded_presets() {
+    let manifest = serde_json::from_slice(&fs::read("manifest.json").unwrap()).unwrap();
+    let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = active(preset);
+        let name = preset.name();
+        let data = fs::read(format!("presets-{name}.yaml")).unwrap();
+        a.refresh_from(dir.path(), &manifest, |path| {
+            assert_eq!(path, format!("presets/{name}.yaml"));
+            Ok(data.clone())
+        })
+        .unwrap();
+        let effective = a
+            .cached(dir.path())
+            .unwrap_or_else(|| preset.builtin().replace("\r\n", "\n"));
+        assert_eq!(digest(effective.as_bytes()), digest(&data));
+        let routes = Routes {
+            smart: Some(a),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::core::inspect(&exe, dir.path(), PROFILE, &routes).unwrap(),
+            1
+        );
+    }
+}
+
 #[test]
 #[ignore = "contacts the public ClashLite-Rules repository"]
 fn live_public_manifest() {
