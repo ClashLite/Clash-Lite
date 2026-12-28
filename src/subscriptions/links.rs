@@ -552,6 +552,119 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run scripts/android_protocols.py with a trusted local Concord"]
+    fn live_protocol_matrix() {
+        use crate::{
+            core::{Core, Files, inspect},
+            subscriptions::links,
+        };
+        use base64::Engine;
+        use std::{
+            fs,
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+            time::Duration,
+        };
+        const LOCAL: &str = "127.0.0.1";
+        let fixture: serde_json::Value = serde_json::from_slice(
+            &fs::read(std::env::var_os("CLASHLITE_TEST_MATRIX").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let port = fixture["port"].as_u64().unwrap();
+        let probe = crate::proxy::Probe {
+            url: Box::leak(format!("http://127.0.0.1:{port}/delay").into_boxed_str()),
+            ms: 4000,
+        };
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let mut failed = Vec::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let link = case["link"].as_str().unwrap();
+            let mut inputs = vec![(
+                "yaml",
+                format!("proxies: [{}]", case["node"].as_str().unwrap()),
+            )];
+            if !link.is_empty() {
+                inputs.push(("link", link.to_owned()));
+                inputs.push((
+                    "base64",
+                    base64::engine::general_purpose::STANDARD.encode(link),
+                ));
+            }
+            for (kind, text) in inputs {
+                let dir = tempfile::tempdir().unwrap();
+                let yaml = links::convert(&text).unwrap_or(text);
+                let parsed: Value = serde_yaml::from_str(&yaml).unwrap();
+                let node = &parsed["proxies"][0];
+                assert_eq!(node["name"].as_str(), Some(name));
+                assert_eq!(node["server"].as_str(), Some("127.0.0.1"));
+                // Pin MATCH and the delay probe locally. Do not run the default
+                // URL-test group, which would use a public connectivity check.
+                let mixed = TcpListener::bind((LOCAL, 0))
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port();
+                let config = serde_yaml::to_string(&serde_json::json!({
+                    "mixed-port": mixed, "mode": "rule", "proxies": [node],
+                    "rules": [format!("MATCH,{name}")]
+                }))
+                .unwrap();
+                let mut row = format!("matrix {name} {kind} import=ok");
+                if inspect(&files.exe, dir.path(), &config, &Default::default()) != Ok(1) {
+                    eprintln!("{row} check=failed");
+                    failed.push(row);
+                    continue;
+                }
+                let Ok(core) = Core::start_raw(&files, dir.path(), None, &config) else {
+                    eprintln!("{row} start=failed");
+                    failed.push(row);
+                    continue;
+                };
+                row.push_str(" start=ok");
+                let delay = core.controller.measure_node_delay(name, probe);
+                let transfer = (|| -> std::io::Result<bool> {
+                    let mut c = TcpStream::connect((LOCAL, core.http_port.unwrap()))?;
+                    c.set_read_timeout(Some(Duration::from_secs(6)))?;
+                    write!(
+                        c,
+                        concat!(
+                            "GET http://127.0.0.1:{0}/data HTTP/1.1\r\n",
+                            "Host: 127.0.0.1:{0}\r\nConnection: close\r\n\r\n"
+                        ),
+                        port
+                    )?;
+                    let since = std::time::Instant::now();
+                    let mut routed = false;
+                    while since.elapsed() < Duration::from_millis(350) {
+                        if crate::connections::fetch(&core.controller).is_ok_and(|flows| {
+                            flows
+                                .iter()
+                                .any(|f| f.chain == name && f.host.ends_with(&format!(":{port}")))
+                        }) {
+                            routed = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    let mut data = Vec::new();
+                    c.read_to_end(&mut data)?;
+                    Ok(routed && data.ends_with(b"loopback-ok"))
+                })()
+                .unwrap_or(false);
+                eprintln!("{row} delay={delay:?} transfer={transfer}");
+                if delay.is_err() || !transfer {
+                    failed.push(row);
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
     fn base64_lists_build_groups_and_unique_names() {
         let list = "trojan://a@one.example:443#Same\ntrojan://b@two.example:443#Same\nnot a link\n";
         let b64 = encode(list.as_bytes());

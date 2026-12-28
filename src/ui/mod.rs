@@ -2180,6 +2180,8 @@ pub fn mobile_app() -> impl IntoElement {
         let mut last_proxy = ProxySnapshot::from_status(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         let mut last_library_busy = session::status().library.busy;
+        #[cfg(target_os = "android")]
+        let mut check_share = true;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -2188,8 +2190,41 @@ pub fn mobile_app() -> impl IntoElement {
                 navigate(page, target);
                 started = true;
             }
-            if session::take_show() && started {
+            let resumed = session::take_show();
+            if resumed && started {
                 refresh(page.get_untracked());
+            }
+            #[cfg(target_os = "android")]
+            {
+                // Warm shares wake the current UI. Cold shares wait for the catalog.
+                if resumed {
+                    check_share = true;
+                }
+                if check_share
+                    && session::INITIALIZED.load(std::sync::atomic::Ordering::Acquire)
+                    && !session::status().library.busy
+                {
+                    check_share = false;
+                    if let Some(input) = clashlite::platform::android::take_share() {
+                        started = true;
+                        navigate(page, Page::Files);
+                        run_task(inputs.owner, async move {
+                            let (tx, rx) = async_channel::bounded(1);
+                            std::thread::spawn(move || {
+                                let _ =
+                                    tx.send_blocking(clashlite::subscriptions::shared_operation(
+                                        &input,
+                                        &session::data_dir(),
+                                    ));
+                            });
+                            match rx.recv().await {
+                                Ok(Ok(op)) => session::send(Message::Subscription(op)),
+                                Ok(Err(reason)) => inputs.notify_warn(reason),
+                                Err(_) => inputs.notify_warn(t().subscription.io),
+                            }
+                        });
+                    }
+                }
             }
             let flow_changed = session::take_flow_change();
             if flow_changed {

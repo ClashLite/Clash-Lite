@@ -353,6 +353,84 @@ fn android_picked_label_only_removes_the_staging_prefix() {
     }
 }
 
+/// Only the Android bridge constructs these tags. Shared text cannot supply a path.
+#[cfg(all(feature = "ui", any(target_os = "android", test)))]
+pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
+    use crate::qr::{self, Payload};
+    let payload = if let Some(file) = input.strip_prefix("image:") {
+        qr::decode_staged(Path::new(file))?
+    } else if let Some(file) = input.strip_prefix("file:") {
+        let path = PathBuf::from(file);
+        if path
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case("txt") || v.eq_ignore_ascii_case("conf"))
+        {
+            let text = read_snapshot(&path);
+            if path.parent().is_some_and(|d| d.ends_with("cache/picked")) {
+                let _ = fs::remove_file(&path);
+            }
+            return shared_operation(&format!("text:{}", text?), dir);
+        }
+        return Ok(Operation::Import(Source::Local(path).validate()?));
+    } else if let Some(text) = input.strip_prefix("text:") {
+        let text = text.trim();
+        if text.len() as u64 > MAX {
+            return Err(t().subscription.too_large);
+        }
+        if text
+            .lines()
+            .any(|line| line.starts_with("proxies:") || line.starts_with("proxy-providers:"))
+            || text.starts_with('{') && text.contains("\"proxies\"")
+        {
+            let path = keep(&dir.join("pasted"), "shared-", text)?;
+            return Ok(Operation::Import(Source::Local(path)));
+        }
+        qr::classify(text).map_err(|_| t().subscription.invalid_link)?
+    } else {
+        return Err(t().subscription.invalid_link);
+    };
+    match payload {
+        Payload::Remote(url) => Ok(Operation::Import(Source::Remote(url).validate()?)),
+        Payload::Links(text) => Ok(Operation::Paste(text)),
+    }
+}
+
+#[cfg(all(feature = "ui", test))]
+#[test]
+fn shared_text_never_supplies_a_file_path_or_invalid_url() {
+    let root = tempfile::tempdir().unwrap();
+    let parse = |input: &str| shared_operation(input, root.path());
+    assert!(matches!(
+        parse("text:https://example.invalid/feed"),
+        Ok(Operation::Import(Source::Remote(_)))
+    ));
+    assert!(matches!(
+        parse("text:trojan://pw@localhost:1234#Demo"),
+        Ok(Operation::Paste(_))
+    ));
+    for invalid in [
+        "text:file:/data/test.yaml",
+        "text:https://user:pass@example.invalid/",
+        "text:",
+        "text:file:private",
+        "file:relative.yml",
+    ] {
+        assert!(parse(invalid).is_err());
+    }
+    let yaml = "proxies: [{name: demo, type: http, server: 127.0.0.1, port: 9}]";
+    let Ok(Operation::Import(Source::Local(path))) = parse(&format!("text:{yaml}")) else {
+        panic!("missing local YAML")
+    };
+    assert_eq!(read_snapshot(&path).unwrap(), yaml);
+    let path = root.path().join("example.yml");
+    fs::write(&path, yaml).unwrap();
+    assert!(matches!(
+        parse(&format!("file:{}", path.display())),
+        Ok(Operation::Import(Source::Local(_)))
+    ));
+}
+
 impl Source {
     /// A link as the catalog stores it, or why it cannot be one.
     pub fn validate(self) -> Result<Self> {
@@ -365,7 +443,9 @@ impl Source {
                 if !p.is_absolute()
                     || !p.is_file()
                     || !p.extension().is_some_and(|s| {
-                        s.eq_ignore_ascii_case("json")
+                        (cfg!(target_os = "android")
+                            && (s.eq_ignore_ascii_case("txt") || s.eq_ignore_ascii_case("conf")))
+                            || s.eq_ignore_ascii_case("json")
                             || s.eq_ignore_ascii_case("yaml")
                             || s.eq_ignore_ascii_case("yml")
                     })

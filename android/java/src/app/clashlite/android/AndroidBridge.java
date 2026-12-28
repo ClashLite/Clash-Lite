@@ -139,6 +139,10 @@ public final class AndroidBridge {
         }
     }
 
+    public static String takeShare(Context context) {
+        return ShareActivity.take();
+    }
+
     public static void openDocument(Context context, String mimeType) {
         Intent intent = new Intent(context, FilePickerActivity.class);
         intent.setAction(FilePickerActivity.ACTION_OPEN);
@@ -188,6 +192,15 @@ public final class AndroidBridge {
 
     public static void updateNotification(Context context, String title, String subtitle) {
         ClashLiteVpnService.dispatchUpdateNotification(context, title, subtitle);
+    }
+
+    public static String readClipboardImage(Context context) {
+        ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        android.content.ClipData clip = cm == null ? null : cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0
+                || !clip.getDescription().hasMimeType("image/*")) return "";
+        java.io.File file = FilePickerActivity.copyIncomingToCache(context, clip.getItemAt(0).getUri());
+        return file == null ? "" : file.getAbsolutePath();
     }
 
     public static String readClipboardText(Context context) {

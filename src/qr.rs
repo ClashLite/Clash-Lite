@@ -46,9 +46,22 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Payload, &'static str> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(t().files.qr_invalid_image);
     }
-    let img = image::load_from_memory(bytes)
-        .map_err(|_| t().files.qr_invalid_image)?
-        .into_luma8();
+    // The compressed size alone does not bound a shared image's decoded buffers.
+    let invalid = t().files.qr_invalid_image;
+    let reader = || {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| invalid)
+    };
+    let (width, height) = reader()?.into_dimensions().map_err(|_| invalid)?;
+    if u64::from(width) * u64::from(height) > 16_000_000 || width.max(height) > 8192 {
+        return Err(invalid);
+    }
+    let mut decoder = reader()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    decoder.limits(limits);
+    let img = decoder.decode().map_err(|_| invalid)?.into_luma8();
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return Err(t().files.qr_invalid_image);
@@ -109,7 +122,17 @@ pub fn decode_clipboard() -> Result<Payload, &'static str> {
 
 #[cfg(target_os = "android")]
 pub fn decode_clipboard() -> Result<Payload, &'static str> {
-    Err(t().files.qr_clipboard_empty)
+    let path = crate::platform::android::clipboard_image().ok_or(t().files.qr_clipboard_empty)?;
+    decode_staged(&path)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn decode_staged(path: &Path) -> Result<Payload, &'static str> {
+    let result = decode_file(path);
+    if cfg!(test) || path.parent().is_some_and(|d| d.ends_with("cache/picked")) {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 /// Reads an image file (bounded to 16 MiB) and extracts a subscription URL or share link.
@@ -124,7 +147,7 @@ pub fn decode_file(path: &Path) -> Result<Payload, &'static str> {
     decode_bytes(&buf)
 }
 
-fn classify(raw: &str) -> Result<Payload, &'static str> {
+pub(crate) fn classify(raw: &str) -> Result<Payload, &'static str> {
     let text = raw.trim();
     if text.is_empty() {
         return Err(t().files.qr_unsupported);
@@ -177,6 +200,19 @@ mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn staged_image_is_consumed_even_after_decode_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qr.png");
+        let url = "https://example.invalid/profile";
+        std::fs::write(&path, synthetic_qr_png(url)).unwrap();
+        assert_eq!(decode_staged(&path), Ok(Payload::Remote(url.into())));
+        assert!(!path.exists());
+        std::fs::write(&path, b"not an image").unwrap();
+        assert_eq!(decode_staged(&path), Err(t().files.qr_invalid_image));
+        assert!(!path.exists());
     }
 
     #[test]

@@ -390,13 +390,22 @@ pub(super) fn pick(owner: Owner, replace: Option<(u64, String)>) {
 }
 pub(super) fn pick_qr(i: Inputs) {
     run_task(i.owner, async move {
-        let Ok(Some(path)) = crate::ui::platform_io::open_file(Some(t().files.qr_pick_title)).await
+        let Ok(Some(path)) = crate::ui::platform_io::open_file_filtered(
+            t().files.qr_pick_title,
+            "Image",
+            &["png", "jpg", "jpeg", "bmp"],
+        )
+        .await
         else {
             return;
         };
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(clashlite::qr::decode_file(&path));
+            #[cfg(target_os = "android")]
+            let result = clashlite::qr::decode_staged(&path);
+            #[cfg(not(target_os = "android"))]
+            let result = clashlite::qr::decode_file(&path);
+            let _ = tx.send_blocking(result);
         });
         match rx.recv().await {
             Ok(Ok(clashlite::qr::Payload::Remote(url))) => {

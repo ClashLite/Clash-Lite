@@ -735,6 +735,19 @@ mod jni_bridge {
         })
     }
 
+    pub fn clipboard_image() -> Option<PathBuf> {
+        with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "readClipboardImage"))
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
+    pub fn take_share() -> Option<String> {
+        with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "takeShare"))
+            .ok()
+            .filter(|s| !s.is_empty())
+    }
+
     pub fn read_clipboard_text() -> Option<String> {
         with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "readClipboardText")).ok()
     }
@@ -915,11 +928,12 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    EmbeddedCore, create_document, extract_bundled_geo, http_get, init as init_bridge,
-    installed_package, is_ignoring_battery_optimizations, legacy_snapshot, list_installed_apps,
-    open_document, open_url, paths, prepare_vpn_intent, probe_http, read_clipboard_text,
-    request_ignore_battery_optimizations, request_vpn_permission, set_auto_connect_on_boot,
-    start_vpn_service, stop_vpn_service, update_notification, vpn_prepared,
+    EmbeddedCore, clipboard_image, create_document, extract_bundled_geo, http_get,
+    init as init_bridge, installed_package, is_ignoring_battery_optimizations, legacy_snapshot,
+    list_installed_apps, open_document, open_url, paths, prepare_vpn_intent, probe_http,
+    read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
+    set_auto_connect_on_boot, start_vpn_service, stop_vpn_service, take_share, update_notification,
+    vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]

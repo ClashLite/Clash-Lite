@@ -531,6 +531,7 @@ def inspect_apk(
     for token in (
         "app.clashlite.android.VpnPermissionActivity",
         "app.clashlite.android.NodePickerActivity",
+        "app.clashlite.android.ShareActivity",
         "app.clashlite.android.FilePickerActivity",
         "app.clashlite.android.ClashLiteVpnService",
         "app.clashlite.android.ClashLiteTileService",

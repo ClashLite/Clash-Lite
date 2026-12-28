@@ -2,6 +2,7 @@ package app.clashlite.android;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -81,7 +82,7 @@ public final class FilePickerActivity extends Activity {
         }
         Uri uri = data.getData();
         if (requestCode == REQUEST_OPEN) {
-            File copied = copyIncomingToCache(uri);
+            File copied = copyIncomingToCache(this, uri);
             if (copied != null) {
                 report(true, copied.getAbsolutePath());
             } else {
@@ -103,15 +104,21 @@ public final class FilePickerActivity extends Activity {
         super.onDestroy();
     }
 
-    private File copyIncomingToCache(Uri uri) {
-        File dir = new File(getCacheDir(), "picked");
+    static File copyIncomingToCache(Context context, Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme())) return null;
+        File dir = new File(context.getCacheDir(), "picked");
         if (!dir.exists() && !dir.mkdirs()) {
             return null;
         }
-        String displayName = sanitizeFileName(resolveDisplayName(uri));
+        String displayName = sanitizeFileName(resolveDisplayName(context, uri));
         File dest = new File(dir, System.currentTimeMillis() + "-" + displayName);
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) return null;
+        try {
+            if (!dest.createNewFile()) return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+            if (in == null) { dest.delete(); return null; }
             return stage(in, dest);
         } catch (Exception ignored) {
             dest.delete();
@@ -165,8 +172,8 @@ public final class FilePickerActivity extends Activity {
         }
     }
 
-    private String resolveDisplayName(Uri uri) {
-        try (Cursor cursor = getContentResolver().query(
+    private static String resolveDisplayName(Context context, Uri uri) {
+        try (Cursor cursor = context.getContentResolver().query(
                 uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
