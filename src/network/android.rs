@@ -5,6 +5,7 @@
 //! This module coordinates the synchronous wait between `Backend::tun(true)`
 //! and the Java callback confirming `establish()` + tunnel startup.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -79,6 +80,13 @@ type StopCallback = Box<dyn Fn(&str) + Send + Sync>;
 static WAITER: OnceLock<VpnWaiter> = OnceLock::new();
 static PERM_WAITER: OnceLock<VpnWaiter> = OnceLock::new();
 static ON_STOP: OnceLock<StopCallback> = OnceLock::new();
+// The service serializes stop and start intents. An acknowledged stop during
+// a profile restart must not queue Mode::Local after the new tunnel starts.
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+fn expected_stop(flag: &AtomicBool, reason: &str) -> bool {
+    flag.swap(false, Ordering::AcqRel) && reason == "stopped"
+}
 
 fn waiter() -> &'static VpnWaiter {
     WAITER.get_or_init(VpnWaiter::new)
@@ -117,11 +125,15 @@ pub fn register_stop_callback(f: impl Fn(&str) + Send + Sync + 'static) {
 
 /// Invoked from JNI when `ClashLiteVpnService` finishes starting (or fails).
 pub fn on_vpn_started(ok: bool, error: String) {
+    STOP_REQUESTED.store(false, Ordering::Release);
     waiter().complete(if ok { Ok(()) } else { Err(error) });
 }
 
 /// Invoked from JNI when `ClashLiteVpnService` stops or is revoked externally.
 pub fn on_vpn_stopped(reason: &str) {
+    if expected_stop(&STOP_REQUESTED, reason) {
+        return;
+    }
     waiter().complete(Err(reason.to_owned()));
     if let Some(cb) = ON_STOP.get() {
         cb(reason);
@@ -137,7 +149,11 @@ fn mixed_port(core: &Core) -> Option<u16> {
 #[cfg(target_os = "android")]
 pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
     if !enable {
-        let _ = android::stop_vpn_service();
+        STOP_REQUESTED.store(true, Ordering::Release);
+        if android::stop_vpn_service().is_err() {
+            STOP_REQUESTED.store(false, Ordering::Release);
+            return Err(crate::i18n::t().network.retry);
+        }
         return Ok(());
     }
     if !android::vpn_prepared() {
@@ -168,6 +184,16 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn only_requested_stop_is_consumed_once() {
+        let flag = AtomicBool::new(true);
+        assert!(expected_stop(&flag, "stopped"));
+        assert!(!expected_stop(&flag, "stopped"));
+        flag.store(true, Ordering::Release);
+        assert!(!expected_stop(&flag, "revoked"));
+        assert!(!expected_stop(&flag, "stopped"));
+    }
 
     #[test]
     fn waiter_handles_success_failure_and_timeout() {

@@ -104,6 +104,23 @@ flowchart TD
   - 独立业务引擎 crate：`clashlite-compat`（兼容筛查、差异与脱敏）、`clashlite-enhance`（配置增强运行期与脚本执行）、`clashlite-nodes`（自定义节点与分组编辑引擎）、`clashlite-migration`（迁移来源分类、ZIP 读取与纯 Rust SQLite 解析）。
 - `crates/clashlite-android`（`rlib`）通过 `#[path = "../../../src/ui/mod.rs"]` 直接挂载共享界面，并导出 `AndroidApp` 与 VPN/权限/磁贴 JNI 回调；在非 Android 目标上仅编译轻量的 `#[native_module("clashlite/android")]` 桩组件以供 `nsh-cli` 的宿主 `describe` 步骤与工作区检查使用。Android APK 打包统一在 GitHub Actions（[.github/workflows/android.yml](../.github/workflows/android.yml)）中执行，调用 [scripts/android.py](../scripts/android.py) 交叉编译 Bionic Concord、封装 Geo 数据 AAR，并通过 `nsh package --target android` 产出 `arm64-v8a` APK。
 
+### Android 与桌面端的复用边界
+
+移动端入口沿用 NSH 页面、会话消息和 Rust 后台。订阅解析、配置合并、规则生成、Concord 控制和失败回滚应在共享层修复。移动端布局集中在 `src/ui/shell_mobile.rs` 及共享页面的窄屏分支。平台差异优先用小型适配器，只有确实需要运行时选择多个实现时才引入工厂。
+
+| 边界 | 当前实现与待验证项 |
+| - | - |
+| 内核 | Android 从原生库目录启动 Bionic 版 Concord 可执行文件，文件名为 `libconcord.so`。验证冷启动、切换配置失败后的回滚、关闭界面后继续运行及停止后无残留进程。 |
+| 系统接管 | Java 的 `ClashLiteVpnService` 将 TUN 流量经 hev 转发至本地混合端口。包名白名单与黑名单控制哪些应用进入 VPN。按包名指定不同节点还需要证明内核取得了应用身份。 |
+| 网络请求 | `src/subscriptions/fetch.rs`、`src/smart.rs`、`src/geo.rs` 等仍依赖外部 curl。Android 包未附带该程序。优先适配远程订阅与规则下载，保留超时、代理选择、大小限制、响应头和错误分类，随后覆盖出口 IP、测速、备份等调用点。 |
+| 安装与升级 | 实验包使用 `app.clashlite.android`，最低 API 29。正式版使用 `app.clashlite`，最低 API 26。切换前验证隧道库兼容性、原签名、递增版本号和旧数据迁移，单独安装实验包无法验证覆盖升级。 |
+
+**回归验证顺序（待执行）**
+
+1. 用合成节点和本地测试服务器提供同一份 YAML 的文件版与远程版。覆盖锚点、分组过滤、节点源、规则集、重名、超时与超限响应。对比两端生成的配置和实际载入结果，检查失败后原配置仍可用。
+2. 用两个测试应用和可区分的测试出口分别验证 VPN 包含、排除、国内与海外规则、网站例外。记录实际出口及命中规则，区分通过 VPN 直连与绕过 VPN。仅在授权设备上开启测试 VPN。
+3. 在不提供额外 curl 的 ARM64 真机上验证远程导入、自动更新、网络切换和后台恢复。分别记录包体、前后台 PSS 和帧耗时。构建通过只证明能打包。
+
 ## Windows NSH 本地补丁与升级步骤
 
 根目录 [Cargo.toml](../Cargo.toml) 通过 `[patch."https://github.com/longbridge/nsh.git"]` 将 `nsh-platform-windows` 指向 `vendor/nsh-platform-windows/`。

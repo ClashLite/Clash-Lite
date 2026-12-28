@@ -265,8 +265,9 @@ pub fn curl() -> Result<Command> {
     );
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-    #[cfg(not(windows))]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    let cmd = Command::new("/system/bin/curl");
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     let cmd = Command::new("/usr/bin/curl");
     #[cfg(target_os = "linux")]
     let cmd = Command::new("curl");

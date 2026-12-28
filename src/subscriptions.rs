@@ -304,6 +304,46 @@ pub struct Card {
 fn locked(url: &str) -> bool {
     url.starts_with("dpapi:") || url.starts_with("vault:")
 }
+// FilePickerActivity stages documents as cache/picked/<millis>-<displayName>.
+// Never strip numbers from ordinary files or names the user has edited.
+#[cfg(any(target_os = "android", test))]
+fn picked_label<'a>(path: &Path, label: &'a str) -> &'a str {
+    if path
+        .parent()
+        .is_some_and(|dir| dir.ends_with("cache/picked"))
+        && path.file_name().and_then(|v| v.to_str()) == Some(label)
+        && let Some((stamp, name)) = label.split_once('-')
+        && stamp.len() == 13
+        && stamp.bytes().all(|b| b.is_ascii_digit())
+        && !name.trim().is_empty()
+    {
+        name
+    } else {
+        label
+    }
+}
+
+#[test]
+fn android_picked_label_only_removes_the_staging_prefix() {
+    let file = "1798437756066-配置-1.yaml";
+    let dir = Path::new("/data/user/0/app/cache/picked");
+    let path = dir.join(file);
+    assert_eq!(picked_label(&path, file), "配置-1.yaml");
+    assert_eq!(
+        picked_label(&path, "1798437756066-custom.yaml"),
+        "1798437756066-custom.yaml"
+    );
+    assert_eq!(picked_label(&Path::new("/Download").join(file), file), file);
+    for name in [
+        "123-file.yml",
+        "1798437756066-",
+        "invalidprefix-x.yaml",
+        "1798437756066.json",
+    ] {
+        assert_eq!(picked_label(&dir.join(name), name), name);
+    }
+}
+
 impl Source {
     /// A link as the catalog stores it, or why it cannot be one.
     pub fn validate(self) -> Result<Self> {
@@ -344,11 +384,12 @@ impl Source {
     }
     fn label(&self) -> String {
         match self {
-            Self::Local(p) => p
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            Self::Local(p) => {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                #[cfg(target_os = "android")]
+                let name = picked_label(p, &name);
+                name.into()
+            }
             Self::Remote(s) => Url::parse(s)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
@@ -583,7 +624,18 @@ impl Catalog {
                 timeout_secs: p.timeout_secs,
                 routes: p.routes.clone(),
                 id: p.id,
-                name: p.name.clone(),
+                name: {
+                    #[cfg(target_os = "android")]
+                    if let Source::Local(path) = &p.source {
+                        picked_label(path, &p.name).to_owned()
+                    } else {
+                        p.name.clone()
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        p.name.clone()
+                    }
+                },
                 origin: p.source.label(),
                 local: match &p.source {
                     Source::Local(path) => Some(path.clone()),

@@ -999,7 +999,11 @@ impl<'a> Session<'a> {
             return Err(crate::i18n::t().network.pending_backup);
         }
         if start_tun && (!tun_supported() || !b.elevated()) {
-            if cfg!(any(target_os = "macos", target_os = "linux")) {
+            if cfg!(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "android"
+            )) {
                 return Err(crate::i18n::t().network.tun_authorize);
             }
             return Err(crate::i18n::t().network.tun_admin);

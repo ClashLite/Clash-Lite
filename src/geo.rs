@@ -86,6 +86,11 @@ impl Meta {
 /// Puts the databases the core will load into its working directory, taking
 /// bundled copies from `exe`'s directory.
 pub fn stage(exe: &Path, dir: &Path) -> Result<()> {
+    // Android stores assets under filesDir, separate from nativeLibraryDir.
+    #[cfg(target_os = "android")]
+    if let Some(files) = crate::platform::android::data_dir() {
+        return stage_from_dir(&crate::platform::android::bundled_geo_dir(files), dir);
+    }
     stage_from_dir(exe.parent().unwrap_or(dir), dir)
 }
 

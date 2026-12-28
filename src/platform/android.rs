@@ -64,6 +64,10 @@ impl AndroidVpnSettings {
 
 static ANDROID_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+pub(crate) fn bundled_geo_dir(files: &Path) -> PathBuf {
+    files.join("geo_bundled")
+}
+
 /// Records the Android application private `filesDir` once per process.
 pub fn set_data_dir(dir: &Path) {
     let _ = ANDROID_DATA_DIR.set(dir.to_path_buf());
@@ -379,7 +383,7 @@ mod jni_bridge {
             let data = get_string_result(env, cls, ctx, "getDataDir")?;
             let native = get_string_result(env, cls, ctx, "getNativeLibDir")?;
             let data_dir = PathBuf::from(data);
-            let bundled_geo_dir = data_dir.join("geo_bundled");
+            let bundled_geo_dir = super::bundled_geo_dir(&data_dir);
             Ok(AndroidPaths {
                 data_dir,
                 native_lib_dir: PathBuf::from(native),
@@ -561,6 +565,32 @@ mod jni_bridge {
         })
     }
 
+    pub fn installed_package(package: &str) -> bool {
+        with_bridge(|env, _, ctx| {
+            let pm = env
+                .call_method(
+                    ctx,
+                    "getPackageManager",
+                    "()Landroid/content/pm/PackageManager;",
+                    &[],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| clear_err(env, e))?;
+            let name = env.new_string(package).map_err(|e| clear_err(env, e))?;
+            let info = env
+                .call_method(
+                    pm,
+                    "getApplicationInfo",
+                    "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
+                    &[JValue::Object(&name), JValue::Int(0)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| clear_err(env, e))?;
+            Ok(!info.is_null())
+        })
+        .unwrap_or(false)
+    }
+
     pub fn list_installed_apps() -> Vec<InstalledApp> {
         with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "listInstalledApps"))
             .map(|json| parse_installed_apps(&json))
@@ -654,10 +684,11 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    create_document, extract_bundled_geo, init as init_bridge, is_ignoring_battery_optimizations,
-    list_installed_apps, open_document, open_url, paths, prepare_vpn_intent, read_clipboard_text,
-    request_ignore_battery_optimizations, request_vpn_permission, set_auto_connect_on_boot,
-    start_vpn_service, stop_vpn_service, update_notification, vpn_prepared,
+    create_document, extract_bundled_geo, init as init_bridge, installed_package,
+    is_ignoring_battery_optimizations, list_installed_apps, open_document, open_url, paths,
+    prepare_vpn_intent, read_clipboard_text, request_ignore_battery_optimizations,
+    request_vpn_permission, set_auto_connect_on_boot, start_vpn_service, stop_vpn_service,
+    update_notification, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]
