@@ -91,7 +91,12 @@ public final class AndroidBridge {
     }
 
     public static boolean isVpnPrepared(Context context) {
-        return VpnService.prepare(context) == null;
+        try {
+            return VpnService.prepare(context) == null;
+        } catch (RuntimeException unavailable) {
+            // A system policy or unavailable VPN manager must never grant consent.
+            return false;
+        }
     }
 
     public static Intent prepareVpnIntent(Context context) {

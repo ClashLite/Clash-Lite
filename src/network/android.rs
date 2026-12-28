@@ -42,8 +42,23 @@ impl VpnWaiter {
         st.generation
     }
 
-    // Return whether this event belongs to the current service. A revoke
-    // remains relevant after successful startup, but never after replacement.
+    // External teardown also invalidates a success not yet read by wait().
+    // A failed startup already has its own recovery path.
+    fn stop(&self, generation: u64, reason: &str) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if generation == 0 || generation != st.generation || matches!(st.result, Some(Err(_))) {
+            return false;
+        }
+        st.result = Some(Err(reason.to_owned()));
+        self.changed.notify_all();
+        true
+    }
+
+    fn current(&self, generation: u64) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        generation != 0 && st.generation == generation
+    }
+
     fn complete(&self, generation: u64, result: Result<(), String>) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Preserve the first failure when teardown immediately follows it.
@@ -82,11 +97,8 @@ impl VpnWaiter {
     }
 }
 
-type StopCallback = Box<dyn Fn(&str) + Send + Sync>;
-
 static WAITER: OnceLock<VpnWaiter> = OnceLock::new();
 static PERM_WAITER: OnceLock<VpnWaiter> = OnceLock::new();
-static ON_STOP: OnceLock<StopCallback> = OnceLock::new();
 // Match the acknowledgement to its own intent. A global "stop pending"
 // flag can swallow a subsequent user disconnect when the service was idle.
 fn expected_stop(reason: &str) -> bool {
@@ -135,11 +147,10 @@ pub fn connect_command(active: bool, reconnect: bool) -> Option<crate::service::
     }
 }
 
-/// Registers a callback fired when Android revokes or stops the VPN outside the
-/// service loop (e.g. notification Disconnect button, Quick Settings tile, or
-/// another VPN app taking over).
-pub fn register_stop_callback(f: impl Fn(&str) + Send + Sync + 'static) {
-    let _ = ON_STOP.set(Box::new(f));
+// Check again on the service thread. A replacement can start while the
+// disconnect is queued behind a subscription switch.
+pub(crate) fn current_vpn(generation: u64) -> bool {
+    waiter().current(generation)
 }
 
 /// Invoked from JNI when `ClashLiteVpnService` finishes starting (or fails).
@@ -149,14 +160,8 @@ pub fn on_vpn_started(generation: u64, ok: bool, error: String) {
 
 /// Invoked from JNI when `ClashLiteVpnService` stops or is revoked externally.
 pub fn on_vpn_stopped(generation: u64, reason: &str) {
-    if expected_stop(reason) {
-        return;
-    }
-    if !waiter().complete(generation, Err(reason.to_owned())) {
-        return;
-    }
-    if let Some(cb) = ON_STOP.get() {
-        cb(reason);
+    if !expected_stop(reason) && waiter().stop(generation, reason) {
+        crate::session::send(crate::service::Message::AndroidVpnStopped(generation));
     }
 }
 
@@ -280,6 +285,38 @@ mod tests {
         assert!(!w.complete(old, Err("destroyed".into())));
         w.complete(new, Ok(()));
         assert!(w.wait(new, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn revoke_after_start_invalidates_unread_success_but_not_retry() {
+        let w = VpnWaiter::new();
+        assert!(!w.stop(0, "destroyed"));
+        let old = w.begin();
+        assert!(w.complete(old, Ok(())));
+        assert!(w.stop(old, "revoked"));
+        assert!(w.current(old));
+        assert!(!w.stop(old, "destroyed"));
+        assert_eq!(w.wait(old, Duration::ZERO).unwrap_err(), "revoked");
+        let retry = w.begin();
+        assert!(!w.current(old));
+        assert!(!w.stop(old, "stopped"));
+        assert!(w.complete(retry, Ok(())));
+        assert!(w.wait(retry, Duration::ZERO).is_ok());
+        assert!(w.stop(retry, "stopped"));
+        assert!(w.current(retry));
+    }
+
+    #[test]
+    fn revoke_during_start_wins_over_late_success() {
+        let w = VpnWaiter::new();
+        let g = w.begin();
+        assert!(w.stop(g, "revoked"));
+        w.complete(g, Ok(()));
+        assert_eq!(w.wait(g, Duration::ZERO).unwrap_err(), "revoked");
+        let g = w.begin();
+        w.complete(g, Err("tunnel failed".into()));
+        assert!(!w.stop(g, "destroyed"));
+        assert_eq!(w.wait(g, Duration::ZERO).unwrap_err(), "tunnel failed");
     }
 
     #[test]

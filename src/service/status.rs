@@ -213,6 +213,9 @@ pub enum Message {
     Bandwidth(Option<(String, bool)>),
     Update(crate::updater::Action),
     Network(Mode),
+    #[cfg(any(target_os = "android", test))]
+    #[serde(skip)]
+    AndroidVpnStopped(u64),
     ReadRules,
     #[serde(skip)]
     ReadLink(u64, async_channel::Sender<Option<String>>),

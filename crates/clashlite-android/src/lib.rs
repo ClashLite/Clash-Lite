@@ -58,9 +58,6 @@ fn ensure_service_started() {
         let exe = paths.native_lib_dir.join("libconcord.so");
         delay_cache::init(&paths.data_dir);
         session::install(paths.data_dir.clone(), false, true);
-        network::android::register_stop_callback(|_reason| {
-            session::send(service::Message::Network(network::Mode::Local));
-        });
         // Traffic samples continue even when Android detaches the NSH surface.
         let notification = std::cell::RefCell::new(platform::android::VpnNotification::default());
         let tx = service::start_with_paths(

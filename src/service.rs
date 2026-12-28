@@ -1227,6 +1227,16 @@ fn serve_with_geo(
                     Err(_) => break,
                 }
             };
+            #[cfg(any(target_os = "android", test))]
+            let msg = match msg {
+                Message::AndroidVpnStopped(generation) => {
+                    if !crate::network::android::current_vpn(generation) {
+                        continue;
+                    }
+                    Message::Network(crate::network::Mode::Local)
+                }
+                other => other,
+            };
             // Keep the listener alive if the OS still points at this instance.
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             let before_shutdown = session.mode;
@@ -1377,6 +1387,8 @@ fn serve_with_geo(
                 continue;
             };
             match msg {
+                #[cfg(any(target_os = "android", test))]
+                Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
                 // Read-only queries were answered by `queries::handle` above.
                 Message::ReadLink(..)
                 | Message::ReadHistory(..)

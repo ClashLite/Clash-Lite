@@ -19,15 +19,15 @@ public final class VpnPermissionActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) return;
-        Intent intent = VpnService.prepare(this);
-        if (intent == null) {
-            report(true);
-            finish();
-            return;
-        }
         try {
+            Intent intent = VpnService.prepare(this);
+            if (intent == null) {
+                report(true);
+                finish();
+                return;
+            }
             startActivityForResult(intent, REQUEST_CODE_VPN);
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             report(false);
             finish();
         }
@@ -37,7 +37,7 @@ public final class VpnPermissionActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_VPN) {
-            report(resultCode == RESULT_OK && VpnService.prepare(this) == null);
+            report(resultCode == RESULT_OK && AndroidBridge.isVpnPrepared(this));
             finish();
         }
     }
