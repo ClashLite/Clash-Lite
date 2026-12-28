@@ -290,6 +290,79 @@ fn LogPreview() -> impl IntoElement {
 }
 
 #[test]
+fn android_logs_filter_and_footer_stay_reachable_with_repeats() {
+    #[component]
+    fn MobileLogs() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .size_full()
+            .child(dynamic(move || pages::logs::logs_layout(i, Some(86.))))
+    }
+    let _guard = preview_session();
+    session::clear();
+    session::note_core_logs(
+        (1..=100)
+            .map(|time| clashlite::logs::Entry {
+                time,
+                level: clashlite::logs::Level::Info,
+                text: "synthetic-entry".into(),
+            })
+            .collect(),
+    );
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileLogs>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_environment("Android", |env| env.os = nsh_core::platform::Os::Android)
+        .unwrap();
+    for width in [320., 393.] {
+        app.set_viewport(nsh_core::Size::new(px(width), px(800.)))
+            .unwrap();
+        app.wait_for("×100").unwrap();
+        for id in [
+            "search",
+            "level-trigger",
+            "count",
+            "order-toggle",
+            "pause-btn",
+        ] {
+            let layout = app
+                .screen()
+                .layout(&format!("id:logs-{id}"))
+                .unwrap()
+                .unwrap();
+            let b = layout.bounds;
+            assert!(
+                !layout.hidden
+                    && !layout.clipped
+                    && b.origin.x.0 >= 0.
+                    && b.origin.x.0 + b.size.width.0 <= width
+                    && b.origin.y.0 + b.size.height.0 <= 714.,
+                "{id}: {b:?}"
+            );
+        }
+    }
+    app.press("id:logs-level-trigger").unwrap();
+    app.wait_for("id:logs-level-INFO").unwrap();
+    app.press("id:logs-level-INFO").unwrap();
+    app.wait_for_gone("×100", std::time::Duration::from_secs(1))
+        .unwrap();
+    if !app.shows("id:logs-level-INFO") {
+        app.press("id:logs-level-trigger").unwrap();
+    }
+    app.press("id:logs-level-INFO").unwrap();
+    app.wait_for("×100").unwrap();
+    if app.shows("id:logs-level-INFO") {
+        app.back().unwrap();
+    }
+    app.type_text("id:logs-search", "unmatched").unwrap();
+    app.wait_for_gone("×100", std::time::Duration::from_secs(1))
+        .unwrap();
+    session::clear();
+}
+
+#[test]
 fn log_repeats_expand_and_pause_preserves_the_display() {
     let _session = preview_session();
     session::clear();
@@ -4384,11 +4457,7 @@ fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
     app2.wait_for("id:groups-editor-view").unwrap();
 }
 
-#[test]
-fn mobile_library_batch_and_merge_controls_follow_the_catalog() {
-    let _guard = preview_session();
-    install_demo_session();
-    let initial = session::status();
+fn mobile_library_state() -> clashlite::service::Status {
     let mut state = clashlite::service::Status {
         available: true,
         phase: Phase::Idle,
@@ -4414,6 +4483,121 @@ fn mobile_library_batch_and_merge_controls_follow_the_catalog() {
             missing_targets: Vec::new(),
         });
     }
+    state
+}
+
+#[test]
+fn android_library_card_taps_keep_switch_manage_and_refresh_separate() {
+    let _guard = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let mut state = mobile_library_state();
+    state.library.cards[1].name = "长名称测试 · QA Subscription ".repeat(6);
+    session::note_status(state);
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let operations = || {
+        rx.try_iter()
+            .filter_map(|m| match m {
+                Message::Subscription(op) => Some(op),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let _ = operations();
+
+    #[component]
+    fn CardPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        i.profile_cols.set(1);
+        let selected = signal(None);
+        view().size_full().p_3().child(dynamic(move || {
+            pages::library::files_layout(i, selected, true)
+        }))
+    }
+
+    for width in [320., 393.] {
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CardPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_environment("Android", |env| env.os = nsh_core::platform::Os::Android)
+            .unwrap();
+        app.set_viewport(nsh_core::Size::new(px(width), px(800.)))
+            .unwrap();
+        app.wait_for("id:library-card-padding-2").unwrap();
+        let bounds = |id: &str| {
+            let layout = app
+                .screen()
+                .layout(&format!("id:library-{id}-2"))
+                .unwrap()
+                .unwrap();
+            assert!(!layout.hidden && !layout.clipped, "{id}");
+            layout.bounds
+        };
+        let card = bounds("card");
+        let padding = bounds("card-padding");
+        assert!(padding.size.width.0 >= card.size.width.0 - 3.);
+        assert!(padding.size.height.0 >= card.size.height.0 - 3.);
+        let mut left = card.origin.x.0;
+        for id in ["card-title", "update", "card-menu"] {
+            let control = bounds(id);
+            assert!(
+                control.origin.x.0 >= left - 1. && control.size.width.0 >= 28.,
+                "{id}: {control:?}"
+            );
+            left = control.origin.x.0 + control.size.width.0;
+        }
+        assert!(left <= card.origin.x.0 + card.size.width.0 && left <= width);
+        let tap = |app: &mut nsh_testing::Headless, id: &str| {
+            let selector = format!("id:{id}");
+            if id.contains("padding") {
+                app.press_at(&selector, nsh_core::Point::new(px(7.), px(16.)))
+                    .unwrap();
+            } else {
+                app.press(&selector).unwrap();
+            }
+        };
+        for id in [
+            "library-card-padding-2",
+            "library-card-title-2",
+            "library-card-body-2",
+        ] {
+            tap(&mut app, id);
+            assert!(matches!(&*operations(), [Operation::Select(2)]), "{id}");
+        }
+        tap(&mut app, "library-update-2");
+        assert!(matches!(&*operations(), [Operation::Update(2)]));
+        tap(&mut app, "library-card-menu-2");
+        app.wait_for(t().files.history_title).unwrap();
+        assert!(operations().is_empty());
+        app.back().unwrap();
+        app.wait_for_gone(t().files.history_title, std::time::Duration::from_secs(1))
+            .unwrap();
+        tap(&mut app, "library-card-padding-1");
+        app.wait_for("id:library-manage-form").unwrap();
+        assert!(operations().is_empty());
+        let form = app
+            .screen()
+            .layout("id:library-manage-form")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(form.size.height.0 > 100. && form.size.width.0 <= width);
+        app.back().unwrap();
+        app.wait_for_gone("id:library-manage-form", std::time::Duration::from_secs(1))
+            .unwrap();
+    }
+    session::note_status((*initial).clone());
+}
+
+#[test]
+fn mobile_library_batch_and_merge_controls_follow_the_catalog() {
+    let _guard = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let mut state = mobile_library_state();
     let original = state.library.cards.clone();
     #[component]
     fn LibraryControlsPreview() -> impl IntoElement {

@@ -140,6 +140,14 @@ pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement 
 }
 
 pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
+    #[cfg(target_os = "android")]
+    let dock = Some(crate::ui::mobile_nav::dock_space());
+    #[cfg(not(target_os = "android"))]
+    let dock = None;
+    logs_layout(i, dock)
+}
+
+pub(in crate::ui) fn logs_layout(i: Inputs, dock: Option<f32>) -> impl IntoElement {
     let f = i.logs;
     let l = &t().logs;
     let core = i.log_core.get();
@@ -220,7 +228,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         i.logs.page.set(0);
     });
 
-    let mobile = cfg!(target_os = "android");
+    let mobile = dock.is_some();
     let search_box = view()
         .when(!mobile, |v| v.w(px(210.)).min_w(px(140.)).ml(px(10.)))
         .when(mobile, |v| v.flex_1().min_w(px(0.)))
@@ -236,6 +244,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .child(symbol(SEARCH, 15., muted()))
         .child(
             nsh_base::input()
+                .test_id("logs-search")
                 .value(move || f.query.get())
                 .on_change(move |q: &str| {
                     f.query.set(q.to_owned());
@@ -426,6 +435,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             let hover = hover_fill();
             level_menu = level_menu.child(
                 nsh_base::menu_item()
+                    .test_id(&format!("logs-level-{lvl}"))
                     .close_on_select(false)
                     .on_select(move || {
                         let cur = i.log_core_levels.get_untracked() & ALL_CORE_LEVELS;
@@ -743,6 +753,30 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     } else {
         l.count(total)
     };
+    let summary = view()
+        .when(mobile, |v| {
+            v.flex_1().min_w(px(0.)).items_start().gap_1().py_2()
+        })
+        .when(!mobile, |v| v.flex_row().items_center().gap(px(12.)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .child(status_dot(status_color, 6.))
+                .child(
+                    text(status_label)
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
+                ),
+        )
+        .when(!mobile, |v| v.child(view().w(px(1.)).h(px(11.)).bg(edge())))
+        .child(
+            text(count_text)
+                .test_id("logs-count")
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
     let footer = view()
         .px(px(if mobile { 0. } else { 24. }))
         .items_center()
@@ -750,31 +784,14 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             view()
                 .w_full()
                 .max_w(px(CONTENT_MAX_WIDTH))
-                .h(px(49.))
+                .min_h(px(49.))
                 .flex_row()
                 .items_center()
                 .gap(px(12.))
                 .border_t_1()
                 .border_color(edge())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(status_dot(status_color, 6.))
-                        .child(
-                            text(status_label)
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(muted()),
-                        ),
-                )
-                .child(view().w(px(1.)).h(px(11.)).bg(edge()))
-                .child(
-                    text(count_text)
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(muted()),
-                )
-                .child(view().flex_1())
+                .child(summary)
+                .when(!mobile, |v| v.child(view().flex_1()))
                 .child(
                     chip_action(
                         if ascending { l.oldest } else { l.newest },
@@ -802,21 +819,25 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .gradient_from(with_alpha(accent(), 10))
         .gradient_to(rgba(0));
 
-    #[cfg(target_os = "android")]
-    let list = view()
-        .child(
-            view()
-                .w_full()
-                .rounded(px(CARD_RADIUS))
-                .bg(surface())
-                .border_1()
-                .border_color(edge())
-                .mt_3()
-                .px_3()
-                .child(list)
-                .child(footer),
-        )
-        .pb(move || px(crate::ui::shell_mobile::dock_space()));
+    let (list, footer) = if let Some(space) = dock {
+        let card = view()
+            .child(
+                view()
+                    .w_full()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(surface())
+                    .border_1()
+                    .border_color(edge())
+                    .mt_3()
+                    .px_3()
+                    .child(list)
+                    .child(footer),
+            )
+            .pb(px(space));
+        (card.into_element(), None)
+    } else {
+        (list.into_element(), Some(footer))
+    };
     let pane = view()
         .flex_1()
         .child(top_gradient)
@@ -842,9 +863,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                         .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(list)),
                 ),
         );
-    #[cfg(not(target_os = "android"))]
-    let pane = pane.child(footer);
-    pane
+    pane.when_some(footer, |v, f| v.child(f))
 }
 
 /// Saves every line of the chosen source, ignoring the level and search filters.
