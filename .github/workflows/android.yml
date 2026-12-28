@@ -133,7 +133,7 @@ jobs:
         abi: ${{ fromJSON(needs.check.outputs.abis) }}
     env:
       ANDROID_ABI: ${{ matrix.abi }}
-      CONCORD_REF: ${{ inputs.concord_ref || env.CONCORD_DEFAULT_REF }}
+      CONCORD_REF: ${{ inputs.concord_ref || 'v0.1.1+3' }}
     steps:
       - uses: actions/checkout@v7
         with:
