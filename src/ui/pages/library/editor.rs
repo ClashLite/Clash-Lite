@@ -193,7 +193,7 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
         .items_center()
         .gap_3()
         .flex_wrap()
-        .child(title(ed.title))
+        .when(!cfg!(target_os = "android"), |v| v.child(title(ed.title)))
         .child(
             text(language.to_uppercase())
                 .text_size(px(TEXT_CAPTION))
@@ -293,6 +293,11 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
         Some(Err(())) => conflict_card.child(subtle(ed.compare_unreadable)),
         None => conflict_card,
     };
+    #[cfg(target_os = "android")]
+    let header = view()
+        .gap_2()
+        .child(modal_header_close(ed.title, close))
+        .child(header);
     let body = if loading {
         view()
             .flex_1()

@@ -319,11 +319,14 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
             close,
             view()
                 .gap_3()
-                .child(title(if installs {
-                    u.confirm_install
-                } else {
-                    u.downloaded
-                }))
+                .child(dialog_title(
+                    if installs {
+                        u.confirm_install
+                    } else {
+                        u.downloaded
+                    },
+                    close,
+                ))
                 .child(subtle(if installs {
                     if cfg!(windows) {
                         u.windows_confirm
@@ -357,7 +360,10 @@ pub(in crate::ui) fn update_dialog() -> impl IntoElement {
     let failed = matches!(s.update.as_ref(), State::Missing(_) | State::Failed(_));
     let header = view()
         .gap_1()
-        .child(title(if pkg.is_some() { u.found } else { u.title }))
+        .child(dialog_title(
+            if pkg.is_some() { u.found } else { u.title },
+            close,
+        ))
         .child(match pkg {
             Some(pkg) => view()
                 .flex_row()

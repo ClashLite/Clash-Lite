@@ -7,15 +7,15 @@
 //! VPN toggle pill, icon-backed "More" sheet, and back-key handling.
 
 use super::*;
+#[path = "mobile_home.rs"]
+mod minimal;
 
-const PRIMARY_TABS: [Page; 3] = [Page::Home, Page::Proxy, Page::Files];
-const MORE_PAGES: [Page; 5] = [
-    Page::Links,
-    Page::Rules,
-    Page::Test,
-    Page::Logs,
-    Page::Settings,
-];
+const PRIMARY_TABS: [Page; 4] = [Page::Home, Page::Proxy, Page::Files, Page::Rules];
+const MORE_PAGES: [Page; 4] = [Page::Links, Page::Test, Page::Logs, Page::Settings];
+
+pub(super) fn dock_space() -> f32 {
+    safe_area().bottom.0 + 86.
+}
 
 const ICON_MORE_TAB: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>"#;
 
@@ -39,7 +39,16 @@ pub(super) fn shell_mobile(
     inputs: Inputs,
 ) -> impl IntoElement {
     let more_open = signal(false);
-    let shell_width = signal(390.0_f32);
+    let settings_entry = signal(0u32);
+    let picker = signal(false);
+    let query = signal(String::new());
+    effect(move || {
+        if page.get() != Page::Home {
+            picker.set(false);
+            query.set(String::new());
+        }
+    });
+    let shell_width = inputs.mobile_width;
     let sections = [signal(None), signal(None)];
 
     effect(move || {
@@ -50,6 +59,15 @@ pub(super) fn shell_mobile(
     on_back_press(move || {
         if more_open.get_untracked() {
             more_open.set(false);
+            return true;
+        }
+        if picker.get_untracked() {
+            picker.set(false);
+            return true;
+        }
+        if inputs.settings_search_open.get_untracked() && page.get_untracked() == Page::Settings {
+            inputs.settings_search_open.set(false);
+            inputs.settings_query.set(String::new());
             return true;
         }
         if page.get_untracked() == Page::Files && inputs.files.is_dismissible() {
@@ -69,92 +87,92 @@ pub(super) fn shell_mobile(
         false
     });
 
-    let header = view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px_4()
-        .pt(move || px(safe_area().top.0.max(10.)))
-        .pb(px(10.))
-        .bg(rail())
-        .border_b_1()
-        .border_color(edge())
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .child(image(icons::app_icon()).w(px(26.)).h(px(26.)))
-                .child(dynamic(move || {
-                    let _ = inputs.locale_rev.get();
-                    text(page_label(page.get()))
-                        .text_size(px(TEXT_TITLE))
-                        .font_weight(weight_bold())
-                        .text_color(ink())
-                })),
-        )
-        .child(dynamic(move || {
-            let _ = inputs.sidebar_status_rev.get();
-            let _ = inputs.locale_rev.get();
-            let s = session::status();
-            let active = s.phase == Phase::Running && s.network.tun();
-            let has_err = s.error.is_some() || s.network_error.is_some();
-            let busy = s.phase == Phase::Starting;
-            let dot_color = if active {
-                mint()
-            } else if has_err {
-                danger_color()
-            } else {
-                muted()
-            };
-            let pill_bg = if active {
-                with_alpha(mint(), 28)
-            } else if has_err {
-                with_alpha(danger_color(), 24)
-            } else {
-                surface_alt()
-            };
-            let pill_border = if active {
-                with_alpha(mint(), 84)
-            } else if has_err {
-                with_alpha(danger_color(), 80)
-            } else {
-                edge()
-            };
-            let label = if active {
-                t().common.on
-            } else {
-                t().common.off
-            };
-            button()
-                .min_h(px(34.))
-                .px(px(12.))
-                .rounded_full()
-                .bg(pill_bg)
-                .border_1()
-                .border_color(pill_border)
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                .on_press(move || {
-                    if busy {
-                        return;
-                    }
-                    let status = session::status();
-                    if let Some(msg) = clashlite::commands::command("tun", &status) {
-                        session::send(msg);
-                    }
-                })
-                .child(status_dot(dot_color, 8.))
-                .child(
-                    text(label)
-                        .text_size(px(TEXT_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if active { mint() } else { ink() }),
-                )
-        }));
+    let header = move || {
+        view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px_4()
+            .pt(move || px(safe_area().top.0.max(10.)))
+            .pb(px(10.))
+            .bg(rail())
+            .border_b_1()
+            .border_color(edge())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(image(icons::app_icon()).w(px(26.)).h(px(26.)))
+                    .child(dynamic(move || {
+                        let _ = inputs.locale_rev.get();
+                        text(page_label(page.get()))
+                            .text_size(px(TEXT_TITLE))
+                            .font_weight(weight_bold())
+                            .text_color(ink())
+                    })),
+            )
+            .child(view().flex_1())
+            .child(dynamic(move || {
+                let _ = inputs.sidebar_status_rev.get();
+                let _ = inputs.locale_rev.get();
+                let s = session::status();
+                let active = s.phase == Phase::Running && s.network.tun();
+                let has_err = s.error.is_some() || s.network_error.is_some();
+                let busy = s.phase == Phase::Starting;
+                let dot_color = if active {
+                    mint()
+                } else if has_err {
+                    danger_color()
+                } else {
+                    muted()
+                };
+                let pill_bg = if active {
+                    with_alpha(mint(), 28)
+                } else if has_err {
+                    with_alpha(danger_color(), 24)
+                } else {
+                    surface_alt()
+                };
+                let pill_border = if active {
+                    with_alpha(mint(), 84)
+                } else if has_err {
+                    with_alpha(danger_color(), 80)
+                } else {
+                    edge()
+                };
+                let label = if active {
+                    t().common.on
+                } else {
+                    t().common.off
+                };
+                button()
+                    .min_h(px(34.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                    .on_press(move || {
+                        if busy {
+                            return;
+                        }
+                        toggle_android_vpn(inputs);
+                    })
+                    .child(status_dot(dot_color, 8.))
+                    .child(
+                        text(label)
+                            .text_size(px(TEXT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if active { mint() } else { ink() }),
+                    )
+            }))
+    };
 
     let body = view()
         .flex_1()
@@ -183,12 +201,26 @@ pub(super) fn shell_mobile(
             let _ = inputs.locale_rev.get();
             let save_failed = inputs.save_failed.get();
             let main_settings = current == Page::Settings && sections[1].get().is_none();
+            if current == Page::Home && inputs.minimal_home.get() {
+                return minimal::home_view(page, inputs, picker, query);
+            }
             let content = if current == Page::Home {
                 home(page, inputs).into_element()
             } else {
                 shell::page_body(page, inputs, sections, rev)
             };
-            shell::page_content(current, content, save_failed, main_settings)
+            let pane = shell::page_content(current, content, save_failed, main_settings);
+            if main_settings {
+                // A fresh navigation resets both scroll axes, unlike closing search.
+                view()
+                    .key(format!("settings-entry-{}", settings_entry.get()))
+                    .flex_1()
+                    .w_full()
+                    .child(pane)
+                    .into_element()
+            } else {
+                pane
+            }
         }));
 
     let more_scrim = dynamic(move || {
@@ -219,14 +251,14 @@ pub(super) fn shell_mobile(
             let selected = page.get() == target;
             grid = grid.child(
                 button()
-                    .min_w(px(96.))
+                    .min_w(px(110.))
                     .min_h(px(64.))
                     .flex_1()
                     .px_3()
                     .py_2()
                     .rounded(px(SUBCARD_RADIUS))
                     .bg(if selected {
-                        tone(0x1f3654, 0xd8e8ff)
+                        selected_fill()
                     } else {
                         surface_alt()
                     })
@@ -239,6 +271,13 @@ pub(super) fn shell_mobile(
                     .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                     .on_press(move || {
                         more_open.set(false);
+                        if target == Page::Settings {
+                            sections[1].set(None);
+                            inputs.settings_tab.set(0);
+                            settings_entry.set(settings_entry.get_untracked().wrapping_add(1));
+                            inputs.settings_search_open.set(false);
+                            inputs.settings_query.set(String::new());
+                        }
                         navigate(page, target);
                     })
                     .child(
@@ -275,116 +314,131 @@ pub(super) fn shell_mobile(
                         .bg(with_alpha(muted(), 90)),
                 ),
             )
+            .pb(move || px(dock_space()))
             .child(grid)
             .into_element()
     });
 
+    // Keep the touch target mounted during a drag. Only the indicator follows the finger.
+    let drag = signal(None::<f32>);
     let bottom_bar = dynamic(move || {
         let _ = inputs.locale_rev.get();
-        let current = page.get();
-        let in_more = MORE_PAGES.contains(&current);
-        let mut row = view()
-            .w_full()
+        let select = move |index: usize| {
+            if let Some(&target) = PRIMARY_TABS.get(index) {
+                more_open.set(false);
+                navigate(page, target);
+            } else {
+                more_open.set(!more_open.get_untracked());
+            }
+        };
+        let selected = move || {
+            if more_open.get() {
+                return PRIMARY_TABS.len();
+            }
+            PRIMARY_TABS
+                .iter()
+                .position(|id| *id == page.get())
+                .unwrap_or(PRIMARY_TABS.len())
+        };
+        let width = (shell_width.get() - 32.).clamp(12., 360.);
+        let slot = (width - 12.) / (PRIMARY_TABS.len() + 1) as f32;
+        let position = move |e: &ResponderEvent| {
+            (e.location.x.0 / slot.max(1.) - 0.5).clamp(0., PRIMARY_TABS.len() as f32)
+        };
+        let pill = dynamic(move || {
+            let finger = drag.get();
+            let pill_w = (slot - 10.).clamp(32., 50.);
+            let x = finger.unwrap_or_else(|| selected() as f32) * slot + (slot - pill_w) * 0.5;
+            view()
+                .key("mobile-dock-pill")
+                .absolute()
+                .left(px(0.))
+                .top(px(5.))
+                .w(px(pill_w))
+                .h(px(40.))
+                .rounded_full()
+                .bg(with_alpha(accent(), 34))
+                .pointer_events(PointerEvents::None)
+                .transition()
+                .ease_spring(pill_spring())
+                .translate_x(px(x))
+        });
+        let mut track = view()
             .flex_row()
-            .items_center()
-            .justify_around()
-            .pt(px(6.))
-            .pb(move || px(safe_area().bottom.0.max(8.)))
-            .bg(rail())
-            .border_t_1()
-            .border_color(edge());
-        for target in PRIMARY_TABS {
-            let active = current == target && !more_open.get();
-            row = row.child(
+            .w_full()
+            .h(px(50.))
+            .claim_touches(TouchClaim::on_pan(PanActivation::horizontal(px(6.), px(8.))).capture())
+            .keep_touches(true)
+            .on_responder_grant(move |e: &ResponderEvent| drag.set(Some(position(e))))
+            .on_responder_move(move |e: &ResponderEvent| drag.set(Some(position(e))))
+            .on_responder_release(move |e: &ResponderEvent| {
+                drag.set(None);
+                select(position(e).round() as usize);
+            })
+            .on_responder_terminate(move |_: &ResponderEvent| drag.set(None))
+            .child(pill);
+        for index in 0..=PRIMARY_TABS.len() {
+            let target = PRIMARY_TABS.get(index).copied();
+            track = track.child(
                 button()
-                    .flex_1()
-                    .min_h(px(54.))
+                    .w(px(slot))
+                    .h(px(50.))
+                    .hover(|st| st.opacity(0.78))
+                    .rounded_full()
                     .items_center()
                     .justify_center()
-                    .gap(px(3.))
-                    .active(|st| st.opacity(PRESSED_OPACITY))
-                    .on_press(move || {
-                        more_open.set(false);
-                        navigate(page, target);
+                    .accessibility_label(move || {
+                        let _ = inputs.locale_rev.get();
+                        Some(SharedString::from(
+                            target.map(page_label).unwrap_or(t().tray.more),
+                        ))
                     })
-                    .child(
-                        view()
-                            .w(px(52.))
-                            .h(px(28.))
-                            .rounded_full()
-                            .items_center()
-                            .justify_center()
-                            .bg(if active {
-                                tone(0x1f3654, 0xd8e8ff)
-                            } else {
-                                with_alpha(tone(0x000000, 0x000000), 0)
-                            })
-                            .text_color(if active { accent() } else { muted() })
-                            .child(glyph(target)),
-                    )
-                    .child(
-                        text(page_label(target))
-                            .text_size(px(TEXT_CAPTION))
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active { accent() } else { muted() })
-                            .number_of_lines(1),
-                    ),
+                    .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                    .on_press(move || select(index))
+                    .child(dynamic(move || {
+                        let active = drag
+                            .get()
+                            .map_or_else(|| selected() == index, |x| x.round() as usize == index);
+                        let color = if active { accent() } else { muted() };
+                        match target {
+                            Some(id) => view()
+                                .text_color(color)
+                                .scale(24. / 18.)
+                                .child(glyph(id))
+                                .into_element(),
+                            None => symbol(ICON_MORE_TAB, 24., color).into_element(),
+                        }
+                    })),
             );
         }
-        let more_label = t().tray.more;
-        let more_active = in_more || more_open.get();
-        row = row.child(
-            button()
-                .flex_1()
-                .min_h(px(54.))
-                .items_center()
-                .justify_center()
-                .gap(px(3.))
-                .active(|st| st.opacity(PRESSED_OPACITY))
-                .on_press(move || more_open.set(!more_open.get_untracked()))
-                .child(
-                    view()
-                        .w(px(52.))
-                        .h(px(28.))
-                        .rounded_full()
-                        .items_center()
-                        .justify_center()
-                        .bg(if more_active {
-                            tone(0x1f3654, 0xd8e8ff)
-                        } else {
-                            with_alpha(tone(0x000000, 0x000000), 0)
-                        })
-                        .text_color(if more_active { accent() } else { muted() })
-                        .child(symbol(
-                            ICON_MORE_TAB,
-                            18.,
-                            if more_active { accent() } else { muted() },
-                        )),
-                )
-                .child(
-                    text(more_label)
-                        .text_size(px(TEXT_CAPTION))
-                        .font_weight(if more_active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if more_active { accent() } else { muted() })
-                        .number_of_lines(1),
-                ),
-        );
-        row
+        view()
+            .absolute()
+            .bottom(move || px(safe_area().bottom.0 + 12.))
+            .left(px((shell_width.get() - width) / 2.))
+            .w(px(width))
+            .h(px(62.))
+            .p(px(5.))
+            .rounded_full()
+            .shadow_md()
+            .backdrop_blur(px(15.))
+            .bg(with_alpha(surface(), 224))
+            .border_1()
+            .border_color(with_alpha(accent(), 40))
+            .child(track)
+            .into_element()
     });
 
     let root = view()
         .size_full()
         .bg(backdrop())
         .flex_col()
-        .child(header)
+        .child(dynamic(move || {
+            if inputs.minimal_home.get() && page.get() == Page::Home {
+                view().into_element()
+            } else {
+                header().into_element()
+            }
+        }))
         .child(view().flex_1().w_full().child(body).child(more_scrim))
         .child(more_sheet)
         .child(bottom_bar);

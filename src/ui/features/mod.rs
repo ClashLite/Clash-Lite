@@ -42,11 +42,16 @@ pub(super) fn section(
         };
         modal_shell(
             860.,
-            Some(0.88),
+            if cfg!(target_os = "android") {
+                None
+            } else {
+                Some(0.88)
+            },
             true,
             close,
             view()
-                .flex_1()
+                .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                .when(!cfg!(target_os = "android"), |v| v.flex_1())
                 .gap_3()
                 .child(
                     view()
@@ -60,10 +65,21 @@ pub(super) fn section(
                                 .font_weight(crate::ui::components::weight_semibold())
                                 .text_color(ink()),
                         )
-                        .child(action(t().studio.back, true, close)),
+                        .when(cfg!(target_os = "android"), |v| {
+                            v.child(crate::ui::components::modal_close(close))
+                        })
+                        .when(!cfg!(target_os = "android"), |v| {
+                            v.child(action(t().studio.back, true, close))
+                        }),
                 )
                 .child(divider())
-                .child(scroll().flex_1().scrollbar(true).child(body)),
+                .child(
+                    scroll()
+                        .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                        .when(!cfg!(target_os = "android"), |v| v.flex_1())
+                        .scrollbar(true)
+                        .child(body),
+                ),
         )
         .into_element()
     });

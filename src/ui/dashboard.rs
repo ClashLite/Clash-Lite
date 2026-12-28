@@ -12,7 +12,7 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
     let d = &t().dashboard;
     let mut options = view()
         .test_id("card-options")
-        .child(title(d.customize))
+        .child(crate::ui::pages::dialog_title(d.customize, close))
         .child(subtle(d.customize_hint));
     macro_rules! option {
         ($label:expr,$key:ident) => {
@@ -85,7 +85,7 @@ pub(super) fn rate(value: u64) -> String {
 }
 
 /// Splits a formatted rate like `"8.42 MiB/s"` into `("8.42", "MiB/s")` for split-size display.
-fn split_metric(formatted: String) -> (String, String) {
+pub(super) fn split_metric(formatted: String) -> (String, String) {
     match formatted.split_once(' ') {
         Some((num, unit)) => (num.to_owned(), unit.to_owned()),
         None => (formatted, String::new()),
@@ -910,6 +910,100 @@ pub(super) fn exit_map(i: Inputs, s: &Status) -> AnyElement {
         return map;
     }
     region_map::world_view()
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn minimal_region(i: Inputs, s: &Status) -> AnyElement {
+    let it = &t().exit_ip;
+    let route = sync_ip(i, s);
+    let lookup = i.ip;
+    let busy = lookup.busy.get();
+    let result = lookup.result.get();
+    let info = result.as_ref().and_then(|r| r.as_ref().ok());
+    let map = info
+        .and_then(|v| region_map::region_map_view(&v.country))
+        .unwrap_or_else(|| exit_map(i, s));
+    let refresh = |r| {
+        icon_button(
+            REFRESH,
+            40.,
+            17.,
+            !busy,
+            false,
+            busy,
+            it.refresh_tooltip,
+            move || lookup.refresh(i.owner, r),
+        )
+    };
+    let mut body = view().w_full().items_center().gap_1().child(map);
+    if let Some(info) = info {
+        let masked = lookup.masked.get();
+        let addr = if masked {
+            mask_ip(info.ip).replace('•', "*")
+        } else {
+            info.ip.to_string()
+        };
+        let location = info.location(clashlite::i18n::current_tag() == "zh-CN");
+        let source = if route == Some(Route::Local) {
+            it.local
+        } else {
+            t().dashboard.ip
+        };
+        let meta = if location.is_empty() {
+            source.to_owned()
+        } else {
+            format!("{source} · {location}")
+        };
+        body = body
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .max_w_full()
+                    .child(
+                        text(addr)
+                            .min_w(px(0.))
+                            .text_size(px(if info.ip.is_ipv6() { 15. } else { 22. }))
+                            .font_weight(weight_semibold())
+                            .text_color(ink()),
+                    )
+                    .when_some(route, |v, r| v.child(refresh(r)))
+                    .child(icon_button(
+                        if masked { EYE_OFF } else { EYE },
+                        40.,
+                        17.,
+                        true,
+                        false,
+                        false,
+                        String::new(),
+                        move || lookup.masked.set(!masked),
+                    )),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(subtle(meta))
+                    .child(ip_risk(info.risk)),
+            );
+    } else {
+        body = body.child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(subtle(if route.is_none() {
+                    it.unavailable
+                } else {
+                    t().dashboard.ip
+                }))
+                .when_some(route, |v, r| v.child(refresh(r))),
+        );
+    }
+    body.into_element()
 }
 
 pub(super) fn ip(i: Inputs, s: &Status) -> AnyElement {

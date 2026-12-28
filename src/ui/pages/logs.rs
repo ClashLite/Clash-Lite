@@ -220,11 +220,11 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         i.logs.page.set(0);
     });
 
+    let mobile = cfg!(target_os = "android");
     let search_box = view()
-        .w(px(210.))
-        .min_w(px(140.))
-        .h(px(30.))
-        .ml(px(10.))
+        .when(!mobile, |v| v.w(px(210.)).min_w(px(140.)).ml(px(10.)))
+        .when(mobile, |v| v.flex_1().min_w(px(0.)))
+        .h(px(if mobile { 34. } else { 30. }))
         .px(px(8.))
         .rounded(px(CONTROL_RADIUS))
         .bg(surface())
@@ -248,24 +248,6 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 .bg(rgba(0)),
         );
 
-    let header_bar = view()
-        .h(px(66.))
-        .flex_row()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            text(t().pages.logs)
-                .number_of_lines(1)
-                .font_weight(crate::ui::components::weight_semibold())
-                .text_size(px(TEXT_PAGE))
-                .text_color(ink()),
-        )
-        .child(view().flex_1().min_w(px(8.)))
-        .child(pause_btn)
-        .child(export_btn)
-        .child(clear_btn)
-        .child(search_box);
-
     // Tab bar with linear icons, brand-blue active state, sliding underline, and level dropdown
     let source_specs = [
         (l.core_logs, ICON_CORE_LOGS, true),
@@ -281,7 +263,7 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
             (17. + 7. + text_w + 6.).ceil().max(84.)
         })
         .collect();
-    let source_gap = 25_f32;
+    let source_gap = if mobile { 16. } else { 25_f32 };
     let source_active_idx = usize::from(!core);
     let source_indicator_x = if source_active_idx == 0 {
         0.
@@ -536,9 +518,53 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .border_b_1()
         .border_color(edge())
         .child(source_tabs)
-        .child(view().flex_1())
-        .child(level_menu);
-
+        .child(view().flex_1());
+    let (header_bar, tab_bar) = if mobile {
+        (
+            view()
+                .pt_3()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(search_box)
+                        .child(level_menu),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(pause_btn)
+                        .child(export_btn)
+                        .child(clear_btn),
+                ),
+            tab_bar,
+        )
+    } else {
+        (
+            view()
+                .h(px(66.))
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    text(t().pages.logs)
+                        .number_of_lines(1)
+                        .font_weight(crate::ui::components::weight_semibold())
+                        .text_size(px(TEXT_PAGE))
+                        .text_color(ink()),
+                )
+                .child(view().flex_1().min_w(px(8.)))
+                .child(pause_btn)
+                .child(export_btn)
+                .child(clear_btn)
+                .child(search_box),
+            tab_bar.child(level_menu),
+        )
+    };
     // Log list rows
     let row_border = edge();
     let mut visible_entries: Vec<(usize, usize, bool, LogRow, &LogRow)> = Vec::new();
@@ -598,48 +624,56 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                 button()
                     .flex_1()
                     .min_w(px(0.))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(16.))
+                    .when(!mobile, |b| b.flex_row().items_center().gap(px(16.)))
+                    .when(mobile, |b| b.flex_col().items_start().gap_1())
                     .px(px(4.))
                     .py(px(8.))
                     .min_h(px(41.))
                     .when(true, pressable)
                     .on_press(move || copy_log_line(i, copy_text.clone()))
                     .child(
-                        text(clock)
-                            .w(px(67.))
-                            .font_family(MONO_FONT)
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(muted()),
-                    )
-                    .child(
                         view()
-                            .w(px(58.))
                             .flex_row()
+                            .gap(px(if mobile { 8. } else { 16. }))
                             .items_center()
-                            .gap(px(8.))
-                            .child(level_dot(&lvl))
                             .child(
-                                text(lvl.clone())
+                                text(clock)
+                                    .w(px(67.))
                                     .font_family(MONO_FONT)
                                     .text_size(px(TEXT_SMALL))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(color),
+                                    .text_color(muted()),
+                            )
+                            .child(
+                                view()
+                                    .w(px(58.))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(level_dot(&lvl))
+                                    .child(
+                                        text(lvl.clone())
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(TEXT_SMALL))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(color),
+                                    ),
                             ),
                     )
                     .child(
                         text(msg.clone())
-                            .flex_1()
+                            .when(!mobile, |v| v.flex_1())
+                            .when(mobile, |v| v.w_full())
                             .text_size(px(TEXT_BODY))
                             .text_color(ink()),
                     )
-                    .child(
-                        view()
-                            .opacity(0.)
-                            .group_hover(|s| s.opacity(1.))
-                            .child(symbol(COPY, 14., muted())),
-                    ),
+                    .when(!mobile, |b| {
+                        b.child(
+                            view()
+                                .opacity(0.)
+                                .group_hover(|s| s.opacity(1.))
+                                .child(symbol(COPY, 14., muted())),
+                        )
+                    }),
             )
             .when(offset == 0 && count > 1, |v| {
                 let key = key.clone();
@@ -669,11 +703,16 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     let list = rows
         .when(!found, |v| {
             v.child(
-                view().w_full().items_center().mt(px(70.)).child(
-                    text(t().common.no_records)
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(muted()),
-                ),
+                view()
+                    .w_full()
+                    .items_center()
+                    .when(!mobile, |v| v.mt(px(70.)))
+                    .when(mobile, |v| v.py(px(40.)))
+                    .child(
+                        text(t().common.no_records)
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted()),
+                    ),
             )
         })
         .when(total > limit, |v| {
@@ -704,49 +743,52 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
     } else {
         l.count(total)
     };
-    let footer = view().px(px(24.)).items_center().child(
-        view()
-            .w_full()
-            .max_w(px(CONTENT_MAX_WIDTH))
-            .h(px(49.))
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .border_t_1()
-            .border_color(edge())
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(status_dot(status_color, 6.))
-                    .child(
-                        text(status_label)
-                            .text_size(px(TEXT_CAPTION))
-                            .text_color(muted()),
-                    ),
-            )
-            .child(view().w(px(1.)).h(px(11.)).bg(edge()))
-            .child(
-                text(count_text)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-            .child(view().flex_1())
-            .child(
-                chip_action(
-                    if ascending { l.oldest } else { l.newest },
-                    Some(ICON_SORT),
-                    false,
-                    true,
-                    move || {
-                        i.log_ascending.set(!ascending);
-                        f.page.set(0);
-                    },
+    let footer = view()
+        .px(px(if mobile { 0. } else { 24. }))
+        .items_center()
+        .child(
+            view()
+                .w_full()
+                .max_w(px(CONTENT_MAX_WIDTH))
+                .h(px(49.))
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .border_t_1()
+                .border_color(edge())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(status_dot(status_color, 6.))
+                        .child(
+                            text(status_label)
+                                .text_size(px(TEXT_CAPTION))
+                                .text_color(muted()),
+                        ),
                 )
-                .test_id("logs-order-toggle"),
-            ),
-    );
+                .child(view().w(px(1.)).h(px(11.)).bg(edge()))
+                .child(
+                    text(count_text)
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
+                )
+                .child(view().flex_1())
+                .child(
+                    chip_action(
+                        if ascending { l.oldest } else { l.newest },
+                        Some(ICON_SORT),
+                        false,
+                        true,
+                        move || {
+                            i.log_ascending.set(!ascending);
+                            f.page.set(0);
+                        },
+                    )
+                    .test_id("logs-order-toggle"),
+                ),
+        );
 
     // Subtle 110px blue-gray top gradient wash across header and tab bar
     let top_gradient = view()
@@ -760,7 +802,22 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
         .gradient_from(with_alpha(accent(), 10))
         .gradient_to(rgba(0));
 
-    view()
+    #[cfg(target_os = "android")]
+    let list = view()
+        .child(
+            view()
+                .w_full()
+                .rounded(px(CARD_RADIUS))
+                .bg(surface())
+                .border_1()
+                .border_color(edge())
+                .mt_3()
+                .px_3()
+                .child(list)
+                .child(footer),
+        )
+        .pb(move || px(crate::ui::shell_mobile::dock_space()));
+    let pane = view()
         .flex_1()
         .child(top_gradient)
         .child(
@@ -784,8 +841,10 @@ pub(in crate::ui) fn logs(i: Inputs) -> impl IntoElement {
                         .items_center()
                         .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(list)),
                 ),
-        )
-        .child(footer)
+        );
+    #[cfg(not(target_os = "android"))]
+    let pane = pane.child(footer);
+    pane
 }
 
 /// Saves every line of the chosen source, ignoring the level and search filters.

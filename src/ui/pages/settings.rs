@@ -9,7 +9,11 @@ mod system;
 
 const SETTINGS_MAX_W: f32 = 750.;
 const LEFT_COL_W: f32 = 156.;
-const SETTINGS_HEADER_H: f32 = 64.;
+const SETTINGS_HEADER_H: f32 = if cfg!(target_os = "android") {
+    74.
+} else {
+    64.
+};
 const SETTINGS_TITLE_FADE_PX: f32 = 32.;
 const SETTINGS_FADE_SOLID_H: f32 = 56.;
 const SETTINGS_FADE_TAIL_H: f32 = 40.;
@@ -26,11 +30,11 @@ fn header_veil_opacity(scroll_y: f32) -> f32 {
     (scroll_y / SETTINGS_TITLE_FADE_PX).clamp(0., 1.)
 }
 
-const ICON_SEARCH: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
+pub(in crate::ui) const ICON_SEARCH: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
 const ICON_CLOSE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>"#;
 
 pub(super) const ICON_APPEARANCE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>"#;
-pub(super) const ICON_STARTUP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>"#;
+pub(in crate::ui) const ICON_STARTUP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>"#;
 pub(super) const ICON_KEYBOARD: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M8 15h8"/></svg>"#;
 pub(super) const ICON_GLOBE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>"#;
 pub(super) const ICON_LINK: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6H8a6 6 0 1 0 0 12h2M14 6h2a6 6 0 1 1 0 12h-2"/><path d="M8 12h8"/></svg>"#;
@@ -74,6 +78,10 @@ pub(in crate::ui) fn settings(
             .child(text(t().shell.save_failed).text_color(danger_color()))
             .into_element()
     });
+    #[cfg(target_os = "android")]
+    let scroll_pad = || px(crate::ui::shell_mobile::dock_space());
+    #[cfg(not(target_os = "android"))]
+    let scroll_pad = || px(20.);
     let scroll_body = scroll()
         .element_ref(&scroll_ref)
         .test_id("settings-scroll")
@@ -90,7 +98,7 @@ pub(in crate::ui) fn settings(
             view()
                 .px_5()
                 .pt(px(SETTINGS_HEADER_H))
-                .pb_5()
+                .pb(scroll_pad)
                 .items_center()
                 .child(
                     view()
@@ -186,70 +194,124 @@ fn settings_header(i: Inputs, scroll_y: Signal<f32>, scroll_ref: ElementRef) -> 
             .flex_row()
             .items_center()
             .gap_3()
-            .pt_4()
+            .pt(px(if cfg!(target_os = "android") {
+                18.
+            } else {
+                16.
+            }))
             .pb_3()
             .min_h(px(SETTINGS_HEADER_H))
             .pointer_events(PointerEvents::BoxNone)
-            .child(
-                text(t().pages.settings)
-                    .test_id("settings-title")
-                    .font_weight(crate::ui::components::weight_semibold())
-                    .text_size(px(TEXT_PAGE))
-                    .text_color(ink())
-                    .number_of_lines(1)
-                    .pointer_events(PointerEvents::None)
-                    .opacity(move || header_title_opacity(scroll_y.get())),
-            )
-            .when(!searching, |row| {
+            .when(!cfg!(target_os = "android"), |v| {
+                v.child(
+                    text(t().pages.settings)
+                        .test_id("settings-title")
+                        .font_weight(crate::ui::components::weight_semibold())
+                        .text_size(px(TEXT_PAGE))
+                        .text_color(ink())
+                        .number_of_lines(1)
+                        .pointer_events(PointerEvents::None)
+                        .opacity(move || header_title_opacity(scroll_y.get())),
+                )
+            })
+            .when(!searching || cfg!(target_os = "android"), |row| {
+                // Keep the horizontal scroll position while search overlays the tabs.
                 row.child(
                     view()
+                        .flex_row()
                         .flex_1()
                         .min_w(px(0.))
                         .items_center()
-                        .pointer_events(PointerEvents::BoxNone)
-                        .child(sliding_segmented(
-                            "settings-tabs",
-                            labels
-                                .into_iter()
-                                .enumerate()
-                                .map(|(idx, label)| {
-                                    SegmentSpec::new(label, idx == active_tab, true, move || {
-                                        i.settings_tab.set(idx);
-                                        scroll_y.set(0.);
-                                        scroll_ref.scroll_to_offset(px(0.), false);
-                                    })
-                                })
-                                .collect(),
-                        )),
-                )
-                .child(
-                    button()
-                        .test_id("settings-search-open")
-                        .accessibility_label(t().shell.search_settings)
-                        .w(px(34.))
-                        .h(px(34.))
-                        .rounded(px(CARD_RADIUS))
-                        .bg(search_btn_bg)
-                        .text_color(muted())
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .tooltip(icon_tooltip(t().shell.search_settings))
-                        .transition()
-                        .duration(MOTION_FAST)
-                        .hover(move |s| s.bg(search_hover_bg).text_color(accent()))
-                        .on_press(move || {
-                            i.settings_search_open.set(true);
-                            scroll_y.set(0.);
-                            scroll_ref.scroll_to_offset(px(0.), false);
+                        .gap_3()
+                        .when(searching, |v| {
+                            v.opacity(0.).pointer_events(PointerEvents::None)
                         })
-                        .child(symbol(ICON_SEARCH, 16., muted())),
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .items_center()
+                                .pointer_events(PointerEvents::BoxNone)
+                                .child(page_tabs(
+                                    i,
+                                    "settings-tabs",
+                                    labels
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(idx, label)| {
+                                            SegmentSpec::new(
+                                                label,
+                                                idx == active_tab,
+                                                true,
+                                                move || {
+                                                    i.settings_tab.set(idx);
+                                                    scroll_y.set(0.);
+                                                    scroll_ref.scroll_to_offset(px(0.), false);
+                                                },
+                                            )
+                                        })
+                                        .collect(),
+                                )),
+                        )
+                        .child(
+                            button()
+                                .test_id("settings-search-open")
+                                .accessibility_label(t().shell.search_settings)
+                                .w(px(if cfg!(target_os = "android") {
+                                    40.
+                                } else {
+                                    34.
+                                }))
+                                .h(px(if cfg!(target_os = "android") {
+                                    40.
+                                } else {
+                                    34.
+                                }))
+                                .rounded(px(if cfg!(target_os = "android") {
+                                    20.
+                                } else {
+                                    CARD_RADIUS
+                                }))
+                                .when(cfg!(target_os = "android"), |b| {
+                                    b.flex_shrink(0.).border_1().border_color(edge())
+                                })
+                                .bg(search_btn_bg)
+                                .text_color(muted())
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .tooltip(icon_tooltip(t().shell.search_settings))
+                                .transition()
+                                .duration(MOTION_FAST)
+                                .hover(move |s| s.bg(search_hover_bg).text_color(accent()))
+                                .on_press(move || {
+                                    i.settings_search_open.set(true);
+                                    scroll_y.set(0.);
+                                    scroll_ref.scroll_to_offset(px(0.), false);
+                                })
+                                .child(symbol(
+                                    ICON_SEARCH,
+                                    if cfg!(target_os = "android") {
+                                        18.
+                                    } else {
+                                        16.
+                                    },
+                                    muted(),
+                                )),
+                        ),
                 )
             })
             .when(searching, |row| {
                 row.child(
                     view()
                         .test_id("settings-search")
+                        .when(cfg!(target_os = "android"), |v| {
+                            v.absolute()
+                                .left(px(0.))
+                                .right(px(0.))
+                                .top(px(18.))
+                                .h(px(40.))
+                        })
                         .flex_1()
                         .flex_row()
                         .items_center()
@@ -257,6 +319,7 @@ fn settings_header(i: Inputs, scroll_y: Signal<f32>, scroll_ref: ElementRef) -> 
                         .child(
                             view()
                                 .flex_1()
+                                .flex_row()
                                 .child(field(i.settings_query, t().shell.search_settings)),
                         )
                         .child(
@@ -702,7 +765,7 @@ fn search_results_view(i: Inputs, query: &str) -> impl IntoElement {
 
 /// B4 two-column split section: ~22% left column with linear icon + title,
 /// ~78% right column with a single cardless column of settings. Consecutive
-/// groups are separated by one faint hairline; nothing divides a group inside.
+/// groups use a desktop header rule or Android item separators.
 pub(super) fn split_section(
     icon: &'static str,
     heading: &'static str,
@@ -742,8 +805,16 @@ pub(super) fn split_section(
         );
 
     let outer = view().test_id("settings-group").w_full();
-    // A hairline belongs to the group that follows it and spans both columns.
-    let outer = if first {
+    let outer = if cfg!(target_os = "android") {
+        outer
+            .mt(px(if first { 4. } else { 14. }))
+            .px(px(14.))
+            .py(px(14.))
+            .rounded(px(20.))
+            .bg(surface())
+            .border_1()
+            .border_color(edge())
+    } else if first {
         outer.pt(px(12.))
     } else {
         outer
@@ -753,18 +824,50 @@ pub(super) fn split_section(
             .border_color(group_rule())
     };
     if narrow {
-        outer.child(left).child(view().w_full().child(body))
+        outer.child(left).child(
+            view()
+                .w_full()
+                .when(cfg!(target_os = "android"), |v| v.overflow_hidden())
+                .child(body),
+        )
     } else {
         outer
             .flex_row()
             .items_start()
             .gap(px(16.))
             .child(left)
-            .child(view().flex_1().min_w(px(0.)).child(body))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .when(cfg!(target_os = "android"), |v| v.overflow_hidden())
+                    .child(body),
+            )
     }
 }
 
-/// Cardless, dividerless 44px toggle row with right-aligned tactile switch.
+// Draw immediately above each row. The card body clips the first rule, so
+// dynamic rows never need to know whether they are last.
+fn setting_item(row: impl IntoElement) -> impl IntoElement {
+    #[cfg(target_os = "android")]
+    {
+        view().relative().w_full().child(row).child(
+            view()
+                .absolute()
+                .top(px(-1.))
+                .left(px(0.))
+                .w_full()
+                .h(px(1.))
+                .bg(group_rule())
+                .pointer_events(PointerEvents::None),
+        )
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        row
+    }
+}
+
 pub(super) fn b4_toggle(
     label: &'static str,
     subtitle: Option<String>,
@@ -774,122 +877,146 @@ pub(super) fn b4_toggle(
 ) -> impl IntoElement {
     let hover = hover_fill();
     let has_sub = subtitle.as_ref().is_some_and(|s| !s.is_empty());
-    button()
-        .accessibility_label(label)
-        .w_full()
-        .min_h(px(if has_sub { 54. } else { 44. }))
-        .py(px(if has_sub { 8. } else { 5. }))
-        .rounded(px(CONTROL_RADIUS))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(16.))
-        .disabled(!enabled)
-        .transition()
-        .duration(MOTION_FAST)
-        .when(enabled, move |b| {
-            b.cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .active(|s| s.opacity(PRESSED_OPACITY))
-        })
-        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
-        .on_press(press)
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(2.))
-                .child(
-                    text(label)
-                        .text_size(px(TEXT_BODY))
-                        .text_color(ink())
-                        .number_of_lines(1),
-                )
-                .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
-                    v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
-                }),
-        )
-        .child(toggle_track(active))
+    setting_item(
+        button()
+            .accessibility_label(label)
+            .w_full()
+            .min_h(px(if has_sub {
+                54.
+            } else if cfg!(target_os = "android") {
+                50.
+            } else {
+                44.
+            }))
+            .py(px(if has_sub { 8. } else { 5. }))
+            .rounded(px(CONTROL_RADIUS))
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .disabled(!enabled)
+            .transition()
+            .duration(MOTION_FAST)
+            .when(enabled, move |b| {
+                b.cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .active(|s| s.opacity(PRESSED_OPACITY))
+            })
+            .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+            .on_press(press)
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        text(label)
+                            .text_size(px(TEXT_BODY))
+                            .text_color(ink())
+                            .number_of_lines(1),
+                    )
+                    .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
+                        v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
+                    }),
+            )
+            .child(toggle_track(active)),
+    )
 }
 
-/// Cardless, dividerless 44px setting row with right-aligned control.
+/// Setting row with right-aligned control.
 pub(super) fn b4_row(
     label: &'static str,
     subtitle: Option<String>,
     control: impl IntoElement,
 ) -> impl IntoElement {
     let has_sub = subtitle.as_ref().is_some_and(|s| !s.is_empty());
-    view()
-        .w_full()
-        .min_h(px(if has_sub { 54. } else { 44. }))
-        .py(px(if has_sub { 8. } else { 5. }))
-        .rounded(px(CONTROL_RADIUS))
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(120.))
-                .gap(px(2.))
-                .child(
-                    text(label)
-                        .text_size(px(TEXT_BODY))
-                        .text_color(ink())
-                        .number_of_lines(1),
-                )
-                .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
-                    v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
-                }),
-        )
-        .child(control)
+    setting_item(
+        view()
+            .w_full()
+            .min_h(px(if has_sub {
+                54.
+            } else if cfg!(target_os = "android") {
+                50.
+            } else {
+                44.
+            }))
+            .py(px(if has_sub { 8. } else { 5. }))
+            .rounded(px(CONTROL_RADIUS))
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(if cfg!(target_os = "android") {
+                        86.
+                    } else {
+                        120.
+                    }))
+                    .gap(px(2.))
+                    .child(
+                        text(label)
+                            .text_size(px(TEXT_BODY))
+                            .text_color(ink())
+                            .number_of_lines(1),
+                    )
+                    .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
+                        v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
+                    }),
+            )
+            .child(control),
+    )
 }
 
 pub(super) fn b4_nav(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
-    button()
-        .accessibility_label(label)
-        .w_full()
-        .min_h(px(44.))
-        .rounded(px(CONTROL_RADIUS))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .cursor_pointer()
-        .hover(|s| s.bg(hover_fill()))
-        .active(|s| s.opacity(PRESSED_OPACITY))
-        .on_press(press)
-        .child(
-            text(label)
-                .text_size(px(TEXT_BODY))
-                .text_color(ink())
-                .number_of_lines(1),
-        )
-        .child(symbol(ICON_CHEVRON, 15., muted()))
+    setting_item(
+        button()
+            .accessibility_label(label)
+            .w_full()
+            .min_h(px(44.))
+            .rounded(px(CONTROL_RADIUS))
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .cursor_pointer()
+            .hover(|s| s.bg(hover_fill()))
+            .active(|s| s.opacity(PRESSED_OPACITY))
+            .on_press(press)
+            .child(
+                text(label)
+                    .text_size(px(TEXT_BODY))
+                    .text_color(ink())
+                    .number_of_lines(1),
+            )
+            .child(symbol(ICON_CHEVRON, 15., muted())),
+    )
 }
 
 pub(super) fn b4_info_row(label: impl Into<String>, value: impl Into<String>) -> AnyElement {
-    view()
-        .w_full()
-        .min_h(px(40.))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(
-            text(label.into())
-                .text_size(px(TEXT_BODY))
-                .text_color(ink()),
-        )
-        .child(
-            text(value.into())
-                .text_size(px(TEXT_SMALL))
-                .text_color(muted())
-                .number_of_lines(1),
-        )
-        .into_element()
+    setting_item(
+        view()
+            .w_full()
+            .min_h(px(40.))
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                text(label.into())
+                    .text_size(px(TEXT_BODY))
+                    .text_color(ink()),
+            )
+            .child(
+                text(value.into())
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(muted())
+                    .number_of_lines(1),
+            ),
+    )
+    .into_element()
 }
 
 pub(super) fn b4_collapsible(
@@ -899,7 +1026,7 @@ pub(super) fn b4_collapsible(
 ) -> impl IntoElement {
     let body_motion = motion();
     let was_open = signal(open.get_untracked());
-    dynamic(move || {
+    setting_item(dynamic(move || {
         let expanded = open.get();
         if expanded && !was_open.get_untracked() {
             body_motion.entering(expand_enter_spec());
@@ -944,7 +1071,7 @@ pub(super) fn b4_collapsible(
                         .child(body()),
                 )
             })
-    })
+    }))
 }
 
 #[test]

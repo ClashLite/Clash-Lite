@@ -359,7 +359,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     }
     let ready = !s.library.busy;
     let shown = i.rules_view.get();
-    let tabs = view().flex_row().child(sliding_segmented(
+    let tabs = view().flex_row().child(page_tabs(
+        i,
         "rules-tabs",
         [
             (0, t().rules.title),
@@ -474,24 +475,42 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .when(editing.is_none(), |v| v.child(title(r.editor_title)))
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .flex_wrap()
+                .when(cfg!(target_os = "android"), |v| {
+                    v.w_full().flex_col().items_stretch()
+                })
+                .when(!cfg!(target_os = "android"), |v| {
+                    v.flex_row().items_center().flex_wrap()
+                })
                 .gap_2()
                 .when(editing.is_none(), |v| {
                     let process_shake = feedback::field_shake_motion(i.feedback, "rules-process");
-                    v.child(view().bind_motion(&process_shake).child(field(
-                        i.process,
-                        if i.manual_route.get() {
-                            r.process_or_site
-                        } else if site {
-                            r.site
-                        } else {
-                            r.process
-                        },
-                    )))
+                    v.child(
+                        view()
+                            .when(cfg!(target_os = "android"), |v| v.w_full().flex_row())
+                            .bind_motion(&process_shake)
+                            .child(field(
+                                i.process,
+                                if i.manual_route.get() {
+                                    r.process_or_site
+                                } else if site {
+                                    r.site
+                                } else {
+                                    r.process
+                                },
+                            )),
+                    )
                 })
-                .child(targets)
+                .child(if cfg!(target_os = "android") {
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .min_w(px(0.))
+                        .h(px(BTN_H))
+                        .child(targets)
+                        .into_element()
+                } else {
+                    targets.into_element()
+                })
                 .child(primary_action(r.save, ready, move || {
                     let mut name = i.process.get_untracked().trim().to_string();
                     let target = i.target.get_untracked().trim().to_string();

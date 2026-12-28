@@ -525,7 +525,7 @@ pub(in crate::ui) fn site_columns(width: usize) -> usize {
     // standard desktop panes keeps the 4x2 keycap grid balanced without orphans.
     if width >= 580 {
         4
-    } else if width >= 360 {
+    } else if width >= 360 || (cfg!(target_os = "android") && width >= 288) {
         2
     } else {
         1
@@ -595,6 +595,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let is_dark = dark();
     let p = &t().probes;
     let columns = i.probe_cols.get();
+    let mobile = cfg!(target_os = "android");
     let open_tools = checks.tools_open.get();
 
     let outcomes: Vec<SiteOutcome> = (0..SITES.len())
@@ -820,7 +821,8 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             _ => p.tile_tip(host),
         };
         let logo = if let Some(src) = site_icons::lookup_adaptive(host, is_dark) {
-            image(src).w(px(31.)).h(px(31.)).into_element()
+            let size = if mobile { 23. } else { 31. };
+            image(src).w(px(size)).h(px(size)).into_element()
         } else {
             text(&name[..name.len().min(2)])
                 .text_size(px(TEXT_TITLE))
@@ -830,8 +832,8 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         };
         let brand = view()
             .w(px(34.))
-            .h(px(34.))
-            .mb(px(4.))
+            .h(px(if mobile { 25. } else { 34. }))
+            .mb(px(if mobile { 0. } else { 4. }))
             .items_center()
             .justify_center()
             .child(logo)
@@ -857,7 +859,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let cap_face = button()
             .test_id(&format!("site-tile-{index}"))
             .w_full()
-            .h(px(117.))
+            .h(px(if mobile { 88. } else { 117. }))
             .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(border_color)
@@ -895,7 +897,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
 
         tiles.push(
             site_tile_slot()
-                .h(px(120.))
+                .h(px(if mobile { 91. } else { 120. }))
                 // Bottom ~2px solid keycap thickness layer underneath the cap face.
                 .child(
                     view()

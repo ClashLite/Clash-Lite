@@ -134,9 +134,18 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
         }))
 }
 
+#[cfg(target_os = "android")]
+#[path = "palette.rs"]
+mod palette;
+
 fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let st = &t().settings.basic;
-    let active_rgb = current.unwrap_or(clashlite::preferences::ACCENT_PRESETS[0]);
+    let default_rgb = if cfg!(target_os = "android") {
+        0x1677e6
+    } else {
+        clashlite::preferences::ACCENT_PRESETS[0]
+    };
+    let active_rgb = current.unwrap_or(default_rgb);
     let show_hex = signal(false);
 
     let mut swatches = view()
@@ -149,6 +158,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         .into_iter()
         .enumerate()
     {
+        let preset = if idx == 0 { default_rgb } else { preset };
         let selected = active_rgb == preset && (current.is_some() || idx == 0);
         let value = if idx == 0 { None } else { Some(preset) };
         let color = AdaptiveColor::rgb(preset, preset);
@@ -188,7 +198,18 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         .bg(surface())
         .cursor_pointer()
         .tooltip(icon_tooltip(t().settings.custom_accent))
-        .on_press(move || show_hex.set(!show_hex.get_untracked()));
+        .on_press(move || {
+            if !show_hex.get_untracked() && cfg!(target_os = "android") {
+                i.accent_hex
+                    .set(clashlite::preferences::format_accent_hex(active_rgb));
+            }
+            show_hex.set(!show_hex.get_untracked());
+        })
+        .when(cfg!(target_os = "android"), |b| {
+            b.items_center()
+                .justify_center()
+                .child(text("+").text_color(accent()).text_size(px(13.)))
+        });
     swatches = swatches.child(custom_ring);
 
     let apply_hex = move || {
@@ -208,11 +229,88 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         }
     };
 
-    view()
-        .gap_2()
-        .items_end()
-        .child(swatches)
-        .child(dynamic(move || {
+    let control = view().max_w_full().items_end().child(swatches);
+    #[cfg(target_os = "android")]
+    {
+        control.child(dynamic(move || {
+            if !show_hex.get() {
+                return view().into_element();
+            }
+            let close = move || {
+                i.accent_error.set(false);
+                i.accent_hex
+                    .set(clashlite::preferences::format_accent_hex(active_rgb));
+                show_hex.set(false);
+            };
+            let save = move || {
+                if clashlite::preferences::parse_accent_hex(&i.accent_hex.get_untracked())
+                    == Some(default_rgb)
+                {
+                    i.accent_hex.set(String::new());
+                }
+                apply_hex();
+                if !i.accent_error.get_untracked() {
+                    show_hex.set(false);
+                }
+            };
+            let panel = view()
+                .gap_4()
+                .child(modal_header_close(t().settings.custom_accent, close))
+                .child(palette::picker(i, active_rgb))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            view()
+                                .w(px(32.))
+                                .h(px(32.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(edge())
+                                .bg(move || {
+                                    fixed(
+                                        clashlite::preferences::parse_accent_hex(
+                                            &i.accent_hex.get(),
+                                        )
+                                        .unwrap_or(active_rgb),
+                                    )
+                                }),
+                        )
+                        .child(field_submit(i.accent_hex, st.accent_hex, save))
+                        .child(compact(st.accent_reset, true, move || {
+                            i.accent_error.set(false);
+                            i.accent_hex
+                                .set(clashlite::preferences::format_accent_hex(default_rgb));
+                        })),
+                )
+                .child(dynamic(move || {
+                    view().when(i.accent_error.get(), |v| {
+                        v.child(
+                            text(st.accent_invalid)
+                                .text_color(danger_color())
+                                .text_size(px(TEXT_SMALL)),
+                        )
+                    })
+                }))
+                .child(dialog_footer(vec![
+                    action(t().common.cancel, true, close).into_element(),
+                    primary_action(t().common.save, true, save).into_element(),
+                ]));
+            modal_shell(
+                368.,
+                None,
+                true,
+                close,
+                scroll().flex_shrink(1.).child(panel),
+            )
+            .into_element()
+        }))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        control.gap_2().child(dynamic(move || {
             let open = show_hex.get() || i.accent_error.get();
             let invalid = i.accent_error.get();
             let preview_rgb =
@@ -252,6 +350,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                     })
             })
         }))
+    }
 }
 
 pub(super) fn appearance_section(
@@ -262,7 +361,11 @@ pub(super) fn appearance_section(
     let st = &t().settings;
     let body = view()
         .gap(px(2.))
-        .child(theme_selector(s.prefs.dark))
+        .child(setting_item(
+            view()
+                .when(cfg!(target_os = "android"), |v| v.pb_3())
+                .child(theme_selector(s.prefs.dark)),
+        ))
         .child(b4_row(
             st.basic.accent,
             None,
@@ -273,6 +376,29 @@ pub(super) fn appearance_section(
             None,
             language_control(s.prefs.language),
         ));
+    #[cfg(target_os = "android")]
+    let body = body.child(b4_toggle(
+        st.minimal_home,
+        None,
+        i.minimal_home.get(),
+        true,
+        move || {
+            let enabled = !i.minimal_home.get_untracked();
+            if let Some(dir) = clashlite::platform::android::data_dir() {
+                let path = dir.join("minimal-home");
+                let result = if enabled {
+                    std::fs::write(path, b"1")
+                } else {
+                    std::fs::remove_file(path)
+                };
+                if result.is_ok() {
+                    i.minimal_home.set(enabled);
+                } else {
+                    i.notify_error(t().shell.save_failed);
+                }
+            }
+        },
+    ));
     split_section(
         ICON_APPEARANCE,
         st.section_appearance,
@@ -1041,15 +1167,18 @@ pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
                         .text_color(ink()),
                 )
                 .child(
-                    text(format!(
-                        "{}  ·  {}",
-                        if clashlite::IS_RELEASE {
+                    text({
+                        let version = if clashlite::IS_RELEASE {
                             a.version(clashlite::DISPLAY_VERSION)
                         } else {
                             clashlite::DISPLAY_VERSION.to_owned()
-                        },
-                        a.tagline
-                    ))
+                        };
+                        if cfg!(target_os = "android") {
+                            version
+                        } else {
+                            format!("{version}  ·  {}", a.tagline)
+                        }
+                    })
                     .text_size(px(TEXT_SMALL))
                     .text_color(muted()),
                 ),
@@ -1099,35 +1228,68 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
             rows.into_element()
         }));
 
+    #[cfg(not(target_os = "android"))]
     let mut links_row = view()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap(px(16.))
         .py(px(8.));
+    #[cfg(target_os = "android")]
+    let mut links_row = view().w_full();
     for (label, url) in [
         (a.website, WEBSITE_URL),
         (a.source, SOURCE_URL),
         (t().update.releases, RELEASES_URL),
         (a.community, COMMUNITY_URL),
     ] {
-        links_row = links_row.child(
-            button()
-                .h(px(30.))
-                .flex_row()
-                .items_center()
-                .gap(px(4.))
-                .cursor_pointer()
-                .text_color(accent())
-                .hover(|s| s.opacity(PRESSED_OPACITY))
-                .on_press(move || commands::open_url(url))
-                .child(
-                    text(label)
-                        .text_size(px(TEXT_BODY))
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(symbol(ICON_ARROW_UP_RIGHT, 13., accent())),
-        );
+        #[cfg(target_os = "android")]
+        {
+            let icon = match url {
+                WEBSITE_URL => symbol(ICON_GLOBE,17.,muted()).into_element(),
+                SOURCE_URL => crate::ui::site_icons::lookup_adaptive("github.com", dark()).map(|src| image(src).w(px(17.)).h(px(17.)).into_element()).unwrap_or_else(|| symbol(ICON_LINK,17.,muted()).into_element()),
+                RELEASES_URL => symbol(r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 3h9l10 10-9 9L3 12Z"/><circle cx="8" cy="8" r="1"/></svg>"#,17.,muted()).into_element(),
+                _ => symbol(r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 16a9 9 0 1 1 4 4l-6 2Z"/></svg>"#,17.,muted()).into_element(),
+            };
+            links_row = links_row.child(setting_item(
+                button()
+                    .w_full()
+                    .min_h(px(48.))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .on_press(move || commands::open_url(url))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .items_center()
+                            .child(icon)
+                            .child(text(label).text_color(ink()).text_size(px(TEXT_BODY))),
+                    )
+                    .child(symbol(ICON_ARROW_UP_RIGHT, 16., muted())),
+            ));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            links_row = links_row.child(
+                button()
+                    .h(px(30.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .text_color(accent())
+                    .hover(|s| s.opacity(PRESSED_OPACITY))
+                    .on_press(move || commands::open_url(url))
+                    .child(
+                        text(label)
+                            .text_size(px(TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(symbol(ICON_ARROW_UP_RIGHT, 13., accent())),
+            );
+        }
     }
 
     view()

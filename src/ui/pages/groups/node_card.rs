@@ -73,8 +73,7 @@ pub(super) fn node_detail_dialog(
         let copy_name = node_name.clone();
         let probe_name = node_name.clone();
         let can_test = running && !any_testing;
-        let close_label = t().common.close;
-        let hover = hover_fill();
+
         modal_shell(
             440.,
             None,
@@ -96,24 +95,7 @@ pub(super) fn node_detail_dialog(
                                 .text_size(px(TEXT_TITLE))
                                 .number_of_lines(2),
                         )
-                        .child(
-                            button()
-                                .test_id("modal-close")
-                                .flex_shrink(0.)
-                                .w(px(28.))
-                                .h(px(28.))
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(CONTROL_RADIUS))
-                                .text_color(muted())
-                                .cursor_pointer()
-                                .tooltip(setting_tip(close_label))
-                                .accessibility_label(close_label)
-                                .hover(move |s| s.bg(hover).text_color(ink()))
-                                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                                .on_press(close)
-                                .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.))),
-                        ),
+                        .child(modal_close(close)),
                 )
                 .child(divider())
                 .child(info_row(gt.detail_group, group_name, false))
@@ -367,25 +349,56 @@ pub(super) fn providers_card() -> Option<AnyElement> {
         let updating = busy.as_deref() == Some(p.name.as_str());
         let remote = p.vehicle == "HTTP";
         let (k, name) = (p.kind, p.name.clone());
-        body = body.child(divider()).child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .py_1()
-                .child(subtle(kind))
-                .child(text(p.name.clone()).number_of_lines(1).flex_1())
-                .child(subtle(format!("{count}  ·  {updated}")))
-                .when(remote, |v| {
-                    v.child(task_action(
-                        t().common.update,
-                        busy.is_none(),
-                        updating,
-                        false,
-                        move || session::update_provider(k, name.clone()),
-                    ))
-                }),
-        );
+        #[cfg(target_os = "android")]
+        {
+            let update_name = name.clone();
+            body = body.child(divider()).child(
+                view()
+                    .w_full()
+                    .gap_1()
+                    .py_1()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(subtle(kind))
+                            .child(text(name).number_of_lines(1).flex_1().min_w(px(0.)))
+                            .when(remote, |v| {
+                                v.child(task_action(
+                                    t().common.update,
+                                    busy.is_none(),
+                                    updating,
+                                    false,
+                                    move || session::update_provider(k, update_name.clone()),
+                                ))
+                            }),
+                    )
+                    .child(subtle(format!("{count}  /  {updated}"))),
+            );
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            body = body.child(divider()).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .child(subtle(kind))
+                    .child(text(p.name.clone()).number_of_lines(1).flex_1())
+                    .child(subtle(format!("{count}  ·  {updated}")))
+                    .when(remote, |v| {
+                        v.child(task_action(
+                            t().common.update,
+                            busy.is_none(),
+                            updating,
+                            false,
+                            move || session::update_provider(k, name.clone()),
+                        ))
+                    }),
+            );
+        }
     }
     Some(card(body).into_element())
 }
@@ -405,6 +418,7 @@ pub(super) fn node(
     running: bool,
     status: &clashlite::service::Status,
     is_chain: bool,
+    compact_grid: bool,
     delay_snap: Signal<Arc<Snapshot>>,
     delay_flags: Signal<(Option<String>, Option<String>)>,
 ) -> impl IntoElement {
@@ -433,7 +447,8 @@ pub(super) fn node(
             text(shown.to_string())
                 .text_size(px(TEXT_SMALL))
                 .font_weight(crate::ui::components::weight_bold())
-                .number_of_lines(1)
+                .number_of_lines(if compact_grid { 2 } else { 1 })
+                .min_w(px(0.))
                 .flex_1(),
         );
     // Keep top mutable-clean if extended later; no-op bind avoided.
@@ -450,7 +465,7 @@ pub(super) fn node(
                 .text_color(muted()),
         )
         .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
-        .when(meta.is_some_and(|v| v.udp), |v| {
+        .when(!compact_grid && meta.is_some_and(|v| v.udp), |v| {
             v.child(
                 text("UDP")
                     .number_of_lines(1)
@@ -504,7 +519,7 @@ pub(super) fn node(
             .items_center()
             .gap_1()
             .h(px(22.))
-            .px(px(6.))
+            .px(px(if compact_grid { 2. } else { 6. }))
             .rounded(px(CHIP_RADIUS))
             .accessibility_label(gt.test_delay)
             .disabled(!can_probe)
@@ -565,7 +580,7 @@ pub(super) fn node(
             view()
                 .flex_row()
                 .items_center()
-                .h(px(60.))
+                .h(px(if compact_grid { 78. } else { 60. }))
                 .when(selected, |v| {
                     v.child(
                         view()
@@ -582,10 +597,11 @@ pub(super) fn node(
                         .min_w(px(0.))
                         .h_full()
                         .justify_center()
-                        .px(px(12.))
+                        .px(px(if compact_grid { 8. } else { 12. }))
                         .gap(px(4.))
                         .child(
                             button()
+                                .when(compact_grid, |b| b.h(px(36.)).justify_center())
                                 .w_full()
                                 .text_color(ink())
                                 .disabled(!enabled)
@@ -602,7 +618,7 @@ pub(super) fn node(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap_2()
+                                .gap(px(if compact_grid { 3. } else { 8. }))
                                 .child(
                                     button()
                                         .flex_1()

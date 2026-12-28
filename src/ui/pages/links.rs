@@ -356,7 +356,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             420.,
             view()
                 .gap_3()
-                .child(title(t().links.close_all))
+                .child(dialog_title(t().links.close_all, close))
                 .child(dialog_footer(vec![
                     action(t().common.cancel, true, close).into_element(),
                     danger_action(t().links.confirm_close_all, running, move || {
@@ -513,6 +513,15 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .bg(surface())
                 .overflow_hidden()
                 .child(head);
+            // Only the empty state needs clearance. Live rows scroll under the dock.
+            #[cfg(target_os = "android")]
+            let table = table.mb(move || {
+                px(if !running || data.with(|d| d.0.is_empty()) {
+                    (crate::ui::shell_mobile::dock_space() - 20.).max(0.)
+                } else {
+                    0.
+                })
+            });
             let message = dynamic(move || {
                 data.with(|(flows, error, total)| {
                     let mut message = view();
@@ -707,6 +716,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .scrollbar(true)
                 .w_full()
                 .flex_1();
+                #[cfg(target_os = "android")]
+                let rows = rows.footer(view().h(move || px(crate::ui::shell_mobile::dock_space())));
                 body = body.child(rows);
             }
             table.child(body.child(message))

@@ -122,8 +122,9 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
             .into_element(),
         ]);
         col = col.child(b4_row(a.mode, None, mode_bar));
-        col = col.child(
+        col = col.child(setting_item(
             view()
+                .py_2()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
@@ -159,7 +160,7 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                         });
                     },
                 )),
-        );
+        ));
         if apps_loaded.get() {
             col = col.child(field(search, a.search)).child(b4_toggle(
                 a.show_system,
@@ -171,7 +172,7 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
             let query = search.get().trim().to_lowercase();
             let include_sys = show_system.get();
             let list = apps.get();
-            let filtered: Vec<InstalledApp> = list
+            let mut filtered: Vec<InstalledApp> = list
                 .into_iter()
                 .filter(|app| {
                     (include_sys || !app.system || state.per_app_packages.contains(&app.package))
@@ -180,6 +181,21 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                             || app.package.to_lowercase().contains(&query))
                 })
                 .collect();
+            if filtered.is_empty()
+                && include_sys
+                && query.contains('.')
+                && query.len() <= 255
+                && query
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+                && android::installed_package(&query)
+            {
+                filtered.push(InstalledApp {
+                    package: query.clone(),
+                    label: query,
+                    system: true,
+                });
+            }
             if filtered.is_empty() {
                 col = col.child(subtle(a.empty_apps));
             } else {
@@ -189,7 +205,7 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                     let label = app.label;
                     let sub = app.package;
                     let checked = state.per_app_packages.contains(&pkg);
-                    rows = rows.child(
+                    rows = rows.child(setting_item(
                         view()
                             .flex_row()
                             .items_center()
@@ -226,7 +242,7 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
                                 cfg.set(next.clone());
                                 persist_and_maybe_reconnect(i, &next);
                             })),
-                    );
+                    ));
                 }
                 col = col.child(rows);
             }

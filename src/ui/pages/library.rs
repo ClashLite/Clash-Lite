@@ -258,14 +258,34 @@ pub(in crate::ui) fn files(
         .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., true))
         .popup_starting_style(|s| menu_starting_style(s, true))
         .popup_ending_style(|s| menu_ending_style(s, true))
-        .child(menu_item(f.local_file, ready, move || pick(i.owner, None)))
-        .child(menu_item(f.qr_import, ready, move || pick_qr(i)))
-        .child(menu_item(f.qr_clipboard, ready, move || paste_qr(i)))
+        .child(menu_item_icon(
+            Some(DOWNLOAD),
+            f.local_file,
+            ready,
+            move || pick(i.owner, None),
+        ))
+        .child(menu_item_icon(
+            Some(SELECT_CURSOR),
+            f.qr_import,
+            ready,
+            move || pick_qr(i),
+        ))
+        .child(menu_item_icon(
+            Some(CLIPBOARD),
+            f.qr_clipboard,
+            ready,
+            move || paste_qr(i),
+        ))
         .child(menu_separator())
-        .child(menu_item(t().studio.nodes, true, move || {
-            crate::ui::features::nodes::open(None);
-            selected.set(Some(crate::ui::features::Tab::Nodes))
-        }));
+        .child(menu_item_icon(
+            Some(PLUS),
+            t().studio.nodes,
+            true,
+            move || {
+                crate::ui::features::nodes::open(None);
+                selected.set(Some(crate::ui::features::Tab::Nodes))
+            },
+        ));
     let url_shake = feedback::field_shake_motion(i.feedback, "library-url");
     let link_input = view()
         .relative()
@@ -597,33 +617,36 @@ pub(in crate::ui) fn files(
             let active = p.active;
             move || -> Vec<AnyElement> {
                 let mut items = Vec::new();
-                if !active {
+                if !active && !cfg!(target_os = "android") {
                     items.push(
-                        menu_item(t().common.switch, ready, move || {
+                        menu_item_icon(Some(SORT), t().common.switch, ready, move || {
                             submit(Operation::Select(id))
                         })
                         .into_element(),
                     );
                 }
                 items.push(
-                    menu_item(t().common.update, ready, move || {
+                    menu_item_icon(Some(REFRESH), t().common.update, ready, move || {
                         submit(Operation::Update(id))
                     })
                     .into_element(),
                 );
                 items.push(
-                    menu_item(f.manage_subscription, ready, move || e.manage(id)).into_element(),
+                    menu_item_icon(Some(SLIDERS), f.manage_subscription, ready, move || {
+                        e.manage(id)
+                    })
+                    .into_element(),
                 );
                 let check_name = source_name.clone();
                 items.push(
-                    menu_item(f.check_title, true, move || {
+                    menu_item_icon(Some(CHECK), f.check_title, true, move || {
                         e.check.open_card(id, &check_name);
                     })
                     .into_element(),
                 );
                 let hist_name = source_name.clone();
                 items.push(
-                    menu_item(f.history_title, true, move || {
+                    menu_item_icon(Some(CALENDAR), f.history_title, true, move || {
                         e.history.open(id, &hist_name);
                     })
                     .into_element(),
@@ -631,13 +654,15 @@ pub(in crate::ui) fn files(
                 items.push(menu_separator().into_element());
                 if let Some(path) = ctx_local.clone() {
                     items.push(
-                        menu_item(f.edit_file, ready, move || e.load(i, id, path.clone()))
-                            .into_element(),
+                        menu_item_icon(Some(CLIPBOARD), f.edit_file, ready, move || {
+                            e.load(i, id, path.clone())
+                        })
+                        .into_element(),
                     );
                 }
                 let enhance_source_item = enhance_source.clone();
                 items.push(
-                    menu_item(enhance_label, true, move || {
+                    menu_item_icon(Some(LAYERS), enhance_label, true, move || {
                         crate::ui::features::enhance::open(enhance_source_item.clone());
                         selected.set(Some(crate::ui::features::Tab::Enhance))
                     })
@@ -645,7 +670,7 @@ pub(in crate::ui) fn files(
                 );
                 let copy_name = source_name.clone();
                 items.push(
-                    menu_item(t().studio.copy_custom, ready, move || {
+                    menu_item_icon(Some(COPY), t().studio.copy_custom, ready, move || {
                         crate::ui::features::nodes::open(Some((id, copy_name.clone())));
                         selected.set(Some(crate::ui::features::Tab::Nodes))
                     })
@@ -655,13 +680,13 @@ pub(in crate::ui) fn files(
                     items.push(menu_separator().into_element());
                     if card_idx > 0 {
                         items.push(
-                            menu_item(f.pin_top, ready, move || {
+                            menu_item_icon(Some(PIN), f.pin_top, ready, move || {
                                 submit(Operation::Reorder { id, to: 0 })
                             })
                             .into_element(),
                         );
                         items.push(
-                            menu_item(f.move_up, ready, move || {
+                            menu_item_icon(Some(SPEED_UP), f.move_up, ready, move || {
                                 submit(Operation::Reorder {
                                     id,
                                     to: card_idx - 1,
@@ -672,7 +697,7 @@ pub(in crate::ui) fn files(
                     }
                     if card_idx + 1 < total_cards {
                         items.push(
-                            menu_item(f.move_down, ready, move || {
+                            menu_item_icon(Some(SPEED_DOWN), f.move_down, ready, move || {
                                 submit(Operation::Reorder {
                                     id,
                                     to: card_idx + 1,
@@ -684,15 +709,28 @@ pub(in crate::ui) fn files(
                 }
                 items.push(menu_separator().into_element());
                 items.push(
-                    menu_item(t().common.remove, ready, move || e.confirm.set(Some(id)))
-                        .into_element(),
+                    menu_item_icon(Some(TOAST_ERROR), t().common.remove, ready, move || {
+                        e.confirm.set(Some(id))
+                    })
+                    .into_element(),
                 );
                 items
             }
         };
 
         let quota = QuotaView::from_usage(p.usage, now);
-        let nodes_text = p.nodes.map_or_else(String::new, |n| f.nodes(n));
+        let nodes = if p.active && p.nodes == Some(0) {
+            session::providers().and_then(|sources| {
+                sources
+                    .iter()
+                    .filter(|source| source.kind == clashlite::proxy::ProviderKind::Proxy)
+                    .map(|source| source.count)
+                    .reduce(usize::saturating_add)
+            })
+        } else {
+            p.nodes.filter(|n| *n > 0)
+        };
+        let nodes_text = nodes.map_or_else(String::new, |n| f.nodes(n));
         let age_text = age(p.updated);
         let mut meta_parts = Vec::new();
         if !nodes_text.is_empty() {
@@ -708,15 +746,52 @@ pub(in crate::ui) fn files(
             meta_parts.push(f.auto_every(m));
         }
 
+        let active_badge = || {
+            view()
+                .flex_shrink(0.)
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    view()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .rounded(px(PILL_RADIUS))
+                        .bg(accent())
+                        .items_center()
+                        .justify_center()
+                        .child(symbol(CHECK, 10., on_primary())),
+                )
+                .child(
+                    text(f.in_use)
+                        .text_size(px(TEXT_SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(accent()),
+                )
+        };
+        let switch = cfg!(target_os = "android") && !p.active;
+        let card_label = if switch {
+            t().common.switch
+        } else {
+            f.manage_subscription
+        };
+        let open_card = move || {
+            if switch {
+                submit(Operation::Select(id))
+            } else {
+                e.manage(id)
+            }
+        };
         let title_trigger = button()
+            .when(cfg!(target_os = "android"), |b| b.overflow_hidden())
             .test_id(&format!("library-card-title-{id}"))
-            .accessibility_label(format!("{name} · {}", f.manage_subscription))
+            .accessibility_label(format!("{name} · {}", card_label))
             .tooltip(icon_tooltip(name.clone()))
             .flex_1()
             .min_w(px(0.))
             .disabled(!ready)
             .when(ready, |b| b.cursor_pointer())
-            .on_press(move || e.manage(id))
+            .on_press(open_card)
             .flex_row()
             .items_center()
             .gap(px(8.))
@@ -728,30 +803,8 @@ pub(in crate::ui) fn files(
                     .text_color(ink())
                     .number_of_lines(1),
             )
-            .when(p.active, |v| {
-                v.child(
-                    view()
-                        .flex_shrink(0.)
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            view()
-                                .w(px(16.))
-                                .h(px(16.))
-                                .rounded(px(PILL_RADIUS))
-                                .bg(accent())
-                                .items_center()
-                                .justify_center()
-                                .child(symbol(CHECK, 10., on_primary())),
-                        )
-                        .child(
-                            text(f.in_use)
-                                .text_size(px(TEXT_SMALL))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(accent()),
-                        ),
-                )
+            .when(p.active && !cfg!(target_os = "android"), |v| {
+                v.child(active_badge())
             });
 
         let menu_hover = hover_fill();
@@ -784,18 +837,23 @@ pub(in crate::ui) fn files(
             .children(build_card_menu_items());
 
         let header_row = view()
+            .when(cfg!(target_os = "android"), |v| {
+                v.pointer_events(PointerEvents::BoxNone)
+            })
             .w_full()
             .flex_row()
             .items_center()
             .gap_2()
             .child(title_trigger)
-            .when(!p.active, |v| v.child(card_switch_button(ready, id)))
+            .when(!p.active && !cfg!(target_os = "android"), |v| {
+                v.child(card_switch_button(ready, id))
+            })
             .child(card_refresh_button(ready, refreshing, id))
             .child(more_trigger);
 
         let body_trigger = button()
             .test_id(&format!("library-card-body-{id}"))
-            .accessibility_label(f.manage_subscription)
+            .accessibility_label(card_label)
             .w_full()
             .flex_1()
             .flex_col()
@@ -804,18 +862,40 @@ pub(in crate::ui) fn files(
             .gap(px(12.))
             .disabled(!ready)
             .when(ready, |b| b.cursor_pointer())
-            .on_press(move || e.manage(id))
-            .when(!meta_parts.is_empty(), |v| {
-                v.child(
-                    text(meta_parts.join("  ·  "))
+            .on_press(open_card)
+            .when(
+                !meta_parts.is_empty()
+                    || (p.active && cfg!(target_os = "android") && !quota.has_details()),
+                |v| {
+                    let meta = text(meta_parts.join("  ·  "))
                         .text_size(px(TEXT_SMALL))
                         .text_color(muted())
-                        .number_of_lines(1),
-                )
-            })
-            .when(quota.has_details(), |v| v.child(quota_body(&quota)));
+                        .number_of_lines(1);
+                    if p.active && cfg!(target_os = "android") && !quota.has_details() {
+                        v.child(
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(view().flex_1().min_w(px(0.)).overflow_hidden().child(meta))
+                                .child(active_badge()),
+                        )
+                    } else {
+                        v.child(meta)
+                    }
+                },
+            )
+            .when(quota.has_details(), |v| v.child(quota_body(&quota)))
+            .when(
+                cfg!(target_os = "android") && p.active && quota.has_details(),
+                |v| v.child(view().w_full().items_end().child(active_badge())),
+            );
 
         let card_inner = view()
+            .when(cfg!(target_os = "android"), |v| {
+                v.pointer_events(PointerEvents::BoxNone)
+            })
             .w_full()
             .flex_1()
             .p_4()
@@ -848,6 +928,21 @@ pub(in crate::ui) fn files(
                     })
                     .transition_colors()
                     .duration(220.)
+                    // A sibling behind the controls catches taps in the padding and gaps
+                    // without bubbling refresh or menu presses into a profile switch.
+                    .when(cfg!(target_os = "android"), |v| {
+                        v.child(
+                            button()
+                                .absolute()
+                                .top(px(0.))
+                                .bottom(px(0.))
+                                .left(px(0.))
+                                .right(px(0.))
+                                .accessibility_label(card_label)
+                                .disabled(!ready)
+                                .on_press(open_card),
+                        )
+                    })
                     .child(card_inner),
             )
             .popup_style(|s| menu_popup_style(s, 176., CONTROL_RADIUS, 4., false))
@@ -886,7 +981,7 @@ pub(in crate::ui) fn files(
                 440.,
                 view()
                     .gap_3()
-                    .child(title(title_text))
+                    .child(dialog_title(title_text, move || e.confirm.set(None)))
                     .child(
                         view()
                             .gap_1()
@@ -1079,11 +1174,15 @@ pub(in crate::ui) fn files(
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(subtle(if has_patch {
-                            f.patch_active
-                        } else {
-                            f.patch_label
-                        }))
+                        .child(
+                            view()
+                                .when(cfg!(target_os = "android"), |v| v.flex_1().min_w(px(0.)))
+                                .child(subtle(if has_patch {
+                                    f.patch_active
+                                } else {
+                                    f.patch_label
+                                })),
+                        )
                         .child(compact(
                             if patch_open {
                                 f.patch_hide
@@ -1250,9 +1349,20 @@ pub(in crate::ui) fn files(
                     })
                     .test_id("history-open"),
                 )
-                .child(view().flex_1())
-                .child(action(t().common.cancel, true, move || e.close()))
-                .child(save_btn);
+                .child(view().flex_1());
+            let cancel_btn = action(t().common.cancel, true, move || e.close());
+            let footer = if cfg!(target_os = "android") {
+                view().gap_2().child(footer).child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(cancel_btn)
+                        .child(save_btn),
+                )
+            } else {
+                footer.child(cancel_btn).child(save_btn)
+            };
             let modal_header = view()
                 .flex_row()
                 .items_center()
@@ -1261,25 +1371,35 @@ pub(in crate::ui) fn files(
                 .child(
                     view()
                         .gap(px(2.))
+                        .when(cfg!(target_os = "android"), |v| v.flex_1().min_w(px(0.)))
                         .child(title(p.name.clone()))
                         .child(subtle(kind_label)),
-                );
+                )
+                .when(cfg!(target_os = "android"), |v| {
+                    v.child(modal_close(move || e.close()))
+                });
             Some(
                 modal_shell(
                     580.,
-                    Some(if remote { 0.84 } else { 0.72 }),
+                    if cfg!(target_os = "android") {
+                        None
+                    } else {
+                        Some(if remote { 0.84 } else { 0.72 })
+                    },
                     true,
                     move || e.close(),
                     view()
                         .flex_col()
-                        .flex_1()
+                        .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                        .when(!cfg!(target_os = "android"), |v| v.flex_1())
                         .min_h(px(0.))
                         .gap_3()
                         .child(modal_header)
                         .child(divider())
                         .child(
                             scroll()
-                                .flex_1()
+                                .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                                .when(!cfg!(target_os = "android"), |v| v.flex_1())
                                 .min_h(px(0.))
                                 .w_full()
                                 .scrollbar(true)
@@ -1327,7 +1447,9 @@ pub(in crate::ui) fn files(
                 420.,
                 view()
                     .gap_3()
-                    .child(title(f.qr_share_title))
+                    .child(dialog_title(f.qr_share_title, move || {
+                        e.qr_confirm.set(None)
+                    }))
                     .child(warning(f.qr_share_warning))
                     .child(dialog_footer(vec![
                         action(t().common.cancel, true, move || e.qr_confirm.set(None))

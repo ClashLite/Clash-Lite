@@ -196,6 +196,12 @@ struct Inputs {
     /// Active top tab on the Settings page (0..6).
     settings_tab: Signal<usize>,
     /// Whether the inline Settings search bar is currently expanded.
+    #[cfg(target_os = "android")]
+    minimal_home: Signal<bool>,
+    #[cfg(target_os = "android")]
+    mobile_width: Signal<f32>,
+    #[cfg(target_os = "android")]
+    node_grid: Signal<bool>,
     settings_search_open: Signal<bool>,
     /// Bitmask of expanded Settings sections; persisted like the other choices.
     settings_open: Signal<u16>,
@@ -1549,6 +1555,18 @@ impl Inputs {
             save_failed: signal(session::status().save_failed),
             settings_query: signal(String::new()),
             settings_tab: signal(0),
+            #[cfg(target_os = "android")]
+            mobile_width: signal(380.),
+            #[cfg(target_os = "android")]
+            node_grid: signal(
+                clashlite::platform::android::data_dir()
+                    .is_some_and(|dir| dir.join("node-grid").is_file()),
+            ),
+            #[cfg(target_os = "android")]
+            minimal_home: signal(
+                clashlite::platform::android::data_dir()
+                    .is_some_and(|dir| dir.join("minimal-home").is_file()),
+            ),
             settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),
@@ -2127,9 +2145,12 @@ pub fn mobile_app() -> impl IntoElement {
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
-        let mut last_accent = Some(session::status().prefs.accent);
+        // Preferences can finish loading between the initial paint and this task.
+        // Apply the initialized snapshot once even if it already contains a saved color.
+        let mut last_accent = None;
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
         let mut last_update_overlay = UpdateOverlaySnapshot::from(&session::status());
+        let mut last_proxy_delay = ProxyDelaySnapshot::from_status(&session::status());
         let mut last_proxy = ProxySnapshot::from_status(&session::status());
         let mut last_settings: Option<SettingsSnapshot> = None;
         let mut last_library_busy = session::status().library.busy;
@@ -2323,6 +2344,13 @@ pub fn mobile_app() -> impl IntoElement {
                 inputs
                     .proxy_rev
                     .set(inputs.proxy_rev.get_untracked().wrapping_add(1));
+            }
+            let proxy_delay = ProxyDelaySnapshot::from_status(&status);
+            if proxy_delay != last_proxy_delay {
+                last_proxy_delay = proxy_delay;
+                inputs
+                    .proxy_delay_rev
+                    .set(inputs.proxy_delay_rev.get_untracked().wrapping_add(1));
             }
             rev.set(rev.get_untracked().wrapping_add(1));
         }

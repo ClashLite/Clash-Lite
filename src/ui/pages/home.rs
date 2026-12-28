@@ -531,17 +531,8 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                     tip,
                     move || {
                         #[cfg(target_os = "android")]
-                        if key == "tun" && !session::status().network.tun() {
-                            let owner = inputs.owner;
-                            run_task(owner, async move {
-                                if let Err(err) = ensure_android_vpn_consent().await {
-                                    inputs.notify_error(&err);
-                                    return;
-                                }
-                                if let Some(msg) = commands::command("tun", &session::status()) {
-                                    session::send(msg);
-                                }
-                            });
+                        if key == "tun" {
+                            toggle_android_vpn(inputs);
                             return;
                         }
                         if let Some(msg) = commands::command(key, &session::status()) {
@@ -608,6 +599,29 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
             )
         });
     dashboard::layout(page, inputs, &s, dashboard, status.into_element())
+}
+
+#[cfg(target_os = "android")]
+pub(in crate::ui) fn toggle_android_vpn(inputs: Inputs) {
+    let status = session::status();
+    if status.network.tun() {
+        if let Some(msg) = commands::command("tun", &status) {
+            session::send(msg);
+        }
+        return;
+    }
+    run_task(inputs.owner, async move {
+        if let Err(err) = ensure_android_vpn_consent().await {
+            inputs.notify_error(&err);
+            return;
+        }
+        let status = session::status();
+        if !status.network.tun()
+            && let Some(msg) = commands::command("tun", &status)
+        {
+            session::send(msg);
+        }
+    });
 }
 
 #[cfg(target_os = "android")]

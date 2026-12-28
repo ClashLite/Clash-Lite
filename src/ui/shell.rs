@@ -778,7 +778,16 @@ pub(super) fn with_overlays(
             .absolute()
             .left(px(0.))
             .right(px(0.))
-            .top(px(TITLE_BAR_HEIGHT - 20.))
+            .top(move || {
+                #[cfg(target_os = "android")]
+                {
+                    px(safe_area().top.0.max(10.) + 10.)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    px(TITLE_BAR_HEIGHT - 20.)
+                }
+            })
             .items_center()
             .pointer_events(PointerEvents::None)
             .child(
@@ -850,6 +859,29 @@ pub(super) fn page_content(
             )
         })
     };
+    #[cfg(target_os = "android")]
+    if current == Page::Proxy {
+        // The node list owns its scroll viewport. Keep the footer above the dock.
+        return view()
+            .flex_1()
+            .min_h(px(0.))
+            .px_5()
+            .pt(px(18.))
+            .pb(move || px(super::shell_mobile::dock_space() + 2.))
+            .items_center()
+            .child(
+                banner(
+                    view()
+                        .w_full()
+                        .max_w(px(CONTENT_MAX_WIDTH))
+                        .flex_1()
+                        .min_h(px(0.))
+                        .gap_2(),
+                )
+                .child(content),
+            )
+            .into_element();
+    }
     // Connections scrolls a virtualized table inside its card so the toolbar and
     // table header stay put.
     if current == Page::Links {
@@ -889,11 +921,16 @@ pub(super) fn page_content(
         Page::Settings => "settings-scroll",
         Page::Links | Page::Logs => unreachable!(),
     };
+    let frame = view().px_5().pt_1().pb_5().items_center();
+    #[cfg(target_os = "android")]
+    let frame = frame
+        .pt(px(18.))
+        .pb(move || px(super::shell_mobile::dock_space()));
     scroll()
         .test_id(scroll_id)
         .flex_1()
         .scrollbar(true)
-        .child(view().px_5().pt_1().pb_5().items_center().child(
+        .child(frame.child(
             banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
         ))
         .into_element()

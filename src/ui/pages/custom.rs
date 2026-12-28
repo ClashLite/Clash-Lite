@@ -278,7 +278,9 @@ pub(in crate::ui) fn rules_card(i: Inputs, ready: bool) -> impl IntoElement {
         popup(
             view()
                 .gap_3()
-                .child(title(ct.batch_title))
+                .child(dialog_title(ct.batch_title, move || {
+                    c.batch_open.set(false)
+                }))
                 .child(subtle(ct.batch_hint))
                 .child(
                     nsh_base::input()
@@ -668,11 +670,14 @@ fn group_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
     }
     view()
         .gap_3()
-        .child(title(if editing.is_some() {
-            ct.edit_group
-        } else {
-            ct.new_group
-        }))
+        .child(dialog_title(
+            if editing.is_some() {
+                ct.edit_group
+            } else {
+                ct.new_group
+            },
+            move || c.group.set(None),
+        ))
         .child(
             view()
                 .flex_row()
@@ -1106,11 +1111,14 @@ fn chain_editor(c: CustomForm, editing: Option<usize>, ready: bool) -> impl Into
     let can_add = hops.len() < MAX_CHAIN_HOPS;
     view()
         .gap_3()
-        .child(title(if editing.is_some() {
-            ct.edit_chain
-        } else {
-            ct.new_chain
-        }))
+        .child(dialog_title(
+            if editing.is_some() {
+                ct.edit_chain
+            } else {
+                ct.new_chain
+            },
+            move || c.chain.set(None),
+        ))
         .child(view().flex_row().child(field(c.chain_name, ct.chain_name)))
         .child(subtle(ct.chain_entry_hint))
         .child(subtle(ct.chain_hops(hops.len())))

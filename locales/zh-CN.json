@@ -594,6 +594,7 @@
     "group_network": "网络与安全",
     "group_data": "高级与数据",
     "group_about": "版本与关于",
+    "minimal_home": "极简首页",
     "tab_general": "常规",
     "tab_network": "网络",
     "tab_security": "安全与 DNS",
@@ -1058,6 +1059,7 @@
     "check_copy_edit": "创建可编辑副本",
     "history_title": "历史版本",
     "history_hint": "保留最近 {count} 个被替换的版本。",
+    "history_empty_short": "暂无历史版本",
     "history_empty": "还没有历史版本。订阅更新、编辑或恢复后，被替换的内容会留在这里。",
     "history_loading": "正在读取历史版本…",
     "history_unreadable": "无法读取这个版本。",
@@ -1283,6 +1285,7 @@
     "search_nodes": "搜索节点",
     "search_nodes_proto": "搜索节点、协议",
     "only_favorites": "仅看收藏",
+    "toggle_grid": "切换单双列",
     "all_regions": "全部",
     "region_labels": {
       "other": "其他",

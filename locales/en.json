@@ -594,6 +594,7 @@
     "group_network": "Network & security",
     "group_data": "Advanced & data",
     "group_about": "Updates & about",
+    "minimal_home": "Minimal home",
     "tab_general": "General",
     "tab_network": "Network",
     "tab_security": "Security & DNS",
@@ -1058,6 +1059,7 @@
     "check_copy_edit": "Create an editable copy",
     "history_title": "Version history",
     "history_hint": "The last {count} replaced versions are kept.",
+    "history_empty_short": "No earlier versions",
     "history_empty": "No earlier versions yet. After an update, an edit or a restore, the replaced content is kept here.",
     "history_loading": "Loading versions…",
     "history_unreadable": "This version could not be read.",
@@ -1283,6 +1285,7 @@
     "search_nodes": "Search nodes",
     "search_nodes_proto": "Search nodes or protocols",
     "only_favorites": "Favorites only",
+    "toggle_grid": "Toggle node grid",
     "all_regions": "All",
     "region_labels": {
       "other": "Other",
