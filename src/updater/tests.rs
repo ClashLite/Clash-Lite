@@ -894,3 +894,77 @@ fn mobile_transfer_verifies_abi_package_and_resumes_only_exact_ranges() {
     worker.cancel.store(DISCARD, Ordering::Relaxed);
     assert_eq!(fetch(), Err(t().updater.cancelled));
 }
+
+#[test]
+fn restoring_the_preview_channel_does_not_override_disabled_checks() {
+    use crate::preferences::{Preferences, UpdateChannel};
+    let dir = tempfile::tempdir().unwrap();
+    for channel in [UpdateChannel::Stable, UpdateChannel::Beta] {
+        let prefs = Preferences {
+            auto_update_check: false,
+            update_channel: channel,
+            ..Default::default()
+        };
+        let mut m = Manager::from_settings(dir.path(), &prefs, true);
+        let preview = channel == UpdateChannel::Beta;
+        assert_eq!(m.beta, preview);
+        assert!(!m.set_beta(preview));
+        assert!(!m.tick(false));
+        assert!(m.wait().is_none() && m.job.is_none());
+    }
+}
+
+#[test]
+fn startup_and_manual_checks_follow_the_same_saved_channel() {
+    use crate::preferences::{Preferences, UpdateChannel};
+    let dir = tempfile::tempdir().unwrap();
+    let (fixture, _, server) = mock_with(|repo| {
+        let mut entries = [
+            manifest_entry("9.0.0", false, &["stable", "beta"]),
+            manifest_entry("9.1.0-beta.1", false, &["beta"]),
+        ];
+        for entry in &mut entries {
+            entry["url"] = entry["url"]
+                .as_str()
+                .unwrap()
+                .replace(env!("CARGO_PKG_REPOSITORY"), repo)
+                .into();
+        }
+        vec![full(serde_json::to_vec(&entries).unwrap()); 4]
+    });
+    for (channel, version) in [
+        (UpdateChannel::Stable, "9.0.0"),
+        (UpdateChannel::Beta, "9.1.0-beta.1"),
+    ] {
+        for auto in [true, false] {
+            let prefs = Preferences {
+                auto_update_check: auto,
+                update_channel: channel,
+                ..Default::default()
+            };
+            let mut m = Manager::from_settings(dir.path(), &prefs, true);
+            m.fixture_server = Some(fixture.repository.clone());
+            assert!(!m.set_beta(channel == UpdateChannel::Beta));
+            if auto {
+                assert!(m.wait().is_some());
+                m.next = Some(Instant::now());
+                assert!(m.tick(true));
+            } else {
+                assert!(m.wait().is_none());
+                m.command(Action::Check);
+            }
+            let start = Instant::now();
+            while m.job.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(8));
+                thread::sleep(Duration::from_millis(10));
+                m.tick(auto);
+            }
+            assert!(matches!(&m.state,State::Available(pkg) if pkg.version == version));
+            assert!(m.prompt);
+            assert_eq!(m.wait().is_some(), auto);
+        }
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|req| req.contains("get /update.json ")));
+}

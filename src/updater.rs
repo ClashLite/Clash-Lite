@@ -1448,10 +1448,20 @@ pub struct Manager {
     dir: PathBuf,
     next: Option<Instant>,
     job: Option<Job>,
+    #[cfg(test)]
+    fixture_server: Option<String>,
 }
 impl Manager {
-    pub fn new(dir: &Path, enabled: bool) -> Self {
-        Self::with_release(dir, enabled, crate::IS_RELEASE)
+    pub fn new(dir: &Path, prefs: &crate::preferences::Preferences) -> Self {
+        Self::from_settings(dir, prefs, crate::IS_RELEASE)
+    }
+
+    fn from_settings(dir: &Path, prefs: &crate::preferences::Preferences, release: bool) -> Self {
+        let mut manager = Self::with_release(dir, prefs.auto_update_check, release);
+        // Restoring a saved channel is not a user-initiated channel switch.
+        manager.beta = prefs.update_channel == crate::preferences::UpdateChannel::Beta;
+        manager.mirror = prefs.update_mirror;
+        manager
     }
 
     fn with_release(dir: &Path, enabled: bool, release: bool) -> Self {
@@ -1468,6 +1478,8 @@ impl Manager {
             dir: dir.join("updates"),
             next: active.then(|| Instant::now() + Duration::from_secs(15)),
             job: None,
+            #[cfg(test)]
+            fixture_server: None,
         }
     }
 
@@ -1704,11 +1716,24 @@ impl Manager {
             events,
             cancel: cancel.clone(),
         };
+        let api = if beta { BETA_API } else { API };
+        #[cfg(test)]
+        let (worker, api) = match self.fixture_server.clone() {
+            Some(repository) => (
+                Worker {
+                    manifest: format!("{repository}/update.json"),
+                    repository,
+                    ..worker
+                },
+                "unused",
+            ),
+            None => (worker, api),
+        };
         let handle = thread::spawn(move || {
             let result = fs::create_dir_all(&dir)
                 .map_err(|_| IO)
                 .and_then(|_| match &package {
-                    None => worker.check(&dir, if beta { BETA_API } else { API }),
+                    None => worker.check(&dir, api),
                     Some(p) => worker.download(&dir, p),
                 });
             let state = result.unwrap_or_else(|e| State::Failed(describe(e)));

@@ -647,8 +647,7 @@ fn serve_with_geo(
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
         let mut manual_update = false;
         let mut proxy_start_override = false;
-        let mut updater = crate::updater::Manager::new(&dir, files.prefs.auto_update_check);
-        updater.mirror = files.prefs.update_mirror;
+        let mut updater = crate::updater::Manager::new(&dir, &files.prefs);
         let mut history = crate::traffic::History::load(&dir);
         let traffic = std::cell::RefCell::new(std::sync::Arc::new(
             history.summary(crate::traffic::today()),
