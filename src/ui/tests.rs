@@ -2208,6 +2208,7 @@ fn enhance_v4_editors_and_narrow_viewport_render_cleanly() {
 #[test]
 fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
     let _session = preview_session();
+    session::note_status(clashlite::service::Status::default());
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
@@ -3330,7 +3331,6 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
     use std::collections::BTreeMap;
 
     let _session = preview_session();
-    let dir = tempfile::tempdir().unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
 
@@ -3390,7 +3390,7 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
         ..Default::default()
     };
     status.prefs.page = Page::Proxy;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status);
     session::note_groups(Ok(snap));
 
@@ -3459,9 +3459,9 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
 
 #[test]
 fn proxy_chains_modal_empty_editor_list_and_validation() {
+    let _session = preview_session();
     use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
     use std::collections::BTreeMap;
-    let dir = tempfile::tempdir().unwrap();
     let mut nodes = BTreeMap::new();
     for name in ["HK-01", "SG-01", "JP-02", "US-01"] {
         nodes.insert(
@@ -3513,7 +3513,7 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
     };
     status.library.cards = vec![card];
     status.prefs.page = Page::Proxy;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status.clone());
     session::note_groups(Ok(snap.clone()));
 
@@ -3625,8 +3625,8 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
 
 #[test]
 fn connections_route_filter_persists_across_refresh_and_resize() {
+    let _session = preview_session();
     use clashlite::connections::Flow;
-    let dir = tempfile::tempdir().unwrap();
     let mut status = clashlite::service::Status {
         available: true,
         phase: Phase::Running,
@@ -3634,7 +3634,7 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
         ..Default::default()
     };
     status.prefs.page = Page::Links;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status);
     session::note_flows((
         1,
@@ -3694,8 +3694,8 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
 
 #[test]
 fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
+    let _session = preview_session();
     use clashlite::connections::Flow;
-    let dir = tempfile::tempdir().unwrap();
     let mut status = clashlite::service::Status {
         available: true,
         phase: Phase::Running,
@@ -3703,7 +3703,7 @@ fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
         ..Default::default()
     };
     status.prefs.page = Page::Links;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status);
     let long_path =
         "/Applications/Antigravity.app/Contents/Resources/app/extensions/bin/language_server";
@@ -3818,7 +3818,7 @@ fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
 
 #[test]
 fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
-    let dir = tempfile::tempdir().unwrap();
+    let _session = preview_session();
     let mut nodes = std::collections::BTreeMap::new();
     for (name, kind) in [
         ("HK01-Mieru", "Mieru"),
@@ -3877,7 +3877,7 @@ fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
     };
     status.library.cards = vec![card.clone()];
     status.prefs.page = Page::Proxy;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status.clone());
     session::note_groups(Ok(snap.clone()));
 

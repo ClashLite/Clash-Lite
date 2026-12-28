@@ -858,6 +858,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_geo_is_separate_from_downloaded_rules() {
+        let files = Path::new("files");
+        assert_eq!(bundled_geo_dir(files), files.join("geo_bundled"));
+        assert_ne!(bundled_geo_dir(files), files.join("providers"));
+    }
+
+    #[test]
     fn vpn_settings_normalize_and_roundtrip_json() {
         let dir = tempfile::tempdir().unwrap();
         let raw = AndroidVpnSettings {
