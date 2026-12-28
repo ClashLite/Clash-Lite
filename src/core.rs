@@ -1597,6 +1597,12 @@ dns:
     #[test]
     #[ignore = "requires packaged Concord"]
     fn live_subscription_providers() {
+        for bytes in [512 * 1024 - 1, 512 * 1024, 512 * 1024 + 1] {
+            verify_multiple_providers(bytes);
+        }
+    }
+
+    fn verify_multiple_providers(bytes: usize) {
         let dir = tempfile::tempdir().unwrap();
         let files = Files {
             exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
@@ -1610,12 +1616,15 @@ dns:
             "mixed-port: {port}
 proxy-providers:
   p: {{type: http, url: 'http://{addr}/nodes', interval: 3600}}
+  q: {{type: http, url: 'http://{addr}/nodes2', interval: 3600}}
 rule-providers:
   r: {{type: http, behavior: classical, url: 'http://{addr}/rules', interval: 3600}}
+  s: {{type: http, behavior: classical, url: 'http://{addr}/rules2', interval: 3600}}
 proxy-groups:
-  - {{name: Select, type: select, use: [p], proxies: [DIRECT]}}
+  - {{name: Select, type: select, use: [p,q], proxies: [DIRECT]}}
 rules:
   - RULE-SET,r,REJECT
+  - RULE-SET,s,DIRECT
   - MATCH,Select
 "
         );
@@ -1637,7 +1646,11 @@ rules:
                     .unwrap();
                 let mut line = String::new();
                 BufReader::new(&socket).read_line(&mut line).unwrap();
-                let body = if line.contains("/nodes") {
+                let body = if line.contains("/nodes2") {
+                    "proxies:\n  - {name: Another, type: socks5, server: 127.0.0.1, port: 1081}\n"
+                } else if line.contains("/rules2") {
+                    "payload:\n  - DOMAIN,other.invalid\n"
+                } else if line.contains("/nodes") {
                     "proxies:\n  - {name: Fixture, type: socks5, server: 127.0.0.1, port: 1080}\n"
                 } else {
                     assert!(line.contains("/rules"));
@@ -1648,6 +1661,7 @@ rules:
                         "payload:\n  - DOMAIN,fixture.invalid\n  - DOMAIN,second.invalid\n"
                     }
                 };
+                let body = format!("{body}#{}", "x".repeat(bytes - body.len() - 1));
                 write!(
                     socket,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1662,7 +1676,7 @@ rules:
         inspect(&files.exe, dir.path(), &raw, &Default::default()).unwrap();
         fs::write(&files.yaml, raw).unwrap();
         let core = Core::start(&files, dir.path()).unwrap();
-        let first: Vec<bool> = (0..2)
+        let first: Vec<bool> = (0..4)
             .map(|_| hits.recv_timeout(Duration::from_secs(15)).unwrap())
             .collect();
         assert!(first.contains(&true) && first.contains(&false));
@@ -1673,17 +1687,28 @@ rules:
                 .contains("Fixture"),
             "{nodes}"
         );
+        assert!(
+            nodes["proxies"]["Select"]["all"]
+                .to_string()
+                .contains("Another")
+        );
         let rules = core
             .controller
             .call("GET", "/providers/rules", None)
             .unwrap();
         assert_eq!(rules["providers"]["r"]["ruleCount"], 1, "{rules}");
+        assert_eq!(rules["providers"]["s"]["ruleCount"], 1);
         use crate::proxy::ProviderKind;
         let listed = core.controller.providers().unwrap().providers.unwrap();
         let names: Vec<_> = listed.iter().map(|p| (p.kind, p.name.as_str())).collect();
         assert_eq!(
             names,
-            [(ProviderKind::Proxy, "p"), (ProviderKind::Rule, "r")]
+            [
+                (ProviderKind::Proxy, "p"),
+                (ProviderKind::Proxy, "q"),
+                (ProviderKind::Rule, "r"),
+                (ProviderKind::Rule, "s")
+            ]
         );
         assert_eq!(listed[0].count, 1);
         assert_eq!(listed[0].vehicle, "HTTP");
@@ -1695,7 +1720,7 @@ rules:
             .providers
             .unwrap();
         assert!(!hits.recv_timeout(Duration::from_secs(5)).unwrap());
-        assert_eq!(refreshed[1].count, 2);
+        assert_eq!(refreshed[2].count, 2);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(core);
         worker.join().unwrap();
