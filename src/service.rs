@@ -2273,7 +2273,7 @@ fn serve_with_geo(
                             continue;
                         }
                         #[cfg(target_os = "android")]
-                        Message::Set(Change::MixedPort(_)) if view.phase != Phase::Idle => {
+                        Message::Set(Change::MixedPort(_)) if view.mobile_port_locked() => {
                             view.error = Some(t().settings.network.port_locked.into());
                             publish(&view, pending.is_some(), &updater);
                             continue;

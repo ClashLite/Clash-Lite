@@ -587,6 +587,17 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into(), "tcp://any:53".into()]);
 }
 
+fn apply_listener_settings(v: &mut Value, prefs: &Preferences, mobile: bool) {
+    if let Some(port) = prefs.mixed_port {
+        v["mixed-port"] = port.get().into();
+    }
+    if !mobile && prefs.allow_lan {
+        v["allow-lan"] = true.into();
+        v["bind-address"] = "*".into();
+        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
+    }
+}
+
 fn prepare(
     raw: &str,
     api: u16,
@@ -617,14 +628,7 @@ fn prepare(
     if prefs.sniffer {
         v["sniffer"] = default_sniffer();
     }
-    if let Some(port) = prefs.mixed_port {
-        v["mixed-port"] = port.get().into();
-    }
-    if !cfg!(target_os = "android") && prefs.allow_lan {
-        v["allow-lan"] = true.into();
-        v["bind-address"] = "*".into();
-        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
-    }
+    apply_listener_settings(&mut v, &prefs, cfg!(target_os = "android"));
     let mut requested = vec![];
     for k in ["mixed-port", "port", "socks-port"] {
         if let Some(x) = v.get(k) {
@@ -934,14 +938,7 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
     if files.prefs.sniffer {
         v["sniffer"] = default_sniffer();
     }
-    if let Some(port) = files.prefs.mixed_port {
-        v["mixed-port"] = port.get().into();
-    }
-    if !cfg!(target_os = "android") && files.prefs.allow_lan {
-        v["allow-lan"] = true.into();
-        v["bind-address"] = "*".into();
-        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
-    }
+    apply_listener_settings(&mut v, &files.prefs, cfg!(target_os = "android"));
     if let Some(routes) = files.profiles.routes() {
         crate::routing::overlay_in(&mut v, routes, dir)?;
     }
@@ -1583,6 +1580,23 @@ dns:
         resolver.join().unwrap();
         let hits: Vec<_> = rx.try_iter().collect();
         assert!(hits.contains(&true) && hits.contains(&false));
+    }
+
+    #[test]
+    fn mobile_listener_ignores_legacy_lan_and_uses_saved_port() {
+        let raw = "mixed-port: 8888\nallow-lan: true\nbind-address: '*'\nlisteners: [{}]\nrules: [MATCH,DIRECT]";
+        let mut v = sanitized(raw, 1, "test").unwrap();
+        let prefs = Preferences {
+            allow_lan: true,
+            mixed_port: std::num::NonZeroU16::new(8123),
+            ..Default::default()
+        };
+        apply_listener_settings(&mut v, &prefs, true);
+        assert_eq!(v["mixed-port"], 8123);
+        assert_eq!(v["allow-lan"], false);
+        assert_eq!(v["bind-address"], "127.0.0.1");
+        assert_eq!(v["external-controller"], "127.0.0.1:1");
+        assert!(v.get("listeners").is_none());
     }
 
     #[test]

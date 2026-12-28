@@ -7,12 +7,22 @@ pub(super) fn network_tab(
     selected: Signal<Option<Tab>>,
     narrow: bool,
 ) -> AnyElement {
+    network_view(i, s, selected, narrow, cfg!(target_os = "android"))
+}
+
+fn network_view(
+    i: Inputs,
+    s: &clashlite::service::Status,
+    selected: Signal<Option<Tab>>,
+    narrow: bool,
+    mobile: bool,
+) -> AnyElement {
     let st = &t().settings;
 
     // System proxy and TUN switches live on Home and Tray; Settings only keeps
     // bypass rules and the advanced DNS & TUN editor.
     let mut takeover = view().gap(px(2.));
-    if !cfg!(target_os = "android") && clashlite::network::supported() {
+    if !mobile && clashlite::network::supported() {
         takeover = takeover.child(bypass_row(i, s));
     }
     takeover = takeover.child(b4_nav(t().studio.network, move || {
@@ -29,7 +39,7 @@ pub(super) fn network_tab(
     let listening = (s.phase == Phase::Running)
         .then(|| st.network.listening(s.endpoint.replace("127.0.0.1:", "")));
     let port_shake = feedback::field_shake_motion(i.feedback, "settings-port");
-    let locked = cfg!(target_os = "android") && s.phase != Phase::Idle;
+    let locked = mobile && s.mobile_port_locked();
     let port_row = view()
         .child(b4_row(
             st.network.port,
@@ -49,7 +59,7 @@ pub(super) fn network_tab(
                 !locked && (port.get() != saved || i.feedback.is_saved("settings-port")),
                 |v| {
                     v.pb_2()
-                        .child(subtle(if cfg!(target_os = "android") {
+                        .child(subtle(if mobile {
                             st.network.port_hint_android
                         } else {
                             st.network.port_hint
@@ -101,7 +111,7 @@ pub(super) fn network_tab(
                 },
             )
         }))
-        .when(i.port_error.get(), |v| {
+        .when(!locked && i.port_error.get(), |v| {
             v.child(warning(st.network.port_invalid))
         });
 
@@ -119,7 +129,7 @@ pub(super) fn network_tab(
                 )))
             },
         ))
-        .when(!cfg!(target_os = "android"), |v| {
+        .when(!mobile, |v| {
             v.child(b4_toggle(
                 st.network.allow_lan,
                 Some(if s.prefs.allow_lan {
@@ -600,4 +610,65 @@ fn lan_hint_reports_pending_when_not_running() {
     let lan = &t().settings.lan;
     let expected = format!("{}{}", lan.pending, lan.private_only);
     assert_eq!(lan_hint(&clashlite::service::Status::default()), expected);
+}
+
+#[test]
+fn mobile_network_keeps_port_locked_until_idle_and_hides_lan() {
+    use crate::ui::tests::{install_demo_session, preview_session};
+    use clashlite::service::Status;
+    let _guard = preview_session();
+    install_demo_session();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    #[component]
+    fn PortPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        i.port.set("8123".to_owned());
+        let selected = signal(None);
+        let state = signal(0);
+        view()
+            .w_full()
+            .h_full()
+            .child(action("next phase", true, move || {
+                state.set(state.get_untracked() + 1)
+            }))
+            .child(dynamic(move || {
+                let stage = state.get();
+                let mut status = Status {
+                    phase: match stage {
+                        0 => Phase::Connecting,
+                        1 => Phase::Starting,
+                        2 => Phase::Running,
+                        _ => Phase::Idle,
+                    },
+                    tun_authorizing: stage == 3,
+                    proxy_authorizing: stage == 4,
+                    recovery: stage == 5,
+                    endpoint: "127.0.0.1:7890".into(),
+                    ..Default::default()
+                };
+                status.prefs.allow_lan = true;
+                network_view(i, &status, selected, true, true)
+            }))
+    }
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(840.)),
+        ui_sets: vec![crate::ui::widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PortPreview>())
+    };
+    let labels = &t().settings.network;
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    for _ in 0..6 {
+        app.wait_for(labels.port_locked).unwrap();
+        assert!(!app.shows(labels.allow_lan));
+        assert!(!app.shows(labels.save_port));
+        app.press("next phase").unwrap();
+    }
+    app.wait_for(labels.save_port).unwrap();
+    assert!(!app.shows(labels.allow_lan));
+    app.press(labels.save_port).unwrap();
+    assert!(
+        rx.try_iter()
+            .any(|m| matches!(m,Message::Set(Change::MixedPort(Some(port))) if port.get()==8123))
+    );
 }

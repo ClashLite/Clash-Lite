@@ -571,9 +571,11 @@ fn group_keycap_icon(g: &Group) -> &'static str {
 // On Android propagate the bounded height from the page down to the node list.
 // Desktop uses the outer scroll view and keeps its expandable grid.
 fn board_frame() -> View {
-    view().when(cfg!(target_os = "android"), |v| {
-        v.flex_1().min_h(px(0.)).w_full()
-    })
+    board_frame_for(cfg!(target_os = "android"))
+}
+
+fn board_frame_for(mobile: bool) -> View {
+    view().when(mobile, |v| v.flex_1().min_h(px(0.)).w_full())
 }
 
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
@@ -629,6 +631,10 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         );
     }
 
+    #[cfg(target_os = "android")]
+    let mobile_grid = Some((i.node_grid, i.mobile_width));
+    #[cfg(not(target_os = "android"))]
+    let mobile_grid = None;
     let synthetic_all = |snapshot: &Arc<Snapshot>| {
         GroupSource::Synthetic(
             Arc::clone(snapshot),
@@ -691,7 +697,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                     Some(source) => group_board(
                         i,
                         source,
-                        running,
+                        mobile_grid,
                         s.clone(),
                         delay_snap,
                         delay_flags,
@@ -787,7 +793,7 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             .child(group_board(
                 i,
                 active_source,
-                running,
+                mobile_grid,
                 s.clone(),
                 delay_snap,
                 delay_flags,
@@ -1052,12 +1058,14 @@ type RegionsCache = std::rc::Rc<std::cell::RefCell<Option<(u64, Vec<(String, usi
 fn group_board(
     i: Inputs,
     source: GroupSource,
-    running: bool,
+    mobile_grid: Option<(Signal<bool>, Signal<f32>)>,
     status: Arc<clashlite::service::Status>,
     delay_snap: Signal<Arc<Snapshot>>,
     delay_flags: Signal<(Option<String>, Option<String>)>,
     delay_settle_rev: Signal<u64>,
 ) -> impl IntoElement {
+    let running = status.phase == Phase::Running;
+    let mobile = mobile_grid.is_some();
     let gt = &t().groups;
     let snapshot = Arc::clone(source.snapshot());
     let g = source.group();
@@ -1078,11 +1086,7 @@ fn group_board(
             let q_clear_run = g_name.clone();
             view()
                 .flex_1()
-                .min_w(px(if cfg!(target_os = "android") {
-                    72.
-                } else {
-                    160.
-                }))
+                .min_w(px(if mobile { 72. } else { 160. }))
                 .flex_row()
                 .items_center()
                 .gap(px(8.))
@@ -1233,7 +1237,7 @@ fn group_board(
     });
 
     let toolbar = view()
-        .when(cfg!(target_os = "android"), |v| v.flex_wrap())
+        .when(mobile, |v| v.flex_wrap())
         .flex_row()
         .items_center()
         .gap(px(12.))
@@ -1259,15 +1263,12 @@ fn group_board(
     let body = dynamic(move || {
         let g = source.group();
         let chains = custom::chain_names();
-        #[cfg(target_os = "android")]
-        let cols = if i.node_grid.get() && i.mobile_width.get() >= 350. {
-            2
-        } else {
-            1
+        let cols = match mobile_grid {
+            Some((grid, width)) if grid.get() && width.get() >= 350. => 2,
+            Some(_) => 1,
+            None => i.columns.get(),
         };
-        #[cfg(not(target_os = "android"))]
-        let cols = i.columns.get();
-        let compact_grid = cfg!(target_os = "android") && cols == 2;
+        let compact_grid = mobile && cols == 2;
         let all = i.more.get();
         let by_delay = i.group_sort.get().contains(&g.name);
         let hide = i.group_hide_timeouts.get().contains(&g.name);
@@ -1329,11 +1330,7 @@ fn group_board(
         let total_filtered = members.len();
         let any_filter = !group_q.is_empty() || hide || only_fav || region.is_some();
 
-        let mut body = board_frame().gap(px(if cfg!(target_os = "android") {
-            10.
-        } else {
-            12.
-        }));
+        let mut body = board_frame_for(mobile).gap(px(if mobile { 10. } else { 12. }));
 
         if regions.len() > 1 {
             body = body.child(region_bar::region_filter_bar(
@@ -1346,8 +1343,8 @@ fn group_board(
         }
 
         let page_limit = cols * i.node_rows.get().max(2);
-        let more = !cfg!(target_os = "android") && members.len() > page_limit;
-        let expanded = cfg!(target_os = "android") || all.contains(&g.name);
+        let more = !mobile && members.len() > page_limit;
+        let expanded = mobile || all.contains(&g.name);
         let mut grid_content = view().w_full();
         if !expanded {
             members.truncate(page_limit);
@@ -1377,7 +1374,7 @@ fn group_board(
             // so only rows near the viewport exist, reusing the enclosing
             // scroll view (`ListViewport::Parent`, as the rules page does).
             // Each list row is one visual row of `cols` cards at the fixed
-            // 60px card height plus the 8px row gap.
+            // 60px or 78px body, 2px border and 8px row gap.
             let names: std::rc::Rc<Vec<String>> =
                 std::rc::Rc::new(members.iter().map(|n| (*n).clone()).collect());
             let row_source = source.clone();
@@ -1449,8 +1446,7 @@ fn group_board(
             grid_content = grid_content.child(grid);
         }
 
-        #[cfg(target_os = "android")]
-        {
+        if mobile {
             let grid_content = grid_content
                 .when_some(running.then(providers_card).flatten(), |v, card| {
                     v.child(card)
@@ -1470,9 +1466,7 @@ fn group_board(
                     .scrollbar(true)
                     .child(grid_content),
             );
-        }
-        #[cfg(not(target_os = "android"))]
-        {
+        } else {
             body = body.child(grid_content);
         }
 
@@ -1488,8 +1482,9 @@ fn group_board(
         let now_flag = node_flag(&g.now, snapshot.nodes.get(&g.now).map(|v| v.kind.as_str()));
         let clear_for_now = g.name.clone();
         let footer = view()
-            .when(cfg!(target_os = "android"), |v| v.w_full().flex_shrink(0.))
-            .when(!cfg!(target_os = "android"), |v| v.mt(px(4.)))
+            .test_id("node-list-footer")
+            .when(mobile, |v| v.w_full().flex_shrink(0.))
+            .when(!mobile, |v| v.mt(px(4.)))
             .child(divider())
             .child(
                 view()
@@ -1514,7 +1509,7 @@ fn group_board(
                                 .items_center()
                                 .gap(px(4.))
                                 .h(px(26.))
-                                .when(cfg!(target_os = "android"), |b| {
+                                .when(mobile, |b| {
                                     b.min_w(px(0.)).flex_shrink(1.).overflow_hidden()
                                 })
                                 .px(px(8.))
@@ -1551,5 +1546,139 @@ fn group_board(
         body.child(footer)
     });
 
-    board_frame().gap(px(12.)).child(toolbar).child(body)
+    board_frame_for(mobile)
+        .gap(px(12.))
+        .child(toolbar)
+        .child(body)
+}
+
+#[test]
+fn mobile_grid_keeps_footer_and_last_row_reachable_at_both_sizes() {
+    use crate::ui::tests::{install_demo_session, preview_session};
+    use clashlite::proxy::Node;
+    let _guard = preview_session();
+    install_demo_session();
+    for (ms, expected) in [
+        (0, danger_color()),
+        (1, mint()),
+        (99, mint()),
+        (100, accent()),
+        (299, accent()),
+        (300, warn_color()),
+        (500, warn_color()),
+        (501, danger_color()),
+    ] {
+        assert!(latency(ms) == expected, "delay {ms}");
+    }
+    let old = session::groups();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    #[component]
+    fn GridPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let grid = signal(false);
+        let s = session::groups().unwrap();
+        let snap = signal_with(s.clone(), nsh_core::element::reactive::SignalEquals::Never);
+        let flags = signal((None, None));
+        let status = Arc::new(clashlite::service::Status {
+            phase: Phase::Running,
+            ..Default::default()
+        });
+        view()
+            .h_full()
+            .w_full()
+            .child(action("grid", true, move || {
+                grid.set(!grid.get_untracked())
+            }))
+            .child(group_board(
+                i,
+                GroupSource::Indexed(s, 0),
+                Some((grid, signal(360.))),
+                status,
+                snap,
+                flags,
+                signal(0),
+            ))
+    }
+    for count in [120, 1200] {
+        let names: Vec<_> = (0..count).map(|n| format!("fixture-{n:04}")).collect();
+        let last = names.last().unwrap().clone();
+        let nodes = names
+            .iter()
+            .enumerate()
+            .map(|(index, n)| {
+                (
+                    n.clone(),
+                    Node {
+                        kind: "ss".into(),
+                        udp: true,
+                        delay: Some([0, 15, 201, 500][index % 4]),
+                    },
+                )
+            })
+            .collect();
+        let group = Group {
+            name: "Fixture".into(),
+            kind: "Selector".into(),
+            now: names[1].clone(),
+            members: names,
+            fixed: false,
+        };
+        session::note_groups(Ok(Snapshot {
+            groups: vec![group],
+            nodes,
+            ..Default::default()
+        }));
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(360.), px(680.)),
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<GridPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        let bounds = |app: &nsh_testing::Headless, id: &str| {
+            app.screen().layout(id).unwrap().unwrap().bounds
+        };
+        for (step, grid) in [false, true, false].into_iter().enumerate() {
+            if step != 0 {
+                app.press("grid").unwrap();
+            }
+            app.wait_for("fixture-0000").unwrap();
+            assert!(!app.shows(&last));
+            let a = bounds(&app, "fixture-0000");
+            let b = bounds(&app, "fixture-0002");
+            assert_eq!(
+                (a.origin.y.0 - b.origin.y.0).abs() < 100.,
+                grid,
+                "{a:?} {b:?}"
+            );
+            let footer = bounds(&app, "id:node-list-footer");
+            let ratio = t().groups.nodes_ratio(count, count);
+            app.wait_for(&ratio).unwrap();
+            assert!(footer.origin.y.0 + footer.size.height.0 <= 681.);
+            // Exercise a small drag, then jump to the end without simulating
+            // thousands of 10-point drag frames in debug builds.
+            app.scroll("id:proxy-scroll", px(30.)).unwrap();
+            app.wheel(
+                "id:proxy-scroll",
+                nsh_core::Point::new(px(0.), px(150_000.)),
+            )
+            .unwrap();
+            app.wait_for(&last).unwrap();
+            let end = bounds(&app, &last);
+            assert!(
+                end.origin.y.0 + end.size.height.0 <= footer.origin.y.0,
+                "{end:?} / {footer:?}"
+            );
+            assert_eq!(footer, bounds(&app, "id:node-list-footer"));
+            app.wait_for(t().groups.current_node).unwrap();
+            app.press(&last).unwrap();
+            assert!(
+                rx.try_iter()
+                    .any(|m| matches!(m, Message::Proxy(Request::Select(group, node))
+                if group == "Fixture" && node == last))
+            );
+            eprintln!("count={count} grid={grid} last={end:?} footer={footer:?}");
+        }
+    }
+    session::note_groups(Ok(old.as_deref().cloned().unwrap_or_default()));
 }

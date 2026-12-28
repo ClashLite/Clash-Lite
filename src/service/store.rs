@@ -115,3 +115,36 @@ fn live_migration_preserves_existing_subscription_through_restart_and_undo() {
         assert!(migration::snapshot()["undo"].is_null());
     }
 }
+
+#[test]
+#[ignore = "requires packaged Concord"]
+fn live_saved_port_is_used_at_next_start() {
+    use std::net::{TcpListener, TcpStream};
+    let dir = tempfile::tempdir().unwrap();
+    let port = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let path = dir.path().join("files.json");
+    let mut files = Files {
+        yaml: dir.path().join("profile.yaml"),
+        ..Default::default()
+    };
+    std::fs::write(
+        &files.yaml,
+        "allow-lan: true\nbind-address: '*'\nmixed-port: 8888\nrules: ['MATCH,REJECT']\n",
+    )
+    .unwrap();
+    files
+        .prefs
+        .apply(Change::MixedPort(std::num::NonZeroU16::new(port)));
+    files.prefs.fallback = false;
+    persist(&path, &files).unwrap();
+    let (mut loaded, problem) = load_files(&path);
+    assert!(problem.is_none());
+    loaded.exe = std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into();
+    let core = crate::core::Core::start(&loaded, dir.path()).unwrap();
+    assert_eq!(core.http_port, Some(port));
+    TcpStream::connect(("127.0.0.1", port)).unwrap();
+}

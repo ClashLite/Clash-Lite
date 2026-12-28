@@ -100,6 +100,11 @@ pub struct Status {
     pub repair: Option<RepairReport>,
 }
 impl Status {
+    /// The mobile tunnel must keep its listener throughout authorization and recovery.
+    pub fn mobile_port_locked(&self) -> bool {
+        self.phase != Phase::Idle || self.tun_authorizing || self.proxy_authorizing || self.recovery
+    }
+
     /// Equality of everything except the four live traffic fields. The session
     /// wake loop uses this to skip rebuilding UI on traffic-only updates
     /// without cloning the previous status or its sample buffers.
