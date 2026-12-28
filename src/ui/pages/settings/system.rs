@@ -331,11 +331,105 @@ pub(super) fn appearance_section(
     .into_element()
 }
 
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[component]
+    fn MobileStartupPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let enabled = signal(false);
+        let reminder = dynamic(move || {
+            boot_reminder(enabled.get(), true, move || {
+                enabled.set(!enabled.get_untracked())
+            })
+        });
+        let mut status = clashlite::service::Status::default();
+        status.prefs.silent_start = true;
+        status.prefs.startup_proxy = true;
+        view()
+            .size_full()
+            .child(startup_layout(
+                i,
+                &status,
+                true,
+                Some(reminder.into_element()),
+            ))
+            .child(dynamic(move || {
+                text(if enabled.get() {
+                    "reminder-on"
+                } else {
+                    "reminder-off"
+                })
+            }))
+    }
+
+    #[test]
+    fn mobile_startup_keeps_page_and_reminder_without_desktop_controls() {
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileStartupPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(360.), px(800.)))
+            .unwrap();
+        let st = &t().settings;
+        app.wait_for(st.startup.default_open).unwrap();
+        app.wait_for(st.android_vpn.boot_remind).unwrap();
+        for hidden in [
+            st.startup.tray_only,
+            st.startup.show_window,
+            st.startup.login_window_display,
+            st.startup.window_display,
+            st.startup.when_window_opens,
+            st.system.login,
+            st.system.startup_proxy,
+        ] {
+            assert!(!app.shows(hidden), "{hidden}");
+        }
+        app.press(st.android_vpn.boot_remind).unwrap();
+        app.wait_for("reminder-on").unwrap();
+        app.press(st.android_vpn.boot_remind).unwrap();
+        app.wait_for("reminder-off").unwrap();
+    }
+}
+
 pub(super) fn startup_section(
     i: Inputs,
     s: &clashlite::service::Status,
     narrow: bool,
 ) -> AnyElement {
+    #[cfg(target_os = "android")]
+    let reminder = Some(super::android_vpn::boot_row(i));
+    #[cfg(not(target_os = "android"))]
+    let reminder = None;
+    startup_layout(i, s, narrow, reminder)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn boot_reminder(
+    active: bool,
+    available: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let a = &t().settings.android_vpn;
+    b4_toggle(
+        a.boot_remind,
+        Some(a.boot_remind_hint.to_owned()),
+        active,
+        available,
+        press,
+    )
+}
+
+fn startup_layout(
+    i: Inputs,
+    s: &clashlite::service::Status,
+    narrow: bool,
+    reminder: Option<AnyElement>,
+) -> AnyElement {
+    let desktop = reminder.is_none();
     let st = &t().settings;
     let sys = &st.system;
     let silent = s.prefs.silent_start;
@@ -387,7 +481,7 @@ pub(super) fn startup_section(
 
     let mut body = view()
         .gap(px(2.))
-        .when(!cfg!(target_os = "android"), |v| {
+        .when(desktop, |v| {
             v.child(b4_row(
                 if cfg!(windows) {
                     st.startup.login_window_display
@@ -399,7 +493,7 @@ pub(super) fn startup_section(
             ))
         })
         .child(b4_row(
-            if silent && !cfg!(target_os = "android") {
+            if silent && desktop {
                 st.startup.when_window_opens
             } else {
                 st.startup.default_open
@@ -407,7 +501,7 @@ pub(super) fn startup_section(
             None,
             page_dropdown,
         ))
-        .when(!cfg!(target_os = "android"), |v| {
+        .when(desktop, |v| {
             v.child(b4_toggle(
                 sys.login,
                 None,
@@ -443,6 +537,9 @@ pub(super) fn startup_section(
         ));
     }
 
+    if let Some(row) = reminder {
+        body = body.child(row);
+    }
     body = body.child(b4_toggle(
         sys.auto_restart,
         Some(sys.auto_restart_hint.to_owned()),

@@ -785,6 +785,7 @@
       "saved": "VPN settings saved",
       "save_failed": "Failed to save VPN settings: {err}",
       "boot_remind": "Remind to reconnect after boot",
+      "boot_blocked": "Allow Clash Lite notifications and enable the boot reminder channel in system settings.",
       "boot_remind_hint": "With VPN and notifications allowed, a reboot reminder opens the app so you can reconnect manually.",
       "battery": "Battery optimization",
       "battery_hint": "Exclude Clash Lite from battery optimizations to keep the background VPN alive.",

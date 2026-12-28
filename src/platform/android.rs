@@ -910,6 +910,20 @@ mod jni_bridge {
         })
     }
 
+    pub fn can_post_boot_reminder() -> bool {
+        with_bridge(|env, cls, ctx| {
+            env.call_static_method(
+                cls,
+                "canPostBootReminder",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(ctx)],
+            )
+            .and_then(|v| v.z())
+            .map_err(|e| clear_err(env, e))
+        })
+        .unwrap_or(false)
+    }
+
     pub fn set_auto_connect_on_boot(enabled: bool) -> Result<(), String> {
         with_bridge(|env, cls, ctx| {
             env.call_static_method(
@@ -997,12 +1011,12 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    EmbeddedCore, clipboard_image, create_document, extract_bundled_geo, http_get,
-    init as init_bridge, installed_package, is_ignoring_battery_optimizations, legacy_snapshot,
-    list_installed_apps, open_document, open_url, package_identity, paths, prepare_vpn_intent,
-    probe_http, read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
-    set_auto_connect_on_boot, start_vpn_service, stop_vpn_service, take_share, update_notification,
-    verify_update, vpn_prepared,
+    EmbeddedCore, can_post_boot_reminder, clipboard_image, create_document, extract_bundled_geo,
+    http_get, init as init_bridge, installed_package, is_ignoring_battery_optimizations,
+    legacy_snapshot, list_installed_apps, open_document, open_url, package_identity, paths,
+    prepare_vpn_intent, probe_http, read_clipboard_text, request_ignore_battery_optimizations,
+    request_vpn_permission, set_auto_connect_on_boot, start_vpn_service, stop_vpn_service,
+    take_share, update_notification, verify_update, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]

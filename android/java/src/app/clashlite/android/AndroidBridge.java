@@ -137,6 +137,10 @@ public final class AndroidBridge {
         }
     }
 
+    public static boolean canPostBootReminder(Context context) {
+        return BootCompletedReceiver.canNotify(context);
+    }
+
     public static void setAutoConnectOnBoot(Context context, boolean enabled) {
         SharedPreferences prefs = context.getSharedPreferences(
                 BootCompletedReceiver.PREFS_NAME, Context.MODE_PRIVATE);

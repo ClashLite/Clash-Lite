@@ -1,7 +1,7 @@
 //! Android VPN settings UI (MTU and per-app proxy routing).
 //!
-//! Settings are persisted to `<filesDir>/android_vpn.json`. Changing any
-//! setting while the VPN is active restarts the tunnel so the updated
+//! Settings are persisted to `<filesDir>/android_vpn.json`. Changing MTU or
+//! per-app routing while the VPN is active restarts the tunnel so the updated
 //! `VpnService.Builder` rules take effect immediately.
 
 use super::*;
@@ -235,39 +235,6 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
         col.into_element()
     });
 
-    let boot_row = dynamic(move || {
-        let state = cfg.get();
-        let a = &t().settings.android_vpn;
-        b4_toggle(
-            a.boot_remind,
-            Some(a.boot_remind_hint.to_owned()),
-            state.auto_connect_boot,
-            true,
-            move || {
-                let mut next = cfg.get_untracked();
-                next.auto_connect_boot = !next.auto_connect_boot;
-                let Some(dir) = android::data_dir() else {
-                    i.notify_error(&a.save_failed("data_dir unavailable"));
-                    return;
-                };
-                if android::set_auto_connect_on_boot(next.auto_connect_boot).is_err() {
-                    i.notify_error(&a.save_failed("SharedPreferences"));
-                    return;
-                }
-                match android::save_vpn_settings(dir, &next) {
-                    Ok(()) => {
-                        cfg.set(next);
-                        i.notify_success(a.saved);
-                    }
-                    Err(err) => {
-                        let _ = android::set_auto_connect_on_boot(!next.auto_connect_boot);
-                        i.notify_error(&a.save_failed(err));
-                    }
-                }
-            },
-        )
-    });
-
     let battery_row = dynamic(move || {
         let ignored = battery_ignored.get();
         let a = &t().settings.android_vpn;
@@ -301,10 +268,61 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
         view()
             .gap(px(2.))
             .child(mtu_row)
-            .child(boot_row)
             .child(battery_row)
             .child(per_app_body)
             .into_element(),
     )
     .into_element()
+}
+
+pub(super) fn boot_row(i: Inputs) -> AnyElement {
+    let cfg = i.android_vpn;
+    dynamic(move || {
+        let state = cfg.get();
+        let enabled = state.auto_connect_boot;
+        super::system::boot_reminder(enabled, !i.boot_request_pending.get(), move || {
+            if i.boot_request_pending.get_untracked() {
+                return;
+            }
+            i.boot_request_pending.set(true);
+            run_task(i.owner, async move {
+                if !enabled && !android::can_post_boot_reminder() {
+                    let _ =
+                        nsh::permissions::request(&["android.permission.POST_NOTIFICATIONS"]).await;
+                }
+                i.boot_request_pending.set(false);
+                if !enabled && !android::can_post_boot_reminder() {
+                    i.notify_warn(t().settings.android_vpn.boot_blocked);
+                    return;
+                }
+                // Re-read after the OS prompt to retain any intervening VPN edits.
+                let mut next = cfg.get_untracked();
+                next.auto_connect_boot = !enabled;
+                save_boot_reminder(i, next);
+            });
+        })
+    })
+    .into_element()
+}
+
+fn save_boot_reminder(i: Inputs, next: AndroidVpnSettings) {
+    let a = &t().settings.android_vpn;
+    let Some(dir) = android::data_dir() else {
+        i.notify_error(&a.save_failed("data_dir unavailable"));
+        return;
+    };
+    if android::set_auto_connect_on_boot(next.auto_connect_boot).is_err() {
+        i.notify_error(&a.save_failed("SharedPreferences"));
+        return;
+    }
+    match android::save_vpn_settings(dir, &next) {
+        Ok(()) => {
+            i.android_vpn.set(next);
+            i.notify_success(a.saved);
+        }
+        Err(err) => {
+            let _ = android::set_auto_connect_on_boot(!next.auto_connect_boot);
+            i.notify_error(&a.save_failed(err));
+        }
+    }
 }

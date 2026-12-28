@@ -687,8 +687,8 @@ fn search_entries(mobile: bool, release: bool) -> impl Iterator<Item = SearchEnt
             keywords: "",
         },
         SearchEntry {
-            tab: 1,
-            section: st.network.takeover,
+            tab: 0,
+            section: st.startup.title,
             label: st.android_vpn.boot_remind,
             keywords: st.android_vpn.boot_remind_hint,
         },

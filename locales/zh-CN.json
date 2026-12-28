@@ -785,6 +785,7 @@
       "saved": "VPN 设置已保存",
       "save_failed": "保存 VPN 设置失败：{err}",
       "boot_remind": "开机后提醒恢复连接",
+      "boot_blocked": "请在系统设置中允许 Clash Lite 通知，并开启开机提醒通知类别。",
       "boot_remind_hint": "已授权 VPN 并允许通知时，重启后提醒你打开应用，手动恢复连接。",
       "battery": "后台电池优化",
       "battery_hint": "将 Clash Lite 加入电池优化白名单，可减少后台 VPN 被系统回收。",

@@ -387,6 +387,13 @@ mod tests {
     fn mobile_search_only_exposes_available_controls() {
         let _guard = crate::ui::tests::preview_session();
         let s = &t().settings;
+        for label in [s.startup.default_open, s.android_vpn.boot_remind] {
+            let hits = search_entries(true, false)
+                .filter(|row| row.label == label)
+                .map(|row| (row.tab, row.section))
+                .collect::<Vec<_>>();
+            assert_eq!(hits, [(0, s.startup.title)]);
+        }
         let list: Vec<_> = search_entries(true, false).map(|row| row.label).collect();
         for hidden in [
             s.startup.window_display,

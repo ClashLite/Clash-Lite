@@ -41,13 +41,20 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
             if (VpnService.prepare(app) != null) {
                 return;
             }
-            if (ClashLiteVpnService.isRunning()) {
+            if (ClashLiteVpnService.isRunning() || !canNotify(app)) {
                 return;
             }
             postResumeNotification(app);
         } catch (Throwable ignored) {
             // Never crash during boot broadcast delivery.
         }
+    }
+
+    static boolean canNotify(Context context) {
+        NotificationManager nm = context.getSystemService(NotificationManager.class);
+        if (nm == null || !nm.areNotificationsEnabled()) return false;
+        NotificationChannel channel = nm.getNotificationChannel(CHANNEL_ID);
+        return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
     }
 
     private static void postResumeNotification(Context context) {

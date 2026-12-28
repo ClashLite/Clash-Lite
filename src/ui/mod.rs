@@ -116,6 +116,8 @@ struct Inputs {
     icon_rev: Signal<u64>,
     #[cfg(target_os = "android")]
     android_vpn: Signal<clashlite::platform::android::AndroidVpnSettings>,
+    #[cfg(target_os = "android")]
+    boot_request_pending: Signal<bool>,
     catalog: Signal<std::rc::Rc<Vec<apps::Application>>>,
     scanning: Signal<bool>,
     route_open: Signal<bool>,
@@ -1514,6 +1516,8 @@ impl Inputs {
             owner: Owner::current(),
             #[cfg(any(windows, target_os = "macos"))]
             icon_rev: signal(0),
+            #[cfg(target_os = "android")]
+            boot_request_pending: signal(false),
             #[cfg(target_os = "android")]
             android_vpn: signal(
                 clashlite::platform::android::data_dir()
