@@ -31,6 +31,28 @@ pub struct Routes {
     pub apps: BTreeMap<String, String>,
 }
 impl Routes {
+    /// Only convert the exact mapping the user confirmed. Never overwrite an app rule.
+    pub(crate) fn convert_site_to_app(
+        &mut self,
+        host: &str,
+        package: &str,
+        expected: &str,
+    ) -> Result<()> {
+        validate_process(package)?;
+        if !host.eq_ignore_ascii_case(package)
+            || self.sites.get(host).map(String::as_str) != Some(expected)
+            || self
+                .apps
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(package))
+        {
+            return Err(t().subscription.changed);
+        }
+        self.sites.remove(host);
+        self.apps.insert(package.to_owned(), expected.to_owned());
+        Ok(())
+    }
+
     pub fn target(&self, rule: &Rule) -> Option<&str> {
         self.overrides
             .iter()
@@ -2257,4 +2279,23 @@ rules: ["MATCH,DIRECT"]
             rules.len()
         );
     }
+}
+
+#[test]
+fn convert_site_to_package_preserves_target_and_rejects_conflicts() {
+    let mut routes = Routes::default();
+    let host = "com.xingin.xhs";
+    routes.sites.insert(host.into(), "Pick".into());
+    for (pkg, target) in [(host, "old"), ("other.app", "Pick")] {
+        assert!(routes.convert_site_to_app(host, pkg, target).is_err());
+        assert_eq!(routes.sites[host], "Pick");
+        assert!(routes.apps.is_empty());
+    }
+    routes.apps.insert(host.into(), "DIRECT".into());
+    assert!(routes.convert_site_to_app(host, host, "Pick").is_err());
+    assert_eq!(routes.apps[host], "DIRECT");
+    routes.apps.clear();
+    routes.convert_site_to_app(host, host, "Pick").unwrap();
+    assert!(!routes.sites.contains_key(host));
+    assert_eq!(routes.apps[host], "Pick");
 }

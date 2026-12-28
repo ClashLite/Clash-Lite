@@ -78,6 +78,12 @@ pub enum Operation {
         rule: crate::routing::Rule,
         target: Option<String>,
     },
+    ConvertSiteToApp {
+        id: u64,
+        host: String,
+        package: String,
+        expected_target: String,
+    },
     Site {
         id: u64,
         host: String,
@@ -896,6 +902,25 @@ impl Catalog {
                 }
                 crate::service::verify_core(exe)?;
                 crate::core::inspect(exe, dir, &raw, &p.routes)?;
+                return Ok(self);
+            }
+            ConvertSiteToApp {
+                id,
+                host,
+                package,
+                expected_target,
+            } => {
+                if Some(id) != self.active {
+                    return Err(t().subscription.changed.into());
+                }
+                let i = self.index(id)?;
+                let profile = &mut self.items[i];
+                let mut routes = profile.routes.clone();
+                routes.convert_site_to_app(&host, &package, &expected_target)?;
+                let raw = read_snapshot(&profile.path)?;
+                crate::service::verify_core(exe)?;
+                crate::core::inspect(exe, dir, &raw, &routes)?;
+                profile.routes = routes;
                 return Ok(self);
             }
             Site { id, host, target } => {

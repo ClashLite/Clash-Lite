@@ -477,6 +477,23 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             parents = parents.child(action(parent, ready, move || i.edit_app(&exe)));
         }
     }
+    let correction =
+        if cfg!(target_os = "android") && site && !i.manual_route.get() && i.route_open.get() {
+            let host = i.process.get();
+            let catalog = i.catalog.get();
+            let mut matches = catalog.iter().filter(|a| a.exe.eq_ignore_ascii_case(&host));
+            let package = matches.next().map(|a| a.exe.clone());
+            let target = routes.sites.get(&host).cloned();
+            if matches.next().is_none()
+                && !routes.apps.keys().any(|p| p.eq_ignore_ascii_case(&host))
+            {
+                package.zip(target).map(|(pkg, target)| (host, pkg, target))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
     let editor = view()
         .gap_3()
         .when_some(editing.clone(), |v, rule| {
@@ -592,6 +609,19 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     });
                 })),
         )
+        .when_some(correction, |v, (host, package, expected_target)| {
+            v.child(subtle(r.convert_hint))
+                .child(subtle(format!("{package} → {expected_target}")))
+                .child(action(r.convert_confirm, ready, move || {
+                    save(Operation::ConvertSiteToApp {
+                        id,
+                        host: host.clone(),
+                        package: package.clone(),
+                        expected_target: expected_target.clone(),
+                    });
+                    i.route_open.set(false);
+                }))
+        })
         .child(parents)
         .child(subtle(
             if cfg!(target_os = "android") && !site && editing.is_none() {
