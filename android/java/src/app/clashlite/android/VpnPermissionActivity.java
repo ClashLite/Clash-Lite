@@ -11,6 +11,7 @@ import android.os.Bundle;
  * Activity callback wrapper.
  */
 public final class VpnPermissionActivity extends Activity {
+    static final String GENERATION = "vpnPermissionGeneration";
     private static final int REQUEST_CODE_VPN = 4101;
     private boolean finishedReported;
 
@@ -54,6 +55,6 @@ public final class VpnPermissionActivity extends Activity {
             return;
         }
         finishedReported = true;
-        NativeBridge.notifyVpnPermissionResult(granted);
+        NativeBridge.notifyVpnPermissionResult(getIntent().getLongExtra(GENERATION, 0L), granted);
     }
 }

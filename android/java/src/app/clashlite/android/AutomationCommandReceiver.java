@@ -3,11 +3,7 @@ package app.clashlite.android;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.VpnService;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
 
 /**
  * Broadcast receiver for external automation tools (Tasker, MacroDroid, adb).
@@ -17,12 +13,6 @@ public final class AutomationCommandReceiver extends BroadcastReceiver {
     public static final String ACTION_CONNECT = "app.clashlite.android.action.CONNECT";
     public static final String ACTION_DISCONNECT = "app.clashlite.android.action.DISCONNECT";
     public static final String ACTION_RECONNECT = "app.clashlite.android.action.RECONNECT";
-
-    static final String KEY_LAST_PORT = "last_port";
-    static final String KEY_LAST_MTU = "last_mtu";
-    static final String KEY_LAST_PER_APP_ENABLE = "last_per_app_enable";
-    static final String KEY_LAST_PER_APP_WHITELIST = "last_per_app_whitelist";
-    static final String KEY_LAST_PER_APP_PACKAGES = "last_per_app_packages";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -52,24 +42,11 @@ public final class AutomationCommandReceiver extends BroadcastReceiver {
             openApp(context);
             return;
         }
-        SharedPreferences prefs = context.getSharedPreferences(
-                BootCompletedReceiver.PREFS_NAME, Context.MODE_PRIVATE);
-        int port = prefs.getInt(KEY_LAST_PORT, 0);
-        if (port <= 0 || port > 65535) {
+        // Only the shared service knows the current core, port and app policy.
+        // Replaying an old Builder configuration can route into a dead port.
+        if (!NativeBridge.connectVpn(reconnect)) {
             openApp(context);
-            return;
         }
-        if (reconnect && ClashLiteVpnService.isRunning()) {
-            ClashLiteVpnService.dispatchStop(context);
-        }
-        int mtu = prefs.getInt(KEY_LAST_MTU, 1500);
-        boolean perAppEnable = prefs.getBoolean(KEY_LAST_PER_APP_ENABLE, false);
-        boolean perAppWhitelist = prefs.getBoolean(KEY_LAST_PER_APP_WHITELIST, false);
-        Set<String> pkgSet = prefs.getStringSet(KEY_LAST_PER_APP_PACKAGES, new HashSet<>());
-        String[] packages = pkgSet != null ? pkgSet.toArray(new String[0]) : new String[0];
-        Arrays.sort(packages);
-        ClashLiteVpnService.dispatchStart(
-                context, port, mtu, perAppEnable, perAppWhitelist, packages);
     }
 
     private static void openApp(Context context) {

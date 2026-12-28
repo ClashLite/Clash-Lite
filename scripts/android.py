@@ -64,6 +64,7 @@ REQUIRED_JNI_SYMBOLS = (
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult",
     "Java_app_clashlite_android_NativeBridge_nativeToggleVpnFromTile",
+    "Java_app_clashlite_android_NativeBridge_nativeConnectVpn",
     "Java_app_clashlite_android_NativeBridge_nativeUiState",
     "Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult",
 )

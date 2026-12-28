@@ -164,11 +164,12 @@ pub extern "C" fn clashlite_android_enhance_worker() {
 pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnVpnStarted(
     mut env: JNIEnv<'_>,
     _cls: JClass<'_>,
+    generation: i64,
     ok: jboolean,
     error: JString<'_>,
 ) {
     let msg = env.get_string(&error).map(String::from).unwrap_or_default();
-    network::android::on_vpn_started(ok != 0, msg);
+    network::android::on_vpn_started(generation as u64, ok != 0, msg);
 }
 
 /// Called from `app.clashlite.android.NativeBridge.nativeOnVpnStopped`.
@@ -177,13 +178,14 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnVpnStarte
 pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped(
     mut env: JNIEnv<'_>,
     _cls: JClass<'_>,
+    generation: i64,
     reason: JString<'_>,
 ) {
     let msg = env
         .get_string(&reason)
         .map(String::from)
         .unwrap_or_default();
-    network::android::on_vpn_stopped(&msg);
+    network::android::on_vpn_stopped(generation as u64, &msg);
 }
 
 /// Called from `app.clashlite.android.NativeBridge.nativeOnVpnPermissionResult`.
@@ -192,9 +194,29 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnVpnStoppe
 pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult(
     _env: JNIEnv<'_>,
     _cls: JClass<'_>,
+    generation: i64,
     granted: jboolean,
 ) {
-    network::android::on_vpn_permission_result(granted != 0);
+    network::android::on_vpn_permission_result(generation as u64, granted != 0);
+}
+
+/// Route automation through the same service queue as the power button.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeConnectVpn(
+    _env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    reconnect: jboolean,
+) -> jboolean {
+    let status = session::status();
+    let active = status.network.tun();
+    if !clashlite::commands::can_toggle(&status, "tun", active) {
+        return 0;
+    }
+    if let Some(msg) = network::android::connect_command(active, reconnect != 0) {
+        session::send(msg);
+    }
+    1
 }
 
 /// Called from `app.clashlite.android.NativeBridge.nativeToggleVpnFromTile`.
@@ -252,16 +274,20 @@ static JNI_KEEP_UI_STATE: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean, j
 // `nsh-cli`'s generated cdylib wrapper.
 #[cfg(target_os = "android")]
 #[used]
-static JNI_KEEP_STARTED: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean, JString<'_>) =
+static JNI_KEEP_STARTED: extern "system" fn(JNIEnv<'_>, JClass<'_>, i64, jboolean, JString<'_>) =
     Java_app_clashlite_android_NativeBridge_nativeOnVpnStarted;
 #[cfg(target_os = "android")]
 #[used]
-static JNI_KEEP_STOPPED: extern "system" fn(JNIEnv<'_>, JClass<'_>, JString<'_>) =
+static JNI_KEEP_STOPPED: extern "system" fn(JNIEnv<'_>, JClass<'_>, i64, JString<'_>) =
     Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped;
 #[cfg(target_os = "android")]
 #[used]
-static JNI_KEEP_PERM: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean) =
+static JNI_KEEP_PERM: extern "system" fn(JNIEnv<'_>, JClass<'_>, i64, jboolean) =
     Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult;
+#[cfg(target_os = "android")]
+#[used]
+static JNI_KEEP_CONNECT: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean) -> jboolean =
+    Java_app_clashlite_android_NativeBridge_nativeConnectVpn;
 #[cfg(target_os = "android")]
 #[used]
 static JNI_KEEP_TILE: extern "system" fn(JNIEnv<'_>, JClass<'_>) =

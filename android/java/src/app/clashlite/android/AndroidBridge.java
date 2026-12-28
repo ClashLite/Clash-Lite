@@ -98,8 +98,9 @@ public final class AndroidBridge {
         return VpnService.prepare(context);
     }
 
-    public static void requestVpnPermission(Context context) {
-        Intent intent = new Intent(context, VpnPermissionActivity.class);
+    public static void requestVpnPermission(Context context, long generation) {
+        Intent intent = new Intent(context, VpnPermissionActivity.class)
+                .putExtra(VpnPermissionActivity.GENERATION, generation);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         context.startActivity(intent);
     }
@@ -188,13 +189,14 @@ public final class AndroidBridge {
 
     public static void startVpnService(
             Context context,
+            long generation,
             int port,
             int mtu,
             boolean perAppEnable,
             boolean perAppWhitelist,
             String[] packages) {
         ClashLiteVpnService.dispatchStart(
-                context, port, mtu, perAppEnable, perAppWhitelist, packages);
+                context, generation, port, mtu, perAppEnable, perAppWhitelist, packages);
     }
 
     public static void stopVpnService(Context context) {

@@ -1,7 +1,6 @@
 //! Android `VpnService` session coordination.
 //!
-//! Concord itself runs only a local mixed port on Android; system traffic is
-//! captured by `ClashLiteVpnService` and forwarded via `hev-socks5-tunnel`.
+//! Android passes its TUN to embedded Concord or the hev fallback.
 //! This module coordinates the synchronous wait between `Backend::tun(true)`
 //! and the Java callback confirming `establish()` + tunnel startup.
 
@@ -37,19 +36,25 @@ impl VpnWaiter {
 
     fn begin(&self) -> u64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.generation = st.generation.wrapping_add(1);
+        st.generation = st.generation.wrapping_add(1).max(1);
         st.result = None;
+        self.changed.notify_all();
         st.generation
     }
 
-    fn complete(&self, result: Result<(), String>) {
+    // Return whether this event belongs to the current service. A revoke
+    // remains relevant after successful startup, but never after replacement.
+    fn complete(&self, generation: u64, result: Result<(), String>) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Preserve the first failure when teardown immediately follows it.
-        if st.result.is_some() {
-            return;
+        if generation != st.generation {
+            return false;
         }
-        st.result = Some(result);
-        self.changed.notify_all();
+        if st.result.is_none() {
+            st.result = Some(result);
+            self.changed.notify_all();
+        }
+        true
     }
 
     fn wait(&self, generation: u64, timeout: Duration) -> Result<(), String> {
@@ -59,21 +64,20 @@ impl VpnWaiter {
             if st.generation != generation {
                 return Err("VPN start cancelled".into());
             }
-            if let Some(res) = st.result.take() {
+            if let Some(res) = st.result.clone() {
                 return res;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("VPN service start timed out".into());
+                let timeout = Err("VPN service start timed out".into());
+                st.result = Some(timeout.clone());
+                return timeout;
             }
-            let (guard, timed_out) = self
+            st = self
                 .changed
                 .wait_timeout(st, remaining)
-                .unwrap_or_else(|e| e.into_inner());
-            st = guard;
-            if timed_out.timed_out() && st.result.is_none() {
-                return Err("VPN service start timed out".into());
-            }
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 }
@@ -109,12 +113,26 @@ pub fn wait_vpn_permission(generation: u64, timeout: Duration) -> Result<(), Str
 }
 
 /// Invoked from JNI when `VpnPermissionActivity` finishes.
-pub fn on_vpn_permission_result(granted: bool) {
-    perm_waiter().complete(if granted {
-        Ok(())
-    } else {
-        Err("VPN permission denied".into())
-    });
+pub fn on_vpn_permission_result(generation: u64, granted: bool) {
+    perm_waiter().complete(
+        generation,
+        if granted {
+            Ok(())
+        } else {
+            Err("VPN permission denied".into())
+        },
+    );
+}
+
+/// CONNECT is idempotent. RECONNECT must not send a disconnect that
+/// races with the replacement TUN. Restart keeps the active network mode.
+pub fn connect_command(active: bool, reconnect: bool) -> Option<crate::service::Message> {
+    use crate::service::{Action, Message};
+    match (active, reconnect) {
+        (false, _) => Some(Message::Network(super::Mode::Tun)),
+        (true, true) => Some(Message::Run(Action::Restart)),
+        (true, false) => None,
+    }
 }
 
 /// Registers a callback fired when Android revokes or stops the VPN outside the
@@ -125,16 +143,18 @@ pub fn register_stop_callback(f: impl Fn(&str) + Send + Sync + 'static) {
 }
 
 /// Invoked from JNI when `ClashLiteVpnService` finishes starting (or fails).
-pub fn on_vpn_started(ok: bool, error: String) {
-    waiter().complete(if ok { Ok(()) } else { Err(error) });
+pub fn on_vpn_started(generation: u64, ok: bool, error: String) {
+    waiter().complete(generation, if ok { Ok(()) } else { Err(error) });
 }
 
 /// Invoked from JNI when `ClashLiteVpnService` stops or is revoked externally.
-pub fn on_vpn_stopped(reason: &str) {
+pub fn on_vpn_stopped(generation: u64, reason: &str) {
     if expected_stop(reason) {
         return;
     }
-    waiter().complete(Err(reason.to_owned()));
+    if !waiter().complete(generation, Err(reason.to_owned())) {
+        return;
+    }
     if let Some(cb) = ON_STOP.get() {
         cb(reason);
     }
@@ -196,8 +216,8 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
         per_app_packages: saved.per_app_packages,
     };
     let generation = waiter().begin();
-    if android::start_vpn_service(&cfg).is_err() {
-        waiter().complete(Err("startService failed".into()));
+    if android::start_vpn_service(&cfg, generation).is_err() {
+        waiter().complete(generation, Err("startService failed".into()));
         return Err(crate::i18n::t().settings.android_vpn.start_failed);
     }
     waiter()
@@ -225,6 +245,22 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn automation_never_toggles_an_active_vpn_off() {
+        use crate::service::{Action, Message};
+        assert!(connect_command(true, false).is_none());
+        assert!(matches!(
+            connect_command(true, true),
+            Some(Message::Run(Action::Restart))
+        ));
+        for reconnect in [true, false] {
+            assert!(matches!(
+                connect_command(false, reconnect),
+                Some(Message::Network(crate::network::Mode::Tun))
+            ));
+        }
+    }
+
+    #[test]
     fn only_backend_stop_is_ignored_during_profile_restart() {
         assert!(expected_stop("backend_stop"));
         for reason in ["stopped", "revoked", "destroyed"] {
@@ -236,13 +272,29 @@ mod tests {
     fn late_stop_cannot_overwrite_failure_or_complete_replacement() {
         let w = VpnWaiter::new();
         let old = w.begin();
-        w.complete(Err("empty_allowlist".into()));
-        w.complete(Err("destroyed".into()));
+        w.complete(old, Err("empty_allowlist".into()));
+        w.complete(old, Err("destroyed".into()));
         assert_eq!(w.wait(old, Duration::ZERO).unwrap_err(), "empty_allowlist");
         let new = w.begin();
         assert!(w.wait(old, Duration::ZERO).is_err());
-        w.complete(Ok(()));
+        assert!(!w.complete(old, Err("destroyed".into())));
+        w.complete(new, Ok(()));
         assert!(w.wait(new, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn late_consent_cannot_grant_or_deny_a_retry() {
+        let w = VpnWaiter::new();
+        let expired = w.begin();
+        let timeout = w.wait(expired, Duration::ZERO);
+        assert!(timeout.is_err());
+        w.complete(expired, Ok(()));
+        assert_eq!(w.wait(expired, Duration::ZERO), timeout);
+        let retry = w.begin();
+        assert!(!w.complete(expired, Ok(())));
+        assert!(!w.complete(expired, Err("denied".into())));
+        assert!(w.complete(retry, Err("retry denied".into())));
+        assert_eq!(w.wait(retry, Duration::ZERO).unwrap_err(), "retry denied");
     }
 
     #[test]
@@ -253,7 +305,7 @@ mod tests {
         let w_ok = Arc::clone(&w);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            w_ok.complete(Ok(()));
+            w_ok.complete(g1, Ok(()));
         });
         assert!(w.wait(g1, Duration::from_secs(1)).is_ok());
 
@@ -261,7 +313,7 @@ mod tests {
         let w_err = Arc::clone(&w);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            w_err.complete(Err("revoked".into()));
+            w_err.complete(g2, Err("revoked".into()));
         });
         assert_eq!(w.wait(g2, Duration::from_secs(1)).unwrap_err(), "revoked");
 

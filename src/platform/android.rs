@@ -623,13 +623,13 @@ mod jni_bridge {
         })
     }
 
-    pub fn request_vpn_permission() -> Result<(), String> {
+    pub fn request_vpn_permission(generation: u64) -> Result<(), String> {
         with_bridge(|env, cls, ctx| {
             env.call_static_method(
                 cls,
                 "requestVpnPermission",
-                "(Landroid/content/Context;)V",
-                &[JValue::Object(ctx)],
+                "(Landroid/content/Context;J)V",
+                &[JValue::Object(ctx), JValue::Long(generation as i64)],
             )
             .map_err(|e| clear_err(env, e))?;
             Ok(())
@@ -681,7 +681,7 @@ mod jni_bridge {
         }
     }
 
-    pub fn start_vpn_service(cfg: &VpnConfig) -> Result<(), String> {
+    pub fn start_vpn_service(cfg: &VpnConfig, generation: u64) -> Result<(), String> {
         with_bridge(|env, cls, ctx| {
             let arr = env
                 .new_object_array(
@@ -699,9 +699,10 @@ mod jni_bridge {
             env.call_static_method(
                 cls,
                 "startVpnService",
-                "(Landroid/content/Context;IIZZ[Ljava/lang/String;)V",
+                "(Landroid/content/Context;JIIZZ[Ljava/lang/String;)V",
                 &[
                     JValue::Object(ctx),
+                    JValue::Long(generation as i64),
                     JValue::Int(i32::from(cfg.mixed_port)),
                     JValue::Int(i32::from(cfg.clamped_mtu())),
                     JValue::Bool(u8::from(cfg.per_app_enable)),
@@ -984,7 +985,7 @@ pub fn vpn_prepared() -> bool {
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn start_vpn_service(_cfg: &VpnConfig) -> Result<(), String> {
+pub fn start_vpn_service(_cfg: &VpnConfig, _generation: u64) -> Result<(), String> {
     Err("Android VPN is unavailable on this platform".into())
 }
 

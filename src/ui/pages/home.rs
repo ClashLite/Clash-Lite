@@ -633,8 +633,8 @@ async fn ensure_android_vpn_consent() -> Result<(), String> {
         return Ok(());
     }
     let generation = clashlite::network::android::begin_vpn_permission();
-    if clashlite::platform::android::request_vpn_permission().is_err() {
-        clashlite::network::android::on_vpn_permission_result(false);
+    if clashlite::platform::android::request_vpn_permission(generation).is_err() {
+        clashlite::network::android::on_vpn_permission_result(generation, false);
         return Err(t().home.vpn_prompt_failed.to_owned());
     }
     let (tx, rx) = async_channel::bounded(1);

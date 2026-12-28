@@ -7,10 +7,7 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
-import java.util.Arrays;
-import java.util.HashSet;
 import android.net.ProxyInfo;
 import android.net.VpnService;
 import android.os.Build;
@@ -50,6 +47,8 @@ public final class ClashLiteVpnService extends VpnService {
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
     private Runnable pendingStop;
+    private static final String EXTRA_GENERATION = "vpnGeneration";
+    private long activeGeneration;
     private volatile ParcelFileDescriptor vpnInterface;
     private Concord tunnelCore;
     private PowerManager.WakeLock wakeLock;
@@ -123,7 +122,7 @@ public final class ClashLiteVpnService extends VpnService {
             boolean perAppEnable = intent.getBooleanExtra(EXTRA_PER_APP_ENABLE, false);
             boolean perAppWhitelist = intent.getBooleanExtra(EXTRA_PER_APP_WHITELIST, false);
             String[] packages = intent.getStringArrayExtra(EXTRA_PER_APP_PACKAGES);
-            startVpn(port, mtu, perAppEnable, perAppWhitelist, packages);
+            startVpn(intent.getLongExtra(EXTRA_GENERATION, 0L), port, mtu, perAppEnable, perAppWhitelist, packages);
             return START_STICKY;
         }
         return START_NOT_STICKY;
@@ -154,6 +153,7 @@ public final class ClashLiteVpnService extends VpnService {
     }
 
     private void startVpn(
+            long generation,
             int port,
             int mtu,
             boolean perAppEnable,
@@ -164,13 +164,13 @@ public final class ClashLiteVpnService extends VpnService {
             // (for example when every allowed application has been removed).
             startForegroundCompat(buildNotification(lastTitle, "Connecting..."));
             if (port <= 0 || port > 65535) {
-                NativeBridge.notifyVpnStarted(false, "invalid port");
+                NativeBridge.notifyVpnStarted(generation, false, "invalid port");
                 stopSelf();
                 return;
             }
             Concord core = Concord.current();
             if (core == null && !Tun2SocksBridge.isAvailable()) {
-                NativeBridge.notifyVpnStarted(false, "hev-socks5-tunnel unavailable");
+                NativeBridge.notifyVpnStarted(generation, false, "hev-socks5-tunnel unavailable");
                 stopSelf();
                 return;
             }
@@ -186,7 +186,7 @@ public final class ClashLiteVpnService extends VpnService {
                         getPackageManager().getApplicationInfo(name, 0);
                         builder.addAllowedApplication(name);
                     }, builder::addDisallowedApplication)) {
-                NativeBridge.notifyVpnStarted(false, "empty_allowlist");
+                NativeBridge.notifyVpnStarted(generation, false, "empty_allowlist");
                 stopVpn("empty_allowlist");
                 stopSelf();
                 return;
@@ -213,7 +213,6 @@ public final class ClashLiteVpnService extends VpnService {
                 builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
             }
 
-            saveLastConfig(port, mtu, perAppEnable, perAppWhitelist, packages);
 
             ParcelFileDescriptor oldIface = vpnInterface;
             // Only keep the CPU awake while swapping the tunnel. A lost callback
@@ -222,13 +221,14 @@ public final class ClashLiteVpnService extends VpnService {
             ParcelFileDescriptor newIface = builder.establish();
             if (newIface == null) {
                 stopVpn("establish failed");
-                NativeBridge.notifyVpnStarted(false, "VpnService.establish returned null");
+                NativeBridge.notifyVpnStarted(generation, false, "VpnService.establish returned null");
                 stopSelf();
                 return;
             }
             running = false;
             if (oldIface != null && tunnelCore == null && core != null) Tun2SocksBridge.stopAsync();
             tunnelCore = core;
+            activeGeneration = generation;
             vpnInterface = newIface;
             if (oldIface != null) {
                 try {
@@ -246,11 +246,11 @@ public final class ClashLiteVpnService extends VpnService {
                 if (nm != null) {
                     nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
                 }
-                NativeBridge.notifyVpnStarted(true, "");
+                NativeBridge.notifyVpnStarted(generation, true, "");
             });
             Runnable failed = () -> main.post(() -> {
                 if (vpnInterface != newIface) return;
-                NativeBridge.notifyVpnStarted(false, "tunnel failed");
+                NativeBridge.notifyVpnStarted(generation, false, "tunnel failed");
                 stopVpn("tunnel failed");
                 stopSelf();
             });
@@ -261,7 +261,7 @@ public final class ClashLiteVpnService extends VpnService {
             }
         } catch (Throwable t) {
             stopVpn("start exception");
-            NativeBridge.notifyVpnStarted(false, "start exception");
+            NativeBridge.notifyVpnStarted(generation, false, "start exception");
             stopSelf();
         }
     }
@@ -287,31 +287,6 @@ public final class ClashLiteVpnService extends VpnService {
             }
         }
         return !include || matched;
-    }
-
-    private void saveLastConfig(
-            int port,
-            int mtu,
-            boolean perAppEnable,
-            boolean perAppWhitelist,
-            String[] packages) {
-        try {
-            SharedPreferences prefs = getSharedPreferences(
-                    BootCompletedReceiver.PREFS_NAME, Context.MODE_PRIVATE);
-            HashSet<String> pkgSet = new HashSet<>();
-            if (packages != null) {
-                pkgSet.addAll(Arrays.asList(packages));
-            }
-            prefs.edit()
-                    .putInt(AutomationCommandReceiver.KEY_LAST_PORT, port)
-                    .putInt(AutomationCommandReceiver.KEY_LAST_MTU, mtu)
-                    .putBoolean(AutomationCommandReceiver.KEY_LAST_PER_APP_ENABLE, perAppEnable)
-                    .putBoolean(AutomationCommandReceiver.KEY_LAST_PER_APP_WHITELIST, perAppWhitelist)
-                    .putStringSet(AutomationCommandReceiver.KEY_LAST_PER_APP_PACKAGES, pkgSet)
-                    .apply();
-        } catch (Exception ignored) {
-            // Best-effort cache for automation reconnects.
-        }
     }
 
     private String writeTun2SocksConfig(int port, int mtu) throws Exception {
@@ -363,7 +338,7 @@ public final class ClashLiteVpnService extends VpnService {
         stopForeground(STOP_FOREGROUND_REMOVE);
         if (iface != null) {
             refreshTileState();
-            NativeBridge.notifyVpnStopped(reason);
+            NativeBridge.notifyVpnStopped(activeGeneration, reason);
         }
     }
 
@@ -469,6 +444,7 @@ public final class ClashLiteVpnService extends VpnService {
 
     public static void dispatchStart(
             Context context,
+            long generation,
             int port,
             int mtu,
             boolean perAppEnable,
@@ -476,6 +452,7 @@ public final class ClashLiteVpnService extends VpnService {
             String[] packages) {
         Intent intent = new Intent(context, ClashLiteVpnService.class)
                 .setAction(ACTION_START)
+                .putExtra(EXTRA_GENERATION, generation)
                 .putExtra(EXTRA_PORT, port)
                 .putExtra(EXTRA_MTU, mtu)
                 .putExtra(EXTRA_PER_APP_ENABLE, perAppEnable)
