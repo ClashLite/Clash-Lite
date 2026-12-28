@@ -305,7 +305,6 @@ impl Editor {
         self.close()
     }
 
-    #[cfg(any(target_os = "android", test))]
     pub(in crate::ui) fn back(self) -> bool {
         if self.is_dismissible() {
             self.dismiss();

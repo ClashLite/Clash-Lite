@@ -4,6 +4,128 @@ use super::*;
 const PRIMARY_TABS: [Page; 4] = [Page::Home, Page::Proxy, Page::Files, Page::Rules];
 const MORE_PAGES: [Page; 4] = [Page::Links, Page::Test, Page::Logs, Page::Settings];
 
+pub(super) fn listen_back(
+    page: Signal<Page>,
+    inputs: Inputs,
+    more_open: Signal<bool>,
+    picker: Signal<bool>,
+    sections: [Signal<Option<features::Tab>>; 2],
+) {
+    on_back_press(move || {
+        let status = session::status();
+        if status.update_prompt || status.update_confirm {
+            session::send(Message::Update(clashlite::updater::Action::Dismiss));
+            return true;
+        }
+        if more_open.get_untracked() {
+            more_open.set(false);
+            return true;
+        }
+        if picker.get_untracked() {
+            picker.set(false);
+            return true;
+        }
+        if inputs.dashboard.get_untracked().is_some() {
+            inputs.dashboard.set(None);
+            return true;
+        }
+        if inputs.accent_dialog.get_untracked() {
+            inputs.accent_dialog.set(false);
+            return true;
+        }
+        if page.get_untracked() == Page::Settings {
+            if inputs.generated_config.get_untracked().is_some() {
+                inputs.generated_config.set(None);
+                return true;
+            }
+            for prompt in [
+                inputs.confirm_reset,
+                inputs.confirm_fail_open,
+                #[cfg(unix)]
+                inputs.vault_off,
+            ] {
+                if prompt.get_untracked() {
+                    prompt.set(false);
+                    return true;
+                }
+            }
+            if features::back(sections[1]) {
+                return true;
+            }
+        }
+        if inputs.settings_search_open.get_untracked() && page.get_untracked() == Page::Settings {
+            inputs.settings_search_open.set(false);
+            inputs.settings_query.set(String::new());
+            return true;
+        }
+        if page.get_untracked() == Page::Links {
+            if inputs.links_close_confirm.get_untracked() {
+                inputs.links_close_confirm.set(false);
+                return true;
+            }
+            if inputs.flow_detail.get_untracked().is_some() {
+                inputs.flow_detail.set(None);
+                return true;
+            }
+        }
+        if page.get_untracked() == Page::Rules && inputs.route_open.get_untracked() {
+            inputs.route_open.set(false);
+            return true;
+        }
+        if page.get_untracked() == Page::Test && inputs.confirm_repair.get_untracked() {
+            inputs.confirm_repair.set(false);
+            return true;
+        }
+        if page.get_untracked() == Page::Logs && inputs.log_expanded.get_untracked().is_some() {
+            inputs.log_expanded.set(None);
+            return true;
+        }
+        if page.get_untracked() == Page::Home && inputs.traffic_history.get_untracked() {
+            inputs.traffic_history.set(false);
+            return true;
+        }
+        if page.get_untracked() == Page::Files
+            && (features::back(sections[0]) || inputs.files.back())
+        {
+            return true;
+        }
+        if page.get_untracked() == Page::Proxy && inputs.node_detail.get_untracked().is_some() {
+            inputs.node_detail.set(None);
+            return true;
+        }
+        if page.get_untracked() == Page::Proxy && inputs.proxy_modal.get_untracked().is_some() {
+            inputs.proxy_modal.set(None);
+            return true;
+        }
+        if page.get_untracked() == Page::Settings {
+            if !inputs.settings_query.get_untracked().is_empty() {
+                inputs.settings_query.set(String::new());
+                inputs.settings_search_open.set(false);
+                return true;
+            }
+            if inputs.settings_mobile_detail.get_untracked() {
+                inputs.settings_mobile_detail.set(false);
+                return true;
+            }
+        }
+        if page.get_untracked() == Page::Proxy && inputs.proxy_search_open.get_untracked() {
+            inputs.proxy_search_open.set(false);
+            let group = inputs.selected_group.get_untracked();
+            let mut queries = inputs.group_queries.get_untracked();
+            queries.remove(&group);
+            inputs.group_queries.set(queries);
+            return true;
+        }
+        if page.get_untracked() != Page::Home {
+            navigate(page, Page::Home);
+            return true;
+        }
+        // On Home, yield to Android so the activity moves to background while
+        // the foreground VPN service continues running.
+        false
+    });
+}
+
 pub(super) fn minimal_page(page: Page, enabled: bool) -> bool {
     enabled && page == Page::Home
 }
@@ -262,6 +384,60 @@ pub(super) fn navigation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_back_in_real_extension_modal_keeps_edit_until_confirmed() {
+        #[component]
+        fn ExtensionPreview() -> impl IntoElement {
+            let i = Inputs::new();
+            let page = signal(Page::Files);
+            let section = signal(Some(features::Tab::Enhance));
+            listen_back(
+                page,
+                i,
+                signal(false),
+                signal(false),
+                [section, signal(None)],
+            );
+            features::section(Page::Files, i, section, move || {
+                dynamic(move || text(format!("destination-{:?}", page.get()))).into_element()
+            })
+        }
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ExtensionPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_environment("Android back", |env| {
+            env.os = nsh_core::platform::Os::Android
+        })
+        .unwrap();
+        app.set_viewport(nsh_core::Size::new(px(393.), px(851.)))
+            .unwrap();
+        app.wait_for("id:enhance-empty-card-0").unwrap();
+        app.press("id:enhance-empty-card-0").unwrap();
+        app.wait_for("id:enhance-name-input").unwrap();
+        app.type_text("id:enhance-name-input", "pending").unwrap();
+        app.back().unwrap();
+        app.wait_for("id:enhance-discard-confirm").unwrap();
+        app.back().unwrap();
+        app.wait_for_gone(
+            "id:enhance-discard-confirm",
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap();
+        app.wait_for("id:enhance-name-input").unwrap();
+        app.back().unwrap();
+        app.press("id:enhance-discard-confirm").unwrap();
+        app.wait_for("id:enhance-list-view").unwrap();
+        app.back().unwrap();
+        app.wait_for_gone("id:enhance-v4-panel", std::time::Duration::from_secs(1))
+            .unwrap();
+        app.wait_for("destination-Files").unwrap();
+        app.back().unwrap();
+        app.wait_for("destination-Home").unwrap();
+    }
 
     #[component]
     fn MobileNavigationPreview() -> impl IntoElement {

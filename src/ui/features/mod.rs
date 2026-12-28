@@ -16,6 +16,18 @@ pub(super) enum Tab {
     Migration,
 }
 
+// Android can deliver Back through the modal or the root listener while
+// the native modal is being attached. Both must respect pending edits.
+pub(super) fn back(selected: Signal<Option<Tab>>) -> bool {
+    let Some(tab) = selected.get_untracked() else {
+        return false;
+    };
+    if tab != Tab::Enhance || !enhance::handle_escape() {
+        selected.set(None);
+    }
+    true
+}
+
 pub(super) fn section(
     parent: Page,
     inputs: Inputs,
@@ -34,9 +46,7 @@ pub(super) fn section(
                 .animation(nsh_core::ModalAnimation::None)
                 .close_on_escape(false)
                 .on_cancel(move || {
-                    if !enhance::handle_escape(close) {
-                        close();
-                    }
+                    back(selected);
                 })
                 .on_close(close)
                 .child(
@@ -52,9 +62,7 @@ pub(super) fn section(
                                 .bg(rgba(0x00000078))
                                 .test_id("modal-backdrop")
                                 .on_press(move || {
-                                    if !enhance::handle_escape(close) {
-                                        close();
-                                    }
+                                    back(selected);
                                 }),
                         )
                         .child(enhance::panel(close)),

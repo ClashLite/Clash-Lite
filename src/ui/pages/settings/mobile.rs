@@ -307,9 +307,15 @@ mod tests {
     #[component]
     fn CategoryPreview() -> impl IntoElement {
         let i = Inputs::new();
-        view()
-            .size_full()
-            .child(settings_mobile(i, signal(0), signal(None)))
+        let page = signal(Page::Settings);
+        let sections = [signal(None), signal(None)];
+        crate::ui::mobile_nav::listen_back(page, i, signal(false), signal(false), sections);
+        view().size_full().child(dynamic(move || {
+            if page.get() == Page::Home {
+                return text("home-after-settings").into_element();
+            }
+            settings_mobile(i, signal(0), sections[1]).into_element()
+        }))
     }
 
     #[test]
@@ -322,6 +328,10 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.set_viewport(nsh_core::Size::new(px(320.), px(800.)))
             .unwrap();
+        app.set_environment("Android back", |env| {
+            env.os = nsh_core::platform::Os::Android
+        })
+        .unwrap();
         use nsh_core::platform::ColorScheme;
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
             app.set_environment("settings scheme", |env| env.color_scheme = scheme)
@@ -340,7 +350,13 @@ mod tests {
             app.wait_for("id:mobile-category-back").unwrap();
             app.press("id:mobile-category-back").unwrap();
             app.wait_for("id:mobile-category-5").unwrap();
+            app.press("id:mobile-category-0").unwrap();
+            app.wait_for("id:mobile-category-back").unwrap();
+            app.back().unwrap();
+            app.wait_for("id:mobile-category-5").unwrap();
         }
+        app.back().unwrap();
+        app.wait_for("home-after-settings").unwrap();
     }
 
     #[component]

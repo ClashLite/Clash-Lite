@@ -2376,39 +2376,55 @@ pub(super) fn modal_frame(
         .animation(nsh_core::ModalAnimation::None)
         .on_close(on_close)
         .close_on_escape(escape_close)
+        .child(modal_panel(
+            max_width,
+            height,
+            escape_close,
+            on_close,
+            padded,
+            panel_content,
+        ))
+}
+
+pub(super) fn modal_panel(
+    max_width: f32,
+    height: Option<f32>,
+    backdrop_close: bool,
+    on_close: impl Fn() + Copy + 'static,
+    padded: bool,
+    panel_content: impl IntoElement,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .p_5()
+        .items_center()
+        .justify_center()
         .child(
             view()
-                .flex_1()
-                .p_5()
-                .items_center()
-                .justify_center()
-                .child(
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x00000078))
-                        .test_id("modal-backdrop")
-                        .when(escape_close, |v| v.on_press(on_close)),
-                )
-                .child(
-                    view()
-                        .w_full()
-                        .max_w(px(max_width))
-                        .when_some(height, |v, h| v.h(relative(h)))
-                        .when(height.is_none(), |v| v.max_h(relative(0.92)))
-                        .bg(surface())
-                        .border_1()
-                        .border_color(edge())
-                        .text_color(ink())
-                        .rounded(px(if cfg!(target_os = "android") {
-                            22.
-                        } else {
-                            CARD_RADIUS
-                        }))
-                        .when(padded, |v| v.p_5().gap_3())
-                        .when(!padded, |v| v.overflow_hidden())
-                        .child(panel_content),
-                ),
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x00000078))
+                .test_id("modal-backdrop")
+                .when(backdrop_close, |v| v.on_press(on_close)),
+        )
+        .child(
+            view()
+                .w_full()
+                .max_w(px(max_width))
+                .when_some(height, |v, h| v.h(relative(h)))
+                .when(height.is_none(), |v| v.max_h(relative(0.92)))
+                .bg(surface())
+                .border_1()
+                .border_color(edge())
+                .text_color(ink())
+                .rounded(px(if cfg!(target_os = "android") {
+                    22.
+                } else {
+                    CARD_RADIUS
+                }))
+                .when(padded, |v| v.p_5().gap_3())
+                .when(!padded, |v| v.overflow_hidden())
+                .child(panel_content),
         )
 }
 
