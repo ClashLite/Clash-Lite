@@ -69,6 +69,8 @@ public final class ClashLiteVpnService extends VpnService {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
+            // A sticky restart cannot reconstruct the previous TUN or its allowlist.
+            if (vpnInterface == null) stopSelf(startId);
             return START_NOT_STICKY;
         }
         String action = intent.getAction();
@@ -94,6 +96,11 @@ public final class ClashLiteVpnService extends VpnService {
             return START_NOT_STICKY;
         }
         if (ACTION_UPDATE_NOTIFICATION.equals(action)) {
+            // A queued sample may arrive after stopSelf or revocation.
+            if (vpnInterface == null) {
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
             String title = intent.getStringExtra(EXTRA_TITLE);
             String subtitle = intent.getStringExtra(EXTRA_SUBTITLE);
             if (title != null && !title.isEmpty()) {
@@ -209,6 +216,9 @@ public final class ClashLiteVpnService extends VpnService {
             saveLastConfig(port, mtu, perAppEnable, perAppWhitelist, packages);
 
             ParcelFileDescriptor oldIface = vpnInterface;
+            // Only keep the CPU awake while swapping the tunnel. A lost callback
+            // must not leave the device awake for the lifetime of the VPN.
+            acquireWakeLock();
             ParcelFileDescriptor newIface = builder.establish();
             if (newIface == null) {
                 stopVpn("establish failed");
@@ -229,8 +239,8 @@ public final class ClashLiteVpnService extends VpnService {
             }
             Runnable started = () -> main.post(() -> {
                 if (vpnInterface != newIface) return;
+                releaseWakeLock();
                 running = true;
-                acquireWakeLock();
                 refreshTileState();
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                 if (nm != null) {
@@ -364,9 +374,9 @@ public final class ClashLiteVpnService extends VpnService {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             if (pm != null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClashLite:VpnLock");
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClashLite:TunnelStart");
                 wakeLock.setReferenceCounted(false);
-                wakeLock.acquire();
+                wakeLock.acquire(30_000L);
             }
         } catch (Exception ignored) {
             // WakeLock is optional.

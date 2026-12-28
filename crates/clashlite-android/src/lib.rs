@@ -11,6 +11,9 @@
 
 use nsh_core::prelude::*;
 
+#[cfg(any(target_os = "android", test))]
+mod geo_asset;
+
 #[cfg(target_os = "android")]
 use clashlite::{delay_cache, network, platform, service, session};
 #[cfg(target_os = "android")]
@@ -48,6 +51,7 @@ fn ensure_service_started() {
         };
         let _ = std::fs::create_dir_all(&paths.data_dir);
         platform::android::set_data_dir(&paths.data_dir);
+        clashlite::features::enhance::install_android_worker(&paths.native_lib_dir);
         let vpn_cfg = platform::android::load_vpn_settings(&paths.data_dir);
         let _ = platform::android::set_auto_connect_on_boot(vpn_cfg.auto_connect_boot);
         let _ = platform::android::extract_bundled_geo(&paths.bundled_geo_dir);
@@ -119,6 +123,39 @@ pub fn AndroidApp() -> impl IntoElement {
 #[component]
 pub fn AndroidApp() -> impl IntoElement {
     view()
+}
+
+/// Only the Android asset extractor calls this, before validating the raw digest.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeExpandGeo(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    path: JString<'_>,
+) -> jboolean {
+    let Ok(value) = env.get_string(&path) else {
+        return 0;
+    };
+    let path = std::path::PathBuf::from(String::from(value));
+    let Some(dir) = platform::android::data_dir() else {
+        return 0;
+    };
+    if path.parent() != Some(platform::android::bundled_geo_dir(dir).as_path())
+        || !matches!(
+            path.file_name().and_then(|v| v.to_str()),
+            Some("GeoSite.dat.tmp" | "Country.mmdb.tmp")
+        )
+    {
+        return 0;
+    }
+    geo_asset::expand_temp(&path).is_ok() as jboolean
+}
+
+/// The standalone launcher loads this entry without starting the JVM, UI or VPN.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn clashlite_android_enhance_worker() {
+    clashlite::features::enhance::worker_boot();
 }
 
 /// Called from `app.clashlite.android.NativeBridge.nativeOnVpnStarted`.

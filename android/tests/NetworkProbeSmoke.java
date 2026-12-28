@@ -21,7 +21,7 @@ public final class NetworkProbeSmoke {
         server.createContext("/", request -> {
             try {
                 if (request.getRequestURI().getPath().equals("/slow")) {
-                    try { Thread.sleep(10000); }
+                    try { Thread.sleep(30000); }
                     catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 }
                 if (request.getRequestMethod().equals("HEAD")) {
@@ -45,10 +45,24 @@ public final class NetworkProbeSmoke {
                 assert finish(new NetworkProbe(workers, target, port, false, bytes)).equals("failed");
             }
             assert finish(new NetworkProbe(workers, home, 0, false, 1024)).equals("failed");
+            for (int via : new int[]{0, port}) {
+                String url = via == 0 ? home : target;
+                NetworkProbe head = new NetworkProbe(workers, url + "slow", via, false, 0);
+                assert head.poll(false) == null;
+                assert head.poll(true).equals("cancelled");
+                assert finish(new NetworkProbe(workers, url, via, false, 0)).startsWith("204 ");
+            }
             NetworkProbe cancelled = new NetworkProbe(workers, target + "slow", port, false, 1024);
             assert cancelled.poll(false) == null;
             assert cancelled.poll(true).equals("cancelled");
-            assert finish(new NetworkProbe(workers, home + "slow", 0, false, 0)).equals("timeout");
+            NetworkProbe direct = new NetworkProbe(workers, home + "slow", 0, false, 0);
+            NetworkProbe proxy = new NetworkProbe(workers, target + "slow", port, false, 0);
+            assert finish(direct).equals("timeout");
+            assert finish(proxy).equals("timeout");
+            assert finish(new NetworkProbe(workers, target + "slow", port, false, 1024)).equals("timeout");
+            assert finish(new NetworkProbe(workers, target, port, false, 1024)).startsWith("200 1024 ");
+            workers.shutdown();
+            assert workers.awaitTermination(3, TimeUnit.SECONDS);
             System.out.println("PASS direct, proxy, size, cancellation and timeout");
         } finally {
             server.stop(0);

@@ -153,7 +153,7 @@ impl AndroidVpnSettings {
 
 static ANDROID_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-pub(crate) fn bundled_geo_dir(files: &Path) -> PathBuf {
+pub fn bundled_geo_dir(files: &Path) -> PathBuf {
     files.join("geo_bundled")
 }
 

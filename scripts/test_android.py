@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import re
 import sys
@@ -75,7 +76,7 @@ class AndroidHelperTests(unittest.TestCase):
             fake = root / "test.so"
             fake.write_bytes(b"ELF")
             dev, upgrade = root / "dev.aar", root / "candidate.aar"
-            android.package_concord_aar(fake, "arm64-v8a", dev, fake, fake)
+            android.package_concord_aar(fake, "arm64-v8a", dev, fake, fake, fake)
             with zipfile.ZipFile(dev) as zf:
                 self.assertIn("res/drawable/ic_qs_tile.xml", zf.namelist())
                 self.assertIn(b"int drawable ic_qs_tile ", zf.read("R.txt"))
@@ -130,12 +131,13 @@ class AndroidHelperTests(unittest.TestCase):
             bridge = root / "liblite.so"
             runtime.write_bytes(b"android runtime")
             bridge.write_bytes(b"jni")
-            android.package_concord_aar(fake_bin, "arm64-v8a", out_aar, runtime, bridge)
+            android.package_concord_aar(fake_bin, "arm64-v8a", out_aar, runtime, bridge, fake_bin)
             with zipfile.ZipFile(out_aar, "r") as zf:
                 names = set(zf.namelist())
                 self.assertIn("AndroidManifest.xml", names)
                 self.assertIn("classes.jar", names)
                 self.assertIn("jni/arm64-v8a/libconcord.so", names)
+                self.assertIn("jni/arm64-v8a/libenhance.so", names)
                 self.assertEqual(zf.read("jni/arm64-v8a/libconcord_mobile.so"), b"android runtime")
                 self.assertEqual(zf.read("jni/arm64-v8a/liblite.so"), b"jni")
                 self.assertIn("res/drawable/ic_qs_tile.xml", names)
@@ -151,6 +153,22 @@ class AndroidHelperTests(unittest.TestCase):
                 zf.writestr("classes.jar", b"")
             with self.assertRaises(SystemExit):
                 android.verify_hev_aar(bad)
+
+    @unittest.skipUnless(importlib.util.find_spec("brotli"), "optional compact Geo encoder")
+    def test_compact_geodata_frame(self):
+        import brotli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = bytes(range(256)) * 5
+            (root / "GeoSite.dat").write_bytes(raw)
+            out = root / "compact.aar"
+            android.package_geodata_aar(root, out, ["GeoSite.dat"], compact=True)
+            with zipfile.ZipFile(out) as archive:
+                frame = archive.read("assets/geo/GeoSite.dat")
+            self.assertEqual(frame[:4], b"CLB1")
+            self.assertEqual(int.from_bytes(frame[4:8], "big"), len(raw))
+            self.assertEqual(brotli.decompress(frame[8:]), raw)
 
     def test_package_geodata_aar_contains_manifest_and_geo_assets(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -692,6 +692,34 @@ pub struct Core {
     #[cfg(target_os = "linux")]
     privileged: bool,
 }
+/// The SOCKS bridge sends DNS as ordinary UDP to public resolvers. Android
+/// must hand its TUN to Concord for the configured resolver or UID rules.
+#[cfg(any(target_os = "android", test))]
+fn requires_android_tun(config: &Value) -> bool {
+    config
+        .get("dns")
+        .and_then(|v| v.get("enable"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || config
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .is_some_and(|rules| {
+                rules.iter().filter_map(Value::as_str).any(|rule| {
+                    rule.split(',').any(|field| {
+                        matches!(
+                            field
+                                .trim()
+                                .trim_start_matches('(')
+                                .to_ascii_uppercase()
+                                .as_str(),
+                            "PROCESS-NAME" | "PROCESS-NAME-REGEX" | "PROCESS-NAME-WILDCARD" | "UID"
+                        )
+                    })
+                })
+            })
+}
+
 /// Starts the core once on candidate databases in `dir`. Downloads point at a closed loopback
 /// port, so a bad file fails here instead of being replaced behind the user's back. `-t` alone
 /// doesn't load geodata.
@@ -1098,15 +1126,7 @@ impl Core {
             None => Process::spawn(&mut cmd)?,
         };
         #[cfg(all(target_os = "android", not(test)))]
-        let mut process = if v
-            .get("rules")
-            .and_then(Value::as_sequence)
-            .is_some_and(|rules| {
-                rules
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|rule| rule.contains("PROCESS-NAME,"))
-            }) {
+        let mut process = if requires_android_tun(&v) {
             Runtime::Embedded(
                 crate::platform::android::EmbeddedCore::start(
                     home.path().to_str().ok_or_else(io)?,
@@ -1389,6 +1409,44 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         validated(&exe, dir.path(), &v).unwrap();
     }
 
+    #[test]
+    fn android_tun_selection_respects_effective_dns_and_process_rules() {
+        let config = |raw: &str, prefs, dns: &crate::dns::Settings| {
+            prepare(raw, 1, "test", prefs, dns).unwrap().0
+        };
+        let plain = config("mode: direct", Preferences::default(), &Default::default());
+        assert!(!requires_android_tun(&plain));
+        let secure = config(
+            "mode: direct",
+            Preferences {
+                secure_dns: true,
+                ..Default::default()
+            },
+            &Default::default(),
+        );
+        assert!(requires_android_tun(&secure));
+        let custom = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["192.0.2.53".into()],
+            ..Default::default()
+        };
+        let custom = config("mode: direct", Preferences::default(), &custom);
+        assert_eq!(custom["dns"]["nameserver"][0], "192.0.2.53");
+        assert!(requires_android_tun(&custom));
+        for preset in [
+            include_str!("../assets/smart/mainland-dns.yaml"),
+            include_str!("../assets/smart/overseas-dns.yaml"),
+        ] {
+            assert!(requires_android_tun(&serde_yaml::from_str(preset).unwrap()));
+        }
+        let mut rule = plain;
+        rule["rules"] = Value::Sequence(vec!["PROCESS-NAME,app.clashlite.qa.alpha,REJECT".into()]);
+        assert!(requires_android_tun(&rule));
+        rule["rules"] = Value::Sequence(vec![
+            "AND,((NETWORK,TCP),(PROCESS-NAME,app.qa)),DIRECT".into(),
+        ]);
+        assert!(requires_android_tun(&rule));
+    }
     #[test]
     fn secure_dns_is_opt_in_and_does_not_start_tun() {
         let prefs = Preferences {

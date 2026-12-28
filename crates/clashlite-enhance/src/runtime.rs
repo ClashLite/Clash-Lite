@@ -30,6 +30,20 @@ const WORKER_STARTUP_GRACE_MS: u64 = 1_500;
 const MAX_WORKER_FRAME: usize = 32 * 1024 * 1024;
 
 static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
+#[cfg(target_os = "android")]
+static ANDROID_WORKER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Android's current executable is the framework runtime. Only use the launcher
+/// packaged alongside libnsh in the application's read-only native library dir.
+#[cfg(target_os = "android")]
+pub fn install_android_worker(libs: &Path) {
+    let launcher = libs.join("libenhance.so");
+    if launcher.is_absolute() && launcher.is_file() && libs.join("libnsh.so").is_file() {
+        let _ = ANDROID_WORKER.set(launcher);
+        BOOTSTRAPPED.store(true, Ordering::SeqCst);
+    }
+}
+
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static TEST_WORKER_READY: AtomicBool = AtomicBool::new(false);
@@ -2335,7 +2349,10 @@ fn worker_command() -> Result<std::process::Command, ()> {
     if !worker_available() {
         return Err(());
     }
+    #[cfg(not(target_os = "android"))]
     let exe = std::env::current_exe().map_err(|_| ())?;
+    #[cfg(target_os = "android")]
+    let exe = ANDROID_WORKER.get().ok_or(())?;
     let mut command = std::process::Command::new(exe);
     #[cfg(test)]
     {

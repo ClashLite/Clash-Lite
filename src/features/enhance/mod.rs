@@ -69,3 +69,6 @@ pub fn set_last_precheck(value: serde_json::Value) {
 pub fn worker_boot() {
     clashlite_enhance::worker_boot();
 }
+
+#[cfg(target_os = "android")]
+pub use clashlite_enhance::runtime::install_android_worker;

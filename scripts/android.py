@@ -57,6 +57,8 @@ FORBIDDEN_ANDROID_NEEDED = (
 )
 
 REQUIRED_JNI_SYMBOLS = (
+    "clashlite_android_enhance_worker",
+    "Java_app_clashlite_android_NativeBridge_nativeExpandGeo",
     "Java_com_longbridge_nsh_Native_runRust",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStarted",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped",
@@ -221,10 +223,16 @@ def package_runtime(binary: Path, abi: str, ndk: Path) -> None:
             "-Wl,-z,max-page-size=16384", "-Wl,-z,defs", "-Wl,-soname,liblite.so",
             str(ROOT / "android/native/concord.c"), f"-L{tmp}", "-lconcord_mobile", "-o", str(bridge),
         ])
-        package_concord_aar(binary, abi, CONCORD_AAR, runtime, bridge)
+        launcher = Path(tmp) / "libenhance.so"
+        subprocess.check_call([
+            str(clang), f"--target={ABI_TARGETS[abi][1]}26", "-fPIE", "-pie", "-Os", "-s",
+            "-Wall", "-Wextra", "-Werror", "-Wl,-z,max-page-size=16384", "-Wl,-z,defs",
+            str(ROOT / "android/native/enhance.c"), "-ldl", "-o", str(launcher),
+        ])
+        package_concord_aar(binary, abi, CONCORD_AAR, runtime, bridge, launcher)
 
 
-def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, bridge: Path) -> None:
+def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, bridge: Path, launcher: Path) -> None:
     out_aar.parent.mkdir(parents=True, exist_ok=True)
     manifest = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -251,6 +259,7 @@ def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, br
         zf.writestr(info, binary.read_bytes())
         zf.write(runtime, f"jni/{abi}/libconcord_mobile.so")
         zf.write(bridge, f"jni/{abi}/liblite.so")
+        zf.write(launcher, f"jni/{abi}/libenhance.so")
     tmp.replace(out_aar)
 
 
@@ -267,6 +276,7 @@ def package_geodata_aar(
     geo_dir: Path,
     out_aar: Path,
     entries: list[str] | None = None,
+    *, compact: bool = False,
 ) -> None:
     """Wrap geodata files in an AAR so `nsh-cli` merges them into APK `assets/geo/`."""
     names = entries if entries is not None else [name for name, _ in _read_geodata_lock()]
@@ -289,7 +299,17 @@ def package_geodata_aar(
                 src = geo_dir / name
                 if not src.is_file():
                     raise SystemExit(f"Missing geodata file for AAR packaging: {src}")
-                zf.write(src, f"assets/geo/{name}")
+                if compact:
+                    import brotli
+                    raw = src.read_bytes()
+                    if not 0 < len(raw) <= 64 * 1024 * 1024:
+                        raise SystemExit(f"Unsupported Geo asset size: {name}")
+                    frame = b"CLB1" + len(raw).to_bytes(4, "big") + brotli.compress(raw, quality=11)
+                    if brotli.decompress(frame[8:]) != raw:
+                        raise SystemExit(f"Geo compression failed: {name}")
+                    zf.writestr(f"assets/geo/{name}", frame, compress_type=zipfile.ZIP_STORED)
+                else:
+                    zf.write(src, f"assets/geo/{name}")
         tmp.replace(out_aar)
     finally:
         # Windows 要求先关闭压缩包，再清理未完成的文件。
@@ -442,7 +462,7 @@ def compile_vpn_jar(sdk: Path) -> None:
     print(f"Built {VPN_JAR.relative_to(ROOT)} ({len(sources)} Java sources)")
 
 
-def stage_geodata() -> None:
+def stage_geodata(*, compact: bool = False) -> None:
     dest_dir = ROOT / "assets" / "geo"
     dest_dir.mkdir(parents=True, exist_ok=True)
     lock_entries = _read_geodata_lock()
@@ -463,7 +483,7 @@ def stage_geodata() -> None:
             raise SystemExit(f"Geodata digest mismatch for {name}: {actual} != {expected}")
         tmp.replace(dest)
         print(f"Staged {dest.relative_to(ROOT)}")
-    package_geodata_aar(dest_dir, GEODATA_AAR, entries=names)
+    package_geodata_aar(dest_dir, GEODATA_AAR, entries=names, compact=compact)
     print(f"Packaged {GEODATA_AAR.relative_to(ROOT)} ({len(names)} files)")
 
 
@@ -484,7 +504,7 @@ def inspect_apk(
         expected_sos = [libnsh_entry, f"lib/{abi}/libhev-socks5-tunnel.so"]
         if require_concord:
             expected_sos.extend(f"lib/{abi}/{name}" for name in (
-                "libconcord.so", "libconcord_mobile.so", "liblite.so",
+                "libconcord.so", "libconcord_mobile.so", "liblite.so", "libenhance.so",
             ))
         missing_sos = [s for s in expected_sos if s not in names]
         if not dex:
@@ -598,7 +618,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             "or --allow-missing-concord for UI/shell packaging checks."
         )
     if not args.skip_geodata:
-        stage_geodata()
+        stage_geodata(compact=args.compact_geo)
 
 
 def cmd_build_concord(args: argparse.Namespace) -> None:
@@ -766,6 +786,7 @@ def main(argv: list[str] | None = None) -> None:
     p_prep.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
     p_prep.add_argument("--concord", help="Path to Android concord binary with libconcord.so beside it")
     p_prep.add_argument("--allow-missing-concord", action="store_true")
+    p_prep.add_argument("--compact-geo", action="store_true", help="Compress offline assets with Python brotli")
     p_prep.add_argument("--skip-geodata", action="store_true")
     p_prep.set_defaults(func=cmd_prepare)
 

@@ -14,6 +14,7 @@ public final class NativeBridge {
     public static native void nativeOnVpnStopped(String reason);
     public static native void nativeOnVpnPermissionResult(boolean granted);
     public static native void nativeToggleVpnFromTile();
+    static native boolean nativeExpandGeo(String path);
     public static native void nativeUiState(boolean visible, boolean nodes);
 
     static void uiState(boolean visible, boolean nodes) {

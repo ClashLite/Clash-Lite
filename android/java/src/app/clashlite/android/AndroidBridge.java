@@ -72,17 +72,22 @@ public final class AndroidBridge {
             tmp.delete();
             return false;
         }
-        if (!expectedSha256.equalsIgnoreCase(sha256(tmp))) {
+        // Compact builds retain the raw lock digest. Decode inside the private
+        // staging directory and never replace good data on a failed check.
+        if (!expectedSha256.equalsIgnoreCase(sha256(tmp))
+                && (!NativeBridge.nativeExpandGeo(tmp.getPath())
+                    || !expectedSha256.equalsIgnoreCase(sha256(tmp)))) {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
             return false;
         }
-        if (dest.exists() && !dest.delete()) {
-            //noinspection ResultOfMethodCallIgnored
+        try {
+            android.system.Os.rename(tmp.getPath(), dest.getPath());
+            return true;
+        } catch (android.system.ErrnoException failure) {
             tmp.delete();
             return false;
         }
-        return tmp.renameTo(dest);
     }
 
     public static boolean isVpnPrepared(Context context) {
