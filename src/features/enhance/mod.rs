@@ -47,6 +47,22 @@ pub fn snapshot() -> serde_json::Value {
     clashlite_enhance::snapshot()
 }
 
+pub fn source_meta(profile_id: &str) -> serde_json::Value {
+    clashlite_enhance::source_meta(profile_id)
+}
+
+pub fn dynamic_replace_preview(name: &str, pattern: &str, replacement: &str) -> Option<String> {
+    clashlite_enhance::dynamic_replace_preview(name, pattern, replacement)
+}
+
+pub fn precheck_all(sources: Vec<(String, u64, serde_json::Value)>) -> serde_json::Value {
+    clashlite_enhance::precheck_all(sources)
+}
+
+pub fn set_last_precheck(value: serde_json::Value) {
+    clashlite_enhance::set_last_precheck(value);
+}
+
 /// Private process-entry hook. Call as the first statement of `main`, before
 /// argument parsing or any app service/lock setup; in a worker child it becomes
 /// the worker loop and exits, otherwise it only marks bootstrap complete.

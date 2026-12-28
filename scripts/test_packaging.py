@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest import mock
 import urllib.error
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -710,6 +711,30 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertIn("Icon=clashlite", desktop)
             self.assertIn("Comment[zh_CN]=", desktop)
 
+            metainfo = root / "usr/share/metainfo/io.github.clashlite.clashlite.appdata.xml"
+            self.assertTrue(metainfo.is_file())
+            component = ET.fromstring(metainfo.read_text(encoding="utf-8"))
+            self.assertEqual(component.tag, "component")
+            self.assertEqual(component.findtext("id"), "io.github.clashlite.clashlite.desktop")
+            self.assertEqual(component.findtext("launchable"), "clashlite.desktop")
+            developer = component.find("developer")
+            self.assertIsNotNone(developer)
+            self.assertEqual(developer.get("id"), "io.github.clashlite")
+            rating = component.find("content_rating")
+            self.assertIsNotNone(rating)
+            self.assertEqual(rating.get("type"), "oars-1.1")
+            # AppStream: only <p> may carry xml:lang inside <description>
+            # (a localized <description> fails appstreamcli with
+            # metainfo-localized-description-tag and blocks the AppImage).
+            xml_lang = "{http://www.w3.org/XML/1998/namespace}lang"
+            descriptions = component.findall("description")
+            self.assertEqual(len(descriptions), 1)
+            self.assertIsNone(descriptions[0].get(xml_lang))
+            paragraphs = descriptions[0].findall("p")
+            self.assertEqual(len(paragraphs), 2)
+            self.assertIsNone(paragraphs[0].get(xml_lang))
+            self.assertEqual(paragraphs[1].get(xml_lang), "zh_CN")
+
             control = installer.render_deb_control("0.2.5", "amd64", installer.directory_size_kib(root))
             self.assertIn("Package: clashlite", control)
             self.assertIn("libgtk-4-1", control)
@@ -725,6 +750,7 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertNotIn("/opt/clashlite/concord", spec)
             self.assertIn("/usr/bin/clashlite", spec)
             self.assertIn("/usr/share/icons/hicolor/*/apps/clashlite.png", spec)
+            self.assertIn("/usr/share/metainfo/io.github.clashlite.clashlite.appdata.xml", spec)
 
             concord_bytes = b"\x7fELFcore"
             (stage / "concord").write_bytes(concord_bytes)
@@ -844,6 +870,15 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertTrue(os.access(appdir / "AppRun", os.X_OK))
             self.assertTrue((appdir / "usr/bin/concord").is_file())
             self.assertTrue((appdir / "clashlite.png").is_file())
+            metainfo = appdir / "usr/share/metainfo/io.github.clashlite.clashlite.appdata.xml"
+            self.assertTrue(metainfo.is_file())
+            self.assertEqual(
+                ET.fromstring(metainfo.read_text(encoding="utf-8")).findtext("id"),
+                "io.github.clashlite.clashlite.desktop",
+            )
+            self.assertTrue(
+                (appdir / "usr/share/applications/clashlite.desktop").is_file()
+            )
 
     def test_macos_dmg_layout_and_distribution_xml(self):
         with tempfile.TemporaryDirectory() as tmp:

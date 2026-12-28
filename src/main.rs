@@ -16,6 +16,14 @@ use nsh_platform_windows as nsh_platform;
 
 #[allow(unreachable_code)]
 fn main() {
+    #[cfg(feature = "ui-preview")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--preview")) {
+        if let Err(error) = ui::preview::run() {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        return;
+    }
     // Enhancer worker mode must run before single-instance setup or any UI.
     features::enhance::worker_boot();
     let opts = match cli::parse(std::env::args_os()) {

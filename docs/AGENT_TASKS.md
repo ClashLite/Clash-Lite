@@ -12,8 +12,8 @@
 ### 更新界面截图
 
 1. 确认要展示的提交、构建版本与平台。用隔离副本构建，使用独立实例标识和临时数据目录。只截演示窗口，禁止使用真实订阅、出口 IP、个人路径或流量。图片下标明平台和演示数据。界面变化时只更新受影响的页面。
-2. Windows 可按[截图指南](GUIDE.md#界面截图核对)分别运行 `python scripts/bench/screenshots.py --page Home Proxy --language zh-CN` 和 `--language en`，从 `.local/screenshots/<语言>/<页面>/` 检查 2× 输出。脚本依赖源码插桩，先确认当前版本的入口仍匹配，检查节点列表是否有内容。该脚本不支持 macOS。
-3. macOS 在临时副本复用 [screenshots.py](../scripts/bench/screenshots.py) 的合成状态，绕过真实服务和外网查询。模拟已接管状态，给节点填充地区、延迟和当前选择。将节点快照传给 `session::note_groups` 时使用 `proxy::read_profile(..., false)`，避免被当作规则快照。首页展示流量、出口和代理组，节点页展开示例组。英文侧栏若截断可用内置折叠模式。按演示进程 PID 核实窗口编号后用 `screencapture -x -o -l<窗口编号> <输出.png>` 截取无阴影窗口。勿把演示代码带入客户端。
+2. Windows 与 macOS 可按[截图指南](GUIDE.md#界面截图核对)分别运行 `python scripts/bench/screenshots.py --page Home Proxy --language zh-CN` 和 `--language en`，从 `.local/screenshots/<语言>/<页面>/` 检查 2× 输出。演示数据统一来自 [preview.rs](../src/ui/preview.rs) 的 `--preview` 路径（节点快照由预览内部以 `proxy::read_profile(..., false)` 填充），脚本只负责捕获像素，勿再向副本注入业务状态。先确认节点列表有内容。
+3. macOS 自动截图由脚本按预览进程 PID 过滤窗口编号，用 `screencapture -x -o -l<窗口编号>` 只截预览窗口，禁止全屏截图，只记录显示器实际倍率。Linux 仅原生预览手动截图。预览本身不挂载真实应用、不启服务/内核，勿把演示代码带入未启用 `ui-preview` 的客户端。
 4. 用 `cwebp -lossless -exact -metadata icc 输入.png -o 输出.webp` 或等价的无损编码保留透明边角和色彩配置。逐图核对尺寸、像素、文案和隐私，放入 `preview/{home,nodes}-{zh,en}-{light,dark}.webp`。中文首页、节点页现有参考尺寸分别为 2120×1600、2120×1120，英文为 1920×1600、1920×1120。深色图用 `prefers-color-scheme: dark`，浅色图作回退。
 
 ### 更新平台表和内存图

@@ -78,8 +78,18 @@ class ReleaseTests(unittest.TestCase):
             ("1.2.3-rc.9", "continue", "rc", "1.2.3-rc.10"),
             ("1.2.3-rc.10", "continue", "stable", "1.2.3"),
             ("1.2.3-beta.10", "continue", "stable", "1.2.3"),
+            ("0.6.0", "patch", "stable", "0.6.1"),
         ]:
             self.assertEqual(next_version(old, bump, channel), expected)
+        self.assertEqual(next_version("0.6.0", "patch", "stable", "fix"), "0.6.1-fix")
+        self.assertEqual(next_version("0.6.1-rc.5", "continue", "stable", "fix"), "0.6.1-fix")
+        self.assertEqual(next_version("0.6.1", "continue", "stable", "fix"), "0.6.1-fix")
+        self.assertFalse(changelog.is_preview("0.6.1-fix"))
+        self.assertTrue(changelog.is_preview("0.6.1-rc.5"))
+        self.assertLess(changelog.version_key("0.6.1-rc.9"), changelog.version_key("0.6.1-fix"))
+        self.assertLess(changelog.version_key("0.6.1"), changelog.version_key("0.6.1-fix"))
+        with self.assertRaises(ValueError):
+            next_version("0.6.0", "patch", "rc", "fix")
         for old, channel in [
             ("1.2.3-beta.1", "alpha"),
             ("1.2.3-rc.1", "beta"),
@@ -89,6 +99,8 @@ class ReleaseTests(unittest.TestCase):
                 next_version(old, "continue", channel)
         with self.assertRaises(ValueError):
             next_version("1.2.3", "continue", "stable")
+        with self.assertRaises(ValueError):
+            next_version("0.6.1-fix", "continue", "stable", "fix")
 
     def test_incremental_previews_and_stable_reset(self):
         with repository():
@@ -329,6 +341,19 @@ class ReleaseTests(unittest.TestCase):
                 "",
             ]
             publish.publish(MAIN, released, "v1.0.1", "publish", "v1.0.1")
+            self.assertIn("--latest=true", gh.call_args.args)
+            self.assertIn("--prerelease=false", gh.call_args.args)
+
+    @patch("publish.gh")
+    def test_stable_fix_suffix_publishes_as_latest(self, gh):
+        with repository():
+            git("push", "-q", "origin", "main")
+            original = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach", original)
+            prepare("1.0.1-fix")
+            changelog.archive("v1.0.1-fix", DAY)
+            gh.side_effect = ['[]', "", "", ""]
+            publish.publish(MAIN, original, "v1.0.1-fix", "publish", "")
             self.assertIn("--latest=true", gh.call_args.args)
             self.assertIn("--prerelease=false", gh.call_args.args)
 

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: 版本递增（continue 延续当前预发布周期）
+        description: 版本递增（continue 延续当前预发布周期；正式版出 -fix 修复版时选 continue+stable+fix）
         type: choice
         options: [continue, patch, minor, major]
         default: continue
@@ -13,6 +13,11 @@ on:
         type: choice
         options: [alpha, beta, rc, stable]
         default: alpha
+      suffix:
+        description: 可选版本后缀（仅 stable 支持 fix，例如 0.6.1-fix 并标记为 latest）
+        type: choice
+        options: ['', fix]
+        default: ''
       platforms:
         description: 构建平台（发布必须选 all）
         type: choice
@@ -52,11 +57,11 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python scripts/check.py --scripts-only
@@ -66,6 +71,7 @@ jobs:
           PLATFORM: ${{ inputs.platforms }}
           BUMP: ${{ inputs.bump }}
           CHANNEL: ${{ inputs.channel }}
+          SUFFIX: ${{ inputs.suffix }}
         run: python scripts/release.py plan
 
   build:
@@ -81,11 +87,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.validate.outputs.source }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python scripts/release.py prepare
@@ -216,7 +222,7 @@ jobs:
         env:
           MATRIX_NAME: ${{ matrix.name }}
       - name: Upload platform packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ClashLite-${{ matrix.name }}
           path: |
@@ -246,16 +252,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ needs.validate.outputs.source }}
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python scripts/release.py archive
       - name: Download all platform packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: ClashLite-*
           path: artifacts
@@ -274,7 +280,7 @@ jobs:
           python scripts/changelog.py notes --tag "$TAG" > changes.md
           python scripts/update_manifest.py --tag "$TAG" --dir artifacts --notes changes.md --output update.json
       - name: Upload combined release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ClashLite-${{ needs.validate.outputs.tag }}-all
           path: |
@@ -341,7 +347,7 @@ jobs:
           fi
       - name: Checkout ClashLite-web
         if: inputs.mode == 'publish'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ClashLite/ClashLite-web
           ref: main

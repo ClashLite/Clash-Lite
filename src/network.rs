@@ -274,6 +274,10 @@ struct Backup {
     /// The desktop's own exception list before we appended to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exceptions: Option<Exceptions>,
+    /// Windows `HKCU\Environment` proxy snapshot taken before we synced it.
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    env_proxy: Option<windows::EnvProxy>,
 }
 
 /// Pure recovery decision for one settings tuple: the only question restore
@@ -380,6 +384,14 @@ trait Backend {
 
     fn read(&self) -> Result<Settings>;
     fn replace(&self, old: &Settings, value: &Settings) -> Result<()>;
+    #[cfg(windows)]
+    fn read_env_proxy(&self) -> Result<Option<windows::EnvProxy>> {
+        Ok(None)
+    }
+    #[cfg(windows)]
+    fn write_env_proxy(&self, _value: &windows::EnvProxy) -> Result<()> {
+        Ok(())
+    }
     fn tun(&self, enable: bool) -> Result<()>;
     fn elevated(&self) -> bool;
     /// The desktop's own exception list, where it keeps one apart from the proxy.
@@ -396,6 +408,48 @@ pub fn diagnostic_proxy(mode: Mode, port: Option<u16>) -> Option<SystemProxy> {
     None.read()
         .ok()
         .map(|settings| settings.diagnostic_status(mode, port))
+}
+
+/// Inspects user-level proxy environment variables (`HKCU\Environment` on Windows)
+/// without exposing their raw values or credentials.
+pub fn diagnostic_env_proxy(
+    port: Option<u16>,
+    listening: impl Fn(u16) -> bool,
+) -> crate::diagnose::EnvProxyState {
+    #[cfg(windows)]
+    {
+        let Ok(env) = windows::read_env_proxy() else {
+            return crate::diagnose::EnvProxyState::None;
+        };
+        let mut saw_ours = false;
+        let mut saw_other_listening = false;
+        for value in [env.http_proxy.as_deref(), env.https_proxy.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(env_port) = windows::env_proxy_local_port(value) {
+                if port == Some(env_port) {
+                    saw_ours = true;
+                } else if listening(env_port) {
+                    saw_other_listening = true;
+                } else {
+                    return crate::diagnose::EnvProxyState::OtherDead;
+                }
+            }
+        }
+        if saw_other_listening {
+            crate::diagnose::EnvProxyState::OtherListening
+        } else if saw_ours {
+            crate::diagnose::EnvProxyState::Ours
+        } else {
+            crate::diagnose::EnvProxyState::None
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (port, listening);
+        crate::diagnose::EnvProxyState::None
+    }
 }
 
 impl Backend for Option<&Core> {
@@ -438,6 +492,14 @@ impl Backend for Option<&Core> {
             let _ = value;
             Err(crate::i18n::t().network.unsupported)
         }
+    }
+    #[cfg(windows)]
+    fn read_env_proxy(&self) -> Result<Option<windows::EnvProxy>> {
+        windows::read_env_proxy().map(Some)
+    }
+    #[cfg(windows)]
+    fn write_env_proxy(&self, value: &windows::EnvProxy) -> Result<()> {
+        windows::write_env_proxy(value)
     }
     fn tun(&self, enable: bool) -> Result<()> {
         let core = self.ok_or(crate::i18n::t().network.not_running)?;
@@ -835,6 +897,34 @@ impl<'a> Session<'a> {
         {
             let _ = b.set_exceptions(before);
         }
+        #[cfg(windows)]
+        if let Some(before_env) = &backup.env_proxy
+            && b.read_env_proxy().ok().flatten().as_ref()
+                == Some(&windows::EnvProxy::local(backup.port))
+        {
+            let mut target = before_env.clone();
+            let mut _held_env = Vec::new();
+            let mut clear_if_dead = |slot: &mut Option<String>| {
+                if let Some(val) = slot.as_deref()
+                    && let Some(env_port) = windows::env_proxy_local_port(val)
+                {
+                    let dead = reserved == Some(env_port)
+                        || match reserve_local_listener(env_port) {
+                            Ok(socket) => {
+                                _held_env.push(socket);
+                                true
+                            }
+                            Err(_) => false,
+                        };
+                    if dead {
+                        *slot = None;
+                    }
+                }
+            };
+            clear_if_dead(&mut target.http_proxy);
+            clear_if_dead(&mut target.https_proxy);
+            let _ = b.write_env_proxy(&target);
+        }
         self.blocked = None;
         self.released = Some(backup.before);
         self.mode = self.mode.with_system(false);
@@ -899,11 +989,15 @@ impl<'a> Session<'a> {
             b.exceptions()?
                 .filter(|list| list.with_extra(&self.bypass).is_some())
         };
+        #[cfg(windows)]
+        let env_proxy = b.read_env_proxy().ok().flatten();
         let backup = Backup {
             before,
             port,
             extra: self.bypass.clone(),
             exceptions,
+            #[cfg(windows)]
+            env_proxy,
         };
         let mut file = tempfile::NamedTempFile::new_in(self.dir).map_err(|_| io())?;
         serde_json::to_writer(&mut file, &backup).map_err(|_| io())?;
@@ -966,6 +1060,10 @@ impl<'a> Session<'a> {
         {
             self.restore_locked(b)?;
             return Err(crate::i18n::t().network.bypass_failed);
+        }
+        #[cfg(windows)]
+        if backup.env_proxy.is_some() {
+            let _ = b.write_env_proxy(&windows::EnvProxy::local(port));
         }
         Ok(())
     }

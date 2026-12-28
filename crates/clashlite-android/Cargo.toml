@@ -8,13 +8,17 @@ license.workspace = true
 name = "clashlite_android"
 crate-type = ["rlib"]
 
+[features]
+ui-preview = []
+
 [dependencies]
-nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", features = ["svg"] }
+nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", features = ["svg"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 clashlite = { path = "../..", default-features = true }
-nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, features = ["editor"] }
-nsh-platform-android = { git = "https://github.com/longbridge/nsh.git", rev = "a0fceced4c3987b531b9d54a30fbf31881a02208", default-features = false, features = ["editor", "svg"] }
+flate2.workspace = true
+nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features = false, features = ["editor"] }
+nsh-platform-android = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features = false, features = ["editor", "svg"] }
 jni = "0.21"
 ndk-context = "0.1.1"
 image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "bmp"] }

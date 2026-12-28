@@ -173,6 +173,93 @@ class TaskTreeTests(unittest.TestCase):
             )
         self.assertFalse((self.tmp / "root-dup-2" / "worktree").exists())
 
+    def test_prepare_reuses_and_preserves_uncommitted_changes(self):
+        root = (self.tmp / "root-reuse").resolve()
+        layout = task_tree.prepare_task(
+            self.repo, "task/reuse", root=root, instance_id="task-reuse"
+        )
+        self.assertEqual(layout.instance_id, "task-reuse")
+        self.assertEqual(layout.dirty, ())
+        (layout.worktree / "sentinel.txt").write_text("dirty\n", encoding="utf-8")
+        (layout.worktree / "notes.txt").write_text("uncommitted\n", encoding="utf-8")
+
+        again = task_tree.prepare_task(
+            self.repo, "task/reuse", root=root, instance_id="task-reuse"
+        )
+        self.assertEqual(again.worktree, layout.worktree)
+        self.assertEqual(again.head, layout.head)
+        self.assertIn("sentinel.txt", again.dirty)
+        self.assertIn("notes.txt", again.dirty)
+        self.assertEqual(
+            (again.worktree / "notes.txt").read_text(encoding="utf-8"), "uncommitted\n"
+        )
+        # 复用同一 root 再跑检查不清理未提交修改
+        result = task_tree.run_task(
+            self.repo, "task/reuse", (), root=root, instance_id="task-reuse"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (result.worktree / "sentinel.txt").read_text(encoding="utf-8"), "dirty\n"
+        )
+
+    def test_rejects_unrelated_repo_and_changed_instance(self):
+        root = self.tmp / "foreign"
+        layout = task_tree.prepare_task(self.repo, "task/foreign", root=root)
+        other = self.tmp / "other"
+        other.mkdir()
+        _git(other, "init", "-q")
+        with self.assertRaises(task_tree.TaskTreeError):
+            task_tree.prepare_task(other, layout.branch, root=root)
+        (root / "instance.txt").unlink()
+        with self.assertRaises(task_tree.TaskTreeError):
+            task_tree.prepare_task(self.repo, layout.branch, root=root)
+
+    def test_dirty_disposable_tree_survives_cleanup_refusal(self):
+        from unittest.mock import patch
+        root = self.tmp / "auto"
+        root.mkdir()
+        with patch.object(task_tree.tempfile, "mkdtemp", return_value=str(root)):
+            with self.assertRaises(task_tree.TaskTreeError):
+                task_tree.run_task(self.repo, "task/auto")
+        self.assertTrue((root / "worktree/same.txt").is_file())
+
+    def test_prepare_reuses_existing_branch_without_worktree(self):
+        root = (self.tmp / "root-first").resolve()
+        layout = task_tree.prepare_task(self.repo, "task/branch", root=root)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "worktree", "remove", "--force", str(layout.worktree)],
+            check=True, capture_output=True, text=True,
+        )
+        reused = task_tree.prepare_task(
+            self.repo, "task/branch", root=self.tmp / "root-second"
+        )
+        self.assertEqual(reused.branch, "task/branch")
+        self.assertEqual(
+            _git(reused.worktree, "branch", "--show-current"), "task/branch"
+        )
+
+    def test_verify_rejects_mismatch_and_plain_directory(self):
+        root = (self.tmp / "root-verify").resolve()
+        layout = task_tree.prepare_task(self.repo, "task/verify", root=root)
+        with self.assertRaises(task_tree.TaskTreeError):
+            task_tree.verify_task_tree(layout.worktree, "task/other", root)
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        (plain / "keep.txt").write_text("keep", encoding="utf-8")
+        with self.assertRaises(task_tree.TaskTreeError):
+            task_tree.verify_task_tree(plain, "task/verify")
+        self.assertEqual((plain / "keep.txt").read_text(encoding="utf-8"), "keep")
+
+    def test_prepare_rejects_root_inside_repo_and_instance_mismatch(self):
+        with self.assertRaises(task_tree.TaskTreeError):
+            task_tree.prepare_task(self.repo, "task/inside", root=self.repo / "nested")
+        root = (self.tmp / "root-inst").resolve()
+        task_tree.prepare_task(self.repo, "task/inst", root=root, instance_id="one")
+        with self.assertRaises(task_tree.TaskTreeError):
+            task_tree.prepare_task(
+                self.repo, "task/inst", root=root, instance_id="two"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

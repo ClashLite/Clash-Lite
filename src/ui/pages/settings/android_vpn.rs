@@ -101,26 +101,28 @@ pub(super) fn android_vpn_section(i: Inputs, narrow: bool) -> AnyElement {
         if !state.per_app_enable {
             return col.into_element();
         }
-        let mode_bar = segmented_bar(vec![
-            segment_button(a.blacklist, !state.per_app_whitelist, true, move || {
-                let mut next = cfg.get_untracked();
-                if next.per_app_whitelist {
-                    next.per_app_whitelist = false;
-                    cfg.set(next.clone());
-                    persist_and_maybe_reconnect(i, &next);
-                }
-            })
-            .into_element(),
-            segment_button(a.whitelist, state.per_app_whitelist, true, move || {
-                let mut next = cfg.get_untracked();
-                if !next.per_app_whitelist {
-                    next.per_app_whitelist = true;
-                    cfg.set(next.clone());
-                    persist_and_maybe_reconnect(i, &next);
-                }
-            })
-            .into_element(),
-        ]);
+        let mode_bar = home_segmented(
+            "android-vpn-mode",
+            SegmentSize::Default,
+            vec![
+                SegmentSpec::new(a.blacklist, !state.per_app_whitelist, true, move || {
+                    let mut next = cfg.get_untracked();
+                    if next.per_app_whitelist {
+                        next.per_app_whitelist = false;
+                        cfg.set(next.clone());
+                        persist_and_maybe_reconnect(i, &next);
+                    }
+                }),
+                SegmentSpec::new(a.whitelist, state.per_app_whitelist, true, move || {
+                    let mut next = cfg.get_untracked();
+                    if !next.per_app_whitelist {
+                        next.per_app_whitelist = true;
+                        cfg.set(next.clone());
+                        persist_and_maybe_reconnect(i, &next);
+                    }
+                }),
+            ],
+        );
         col = col.child(b4_row(a.mode, None, mode_bar));
         col = col.child(setting_item(
             view()

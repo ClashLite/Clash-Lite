@@ -1,0 +1,334 @@
+//! Synthetic desktop surface. Never mount App: it owns the tray, shortcuts,
+//! service event loop and other integration with the user's desktop.
+use super::*;
+use crate::nsh_platform;
+use clashlite::{core, i18n, network, proxy, service, subscriptions, traffic};
+use std::path::Path;
+use std::sync::OnceLock;
+
+#[derive(Debug)]
+struct Options {
+    page: Page,
+    width: i32,
+    dark: bool,
+    language: String,
+    fixture: String,
+    duration: u64,
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut options = Self {
+            page: Page::Home,
+            width: 1100,
+            dark: false,
+            language: "zh-CN".into(),
+            fixture: "normal".into(),
+            duration: 15000,
+        };
+        while let Some(key) = args.next() {
+            let value = args
+                .next()
+                .ok_or_else(|| format!("missing value for {key}"))?;
+            match key.as_str() {
+                "--page" => {
+                    options.page =
+                        serde_json::from_value(value.into()).map_err(|e| e.to_string())?
+                }
+                "--width" => {
+                    options.width = value
+                        .parse()
+                        .ok()
+                        .filter(|v| (640..=2560).contains(v))
+                        .ok_or("width must be 640..2560")?
+                }
+                "--theme" if matches!(value.as_str(), "light" | "dark") => {
+                    options.dark = value == "dark"
+                }
+                "--language" if i18n::Language::fixed(&value).tag().is_some() => {
+                    options.language = value
+                }
+                "--fixture"
+                    if matches!(
+                        value.as_str(),
+                        "normal" | "large" | "empty" | "long-text" | "loading" | "error" | "dialog"
+                    ) =>
+                {
+                    options.fixture = value
+                }
+                "--duration-ms" => {
+                    options.duration = value
+                        .parse()
+                        .ok()
+                        .filter(|v| (100..=60000).contains(v))
+                        .ok_or("duration must be 100..60000 ms")?;
+                }
+                _ => return Err(format!("invalid preview option {key} {value}")),
+            }
+        }
+        Ok(options)
+    }
+}
+
+static OPTIONS: OnceLock<Options> = OnceLock::new();
+
+fn fixture(dir: &Path, options: &Options) -> Result<service::Status, String> {
+    let mut state = service::Status::default();
+    state.prefs.dark = Some(options.dark);
+    state.prefs.page = options.page;
+    state.prefs.language = i18n::Language::fixed(&options.language);
+    state.available = true;
+    state.phase = Phase::Idle;
+    match options.fixture.as_str() {
+        "empty" => return Ok(state),
+        "error" => {
+            state.error = Some("demo.yaml: invalid proxy group".into());
+            return Ok(state);
+        }
+        "loading" => {
+            state.phase = Phase::Starting;
+            return Ok(state);
+        }
+        "dialog" => {
+            state.update_prompt = true;
+            state.update = Box::new(clashlite::updater::State::Checking);
+        }
+        _ => {}
+    }
+    let cities = ["Hong Kong", "Tokyo", "Singapore", "Los Angeles", "London"];
+    let count = if options.fixture == "large" {
+        1000
+    } else {
+        cities.len()
+    };
+    let suffix = if options.fixture == "long-text" {
+        " · International Transit".repeat(5)
+    } else {
+        String::new()
+    };
+    let names: Vec<_> = (0..count)
+        .map(|n| format!("{} {:02}{suffix}", cities[n % cities.len()], n + 1))
+        .collect();
+    let proxies: Vec<_> = names
+        .iter()
+        .map(|name| {
+            serde_json::json!({
+                "name":name,"type":"socks5","server":"127.0.0.1","port":9
+            })
+        })
+        .collect();
+    let path = dir.join("demo.yaml");
+    let profile = serde_json::json!({
+        "proxies":proxies, "proxy-groups":[{"name":"PROXY","type":"select","proxies":names}],
+        "rules":["DOMAIN,example.org,DIRECT","MATCH,PROXY"]
+    });
+    std::fs::write(&path, profile.to_string()).map_err(|e| e.to_string())?;
+    state.phase = Phase::Running;
+    state.started_at = subscriptions::now().saturating_sub(180);
+    state.yaml = "demo.yaml".into();
+    state.network = network::Mode::System;
+    state.http_port = Some(17890);
+    state.endpoint = "HTTP 127.0.0.1:17890".into();
+    state.version = env!("CONCORD_VERSION").into();
+    state.library.cards.push(
+        serde_json::from_value(serde_json::json!({
+            "id":1,"name":format!("demo{suffix}.yaml"),"origin":"demo.yaml","remote":false,
+            "active":true,"updated":state.started_at,"nodes":count,"local":path
+        }))
+        .map_err(|e| e.to_string())?,
+    );
+    state.samples = std::sync::Arc::new(
+        (0..61)
+            .map(|n| (200 + n * 377 % 6200, 80 + n * 113 % 2200))
+            .collect(),
+    );
+    state.rate = state
+        .samples
+        .back()
+        .map(|&(down, up)| core::Rate { down, up });
+    state.traffic = std::sync::Arc::new(traffic::Summary {
+        today: (4_000_000_000, 1_720_000_000),
+        month: (12_700_000_000, 4_060_000_000),
+        days: vec![],
+    });
+    Ok(state)
+}
+
+#[component]
+fn PreviewWindow() -> impl IntoElement {
+    let options = OPTIONS.get().expect("preview initialized");
+    set_color_scheme(appearance(Some(options.dark)));
+    let mut attrs = main_window_attributes();
+    attrs.min_size = Some(None);
+    attrs.focusable = Some(false);
+    attrs.activate = Some(false);
+    attrs.close_on_press = Some(true);
+    window()
+        .id("clash-lite-preview")
+        .default_size(nsh_core::Size::new(px(options.width as f32), px(720.)))
+        .title("Clash Lite Preview")
+        .restore_bounds(false)
+        .attributes(attrs)
+        .content(move || {
+            register_bundled_fonts();
+            set_timeout(
+                std::time::Duration::from_millis(options.duration),
+                desktop::quit,
+            );
+            let mut inputs = Inputs::new();
+            inputs.ip.fetch = |_| {
+                Ok(clashlite::ipinfo::IpInfo {
+                    ip: "203.0.113.4".parse().unwrap(),
+                    city: "Shanghai".into(),
+                    country: "CN".into(),
+                    hosting: None,
+                    mobile: false,
+                    risk: None,
+                })
+            };
+            view()
+                .flex_1()
+                .pointer_events(PointerEvents::None)
+                .child(shell(
+                    signal(true),
+                    inputs.page,
+                    signal(0),
+                    signal((options.width as f32) < NARROW_WINDOW),
+                    inputs,
+                ))
+        })
+}
+
+pub(crate) fn run() -> Result<(), String> {
+    let options = Options::parse(std::env::args().skip(2))?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let state = fixture(dir.path(), &options)?;
+    i18n::apply(state.prefs.language, []);
+    session::install(dir.path().to_owned(), true, true);
+    // A disconnected sender drops commands without queuing or dispatching them.
+    session::bind_commands(std::sync::mpsc::channel().0);
+    let populated = !state.yaml.is_empty();
+    session::note_status(state);
+    if populated {
+        let path = dir.path().join("demo.yaml");
+        let mut snapshot = proxy::read_profile(&path, false)?;
+        for (index, node) in snapshot.nodes.values_mut().enumerate() {
+            node.delay = Some(24 + (index as u64 * 37) % 210);
+        }
+        if let Some(group) = snapshot.groups.first_mut() {
+            group.now = group.members[0].clone();
+        }
+        session::note_groups(Ok(snapshot));
+        session::note_groups(proxy::read_profile(&path, true));
+    }
+    #[cfg(windows)]
+    let assets = windows_asset_dir();
+    let app = nsh_platform::AppOptions {
+        #[cfg(windows)]
+        asset_base: assets.clone().map(nsh_platform::AssetBase::Directory),
+        title: "Clash Lite Preview".into(),
+        app_id: format!("app.clashlite.preview.p{}", std::process::id()),
+        size: (options.width, 720),
+        ..Default::default()
+    };
+    OPTIONS.set(options).expect("one preview per process");
+    #[cfg(windows)]
+    nsh_platform::set_ui_sets(vec![desktop_widget_registry(assets.as_deref())]);
+    #[cfg(not(windows))]
+    nsh_platform::set_ui_sets(vec![widget_registry()]);
+    #[cfg(target_os = "linux")]
+    clashlite::platform::hint_ui_text();
+    let _ = nsh_platform::run_app(
+        nsh_platform::AppSource::Rust(nsh_platform::Root::of::<PreviewWindow>()),
+        app,
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(s: &str) -> Result<Options, String> {
+        Options::parse(s.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn refuses_client_arguments_and_invalid_preview_inputs() {
+        for s in [
+            "--data-dir /",
+            "--page Other",
+            "--width 0",
+            "--fixture real",
+            "--theme system",
+            "--duration-ms 0",
+            "--language bogus",
+            "--page",
+        ] {
+            assert!(options(s).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn demo_profiles_have_expected_sizes_and_loopback_only_endpoints() {
+        for (kind, count) in [("normal", 5), ("long-text", 5), ("large", 1000)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let cfg = options(&format!(
+                "--page Proxy --width 640 --theme dark --language en --fixture {kind}"
+            ))
+            .unwrap();
+            let state = fixture(tmp.path(), &cfg).unwrap();
+            assert_eq!(state.prefs.dark, Some(true));
+            assert_eq!(state.prefs.page, Page::Proxy);
+            let file = tmp.path().join("demo.yaml");
+            let snapshot = proxy::read_profile(&file, false).unwrap();
+            assert_eq!(snapshot.groups[0].members.len(), count);
+            assert_eq!(
+                snapshot.groups[0].members[0].len() > 60,
+                kind == "long-text"
+            );
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            assert!(
+                doc["proxies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|p| p["server"] == "127.0.0.1" && p["port"] == 9)
+            );
+        }
+    }
+
+    #[test]
+    fn populated_fixture_is_deterministic() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = options("--page Home --width 640 --fixture normal").unwrap();
+        let state = fixture(dir.path(), &cfg).unwrap();
+        assert_eq!(state.samples.len(), 61);
+        let (down, up) = state.samples.back().copied().unwrap();
+        assert_eq!(
+            (
+                state.rate.as_ref().map(|r| r.down),
+                state.rate.map(|r| r.up)
+            ),
+            (Some(down), Some(up))
+        );
+        assert_eq!(state.traffic.today, (4_000_000_000, 1_720_000_000));
+        assert_eq!(state.http_port, Some(17890));
+        assert_eq!(state.endpoint, "HTTP 127.0.0.1:17890");
+        assert!(state.error.is_none() && state.phase == Phase::Running);
+        assert_eq!(state.library.cards[0].name, "demo.yaml");
+    }
+
+    #[test]
+    fn transient_fixtures_are_distinct() {
+        for name in ["empty", "loading", "error", "dialog"] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = fixture(dir.path(), &options(&format!("--fixture {name}")).unwrap()).unwrap();
+            assert_eq!(s.phase == Phase::Starting, name == "loading");
+            assert_eq!(s.error.is_some(), name == "error");
+            assert_eq!(s.update_prompt, name == "dialog");
+            assert_eq!(s.library.cards.is_empty(), name != "dialog");
+        }
+    }
+}

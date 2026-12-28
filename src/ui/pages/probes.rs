@@ -38,11 +38,18 @@ impl Measurement {
 }
 
 fn run_diagnosis(input: clashlite::diagnose::Input) -> Vec<clashlite::diagnose::Check> {
+    let env_proxy = clashlite::network::diagnostic_env_proxy(
+        input.port.filter(|_| input.running),
+        clashlite::diagnose::listening,
+    );
     #[cfg(any(windows, target_os = "linux"))]
     let input = clashlite::diagnose::Input {
         system_proxy: clashlite::network::diagnostic_proxy(input.mode, input.port),
+        env_proxy,
         ..input
     };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let input = clashlite::diagnose::Input { env_proxy, ..input };
     clashlite::diagnose::run(
         &input,
         clashlite::diagnose::listening,
@@ -67,6 +74,7 @@ fn live_windows_diagnostic() {
         port: Some(port),
         mode: clashlite::network::Mode::System,
         system_proxy: None,
+        env_proxy: clashlite::diagnose::EnvProxyState::None,
         app_error: false,
         core_errors: 0,
     };
@@ -434,6 +442,7 @@ impl Checks {
             port: s.http_port,
             mode: s.network,
             system_proxy: s.system_proxy.clone(),
+            env_proxy: clashlite::diagnose::EnvProxyState::None,
             app_error: s.error.is_some() || s.network_error.is_some(),
             core_errors: session::core_logs()
                 .iter()

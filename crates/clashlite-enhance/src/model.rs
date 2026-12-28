@@ -6,6 +6,7 @@ pub(crate) const MODULE: &str = "enhance";
 pub(crate) const STATE_VERSION: u32 = 1;
 pub(crate) const FORMAT_VERSION: u32 = 1;
 pub(crate) const MAX_ITEMS: usize = 64;
+pub(crate) const MAX_HISTORY_PER_ITEM: usize = 10;
 pub(crate) const MAX_NAME_CHARS: usize = 120;
 pub(crate) const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
@@ -56,6 +57,27 @@ fn default_version() -> u32 {
     FORMAT_VERSION
 }
 
+/// Saved revision snapshot for per-item version history and restore-as-draft.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HistoryEntry {
+    #[serde(default)]
+    pub rev: u64,
+    #[serde(default)]
+    pub ts: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_kind")]
+    pub kind: Kind,
+    #[serde(default = "default_scope")]
+    pub scope: ScopeKind,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub definition: Value,
+    #[serde(default)]
+    pub digest: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Item {
     #[serde(default)]
@@ -80,6 +102,12 @@ pub(crate) struct Item {
     pub definition: Value,
     #[serde(default)]
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_digest: Option<String>,
 }
 
 fn default_scope() -> ScopeKind {
@@ -141,6 +169,28 @@ impl Item {
         }
     }
 
+    pub(crate) fn push_history(&mut self, rev: u64, ts: u64) {
+        let entry = HistoryEntry {
+            rev,
+            ts,
+            name: self.name.clone(),
+            kind: self.kind,
+            scope: self.scope,
+            profile_id: self.profile_id.clone(),
+            definition: self.definition.clone(),
+            digest: self.digest.clone(),
+        };
+        if self
+            .history
+            .first()
+            .is_some_and(|h| h.digest == entry.digest && h.name == entry.name)
+        {
+            return;
+        }
+        self.history.insert(0, entry);
+        self.history.truncate(MAX_HISTORY_PER_ITEM);
+    }
+
     pub(crate) fn snapshot_json(&self, order: usize) -> Value {
         json!({
             "id": self.id,
@@ -155,6 +205,9 @@ impl Item {
             "source": self.source,
             "definition": self.definition,
             "order": order,
+            "history": self.history,
+            "source_url": self.source_url,
+            "source_digest": self.source_digest,
         })
     }
 

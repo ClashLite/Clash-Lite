@@ -686,7 +686,7 @@ pub(in crate::ui) fn files(
                             .into_element(),
                         );
                         items.push(
-                            menu_item_icon(Some(SPEED_UP), f.move_up, ready, move || {
+                            menu_item_icon(None, f.move_up, ready, move || {
                                 submit(Operation::Reorder {
                                     id,
                                     to: card_idx - 1,
@@ -697,7 +697,7 @@ pub(in crate::ui) fn files(
                     }
                     if card_idx + 1 < total_cards {
                         items.push(
-                            menu_item_icon(Some(SPEED_DOWN), f.move_down, ready, move || {
+                            menu_item_icon(None, f.move_down, ready, move || {
                                 submit(Operation::Reorder {
                                     id,
                                     to: card_idx + 1,
@@ -1210,7 +1210,9 @@ pub(in crate::ui) fn files(
                                     .tab_size(2u32)
                                     .line_numbers(true)
                                     .default_value(e.patch.get_untracked())
-                                    .on_change(move |v: &SharedString| e.patch.set(v.clone()))
+                                    .on_change(move |v: &nsh_base::editor::EditorChange| {
+                                        e.patch.set(v.value.clone())
+                                    })
                                     .size_full(),
                             ),
                     )

@@ -229,6 +229,39 @@ fn changelog(body: &str) -> String {
     }
 }
 
+fn is_preview_version(version: &Version) -> bool {
+    !version.pre.is_empty() && version.pre.as_str() != "fix"
+}
+
+fn release_rank(version: &Version) -> Option<(u8, u64)> {
+    match version.pre.as_str() {
+        "" => Some((3, 0)),
+        "fix" => Some((4, 0)),
+        pre => {
+            let mut parts = pre.split('.');
+            let channel = parts.next().unwrap_or_default();
+            let number = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let rank = match channel {
+                "alpha" => 0,
+                "beta" => 1,
+                "rc" => 2,
+                _ => return None,
+            };
+            Some((rank, number))
+        }
+    }
+}
+
+/// A `-fix` build follows the stable release with the same core version, which
+/// semver precedence alone would order before it.
+fn cmp_version(a: &Version, b: &Version) -> std::cmp::Ordering {
+    if let (Some((ra, na)), Some((rb, nb))) = (release_rank(a), release_rank(b)) {
+        (a.major, a.minor, a.patch, ra, na).cmp(&(b.major, b.minor, b.patch, rb, nb))
+    } else {
+        a.cmp_precedence(b)
+    }
+}
+
 fn select(body: &[u8], current: &str) -> Result<State> {
     let release: Release = serde_json::from_slice(body).map_err(|_| t().updater.invalid_release)?;
     let tag = release.tag_name.clone();
@@ -236,10 +269,10 @@ fn select(body: &[u8], current: &str) -> Result<State> {
         Version::parse(s.strip_prefix('v').unwrap_or(s)).map_err(|_| t().updater.invalid_version)
     };
     let version = parse(&tag)?;
-    if release.draft || release.prerelease || !version.pre.is_empty() {
+    if release.draft || release.prerelease || is_preview_version(&version) {
         return Ok(State::Empty);
     }
-    if !version.cmp_precedence(&parse(current)?).is_gt() {
+    if cmp_version(&version, &parse(current)?) != std::cmp::Ordering::Greater {
         return Ok(State::Current);
     }
     package_from(release, version.to_string())
@@ -308,7 +341,7 @@ fn select_manifest(body: &[u8], current: &str, beta: bool, repository: &str) -> 
         let Ok(version) = Version::parse(entry.version.trim_start_matches('v')) else {
             continue;
         };
-        if !beta && !version.pre.is_empty() {
+        if !beta && is_preview_version(&version) {
             continue;
         }
         let normalized = version.to_string();
@@ -331,12 +364,14 @@ fn select_manifest(body: &[u8], current: &str, beta: bool, repository: &str) -> 
             continue;
         }
         known = true;
-        if version <= current {
+        if cmp_version(&version, &current) != std::cmp::Ordering::Greater {
             continue;
         }
-        let better = best
-            .as_ref()
-            .is_none_or(|(v, n, _)| version > *v || (version == *v && native && !n));
+        let better = best.as_ref().is_none_or(|(v, n, _)| {
+            let order = cmp_version(&version, v);
+            order == std::cmp::Ordering::Greater
+                || (order == std::cmp::Ordering::Equal && native && !*n)
+        });
         if better {
             best = Some((version, native, entry));
         }
@@ -377,19 +412,25 @@ fn list_candidate<'a>(
                 &r.tag_name
             };
             let v = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
-            if !v.cmp_precedence(current).is_gt() || (!beta && !v.pre.is_empty()) {
+            if cmp_version(&v, current) != std::cmp::Ordering::Greater
+                || (!beta && is_preview_version(&v))
+            {
                 return None;
             }
             Some((r, v))
         })
-        .max_by_key(|(r, v)| {
+        .max_by(|(ra, va), (rb, vb)| {
             // Desktop-only releases can precede an experimental Mac build in the same feed.
-            let compatible = !cfg!(target_os = "macos")
-                || [true, false].into_iter().any(|native| {
-                    filename(&v.to_string(), native)
-                        .is_ok_and(|name| r.assets.iter().any(|a| a.name == name))
-                });
-            (compatible, r.prerelease, v.clone())
+            let compatible = |r: &Release, v: &Version| {
+                !cfg!(target_os = "macos")
+                    || [true, false].into_iter().any(|native| {
+                        filename(&v.to_string(), native)
+                            .is_ok_and(|name| r.assets.iter().any(|a| a.name == name))
+                    })
+            };
+            (compatible(ra, va), ra.prerelease)
+                .cmp(&(compatible(rb, vb), rb.prerelease))
+                .then_with(|| cmp_version(va, vb))
         })
 }
 

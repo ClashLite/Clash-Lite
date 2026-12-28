@@ -134,18 +134,9 @@ fn theme_selector(current: Option<bool>) -> impl IntoElement {
         }))
 }
 
-#[cfg(target_os = "android")]
-#[path = "palette.rs"]
-mod palette;
-
 fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
     let st = &t().settings.basic;
-    let default_rgb = if cfg!(target_os = "android") {
-        0x1677e6
-    } else {
-        clashlite::preferences::ACCENT_PRESETS[0]
-    };
-    let active_rgb = current.unwrap_or(default_rgb);
+    let active_rgb = current.unwrap_or(clashlite::preferences::ACCENT_PRESETS[0]);
     let show_hex = signal(false);
 
     let mut swatches = view()
@@ -158,7 +149,6 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         .into_iter()
         .enumerate()
     {
-        let preset = if idx == 0 { default_rgb } else { preset };
         let selected = active_rgb == preset && (current.is_some() || idx == 0);
         let value = if idx == 0 { None } else { Some(preset) };
         let color = AdaptiveColor::rgb(preset, preset);
@@ -198,18 +188,7 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         .bg(surface())
         .cursor_pointer()
         .tooltip(icon_tooltip(t().settings.custom_accent))
-        .on_press(move || {
-            if !show_hex.get_untracked() && cfg!(target_os = "android") {
-                i.accent_hex
-                    .set(clashlite::preferences::format_accent_hex(active_rgb));
-            }
-            show_hex.set(!show_hex.get_untracked());
-        })
-        .when(cfg!(target_os = "android"), |b| {
-            b.items_center()
-                .justify_center()
-                .child(text("+").text_color(accent()).text_size(px(13.)))
-        });
+        .on_press(move || show_hex.set(!show_hex.get_untracked()));
     swatches = swatches.child(custom_ring);
 
     let apply_hex = move || {
@@ -229,88 +208,11 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
         }
     };
 
-    let control = view().max_w_full().items_end().child(swatches);
-    #[cfg(target_os = "android")]
-    {
-        control.child(dynamic(move || {
-            if !show_hex.get() {
-                return view().into_element();
-            }
-            let close = move || {
-                i.accent_error.set(false);
-                i.accent_hex
-                    .set(clashlite::preferences::format_accent_hex(active_rgb));
-                show_hex.set(false);
-            };
-            let save = move || {
-                if clashlite::preferences::parse_accent_hex(&i.accent_hex.get_untracked())
-                    == Some(default_rgb)
-                {
-                    i.accent_hex.set(String::new());
-                }
-                apply_hex();
-                if !i.accent_error.get_untracked() {
-                    show_hex.set(false);
-                }
-            };
-            let panel = view()
-                .gap_4()
-                .child(modal_header_close(t().settings.custom_accent, close))
-                .child(palette::picker(i, active_rgb))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_3()
-                        .items_center()
-                        .child(
-                            view()
-                                .w(px(32.))
-                                .h(px(32.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(edge())
-                                .bg(move || {
-                                    fixed(
-                                        clashlite::preferences::parse_accent_hex(
-                                            &i.accent_hex.get(),
-                                        )
-                                        .unwrap_or(active_rgb),
-                                    )
-                                }),
-                        )
-                        .child(field_submit(i.accent_hex, st.accent_hex, save))
-                        .child(compact(st.accent_reset, true, move || {
-                            i.accent_error.set(false);
-                            i.accent_hex
-                                .set(clashlite::preferences::format_accent_hex(default_rgb));
-                        })),
-                )
-                .child(dynamic(move || {
-                    view().when(i.accent_error.get(), |v| {
-                        v.child(
-                            text(st.accent_invalid)
-                                .text_color(danger_color())
-                                .text_size(px(TEXT_SMALL)),
-                        )
-                    })
-                }))
-                .child(dialog_footer(vec![
-                    action(t().common.cancel, true, close).into_element(),
-                    primary_action(t().common.save, true, save).into_element(),
-                ]));
-            modal_shell(
-                368.,
-                None,
-                true,
-                close,
-                scroll().flex_shrink(1.).child(panel),
-            )
-            .into_element()
-        }))
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        control.gap_2().child(dynamic(move || {
+    view()
+        .gap_2()
+        .items_end()
+        .child(swatches)
+        .child(dynamic(move || {
             let open = show_hex.get() || i.accent_error.get();
             let invalid = i.accent_error.get();
             let preview_rgb =
@@ -350,7 +252,6 @@ fn accent_control(current: Option<u32>, i: Inputs) -> impl IntoElement {
                     })
             })
         }))
-    }
 }
 
 pub(super) fn appearance_section(
@@ -361,11 +262,7 @@ pub(super) fn appearance_section(
     let st = &t().settings;
     let body = view()
         .gap(px(2.))
-        .child(setting_item(
-            view()
-                .when(cfg!(target_os = "android"), |v| v.pb_3())
-                .child(theme_selector(s.prefs.dark)),
-        ))
+        .child(theme_selector(s.prefs.dark))
         .child(b4_row(
             st.basic.accent,
             None,
@@ -376,29 +273,6 @@ pub(super) fn appearance_section(
             None,
             language_control(s.prefs.language),
         ));
-    #[cfg(target_os = "android")]
-    let body = body.child(b4_toggle(
-        st.minimal_home,
-        None,
-        i.minimal_home.get(),
-        true,
-        move || {
-            let enabled = !i.minimal_home.get_untracked();
-            if let Some(dir) = clashlite::platform::android::data_dir() {
-                let path = dir.join("minimal-home");
-                let result = if enabled {
-                    std::fs::write(path, b"1")
-                } else {
-                    std::fs::remove_file(path)
-                };
-                if result.is_ok() {
-                    i.minimal_home.set(enabled);
-                } else {
-                    i.notify_error(t().shell.save_failed);
-                }
-            }
-        },
-    ));
     split_section(
         ICON_APPEARANCE,
         st.section_appearance,
@@ -464,46 +338,44 @@ pub(super) fn startup_section(
         })
         .w(px(160.));
 
-    let mut body = view().gap(px(2.));
-    if !cfg!(target_os = "android") {
-        body = body
-            .child(b4_row(
-                if cfg!(windows) {
-                    st.startup.login_window_display
-                } else {
-                    st.startup.window_display
-                },
-                None,
-                mode_dropdown,
-            ))
-            .child(b4_row(
-                if silent {
-                    st.startup.when_window_opens
-                } else {
-                    st.startup.default_open
-                },
-                None,
-                page_dropdown,
-            ))
-            .child(b4_toggle(
-                sys.login,
-                None,
-                login.unwrap_or(false),
-                login.is_some(),
-                move || i.toggle_login(),
-            ))
-            .child(b4_toggle(
-                sys.startup_proxy,
-                Some(sys.startup_proxy_hint.into()),
-                s.prefs.startup_proxy,
-                clashlite::network::supported(),
-                || {
-                    session::send(Message::Set(Change::StartupProxy(
-                        !session::status().prefs.startup_proxy,
-                    )))
-                },
-            ));
-    }
+    let mut body = view()
+        .gap(px(2.))
+        .child(b4_row(
+            if cfg!(windows) {
+                st.startup.login_window_display
+            } else {
+                st.startup.window_display
+            },
+            None,
+            mode_dropdown,
+        ))
+        .child(b4_row(
+            if silent {
+                st.startup.when_window_opens
+            } else {
+                st.startup.default_open
+            },
+            None,
+            page_dropdown,
+        ))
+        .child(b4_toggle(
+            sys.login,
+            None,
+            login.unwrap_or(false),
+            login.is_some(),
+            move || i.toggle_login(),
+        ))
+        .child(b4_toggle(
+            sys.startup_proxy,
+            Some(sys.startup_proxy_hint.into()),
+            s.prefs.startup_proxy,
+            clashlite::network::supported(),
+            || {
+                session::send(Message::Set(Change::StartupProxy(
+                    !session::status().prefs.startup_proxy,
+                )))
+            },
+        ));
 
     #[cfg(target_os = "macos")]
     {
@@ -1134,72 +1006,373 @@ const NOTICES: [(&str, &str); 6] = [
     ("Simple Icons", "CC0 1.0"),
 ];
 
-pub(super) fn about_hero(s: &clashlite::service::Status) -> AnyElement {
-    let a = &t().settings.about;
-    let u = &t().update;
-    let busy = matches!(
-        s.update.as_ref(),
-        clashlite::updater::State::Checking
-            | clashlite::updater::State::Verifying(_)
-            | clashlite::updater::State::Downloading { .. }
-    );
+/// Visual state of the centered "Check for updates" button on Settings → About.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CheckVisual {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Verifying,
+    Ready,
+    Error,
+}
+
+/// Maps the real updater service state (plus a transient manual-check
+/// confirmation hold) into the About hero button's visual state.
+pub(super) fn check_button_visual(
+    state: &clashlite::updater::State,
+    hold_up_to_date: bool,
+) -> CheckVisual {
+    use clashlite::updater::State;
+    match state {
+        State::Checking => CheckVisual::Checking,
+        State::Available(_) => CheckVisual::Available,
+        State::Downloading { .. } => CheckVisual::Downloading,
+        State::Verifying(_) => CheckVisual::Verifying,
+        State::Ready(_) => CheckVisual::Ready,
+        State::Failed(_) | State::Missing(_) => CheckVisual::Error,
+        State::Current | State::Empty if hold_up_to_date => CheckVisual::UpToDate,
+        State::Idle | State::Current | State::Empty => CheckVisual::Idle,
+    }
+}
+
+fn hero_enter_spec(delay_ms: f32, scale_from: Option<f32>) -> nsh_core::animation::MotionSpec {
+    use nsh_core::animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec};
+    if reduce_motion() {
+        return MotionSpec::new(KeyframeTiming::new(120.).easing(Easing::EaseOut))
+            .values(MotionChannel::Opacity, [0., 1.]);
+    }
+    let spec = MotionSpec::new(
+        KeyframeTiming::new(220.)
+            .delay(delay_ms)
+            .easing(crate::ui::motion::EASE_OUT_EXPO),
+    )
+    .values(MotionChannel::Opacity, [0., 1.]);
+    match scale_from {
+        Some(from) => spec.values(MotionChannel::Scale, [from, 1.]),
+        None => spec.values(MotionChannel::TranslateY, [6., 0.]),
+    }
+}
+
+const UP_TO_DATE_HOLD_MS: u64 = 1800;
+
+/// Centered About brand header with one-shot staggered entrance and an
+/// animated update-check button bound to the real updater lifecycle.
+pub(super) fn about_hero(i: Inputs) -> AnyElement {
+    let manual_pending = signal(false);
+    let hold_up_to_date = signal(false);
+    let hold_gen = signal(0u64);
+    let hovered = signal(false);
+
+    // Cancel any pending up-to-date hold when leaving the About tab.
+    cleanup(move || {
+        hold_gen.set(hold_gen.get_untracked().wrapping_add(1));
+    });
+
+    // Observe real updater state transitions to show a brief "Up to date"
+    // confirmation ONLY after an explicit user click (never on background checks).
+    effect(move || {
+        let _ = i.settings_section_rev[8].get();
+        let _ = i.update_overlay_rev.get();
+        let status = session::status();
+        let state = &status.update;
+        match state.as_ref() {
+            clashlite::updater::State::Checking => {}
+            clashlite::updater::State::Current | clashlite::updater::State::Empty => {
+                if manual_pending.get_untracked() {
+                    manual_pending.set(false);
+                    hold_up_to_date.set(true);
+                    let token = hold_gen.get_untracked().wrapping_add(1);
+                    hold_gen.set(token);
+                    set_timeout(
+                        std::time::Duration::from_millis(UP_TO_DATE_HOLD_MS),
+                        move || {
+                            if hold_gen.get_untracked() == token {
+                                hold_up_to_date.set(false);
+                            }
+                        },
+                    );
+                }
+            }
+            _ => {
+                if manual_pending.get_untracked() {
+                    manual_pending.set(false);
+                }
+                if hold_up_to_date.get_untracked() {
+                    hold_up_to_date.set(false);
+                    hold_gen.set(hold_gen.get_untracked().wrapping_add(1));
+                }
+            }
+        }
+    });
+
+    let logo_motion = motion();
+    logo_motion.entering(hero_enter_spec(0., Some(0.96)));
+    let name_motion = motion();
+    name_motion.entering(hero_enter_spec(30., None));
+    let ver_motion = motion();
+    ver_motion.entering(hero_enter_spec(50., None));
+    let btn_motion = motion();
+    btn_motion.entering(hero_enter_spec(70., None));
+
+    let logo = view()
+        .bind_motion(&logo_motion)
+        .child(svg(cached_svg(LOGO)).w(px(62.)).h(px(62.)));
+
+    let app_name = text("Clash Lite")
+        .mt(px(9.))
+        .text_size(px(22.))
+        .font_weight(crate::ui::components::weight_bold())
+        .text_color(ink())
+        .text_center()
+        .bind_motion(&name_motion);
+
+    let version_line = dynamic(move || {
+        let _ = i.locale_rev.get();
+        let a = &t().settings.about;
+        let ver_str = if clashlite::IS_RELEASE {
+            a.version(clashlite::DISPLAY_VERSION)
+        } else {
+            clashlite::DISPLAY_VERSION.to_owned()
+        };
+        text(format!("{ver_str}  ·  {}", a.tagline))
+            .text_size(px(TEXT_SMALL))
+            .text_color(muted())
+            .text_center()
+    });
+
+    let action_slot = view()
+        .when(clashlite::IS_RELEASE, |v| v.mt(px(15.)))
+        .items_center()
+        .justify_center()
+        .bind_motion(&btn_motion)
+        .child(dynamic(move || {
+            let _ = i.locale_rev.get();
+            let _ = i.settings_section_rev[8].get();
+            let _ = i.update_overlay_rev.get();
+            let u = &t().update;
+            let status = session::status();
+            let state = &status.update;
+            if !clashlite::IS_RELEASE {
+                return view().into_element();
+            }
+            let visual = check_button_visual(state.as_ref(), hold_up_to_date.get());
+            let (bg, hover_bg, border, fg, label, icon_svg, clickable, spins, check_pop) =
+                match visual {
+                    CheckVisual::Idle => (
+                        primary_fill(),
+                        tone(0x3096ff, 0x1e84f0),
+                        tone(0x284e78, 0x1677e6),
+                        on_primary(),
+                        u.check,
+                        REFRESH,
+                        true,
+                        false,
+                        false,
+                    ),
+                    CheckVisual::Checking => (
+                        tone(0x1c334d, 0xe8f3ff),
+                        tone(0x1c334d, 0xe8f3ff),
+                        with_alpha(accent(), 64),
+                        tone(0x7ebfff, 0x146cd6),
+                        u.checking,
+                        REFRESH,
+                        false,
+                        true,
+                        false,
+                    ),
+                    CheckVisual::UpToDate => (
+                        tone(0x17372e, 0xe6f7f1),
+                        tone(0x17372e, 0xe6f7f1),
+                        with_alpha(mint(), 64),
+                        tone(0x58dab2, 0x0e8363),
+                        u.up_to_date,
+                        CHECK,
+                        false,
+                        false,
+                        true,
+                    ),
+                    CheckVisual::Available => (
+                        primary_fill(),
+                        tone(0x3096ff, 0x1e84f0),
+                        tone(0x284e78, 0x1677e6),
+                        on_primary(),
+                        u.found,
+                        DOWNLOAD,
+                        true,
+                        false,
+                        false,
+                    ),
+                    CheckVisual::Downloading => (
+                        tone(0x1c334d, 0xe8f3ff),
+                        tone(0x233f5e, 0xd8ebff),
+                        with_alpha(accent(), 64),
+                        tone(0x7ebfff, 0x146cd6),
+                        u.progress,
+                        REFRESH,
+                        true,
+                        true,
+                        false,
+                    ),
+                    CheckVisual::Verifying => (
+                        tone(0x1c334d, 0xe8f3ff),
+                        tone(0x1c334d, 0xe8f3ff),
+                        with_alpha(accent(), 64),
+                        tone(0x7ebfff, 0x146cd6),
+                        u.verifying,
+                        REFRESH,
+                        false,
+                        true,
+                        false,
+                    ),
+                    CheckVisual::Ready => (
+                        tone(0x17372e, 0xe6f7f1),
+                        tone(0x1d4338, 0xd6efe5),
+                        with_alpha(mint(), 64),
+                        tone(0x58dab2, 0x0e8363),
+                        u.downloaded,
+                        CHECK,
+                        true,
+                        false,
+                        true,
+                    ),
+                    CheckVisual::Error => (
+                        tone(0x45282b, 0xfdebec),
+                        tone(0x543034, 0xfadadd),
+                        with_alpha(danger_color(), 64),
+                        tone(0xffada5, 0xc83741),
+                        u.retry,
+                        REFRESH,
+                        true,
+                        false,
+                        false,
+                    ),
+                };
+
+            let icon_motion = motion();
+            if spins && !reduce_motion() {
+                use nsh_core::animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec};
+                icon_motion.play(
+                    MotionSpec::new(KeyframeTiming::new(850.).infinite().easing(Easing::Linear))
+                        .values(MotionChannel::Rotate, [0., 360.]),
+                );
+            } else if check_pop && !reduce_motion() {
+                use nsh_core::animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec};
+                icon_motion.entering(
+                    MotionSpec::new(
+                        KeyframeTiming::new(200.).easing(crate::ui::motion::EASE_OUT_EXPO),
+                    )
+                    .values(MotionChannel::Opacity, [0., 1.])
+                    .values(MotionChannel::Scale, [0.85, 1.]),
+                );
+                let _ = Easing::EaseOut;
+            }
+
+            let label_motion = motion();
+            if !reduce_motion() {
+                use nsh_core::animation::{KeyframeTiming, MotionChannel, MotionSpec};
+                label_motion.entering(
+                    MotionSpec::new(
+                        KeyframeTiming::new(165.).easing(crate::ui::motion::EASE_OUT_EXPO),
+                    )
+                    .values(MotionChannel::Opacity, [0., 1.])
+                    .values(MotionChannel::TranslateY, [2., 0.]),
+                );
+            }
+
+            let can_tilt = clickable && !spins && !check_pop;
+            let icon_node = view()
+                .w(px(15.))
+                .h(px(15.))
+                .flex_shrink(0.)
+                .items_center()
+                .justify_center()
+                .bind_motion(&icon_motion)
+                .transition()
+                .duration(140.)
+                .ease_out()
+                .rotate(move || {
+                    if can_tilt && hovered.get() && !reduce_motion() {
+                        nsh_core::geometry::deg(18.)
+                    } else {
+                        nsh_core::geometry::deg(0.)
+                    }
+                })
+                .child(symbol(icon_svg, 15., fg));
+
+            button()
+                .test_id("about-check-update")
+                .h(px(33.))
+                .min_w(px(124.))
+                .px(px(15.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(7.))
+                .accessibility_label(label)
+                .disabled(!clickable)
+                .transition()
+                .duration(160.)
+                .ease_out()
+                .when(clickable, move |b| {
+                    b.cursor_pointer()
+                        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+                        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(|s| {
+                            if reduce_motion() {
+                                s.opacity(PRESSED_OPACITY)
+                            } else {
+                                s.opacity(0.92).scale(0.97)
+                            }
+                        })
+                })
+                .on_press(move || match visual {
+                    CheckVisual::Idle | CheckVisual::Error => {
+                        hold_up_to_date.set(false);
+                        hold_gen.set(hold_gen.get_untracked().wrapping_add(1));
+                        manual_pending.set(true);
+                        session::send(Message::Update(clashlite::updater::Action::Check));
+                    }
+                    CheckVisual::Available | CheckVisual::Downloading | CheckVisual::Ready => {
+                        session::send(Message::Update(clashlite::updater::Action::Details));
+                    }
+                    CheckVisual::Checking | CheckVisual::UpToDate | CheckVisual::Verifying => {}
+                })
+                .child(icon_node)
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .text_size(px(13.))
+                        .font_weight(crate::ui::components::weight_semibold())
+                        .text_color(fg)
+                        .bind_motion(&label_motion),
+                )
+                .into_element()
+        }));
+
     view()
         .w_full()
-        .flex_row()
         .items_center()
-        .gap(px(16.))
-        .pt(px(12.))
-        .pb(px(16.))
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(LOGO))
-                .w(px(56.))
-                .h(px(56.)),
-        )
+        .pt(px(6.))
+        .pb(px(18.))
+        .child(logo)
+        .child(app_name)
         .child(
             view()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(4.))
-                .child(
-                    text("Clash Lite")
-                        .text_size(px(TEXT_PAGE))
-                        .font_weight(crate::ui::components::weight_bold())
-                        .text_color(ink()),
-                )
-                .child(
-                    text({
-                        let version = if clashlite::IS_RELEASE {
-                            a.version(clashlite::DISPLAY_VERSION)
-                        } else {
-                            clashlite::DISPLAY_VERSION.to_owned()
-                        };
-                        if cfg!(target_os = "android") {
-                            version
-                        } else {
-                            format!("{version}  ·  {}", a.tagline)
-                        }
-                    })
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(muted()),
-                ),
+                .mt(px(4.))
+                .px_4()
+                .items_center()
+                .bind_motion(&ver_motion)
+                .child(version_line),
         )
-        .when(
-            clashlite::IS_RELEASE
-                && !matches!(
-                    s.update.as_ref(),
-                    clashlite::updater::State::Available(_)
-                        | clashlite::updater::State::Downloading { .. }
-                        | clashlite::updater::State::Ready(_)
-                ),
-            |v| {
-                v.child(
-                    action(if busy { u.checking } else { u.check }, !busy, || {
-                        session::send(Message::Update(clashlite::updater::Action::Check))
-                    })
-                    .test_id("about-check-update"),
-                )
-            },
-        )
+        .child(action_slot)
         .into_element()
 }
 
@@ -1228,68 +1401,96 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
             rows.into_element()
         }));
 
-    #[cfg(not(target_os = "android"))]
+    let link_color = tone(0xb8c1cf, 0x4b5563);
+    let arrow_idle = tone(0x858d9a, 0x7b8391);
     let mut links_row = view()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(16.))
-        .py(px(8.));
-    #[cfg(target_os = "android")]
-    let mut links_row = view().w_full();
-    for (label, url) in [
+        .gap_x(px(26.))
+        .gap_y(px(8.))
+        .py(px(6.));
+    for (idx, (label, url)) in [
         (a.website, WEBSITE_URL),
         (a.source, SOURCE_URL),
         (t().update.releases, RELEASES_URL),
         (a.community, COMMUNITY_URL),
-    ] {
-        #[cfg(target_os = "android")]
-        {
-            let icon = match url {
-                WEBSITE_URL => symbol(ICON_GLOBE,17.,muted()).into_element(),
-                SOURCE_URL => crate::ui::site_icons::lookup_adaptive("github.com", dark()).map(|src| image(src).w(px(17.)).h(px(17.)).into_element()).unwrap_or_else(|| symbol(ICON_LINK,17.,muted()).into_element()),
-                RELEASES_URL => symbol(r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 3h9l10 10-9 9L3 12Z"/><circle cx="8" cy="8" r="1"/></svg>"#,17.,muted()).into_element(),
-                _ => symbol(r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 16a9 9 0 1 1 4 4l-6 2Z"/></svg>"#,17.,muted()).into_element(),
-            };
-            links_row = links_row.child(setting_item(
-                button()
-                    .w_full()
-                    .min_h(px(48.))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .on_press(move || commands::open_url(url))
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .child(icon)
-                            .child(text(label).text_color(ink()).text_size(px(TEXT_BODY))),
-                    )
-                    .child(symbol(ICON_ARROW_UP_RIGHT, 16., muted())),
-            ));
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            links_row = links_row.child(
-                button()
-                    .h(px(30.))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .cursor_pointer()
-                    .text_color(accent())
-                    .hover(|s| s.opacity(PRESSED_OPACITY))
-                    .on_press(move || commands::open_url(url))
-                    .child(
-                        text(label)
-                            .text_size(px(TEXT_BODY))
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(symbol(ICON_ARROW_UP_RIGHT, 13., accent())),
-            );
-        }
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hov = signal(false);
+        let icon_el: AnyElement = match idx {
+            1 => svg(github_svg())
+                .w(px(15.))
+                .h(px(15.))
+                .text_color(move || if hov.get() { accent() } else { link_color })
+                .into_element(),
+            2 => svg(cached_svg(TAG))
+                .w(px(15.))
+                .h(px(15.))
+                .text_color(move || if hov.get() { accent() } else { link_color })
+                .into_element(),
+            3 => svg(cached_svg(MESSAGE_CIRCLE))
+                .w(px(15.))
+                .h(px(15.))
+                .text_color(move || if hov.get() { accent() } else { link_color })
+                .into_element(),
+            _ => svg(cached_svg(EARTH))
+                .w(px(15.))
+                .h(px(15.))
+                .text_color(move || if hov.get() { accent() } else { link_color })
+                .into_element(),
+        };
+        links_row = links_row.child(
+            button()
+                .h(px(32.))
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .accessibility_label(label)
+                .on_mouse_enter(move |_: &MouseEvent| hov.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| hov.set(false))
+                .on_press(move || commands::open_url(url))
+                .child(icon_el)
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .transition()
+                        .duration(150.)
+                        .ease_out()
+                        .text_color(move || if hov.get() { accent() } else { link_color }),
+                )
+                .child(
+                    view()
+                        .transition()
+                        .duration(160.)
+                        .ease_out()
+                        .translate_x(move || {
+                            if hov.get() && !reduce_motion() {
+                                px(1.5)
+                            } else {
+                                px(0.)
+                            }
+                        })
+                        .translate_y(move || {
+                            if hov.get() && !reduce_motion() {
+                                px(-1.5)
+                            } else {
+                                px(0.)
+                            }
+                        })
+                        .child(
+                            svg(cached_svg(ICON_ARROW_UP_RIGHT))
+                                .w(px(12.))
+                                .h(px(12.))
+                                .text_color(move || if hov.get() { accent() } else { arrow_idle }),
+                        ),
+                ),
+        );
     }
 
     view()
@@ -1310,6 +1511,45 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
             links_row.into_element(),
         ))
         .into_element()
+}
+
+#[cfg(test)]
+mod about_tests {
+    use super::*;
+    use clashlite::updater::State;
+
+    #[test]
+    fn check_button_visual_maps_every_updater_state() {
+        assert_eq!(check_button_visual(&State::Idle, false), CheckVisual::Idle);
+        assert_eq!(
+            check_button_visual(&State::Current, false),
+            CheckVisual::Idle
+        );
+        assert_eq!(
+            check_button_visual(&State::Current, true),
+            CheckVisual::UpToDate
+        );
+        assert_eq!(
+            check_button_visual(&State::Empty, true),
+            CheckVisual::UpToDate
+        );
+        assert_eq!(
+            check_button_visual(&State::Checking, true),
+            CheckVisual::Checking
+        );
+        assert_eq!(
+            check_button_visual(&State::Failed("err".into()), true),
+            CheckVisual::Error
+        );
+        assert_eq!(
+            check_button_visual(&State::Missing("none".into()), false),
+            CheckVisual::Error
+        );
+        assert_eq!(
+            check_button_visual(&State::Verifying("v0.7.0".into()), false),
+            CheckVisual::Verifying
+        );
+    }
 }
 
 fn language_control(choice: clashlite::i18n::Language) -> impl IntoElement {

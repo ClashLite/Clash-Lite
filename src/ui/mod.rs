@@ -12,10 +12,13 @@ mod dashboard;
 mod exe_icon;
 mod features;
 mod feedback;
+mod flags;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos_icon;
 mod pages;
+#[cfg(feature = "ui-preview")]
+pub(crate) mod preview;
 #[cfg(windows)]
 mod windows_icons;
 #[cfg(target_os = "macos")]
@@ -53,6 +56,7 @@ pub(crate) fn widget_registry() -> nsh_core::element::Registry {
     nsh_base::registry_of([
         parts::core as parts::Part,
         parts::menu,
+        parts::overlays,
         parts::select,
         parts::editor,
     ])
@@ -181,6 +185,7 @@ struct Inputs {
     sidebar_status_rev: Signal<u64>,
     /// Incremented only when the update modal visibility or visible state changes.
     update_overlay_rev: Signal<u64>,
+    expanded_update_note: Signal<Option<usize>>,
     /// Incremented only when structural proxy-page state (groups, providers,
     /// error, phase, mode, favorites, active custom lists) changes, so
     /// unrelated service updates and delay-progress ticks never rebuild the
@@ -755,6 +760,9 @@ pub fn App() -> impl IntoElement {
             }
             let update_overlay = UpdateOverlaySnapshot::from(&status);
             if update_overlay != last_update_overlay {
+                if !update_overlay.prompt {
+                    inputs.expanded_update_note.set(None);
+                }
                 last_update_overlay = update_overlay;
                 inputs
                     .update_overlay_rev
@@ -947,6 +955,7 @@ impl ProxySnapshot {
             }
             for chain in &card.routes.chains {
                 chain.name.hash(&mut active);
+                chain.hops.hash(&mut active);
             }
         }
         Self {
@@ -1552,6 +1561,7 @@ impl Inputs {
             locale_rev: signal(0),
             sidebar_status_rev: signal(0),
             update_overlay_rev: signal(0),
+            expanded_update_note: signal(None),
             proxy_rev: signal(0),
             proxy_delay_rev: signal(0),
             save_failed: signal(session::status().save_failed),

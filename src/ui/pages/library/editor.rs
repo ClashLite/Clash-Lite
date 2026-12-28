@@ -333,8 +333,8 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                             .auto_focus(true)
                             .read_only(saving)
                             .default_value(e.body.get_untracked())
-                            .on_change(move |v: &SharedString| {
-                                e.body.set(v.clone());
+                            .on_change(move |v: &nsh_base::editor::EditorChange| {
+                                e.body.set(v.value.clone());
                                 e.check.edited();
                             })
                             .on_selection_change(move |all: &Vec<EditorSelection>| {
