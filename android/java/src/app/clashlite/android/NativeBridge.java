@@ -23,7 +23,7 @@ public final class NativeBridge {
             // Cold start: the NSH runtime has not yet mounted its activity.
         }
     }
-    public static native void nativeOnFilePickerResult(boolean ok, String path);
+    public static native void nativeOnFilePickerResult(long generation, boolean ok, String path);
 
     public static void notifyVpnPermissionResult(boolean granted) {
         try {
@@ -58,9 +58,9 @@ public final class NativeBridge {
         }
     }
 
-    public static void notifyFilePickerResult(boolean ok, String path) {
+    public static void notifyFilePickerResult(long generation, boolean ok, String path) {
         try {
-            nativeOnFilePickerResult(ok, path == null ? "" : path);
+            nativeOnFilePickerResult(generation,ok, path == null ? "" : path);
         } catch (UnsatisfiedLinkError ignored) {
             // Runtime not yet loaded.
         }

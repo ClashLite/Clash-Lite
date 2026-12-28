@@ -1182,7 +1182,11 @@ pub(super) fn connection_detail_modal(
     let danger_hover_bg = danger_soft();
     let disconnect_btn = button()
         .test_id("flow-detail-disconnect")
-        .h(px(34.))
+        .h(px(if cfg!(target_os = "android") {
+            44.
+        } else {
+            34.
+        }))
         .px(px(10.))
         .flex_row()
         .items_center()
@@ -1218,12 +1222,24 @@ pub(super) fn connection_detail_modal(
         );
 
     let host_domain = clashlite::routing::domain(host_only(&flow.host));
+    #[cfg(target_os = "android")]
+    let proc_name = flow
+        .process
+        .split(':')
+        .next()
+        .filter(|package| crate::ui::apps::exact_package(package))
+        .map(str::to_owned);
+    #[cfg(not(target_os = "android"))]
     let proc_name = (!flow.process.is_empty()).then(|| flow.process.clone());
     let has_rule_target = host_domain.is_some() || proc_name.is_some();
     let primary_hover = tone(0x3695f8, 0x1266c7);
     let rule_menu_trigger = view()
         .test_id("flow-detail-new-rule")
-        .h(px(34.))
+        .h(px(if cfg!(target_os = "android") {
+            44.
+        } else {
+            34.
+        }))
         .px(px(14.))
         .flex_row()
         .items_center()

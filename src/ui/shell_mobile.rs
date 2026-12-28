@@ -57,6 +57,11 @@ pub(super) fn shell_mobile(
     });
 
     on_back_press(move || {
+        let status = session::status();
+        if status.update_prompt || status.update_confirm {
+            session::send(Message::Update(clashlite::updater::Action::Dismiss));
+            return true;
+        }
         if more_open.get_untracked() {
             more_open.set(false);
             return true;
@@ -72,6 +77,26 @@ pub(super) fn shell_mobile(
         if inputs.accent_dialog.get_untracked() {
             inputs.accent_dialog.set(false);
             return true;
+        }
+        if page.get_untracked() == Page::Settings {
+            if inputs.generated_config.get_untracked().is_some() {
+                inputs.generated_config.set(None);
+                return true;
+            }
+            for prompt in [
+                inputs.confirm_reset,
+                inputs.confirm_fail_open,
+                inputs.vault_off,
+            ] {
+                if prompt.get_untracked() {
+                    prompt.set(false);
+                    return true;
+                }
+            }
+            if sections[1].get_untracked().is_some() {
+                sections[1].set(None);
+                return true;
+            }
         }
         if inputs.settings_search_open.get_untracked() && page.get_untracked() == Page::Settings {
             inputs.settings_search_open.set(false);
@@ -92,12 +117,27 @@ pub(super) fn shell_mobile(
             inputs.route_open.set(false);
             return true;
         }
-        if page.get_untracked() == Page::Files && inputs.files.is_dismissible() {
-            inputs.files.dismiss();
+        if page.get_untracked() == Page::Test && inputs.confirm_repair.get_untracked() {
+            inputs.confirm_repair.set(false);
+            return true;
+        }
+        if page.get_untracked() == Page::Logs && inputs.log_expanded.get_untracked().is_some() {
+            inputs.log_expanded.set(None);
+            return true;
+        }
+        if page.get_untracked() == Page::Home && inputs.traffic_history.get_untracked() {
+            inputs.traffic_history.set(false);
+            return true;
+        }
+        if page.get_untracked() == Page::Files && inputs.files.back() {
             return true;
         }
         if page.get_untracked() == Page::Files && sections[0].get_untracked().is_some() {
             sections[0].set(None);
+            return true;
+        }
+        if page.get_untracked() == Page::Proxy && inputs.node_detail.get_untracked().is_some() {
+            inputs.node_detail.set(None);
             return true;
         }
         if page.get_untracked() == Page::Proxy && inputs.proxy_modal.get_untracked().is_some() {
@@ -105,10 +145,6 @@ pub(super) fn shell_mobile(
             return true;
         }
         if page.get_untracked() == Page::Settings {
-            if sections[1].get_untracked().is_some() {
-                sections[1].set(None);
-                return true;
-            }
             if !inputs.settings_query.get_untracked().is_empty() {
                 inputs.settings_query.set(String::new());
                 inputs.settings_search_open.set(false);
@@ -118,6 +154,14 @@ pub(super) fn shell_mobile(
                 inputs.settings_mobile_detail.set(false);
                 return true;
             }
+        }
+        if page.get_untracked() == Page::Proxy && inputs.proxy_search_open.get_untracked() {
+            inputs.proxy_search_open.set(false);
+            let group = inputs.selected_group.get_untracked();
+            let mut queries = inputs.group_queries.get_untracked();
+            queries.remove(&group);
+            inputs.group_queries.set(queries);
+            return true;
         }
         if page.get_untracked() != Page::Home {
             navigate(page, Page::Home);

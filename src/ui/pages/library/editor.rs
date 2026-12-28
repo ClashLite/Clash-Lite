@@ -146,22 +146,7 @@ pub(super) fn compare_lines(
 pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
     let saving = e.saving.get();
     let loading = e.loading.get();
-    let close = move || {
-        if e.saving.get_untracked() {
-            return;
-        }
-        // Esc on the question keeps the document. A changed document is never
-        // closed without asking.
-        if e.discard.get_untracked() {
-            e.discard.set(false);
-            return;
-        }
-        if e.dirty() {
-            e.discard.set(true);
-            return;
-        }
-        e.close()
-    };
+    let close = move || e.request_document_close();
 
     let code = component_ref::<CodeEditor>();
     let language = if e.json.get() { "json" } else { "yaml" };

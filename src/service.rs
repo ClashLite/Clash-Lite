@@ -610,6 +610,8 @@ fn serve_with_geo(
         files.exe = exe;
         files.bundled_geo = bundled_geo;
         files.profiles.migrate(&files.yaml);
+        #[cfg(target_os = "android")]
+        files.profiles.adopt_picked_sources(&dir);
         // A removal that was still undoable when the last run ended has no strip now.
         files.profiles.discard_removed(&dir);
         session.bypass = files.bypass.clone();

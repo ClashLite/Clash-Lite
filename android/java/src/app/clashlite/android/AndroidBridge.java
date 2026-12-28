@@ -143,19 +143,21 @@ public final class AndroidBridge {
         return ShareActivity.take();
     }
 
-    public static void openDocument(Context context, String mimeType) {
+    public static void openDocument(Context context, long generation, String mimeType) {
         Intent intent = new Intent(context, FilePickerActivity.class);
         intent.setAction(FilePickerActivity.ACTION_OPEN);
+        intent.putExtra(FilePickerActivity.EXTRA_GENERATION, generation);
         intent.putExtra(FilePickerActivity.EXTRA_MIME_TYPE, mimeType);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         context.startActivity(intent);
     }
 
     public static void createDocument(
-            Context context, String defaultName, String mimeType, String srcPath) {
+            Context context, long generation, String defaultName, String mimeType, String srcPath) {
         Intent intent = new Intent(context, FilePickerActivity.class);
         intent.setAction(FilePickerActivity.ACTION_CREATE);
         intent.putExtra(FilePickerActivity.EXTRA_DEFAULT_NAME, defaultName);
+        intent.putExtra(FilePickerActivity.EXTRA_GENERATION, generation);
         intent.putExtra(FilePickerActivity.EXTRA_MIME_TYPE, mimeType);
         intent.putExtra(FilePickerActivity.EXTRA_SRC_PATH, srcPath);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

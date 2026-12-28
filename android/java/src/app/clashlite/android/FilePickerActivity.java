@@ -25,6 +25,8 @@ public final class FilePickerActivity extends Activity {
     public static final String EXTRA_DEFAULT_NAME = "default_name";
     public static final String EXTRA_SRC_PATH = "src_path";
 
+    static final String EXTRA_GENERATION = "picker_generation";
+    private long generation;
     private static final int REQUEST_OPEN = 4201;
     private static final int REQUEST_CREATE = 4202;
     private static final long MAX_IMPORT_BYTES = 32L * 1024L * 1024L;
@@ -41,6 +43,7 @@ public final class FilePickerActivity extends Activity {
             finish();
             return;
         }
+        generation = incoming.getLongExtra(EXTRA_GENERATION, 0);
         String action = incoming.getAction();
         String mime = incoming.getStringExtra(EXTRA_MIME_TYPE);
         if (mime == null || mime.isEmpty()) {
@@ -67,7 +70,7 @@ public final class FilePickerActivity extends Activity {
                 finish();
             }
         } catch (Exception ignored) {
-            report(false, "");
+            report(false, "io");
             finish();
         }
     }
@@ -81,19 +84,17 @@ public final class FilePickerActivity extends Activity {
             return;
         }
         Uri uri = data.getData();
-        if (requestCode == REQUEST_OPEN) {
-            File copied = copyIncomingToCache(this, uri);
-            if (copied != null) {
-                report(true, copied.getAbsolutePath());
-            } else {
-                report(false, "");
-            }
-            finish();
-        } else if (requestCode == REQUEST_CREATE) {
-            boolean saved = copySourceToUri(uri);
-            report(saved, saved ? uri.toString() : "");
-            finish();
-        }
+        new Thread(() -> {
+            boolean[] oversized = {false};
+            File copied = requestCode == REQUEST_OPEN ? copyIncomingToCache(this, uri, oversized) : null;
+            boolean saved = requestCode == REQUEST_CREATE && copySourceToUri(uri);
+            runOnUiThread(() -> {
+                if (copied != null) report(true, copied.getAbsolutePath());
+                else if (saved) report(true, uri.toString());
+                else report(false, oversized[0] ? "large" : "io");
+                finish();
+            });
+        }, "clashlite-document").start();
     }
 
     @Override
@@ -105,6 +106,10 @@ public final class FilePickerActivity extends Activity {
     }
 
     static File copyIncomingToCache(Context context, Uri uri) {
+        return copyIncomingToCache(context, uri, new boolean[1]);
+    }
+
+    private static File copyIncomingToCache(Context context, Uri uri, boolean[] oversized) {
         if (uri == null || !"content".equals(uri.getScheme())) return null;
         File dir = new File(context.getCacheDir(), "picked");
         if (!dir.exists() && !dir.mkdirs()) {
@@ -119,7 +124,7 @@ public final class FilePickerActivity extends Activity {
         }
         try (InputStream in = context.getContentResolver().openInputStream(uri)) {
             if (in == null) { dest.delete(); return null; }
-            return stage(in, dest);
+            return stage(in, dest, oversized);
         } catch (Exception ignored) {
             dest.delete();
             return null;
@@ -127,6 +132,10 @@ public final class FilePickerActivity extends Activity {
     }
 
     static File stage(InputStream in, File dest) {
+        return stage(in, dest, new boolean[1]);
+    }
+
+    private static File stage(InputStream in, File dest, boolean[] oversized) {
         long total = 0;
         try (FileOutputStream out = new FileOutputStream(dest, false)) {
             byte[] buf = new byte[65536];
@@ -134,6 +143,7 @@ public final class FilePickerActivity extends Activity {
             while ((n = in.read(buf)) != -1) {
                 total += n;
                 if (total > MAX_IMPORT_BYTES) {
+                    oversized[0] = true;
                     //noinspection ResultOfMethodCallIgnored
                     dest.delete();
                     return null;
@@ -206,6 +216,6 @@ public final class FilePickerActivity extends Activity {
             return;
         }
         reported = true;
-        NativeBridge.notifyFilePickerResult(ok, path);
+        NativeBridge.notifyFilePickerResult(generation, ok, path);
     }
 }

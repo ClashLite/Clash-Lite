@@ -10,7 +10,11 @@ pub(super) fn ctx_menu_item(
     nsh_base::menu_item()
         .disabled(!enabled)
         .on_select(on_select)
-        .h(px(30.))
+        .h(px(if cfg!(target_os = "android") {
+            44.
+        } else {
+            30.
+        }))
         .px_2()
         .rounded(px(CHIP_RADIUS))
         .flex_row()

@@ -288,6 +288,43 @@ impl Editor {
         self.path.set(None);
         self.compare.set(None);
     }
+    pub(super) fn request_document_close(self) {
+        if self.saving.get_untracked() {
+            return;
+        }
+        // Esc on the question keeps the document. A changed document is never
+        // closed without asking.
+        if self.discard.get_untracked() {
+            self.discard.set(false);
+            return;
+        }
+        if self.dirty() {
+            self.discard.set(true);
+            return;
+        }
+        self.close()
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(in crate::ui) fn back(self) -> bool {
+        if self.is_dismissible() {
+            self.dismiss();
+            return true;
+        }
+        if self.id.get_untracked().is_none() {
+            return false;
+        }
+        if self.saving.get_untracked() {
+            return true;
+        }
+        if self.compare.get_untracked().is_some() && !self.discard.get_untracked() {
+            self.compare.set(None);
+        } else {
+            self.request_document_close();
+        }
+        true
+    }
+
     pub(in crate::ui) fn is_dismissible(self) -> bool {
         !self.saving.get()
             && (self.qr_confirm.get().is_some()
@@ -367,37 +404,59 @@ impl Editor {
 pub(super) fn submit(op: Operation) {
     session::send(Message::Subscription(op));
 }
-pub(super) fn pick(owner: Owner, replace: Option<(u64, String)>) {
-    run_task(owner, async move {
-        if let Ok(Some(path)) = crate::ui::platform_io::open_file(Some(t().files.pick_title)).await
-        {
-            let source = Source::Local(path);
-            submit(match replace {
-                Some((id, name)) => Operation::Edit {
-                    id,
-                    name,
-                    source: Some(source),
-                    interval: None,
-                    via: clashlite::subscriptions::FetchVia::Auto,
-                    user_agent: None,
-                    timeout_secs: None,
-                    transform: None,
-                },
-                None => Operation::Import(source),
-            });
+pub(super) fn pick(i: Inputs, replace: Option<(u64, String)>) {
+    run_task(i.owner, async move {
+        match crate::ui::platform_io::open_file(Some(t().files.pick_title)).await {
+            Ok(None) => {}
+            Err(reason) => i.notify_warn(&reason),
+            Ok(Some(path)) => {
+                #[cfg(target_os = "android")]
+                if !path
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "yaml" | "yml" | "json" | "txt" | "conf"
+                        )
+                    })
+                {
+                    i.notify_warn(t().files.picker_extension);
+                    return;
+                }
+                let source = Source::Local(path);
+                submit(match replace {
+                    Some((id, name)) => Operation::Edit {
+                        id,
+                        name,
+                        source: Some(source),
+                        interval: None,
+                        via: clashlite::subscriptions::FetchVia::Auto,
+                        user_agent: None,
+                        timeout_secs: None,
+                        transform: None,
+                    },
+                    None => Operation::Import(source),
+                });
+            }
         }
     });
 }
 pub(super) fn pick_qr(i: Inputs) {
     run_task(i.owner, async move {
-        let Ok(Some(path)) = crate::ui::platform_io::open_file_filtered(
+        let path = match crate::ui::platform_io::open_file_filtered(
             t().files.qr_pick_title,
             "Image",
-            &["png", "jpg", "jpeg", "bmp"],
+            &["png", "jpg", "jpeg", "bmp", "ico"],
         )
         .await
-        else {
-            return;
+        {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(reason) => {
+                i.notify_warn(&reason);
+                return;
+            }
         };
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
@@ -491,6 +550,14 @@ fn release_if_clean_drops_only_a_clean_open_document() {
         assert!(e.hash.get_untracked().is_some());
         assert_eq!(e.body.get_untracked().as_str(), "mode: rule\n");
         assert!(e.revealed.get_untracked().is_none());
+        assert!(e.back());
+        assert!(e.discard.get_untracked());
+        assert!(e.back());
+        assert!(!e.discard.get_untracked());
+        assert_eq!(e.id.get_untracked(), Some(3));
+        e.body.set(SharedString::from(clean));
+        assert!(e.back());
+        assert!(!e.back());
         // An open Manage form (no document) is kept intact.
         e.close();
         e.id.set(Some(4));
@@ -502,6 +569,7 @@ fn release_if_clean_drops_only_a_clean_open_document() {
         e.hash.set(Some(clashlite::subscriptions::file_hash(clean)));
         e.body.set(SharedString::from(clean));
         e.saving.set(true);
+        assert!(e.back());
         e.release_if_clean();
         assert_eq!(e.id.get_untracked(), Some(4));
         assert!(e.hash.get_untracked().is_some());

@@ -25,6 +25,7 @@ fn category_row(i: Inputs, item: CategoryItem, show_divider: bool) -> AnyElement
         .flex_row()
         .items_center()
         .gap(px(12.))
+        .hover(|st| st.bg(hover_fill()))
         .active(|st| st.opacity(PRESSED_OPACITY))
         .on_press(move || {
             i.settings_tab.set(tab);

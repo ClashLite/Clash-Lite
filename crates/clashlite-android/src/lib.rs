@@ -179,11 +179,12 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeToggleVpnFr
 pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult(
     mut env: JNIEnv<'_>,
     _cls: JClass<'_>,
+    generation: i64,
     ok: jboolean,
     path: JString<'_>,
 ) {
     let resolved = env.get_string(&path).map(String::from).unwrap_or_default();
-    platform::android::on_file_picker_result(ok != 0, resolved);
+    platform::android::on_file_picker_result(generation as u64, ok != 0, resolved);
 }
 
 /// The private notification activity requests navigation, never a proxy change.
@@ -230,5 +231,5 @@ static JNI_KEEP_TILE: extern "system" fn(JNIEnv<'_>, JClass<'_>) =
     Java_app_clashlite_android_NativeBridge_nativeToggleVpnFromTile;
 #[cfg(target_os = "android")]
 #[used]
-static JNI_KEEP_PICKER: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean, JString<'_>) =
+static JNI_KEEP_PICKER: extern "system" fn(JNIEnv<'_>, JClass<'_>, i64, jboolean, JString<'_>) =
     Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult;

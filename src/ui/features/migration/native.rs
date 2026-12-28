@@ -227,17 +227,20 @@ fn content(remote: Signal<bool>) -> AnyElement {
                             }
                         });
                     }))
-                    .child(action(&tr("ui.pick_source_folder"), !busy, move || {
-                        run_dialog(async move {
-                            if let Ok(Some(path)) = crate::ui::platform_io::open_folder(None).await
-                            {
-                                let s = path.to_string_lossy().into_owned();
-                                src_sig.set(s.clone());
-                                confirm_sig.set(false);
-                                send(rev, "scan", json!({"path": s}));
-                            }
-                        });
-                    }))
+                    .when(!cfg!(target_os = "android"), |v| {
+                        v.child(action(&tr("ui.pick_source_folder"), !busy, move || {
+                            run_dialog(async move {
+                                if let Ok(Some(path)) =
+                                    crate::ui::platform_io::open_folder(None).await
+                                {
+                                    let s = path.to_string_lossy().into_owned();
+                                    src_sig.set(s.clone());
+                                    confirm_sig.set(false);
+                                    send(rev, "scan", json!({"path": s}));
+                                }
+                            });
+                        }))
+                    })
                     .child(dynamic(move || {
                         action(
                             &tr("ui.load"),

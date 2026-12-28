@@ -668,6 +668,21 @@ impl Catalog {
             })
             .min()
     }
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn adopt_picked_sources(&mut self, dir: &Path) {
+        let profiles = dir.join("profiles");
+        for p in &mut self.items {
+            if let Source::Local(path) = &p.source
+                && path.parent().is_some_and(|d| d.ends_with("cache/picked"))
+                && p.path.parent() == Some(profiles.as_path())
+                && p.path.is_file()
+            {
+                p.name = picked_label(path, &p.name).to_owned();
+                p.source = Source::Local(p.path.clone());
+            }
+        }
+    }
+
     pub fn migrate(&mut self, path: &Path) {
         if self.items.is_empty() && !path.as_os_str().is_empty() {
             let source = Source::Local(path.canonicalize().unwrap_or_else(|_| path.into()));
@@ -731,7 +746,13 @@ impl Catalog {
                         p.name.clone()
                     }
                 },
-                origin: p.source.label(),
+                origin: if cfg!(target_os = "android")
+                    && matches!(&p.source,Source::Local(path) if path==&p.path)
+                {
+                    t().files.local_file.to_owned()
+                } else {
+                    p.source.label()
+                },
                 local: match &p.source {
                     Source::Local(path) => Some(path.clone()),
                     _ => None,
@@ -856,6 +877,8 @@ impl Catalog {
             self.items.push(profile);
         }
         self.active = Some(id);
+        #[cfg(target_os = "android")]
+        self.adopt_picked_sources(dir);
         // Content was added or replaced, so an earlier removal is final.
         self.close_removal();
         Ok(self)
@@ -1359,6 +1382,8 @@ impl Catalog {
                 if let Some(name) = name {
                     old.name = name
                 }
+                #[cfg(target_os = "android")]
+                self.adopt_picked_sources(dir);
                 return Ok(self);
             }
             // The content about to be replaced becomes the card's newest earlier version.
@@ -1420,6 +1445,8 @@ impl Catalog {
             self.items.push(p);
             self.active.get_or_insert(key);
         }
+        #[cfg(target_os = "android")]
+        self.adopt_picked_sources(dir);
         // Content was added or replaced, so an earlier removal is final.
         self.close_removal();
         Ok(self)
@@ -1942,6 +1969,48 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
             .unwrap();
         assert_eq!(error, t().subscription.html);
         peer.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_android_import_survives_picked_cache_removal() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let picked = dir.join("cache/picked");
+        fs::create_dir_all(&picked).unwrap();
+        let path = picked.join("1798437756066-test.yaml");
+        let yaml = "mode: rule\nrules: ['MATCH,REJECT']\n";
+        fs::write(&path, yaml).unwrap();
+        let catalog = Catalog::default()
+            .apply(Operation::Import(Source::Local(path.clone())), dir, &exe)
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        let mut catalog: Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        catalog.adopt_picked_sources(dir);
+        catalog.adopt_picked_sources(dir);
+        let card = &catalog.cards()[0];
+        assert_eq!(card.name, "test.yaml");
+        assert_eq!(read_snapshot(card.local.as_ref().unwrap()).unwrap(), yaml);
+        let id = card.id;
+        let edited = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+        let catalog = catalog
+            .apply(
+                Operation::SaveLocal {
+                    id,
+                    original: file_hash(yaml),
+                    text: edited.into(),
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        let catalog = catalog.apply(Operation::Update(id), dir, &exe).unwrap();
+        assert_eq!(
+            read_snapshot(catalog.cards()[0].local.as_ref().unwrap()).unwrap(),
+            edited
+        );
     }
 
     #[test]

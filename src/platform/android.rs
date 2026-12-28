@@ -214,11 +214,15 @@ impl FilePickerWaiter {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.generation = st.generation.wrapping_add(1);
         st.result = None;
+        self.changed.notify_all();
         st.generation
     }
 
-    fn complete(&self, result: Result<Option<String>, String>) {
+    fn complete(&self, generation: u64, result: Result<Option<String>, String>) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != generation || st.result.is_some() {
+            return;
+        }
         st.result = Some(result);
         self.changed.notify_all();
     }
@@ -228,14 +232,14 @@ impl FilePickerWaiter {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if st.generation != generation {
-                return Err("File picker cancelled".into());
+                return Ok(None);
             }
             if let Some(res) = st.result.take() {
                 return res;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("File picker timed out".into());
+                return Err(crate::i18n::t().files.picker_timeout.into());
             }
             let (guard, timed_out) = self
                 .changed
@@ -243,7 +247,7 @@ impl FilePickerWaiter {
                 .unwrap_or_else(|e| e.into_inner());
             st = guard;
             if timed_out.timed_out() && st.result.is_none() {
-                return Err("File picker timed out".into());
+                return Err(crate::i18n::t().files.picker_timeout.into());
             }
         }
     }
@@ -266,13 +270,20 @@ pub fn wait_file_picker(generation: u64, timeout: Duration) -> Result<Option<Str
 }
 
 /// Invoked from JNI when `FilePickerActivity` returns a picked path or completes a save.
-pub fn on_file_picker_result(ok: bool, path: String) {
-    picker_waiter().complete(if ok {
-        let trimmed = path.trim().to_owned();
-        Ok((!trimmed.is_empty()).then_some(trimmed))
-    } else {
-        Ok(None)
-    });
+pub fn on_file_picker_result(generation: u64, ok: bool, path: String) {
+    picker_waiter().complete(
+        generation,
+        if ok {
+            let trimmed = path.trim().to_owned();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        } else if path == "large" {
+            Err(crate::i18n::t().files.picker_large.into())
+        } else if !path.is_empty() {
+            Err(crate::i18n::t().files.picker_io.into())
+        } else {
+            Ok(None)
+        },
+    );
 }
 
 /// Paths supplied by the Android `Application` context at startup.
@@ -798,14 +809,18 @@ mod jni_bridge {
             .unwrap_or_default()
     }
 
-    pub fn open_document(mime_type: &str) -> Result<(), String> {
+    pub fn open_document(generation: u64, mime_type: &str) -> Result<(), String> {
         with_bridge(|env, cls, ctx| {
             let mime = env.new_string(mime_type).map_err(|e| e.to_string())?;
             env.call_static_method(
                 cls,
                 "openDocument",
-                "(Landroid/content/Context;Ljava/lang/String;)V",
-                &[JValue::Object(ctx), JValue::Object(&mime)],
+                "(Landroid/content/Context;JLjava/lang/String;)V",
+                &[
+                    JValue::Object(ctx),
+                    JValue::Long(generation as i64),
+                    JValue::Object(&mime),
+                ],
             )
             .map_err(|e| clear_err(env, e))?;
             Ok(())
@@ -899,6 +914,7 @@ mod jni_bridge {
     }
 
     pub fn create_document(
+        generation: u64,
         default_name: &str,
         mime_type: &str,
         src_path: &Path,
@@ -912,9 +928,9 @@ mod jni_bridge {
             env.call_static_method(
                 cls,
                 "createDocument",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                "(Landroid/content/Context;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
                 &[
-                    JValue::Object(ctx),
+                    JValue::Object(ctx), JValue::Long(generation as i64),
                     JValue::Object(&name),
                     JValue::Object(&mime),
                     JValue::Object(&src),
@@ -1080,14 +1096,24 @@ mod tests {
     fn file_picker_waiter_handles_ok_and_cancel() {
         let w = FilePickerWaiter::new();
         let g1 = w.begin();
-        w.complete(Ok(Some("/data/cache/picked/a.yaml".into())));
+        w.complete(g1, Ok(Some("/data/cache/picked/a.yaml".into())));
         assert_eq!(
             w.wait(g1, Duration::from_secs(1)).unwrap(),
             Some("/data/cache/picked/a.yaml".into())
         );
         let g2 = w.begin();
-        w.complete(Ok(None));
+        w.complete(g1, Ok(Some("stale".into())));
+        w.complete(g2, Ok(None));
         assert_eq!(w.wait(g2, Duration::from_secs(1)).unwrap(), None);
+        let old = w.begin();
+        assert_eq!(
+            w.wait(old, Duration::ZERO).unwrap_err(),
+            crate::i18n::t().files.picker_timeout
+        );
+        let current = w.begin();
+        w.complete(old, Ok(Some("late".into())));
+        w.complete(current, Err("io".into()));
+        assert_eq!(w.wait(current, Duration::ZERO).unwrap_err(), "io");
     }
 
     #[test]

@@ -115,7 +115,7 @@ pub(in crate::ui) fn header_controls(
             .flex_wrap()
             .gap_2()
             .items_center()
-            .when(!cfg!(target_os = "android"), |v| v.child(global_enhance))
+            .child(global_enhance)
             .when(s.library.cards.len() >= 2, |v| {
                 let open = e.merge_open.get();
                 v.child(
@@ -266,7 +266,7 @@ pub(in crate::ui) fn files(
             Some(DOWNLOAD),
             f.local_file,
             ready,
-            move || pick(i.owner, None),
+            move || pick(i, None),
         ))
         .child(menu_item_icon(
             Some(SELECT_CURSOR),
@@ -1165,11 +1165,15 @@ pub(in crate::ui) fn files(
                     );
             } else {
                 let pick_name = name.clone();
-                form = form.child(view().flex_row().child(action(
-                    f.replace_file,
-                    ready,
-                    move || pick(i.owner, Some((id, pick_name.clone()))),
-                )));
+                form =
+                    form.when(cfg!(target_os = "android"), |v| {
+                        v.child(subtle(f.local_copy))
+                    })
+                    .child(view().flex_row().child(action(
+                        f.replace_file,
+                        ready,
+                        move || pick(i, Some((id, pick_name.clone()))),
+                    )));
             }
             let patch_open = e.patch_open.get();
             form = form
