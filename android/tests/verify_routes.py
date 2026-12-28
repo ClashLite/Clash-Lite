@@ -29,8 +29,8 @@ def lookup(port, name):
     return socket.inet_ntoa(reply[-4:])
 
 
-def verify(exe, which, use_app):
-    with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:19280/{which}.yaml", timeout=4) as f:
+def verify(exe, which, use_app, prefix=""):
+    with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:19280/{prefix}{which}.yaml", timeout=4) as f:
         profile = f.read().decode()
     mixed = free(socket.SOCK_STREAM)
     dns = free(socket.SOCK_DGRAM)
@@ -54,7 +54,7 @@ def verify(exe, which, use_app):
                     time.sleep(0.05)
             for name in ("one.test", "two.test", "direct.test"):
                 port = 19283 if name == "direct.test" else 443
-                ip = lookup(dns, name)
+                ip = name if prefix else lookup(dns, name)
                 with socket.create_connection(("127.0.0.1", mixed), 5) as sock:
                     sock.sendall(f"CONNECT {ip}:{port} HTTP/1.1\r\nHost: {ip}:{port}\r\n\r\n".encode())
                     with sock.makefile("rb") as stream:
@@ -70,7 +70,7 @@ def verify(exe, which, use_app):
                         if reply != bytes([expected]):
                             raise AssertionError((which, name, use_app, reply))
                         route = "app" if use_app else "site"
-                        print(which, name, "direct" if name == "direct.test" else route, expected, flush=True)
+                        print(prefix + which, name, "direct" if name == "direct.test" else route, expected, flush=True)
         finally:
             proc.terminate()
             proc.wait(timeout=10)
@@ -78,6 +78,7 @@ def verify(exe, which, use_app):
 
 if __name__ == "__main__":
     with servers():
-        for which in ("a", "b"):
-            for app in (False, True):
-                verify(Path(sys.argv[1]).resolve(strict=True), which, app)
+        for prefix in ("", "sub-", "set-"):
+            for which in ("a", "b"):
+                for app in (False, True):
+                    verify(Path(sys.argv[1]).resolve(strict=True), which, app, prefix)

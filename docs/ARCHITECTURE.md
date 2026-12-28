@@ -110,9 +110,9 @@ flowchart TD
 
 | 边界 | 当前实现与待验证项 |
 | - | - |
-| 内核 | Android 通过 `libconcord.so` 执行配置预检。含 `PROCESS-NAME` 的配置由同版本 `libconcord_mobile.so` 运行，其他配置继续由命令行内核运行。两者复用 Rust 生成的配置、随机回环端口、控制密钥与控制器。 |
+| 内核 | Android 通过 `libconcord.so` 执行配置预检。启用 DNS 或含包名、UID 条件的配置由同版本 `libconcord_mobile.so` 运行，其他配置继续由命令行内核运行。两者复用 Rust 生成的配置、随机回环端口、控制密钥与控制器。 |
 | 应用分类 | Android 读取 `assets/smart/android.yaml` 中的包名，复用桌面端分类顺序和国内、海外预设。规则仓库仅有桌面应用表，Android 独立更新域名库。 |
-| 系统接管 | 包名白名单和黑名单控制哪些应用进入 VPN。含应用规则时，`ClashLiteVpnService` 将 TUN 描述符交给 Concord，由 Android 按连接查询 UID，唯一包名用于匹配应用规则。其余配置沿用 hev。切换配置时保留原接口直至新接口接管，启动失败则释放。 |
+| 系统接管 | 包名白名单和黑名单控制哪些应用进入 VPN。隧道选择检查顶层规则、子规则和引用的内嵌规则集。引用可更新的远程 classical 规则集时也需保留应用识别能力。使用内嵌内核时，`ClashLiteVpnService` 将 TUN 描述符交给 Concord，由 Android 按连接查询 UID，唯一包名用于匹配应用规则。其余配置沿用 hev。切换配置时保留原接口直至新接口接管，启动失败则释放。 |
 | 网络请求 | 远程订阅、智能分流和 Geo 下载使用 `platform::android::request`。带宽与连通性测试使用支持取消的 `probe_http`。响应解析、限制和错误分类留在共享层。 |
 | 安装与升级 | 默认构建只生成 `app.clashlite.android`。旧版 `app.clashlite` 支持 API 26，NSH 候选包当前要求 API 29。使用 `build --upgrade-code` 和独立输出目录生成候选包时保留 Java 类名并隔离自动化权限。协作者可执行 `./scripts/check-android-upgrade.ps1 -ApkOnly -BaselineApk OLD.apk -CandidateApk NEW.apk`，仅从成品核对 0.1.2 证书、包名、递增版本码及最低 API 变化。签名环境的完整预检省略 `-ApkOnly`。证书通过也不能替代真机数据迁移验证。 |
 | 系统兼容性 | `python scripts/android_audit.py APP.apk --framework-sdk 35` 使用本地 SDK 的 `api-versions.xml`，列出各 DEX 对 API 26 之后字段及方法的引用，包括继承调用。结合调用点检查版本分支。结果不包含反射和动态加载，也不判断代码路径是否执行。 |

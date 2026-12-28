@@ -42,7 +42,7 @@ python android/tests/build_probes.py
 python -B android/tests/verify_routes.py .local/p0-core/concord.exe
 ```
 
-构建输出为 `.local/route-probes/alpha.apk` 与 `beta.apk`。两个应用均叫「ClashLite QA 测试」，包名分别为 `app.clashlite.qa.alpha` 和 `app.clashlite.qa.beta`。可据此验证中文搜索、同名区分及卸载后刷新。主机验证启动临时 Concord，用本地进程名代替 alpha 测试应用规则，再用不匹配当前进程的配置验证域名规则。DNS 返回合成地址。只接受 one.test 和 two.test 的 CONNECT 请求，回包为一个字节，出口不会向外转发。默认规则拒绝其他流量。主机通过不能证明 Android UID 识别正常。
+构建输出为 `.local/route-probes/alpha.apk` 与 `beta.apk`。两个应用均叫「ClashLite QA 测试」，包名分别为 `app.clashlite.qa.alpha` 和 `app.clashlite.qa.beta`。可据此验证中文搜索、同名区分及卸载后刷新。主机验证启动临时 Concord，用本地进程名代替 alpha 测试应用规则，再用不匹配当前进程的配置验证域名规则。基础配置使用合成 DNS 地址。另有 `sub-a.yaml`、`sub-b.yaml` 和 `set-a.yaml`、`set-b.yaml` 两组，分别把应用条件放进子规则和内嵌规则集。两组关闭 DNS，避免因为 DNS 开启而掩盖隧道选择错误；主机直接以域名发送 CONNECT。只接受 one.test 和 two.test 的 CONNECT 请求，回包为一个字节，出口不会向外转发。默认规则拒绝其他流量。主机通过不能证明 Android UID 识别正常。
 
 ### 真机操作
 

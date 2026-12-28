@@ -230,6 +230,20 @@ fn providers(v: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn rule_lines(v: &Value) -> impl Iterator<Item = &str> {
+    let sub_rules = v
+        .get("sub-rules")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flat_map(|m| m.values());
+    v.get("rules")
+        .into_iter()
+        .chain(sub_rules)
+        .filter_map(Value::as_sequence)
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
 // Resolve explicit references only. Concord handles compound expressions and filters.
 fn validate_provider_references(v: &Value) -> Result<()> {
     let errors = &crate::i18n::t().core;
@@ -250,29 +264,17 @@ fn validate_provider_references(v: &Value) -> Result<()> {
             }
         }
     }
-    let sub_rules = v
-        .get("sub-rules")
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flat_map(|m| m.values());
-    for rules in v
-        .get("rules")
-        .into_iter()
-        .chain(sub_rules)
-        .filter_map(Value::as_sequence)
-    {
-        for line in rules.iter().filter_map(Value::as_str) {
-            let mut fields = line.split(',').map(str::trim);
-            if fields
-                .next()
-                .is_some_and(|kind| kind.eq_ignore_ascii_case("RULE-SET"))
-                && let Some(name) = fields.next()
-                && v.get("rule-providers")
-                    .and_then(|providers| providers.get(name))
-                    .is_none()
-            {
-                return Err(errors.missing_rule_source);
-            }
+    for line in rule_lines(v) {
+        let mut fields = line.split(',').map(str::trim);
+        if fields
+            .next()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("RULE-SET"))
+            && let Some(name) = fields.next()
+            && v.get("rule-providers")
+                .and_then(|providers| providers.get(name))
+                .is_none()
+        {
+            return Err(errors.missing_rule_source);
         }
     }
     Ok(())
@@ -700,28 +702,59 @@ pub struct Core {
 /// must hand its TUN to Concord for the configured resolver or UID rules.
 #[cfg(any(target_os = "android", test))]
 fn requires_android_tun(config: &Value) -> bool {
+    fn conditions(line: &str) -> impl Iterator<Item = (&str, &str)> {
+        // Only condition heads count. A route target may itself be named UID.
+        line.split('(').filter_map(|part| {
+            let (kind, args) = part.split_once(',')?;
+            Some((kind.trim(), args.split([',', ')']).next()?.trim()))
+        })
+    }
+
+    fn identity(kind: &str) -> bool {
+        [
+            "PROCESS-NAME",
+            "PROCESS-NAME-REGEX",
+            "PROCESS-NAME-WILDCARD",
+            "UID",
+        ]
+        .iter()
+        .any(|name| kind.eq_ignore_ascii_case(name))
+    }
+
+    fn needs_owner(provider: &Value) -> bool {
+        if matches!(
+            provider.get("behavior").and_then(Value::as_str),
+            Some("domain" | "ipcidr")
+        ) {
+            return false;
+        }
+        // A remote classical set can acquire app rules on refresh.
+        provider.get("type").and_then(Value::as_str) == Some("http")
+            || provider
+                .get("payload")
+                .and_then(Value::as_sequence)
+                .is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .flat_map(conditions)
+                        .any(|(kind, _)| identity(kind))
+                })
+    }
+
     config
         .get("dns")
         .and_then(|v| v.get("enable"))
         .and_then(Value::as_bool)
         == Some(true)
-        || config
-            .get("rules")
-            .and_then(Value::as_sequence)
-            .is_some_and(|rules| {
-                rules.iter().filter_map(Value::as_str).any(|rule| {
-                    rule.split(',').any(|field| {
-                        matches!(
-                            field
-                                .trim()
-                                .trim_start_matches('(')
-                                .to_ascii_uppercase()
-                                .as_str(),
-                            "PROCESS-NAME" | "PROCESS-NAME-REGEX" | "PROCESS-NAME-WILDCARD" | "UID"
-                        )
-                    })
-                })
-            })
+        || rule_lines(config).flat_map(conditions).any(|(kind, name)| {
+            identity(kind)
+                || (kind.eq_ignore_ascii_case("RULE-SET")
+                    && config
+                        .get("rule-providers")
+                        .and_then(|p| p.get(name))
+                        .is_some_and(needs_owner))
+        })
 }
 
 /// Starts the core once on candidate databases in `dir`. Downloads point at a closed loopback
@@ -1404,6 +1437,37 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             vec!["192.0.2.53".to_owned(), "2001:db8::53".to_owned()]
         });
         validated(&exe, dir.path(), &v).unwrap();
+    }
+
+    #[test]
+    fn android_tun_detects_app_identity_in_sub_rules_and_rule_sets() {
+        let needs = |raw: &str| requires_android_tun(&serde_yaml::from_str(raw).unwrap());
+        assert!(needs(
+            "rules: ['SUB-RULE,(NETWORK,tcp),inner','MATCH,DIRECT']\nsub-rules:\n  inner: ['PROCESS-NAME,app.qa,REJECT']"
+        ));
+        for field in [
+            "UID,12345",
+            "PROCESS-NAME-WILDCARD,app.*",
+            "PROCESS-NAME-REGEX,^app",
+        ] {
+            assert!(needs(&format!(
+                "rules: ['RULE-SET,apps,DIRECT']\nrule-providers:\n  apps: {{type: inline, behavior: classical, payload: ['{field}']}}"
+            )));
+        }
+        let remote = "rule-providers:\n  apps: {type: http, behavior: classical, url: 'https://example.invalid/rules'}";
+        assert!(needs(&format!(
+            "{remote}\nrules: ['AND,((NETWORK,TCP),(RULE-SET,apps)),DIRECT']"
+        )));
+        assert!(!needs(&format!("{remote}\nrules: ['MATCH,DIRECT']")));
+        for behavior in ["domain", "ipcidr"] {
+            assert!(!needs(&format!(
+                "{}\nrules: ['RULE-SET,apps,DIRECT']",
+                remote.replace("classical", behavior)
+            )));
+        }
+        assert!(!needs(
+            "rules: ['RULE-SET,sites,UID']\nrule-providers:\n  sites: {type: inline, behavior: classical, payload: ['DOMAIN,example.test']}"
+        ));
     }
 
     #[test]
