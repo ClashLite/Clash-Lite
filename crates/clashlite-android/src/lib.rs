@@ -255,13 +255,11 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeUiState(
     visible: jboolean,
     nodes: jboolean,
 ) {
-    session::VISIBLE.store(visible != 0, std::sync::atomic::Ordering::Relaxed);
+    session::set_mobile_visibility(visible != 0);
     if nodes != 0 {
         session::show_page(clashlite::preferences::Page::Proxy);
     } else if visible != 0 {
         session::ask_show();
-    } else {
-        session::release_ui_caches();
     }
 }
 

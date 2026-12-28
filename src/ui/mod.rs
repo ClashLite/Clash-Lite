@@ -2181,7 +2181,7 @@ pub fn mobile_app() -> impl IntoElement {
                 .set(inputs.locale_rev.get_untracked().wrapping_add(1));
         }
     });
-    session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+    session::set_mobile_visibility(true);
     effect(move || {
         let current = page.get();
         inputs.on_page_change(current, true);
@@ -2218,6 +2218,11 @@ pub fn mobile_app() -> impl IntoElement {
         loop {
             if wake.recv().await.is_err() {
                 break;
+            }
+            // The native resume callback requests a fresh snapshot. A queued
+            // wake from before onStop must not rebuild a hidden page.
+            if !session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
             }
             if let Some(target) = session::take_show_page() {
                 navigate(page, target);

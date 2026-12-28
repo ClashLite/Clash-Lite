@@ -88,6 +88,6 @@ python scripts/android_metrics.py frames .local/single.trace --processor PATH_TO
 
 ## 后台服务边界
 
-当前 Activity 和 VpnService 同进程。普通代理另启 CLI，按应用识别时用进程内 Concord。界面退后台后由服务维护通知速率，界面可见性由 UiLifecycle 回传。减少采样不保证图形资源已经释放。
+当前 Activity 和 VpnService 同进程。普通代理另启 CLI，按应用识别时用进程内 Concord。界面退后台后由服务维护通知速率，界面可见性由 UiLifecycle 回传。停止显示后，已发出的连接、规则和节点源查询仍可能返回。回调在写入界面缓存前检查挂起状态，保留通知需要的分组。恢复时重新同步页面，不在后台排队重绘。运行 `cargo test --locked -p clashlite --lib mobile_background_discards` 可验证 1,200 条连接和规则在停止、迟到回调、恢复三个阶段的行为。这个测试不测量图形资源和进程 PSS。
 
 若后台合计 PSS 超标，先比较 Java、Native Heap、Graphics、共享库及子进程分项。拆出 :vpn 时，服务应成为唯一配置写入方及内核持有者。界面只保留 Binder 代理，重连后先读带代次的状态快照，再订阅增量。大配置通过私有文件描述符传输，界面退出时解除监听，通知和磁贴继续发往服务。只改 Manifest 进程名会让 JNI 单例分离，可能重复启动内核。拆分前后均需复测首次授权、断线重连、系统撤销、杀界面、通知操作和规则重载。

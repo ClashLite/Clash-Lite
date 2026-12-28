@@ -314,7 +314,9 @@ pub fn poke() {
     bump(&CH_FEATURES);
     // Mutation helpers are also exercised by isolated feature tests before a runtime is
     // bound; waking is best-effort and must not turn a successful save into a panic.
-    if let Some(sender) = WAKE.get() {
+    if !MOBILE_SUSPENDED.load(Ordering::Acquire)
+        && let Some(sender) = WAKE.get()
+    {
         let _ = sender.try_send(());
     }
 }
@@ -663,6 +665,22 @@ pub fn note_status(mut status: Status) {
 pub static TRAY_SPEED: AtomicBool = AtomicBool::new(false);
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
 pub static VISIBLE: AtomicBool = AtomicBool::new(false);
+
+// Only Android suspends the mounted UI. A desktop window hidden in the
+// tray still needs its own wakeups and follows the existing desktop path.
+static MOBILE_SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(target_os = "android", test))]
+pub fn set_mobile_visibility(visible: bool) {
+    VISIBLE.store(visible, Ordering::Relaxed);
+    // Set this before dropping snapshots. Reply handlers check it while
+    // holding the session lock, so an in-flight reply cannot refill them.
+    MOBILE_SUSPENDED.store(!visible, Ordering::Release);
+    if !visible {
+        release_ui_caches();
+    }
+}
+
 impl State {
     fn log(&mut self, level: &'static str, msg: String) {
         let events = Arc::make_mut(&mut self.events);
@@ -769,6 +787,9 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             nodes,
             ..
         }) => {
+            if MOBILE_SUSPENDED.load(Ordering::Acquire) {
+                return;
+            }
             let rules = Arc::new(RuleList::new(items));
             // Only names declared in the profile pass routing::check_target.
             let groups: std::collections::HashSet<_> = groups.into_iter().map(|g| g.name).collect();
@@ -783,6 +804,9 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             targets.sort_by_key(|(_, group)| !group);
 
             let mut state = state().lock().unwrap();
+            if MOBILE_SUSPENDED.load(Ordering::Acquire) {
+                return;
+            }
             let error_changed = state.error.take().is_some();
             let rules_changed = state.rules.items != rules.items || *state.route_targets != targets;
             if rules_changed {
@@ -809,7 +833,14 @@ pub fn note_groups(reply: crate::proxy::Reply) {
                     crate::delay_cache::sync(active_id, snap, crate::subscriptions::now(), hydrate);
                 }
             }
-            state().lock().unwrap().apply_groups(reply);
+            let mut state = state().lock().unwrap();
+            if MOBILE_SUSPENDED.load(Ordering::Acquire)
+                && reply.as_ref().is_ok_and(|s| s.providers.is_some())
+            {
+                state.provider_busy = None;
+                return;
+            }
+            state.apply_groups(reply);
             true
         }
     };
@@ -821,7 +852,11 @@ pub fn note_groups(reply: crate::proxy::Reply) {
 pub fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
     let mut s = state().lock().unwrap();
     let mut request = false;
-    if s.providers.is_none() && !s.providers_requested && s.status.phase == Phase::Running {
+    if !MOBILE_SUSPENDED.load(Ordering::Acquire)
+        && s.providers.is_none()
+        && !s.providers_requested
+        && s.status.phase == Phase::Running
+    {
         s.providers_requested = true;
         bump(&CH_PROVIDERS);
         request = true;
@@ -903,7 +938,10 @@ fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
 }
 pub fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
-    if s.status.phase != Phase::Running || PAUSED.load(Ordering::Relaxed) {
+    if MOBILE_SUSPENDED.load(Ordering::Acquire)
+        || s.status.phase != Phase::Running
+        || PAUSED.load(Ordering::Relaxed)
+    {
         return;
     }
     let now = std::time::Instant::now();
@@ -1229,6 +1267,85 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
     assert_eq!(s.status.yaml, "demo.yaml");
     assert!(s.groups.is_some());
     assert_eq!(s.events.len(), 1);
+}
+
+#[test]
+fn mobile_background_discards_late_page_replies_until_resume() {
+    // Session signals and the wake receiver are process-wide.
+    const CHILD: &str = "CLASHLITE_UI_SLEEP_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session::mobile_background_discards_late_page_replies_until_resume",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path().into(), false, true);
+    let wake = take_wake();
+    {
+        let mut s = state().lock().unwrap();
+        Arc::make_mut(&mut s.status).phase = Phase::Running;
+        s.provider_busy = Some("fixture".into());
+    }
+    let deliver = || {
+        note_flows((0, Ok(vec![Flow::default(); 1200])));
+        note_groups(Ok(Snapshot {
+            providers: Some(vec![]),
+            ..Default::default()
+        }));
+        note_groups(Ok(Snapshot {
+            rules: Some(vec![
+                crate::routing::Rule {
+                    scope: String::new(),
+                    index: 1,
+                    line: "MATCH,DIRECT".into(),
+                    category: 0,
+                };
+                1200
+            ]),
+            ..Default::default()
+        }));
+    };
+    set_mobile_visibility(false);
+    deliver();
+    // Group state is also the source of the running VPN notification.
+    note_groups(Ok(Snapshot {
+        groups: vec![crate::proxy::Group {
+            name: "background".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    {
+        let s = state().lock().unwrap();
+        assert_eq!(s.groups.as_ref().unwrap().groups[0].name, "background");
+        assert!(s.flows.is_empty(), "late connections refilled the cache");
+        assert!(s.rules.items.is_empty(), "late rules refilled the cache");
+        assert!(s.providers.is_none(), "late providers refilled the cache");
+        assert!(s.provider_busy.is_none());
+    }
+    assert!(providers().is_none());
+    assert!(!state().lock().unwrap().providers_requested);
+    assert!(wake.is_empty());
+    set_mobile_visibility(true);
+    ask_show();
+    assert!(wake.try_recv().is_ok());
+    deliver();
+    assert_eq!(flows().0.len(), 1200);
+    assert_eq!(rules().items.len(), 1200);
+    assert!(providers().is_some());
 }
 
 #[test]
