@@ -2,11 +2,46 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import android_audit
 import android_compact
+
+
+class FrameworkAuditTests(unittest.TestCase):
+    versions = ET.fromstring("""
+    <api>
+      <class name="sdk/Base" since="25">
+        <method name="start(I)V" />
+        <method name="start(J)V" since="34" />
+      </class>
+      <class name="sdk/New" since="28"><field name="value"/></class>
+    </api>""")
+
+    def test_dex_calls_follow_superclass_and_match_exact_overload(self):
+        dump = """
+          Class descriptor  : 'Ltest/Tile;'
+          Superclass        : 'Lsdk/Base;'
+          invoke-virtual {v1}, Ltest/Tile;.start:(I)V // method@0001
+          invoke-virtual {v1}, Ltest/Tile;.start:(J)V // method@0002
+          iget v0, v1, Lsdk/New;.value:I // field@0003
+        """
+        self.assertEqual(android_audit.framework_calls([dump, dump], self.versions), [
+            {"since": 28, "caller": "test/Tile", "member": "sdk/New.value"},
+            {"since": 34, "caller": "test/Tile", "member": "sdk/Base.start(J)V"},
+        ])
+
+    def test_empty_input_cannot_claim_compatibility(self):
+        for dumps in ([], ["invalid"]):
+            with self.assertRaises(ValueError):
+                android_audit.framework_calls(dumps, self.versions)
+
+    def test_minimum_is_inclusive(self):
+        dump = """Class descriptor : 'Ltest/Tile;'
+          iget v0, v1, Lsdk/New;.value:I // field@0003"""
+        self.assertEqual(android_audit.framework_calls([dump], self.versions, minimum=28), [])
 
 
 class MobileBuildTests(unittest.TestCase):
