@@ -61,4 +61,11 @@ fn settings_engine_switch_selects_cpui() {
     assert_eq!(harness.app.drafts.ui_engine_index, 1);
     // Selecting the other engine persists via Change::UiBackend (queued in
     // session pending until a service binds) and confirms with a toast.
+    assert!(
+        harness
+            .app
+            .toasts
+            .iter()
+            .any(|t| t.message == clashlite::i18n::t().common.saved)
+    );
 }

@@ -148,8 +148,24 @@ mod tests {
         let plain = rasterize_svg("test-square", SQUARE, 20, 20, None).expect("render");
         assert_eq!((plain.width, plain.height), (20, 20));
         assert_eq!(plain.bytes.len(), 20 * 20 * 4);
+        assert!(
+            plain
+                .bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] == 255 && p[0] == 255)
+        );
         let tinted = rasterize_svg("test-square", SQUARE, 20, 20, Some([0, 0, 255, 255]))
             .expect("render tinted");
+        assert!(
+            tinted
+                .bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] == 255 && p[2] == 255 && p[0] == 0)
+        );
         // Same key/size/tint hits the cache.
         let again = rasterize_svg("test-square", SQUARE, 20, 20, None).expect("cached");
         assert!(Arc::ptr_eq(&plain, &again));
