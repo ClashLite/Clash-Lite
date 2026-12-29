@@ -76,12 +76,7 @@ internal fun ProfileInspection(client: ServiceClient, id: String, name: String, 
             } else Caption(tr(R.string.profile_qr_error), palette.error)
         } else {
             if (rows.isEmpty()) Caption(tr(R.string.no_results))
-            if (page.offset > 0 || total > rows.size) DialogFooter {
-                LiteTool({ page = page.previous() }, enabled = page.offset > 0) { Text(tr(R.string.mobile_prev_page)) }
-                LiteTool({ page = page.next(rows.size, total) }, enabled = page.offset + rows.size < total) {
-                    Text(tr(R.string.mobile_next_page))
-                }
-            }
+            ResultPaging(page, rows.size, total) { page = it }
             rows.forEach { Text(it) }
         }
     }

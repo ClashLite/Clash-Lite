@@ -4,7 +4,8 @@
 use super::common::{FeatureCommand, FeatureReply};
 
 pub mod i18n;
-pub use clashlite_enhance::runtime::panel_summary;
+pub mod review;
+pub use clashlite_enhance::runtime::{panel_changes, panel_summary};
 
 /// Use the host YAML parser for desktop merge/node definitions. JavaScript
 /// stays plain text and is never executed by the editor or by the IPC layer.
@@ -20,9 +21,20 @@ pub fn parse_definition(kind: &str, text: &str) -> Option<serde_json::Value> {
 
 pub fn edit_definition(revision: u64, id: &str, kind: &str) -> Option<String> {
     let definition = clashlite_enhance::runtime::panel_definition(revision, id)?;
+    definition_text(kind, &definition)
+}
+
+pub fn history(revision: u64, id: &str, index: usize) -> Option<serde_json::Value> {
+    let mut entry = clashlite_enhance::runtime::panel_history(revision, id, index)?;
+    let definition = entry.as_object_mut()?.remove("definition")?;
+    entry["body"] = definition_text(entry["kind"].as_str()?, &definition)?.into();
+    Some(entry)
+}
+
+fn definition_text(kind: &str, definition: &serde_json::Value) -> Option<String> {
     match kind {
         "script" => definition["source"].as_str().map(str::to_owned),
-        "nodes" | "merge" => serde_yaml::to_string(&definition).ok(),
+        "nodes" | "merge" => serde_yaml::to_string(definition).ok(),
         _ => None,
     }
 }
@@ -33,18 +45,7 @@ pub fn edit_definition(revision: u64, id: &str, kind: &str) -> Option<String> {
 pub(crate) mod runtime {
     pub use clashlite_enhance::runtime::{forget_source, observe_source, source_tree_digest};
 
-    pub(crate) fn recompute_authorized(
-        profile_id: &str,
-        revision: u64,
-        tree: &serde_json::Value,
-    ) -> Result<Option<super::super::Draft>, String> {
-        clashlite_enhance::recompute_authorized(
-            profile_id,
-            revision,
-            tree,
-            crate::i18n::t().studio.enhance,
-        )
-    }
+    pub(crate) use clashlite_enhance::runtime::{panel_revision, refreshed_copy};
 
     pub(crate) fn publication(
         cmd: &super::super::common::FeatureCommand,

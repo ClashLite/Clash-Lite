@@ -13,6 +13,7 @@ use std::{
 use url::Url;
 
 pub mod document;
+mod enhanced;
 mod fetch;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod legacy;
@@ -195,6 +196,9 @@ pub struct Catalog {
     /// the catalog the batch produced so the service can report every item.
     #[serde(skip)]
     batch: Option<Batch>,
+    /// Report a failed derived copy once. Its last validated bytes stay intact.
+    #[serde(skip)]
+    copy_warning: bool,
 }
 
 /// Per-profile outcome of one batch refresh.
@@ -721,6 +725,40 @@ impl Catalog {
             self.active = Some(1);
         }
     }
+    /// Resolve a checker target without rereading an entire saved document
+    /// when the editor already provided the draft. Keep routing tied to its card.
+    pub(crate) fn check_target(
+        &self,
+        id: Option<u64>,
+        draft: Option<String>,
+    ) -> Option<(String, Routes)> {
+        let Some(id) = id else {
+            return Some((draft?, self.routes().cloned().unwrap_or_default()));
+        };
+        let item = self.items.iter().find(|p| p.id == id)?;
+        let yaml = match draft {
+            Some(text) => text,
+            None => read_snapshot(&item.path).ok()?,
+        };
+        Some((yaml, item.routes.clone()))
+    }
+    pub(crate) fn precheck_sources(&self) -> Vec<crate::features::enhance::review::Source> {
+        self.items
+            .iter()
+            .filter(|p| {
+                !p.draft
+                    .as_ref()
+                    .is_some_and(|(key, _)| key.starts_with("enhanced:"))
+            })
+            .map(|p| crate::features::enhance::review::Source {
+                id: p.id,
+                revision: p.updated,
+                name: p.name.clone(),
+                path: p.path.clone(),
+            })
+            .collect()
+    }
+
     pub(crate) fn snapshot_for_copy(&self, id: u64) -> Option<(String, String)> {
         let item = self.items.iter().find(|p| p.id == id)?;
         Some((item.name.clone(), read_snapshot(&item.path).ok()?))
@@ -826,6 +864,17 @@ impl Catalog {
         dir: &Path,
         exe: &Path,
     ) -> Result<Self> {
+        self.store_draft(draft, dir, exe, None)?;
+        Ok(self)
+    }
+
+    fn store_draft(
+        &mut self,
+        draft: crate::features::Draft,
+        dir: &Path,
+        exe: &Path,
+        refresh: Option<u64>,
+    ) -> Result<()> {
         let crate::features::Draft {
             key,
             name,
@@ -843,18 +892,26 @@ impl Catalog {
             .items
             .iter()
             .position(|p| p.draft.as_ref().is_some_and(|d| d.0 == key));
+        if refresh.is_some() && existing.is_none() {
+            return Err(t().studio.stale);
+        }
         crate::service::verify_core(exe)?;
         let mut routes = existing
             .map(|i| self.items[i].routes.clone())
             .unwrap_or_default();
         routes.retain_matching(&yaml);
         let nodes = crate::core::inspect(exe, dir, &yaml, &routes)?;
+        if refresh.is_some_and(|v| v != crate::features::enhance::runtime::panel_revision()) {
+            return Err(t().studio.stale);
+        }
         if let Some(i) = existing
             && self.items[i].draft.as_ref().is_some_and(|d| d.1 == digest)
             && read_snapshot(&self.items[i].path).is_ok_and(|s| s == yaml)
         {
-            self.active = Some(self.items[i].id);
-            return Ok(self);
+            if refresh.is_none() {
+                self.active = Some(self.items[i].id);
+            }
+            return Ok(());
         }
         let id = existing.map(|i| self.items[i].id).unwrap_or_else(|| {
             self.items
@@ -890,12 +947,14 @@ impl Catalog {
         } else {
             self.items.push(profile);
         }
-        self.active = Some(id);
+        if refresh.is_none() {
+            self.active = Some(id);
+            // Content was added or replaced, so an earlier removal is final.
+            self.close_removal();
+        }
         #[cfg(target_os = "android")]
         self.adopt_picked_sources(dir);
-        // Content was added or replaced, so an earlier removal is final.
-        self.close_removal();
-        Ok(self)
+        Ok(())
     }
 
     pub fn current(&self) -> PathBuf {
@@ -1481,6 +1540,10 @@ impl Catalog {
         Ok(self)
     }
     /// Hands the outcome of the batch this catalog came from to its caller, once.
+    pub(crate) fn take_copy_warning(&mut self) -> bool {
+        std::mem::take(&mut self.copy_warning)
+    }
+
     pub(crate) fn take_batch(&mut self) -> Option<Batch> {
         self.batch.take()
     }
@@ -2483,6 +2546,7 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let (plain, skipped) = original.export(false);
         assert_eq!((plain.len(), skipped), (2, 1));
@@ -2775,6 +2839,7 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let dir = tempfile::tempdir().unwrap();
         let exe = PathBuf::from("/nonexistent");
@@ -3279,6 +3344,49 @@ rules: ["MATCH,DIRECT"]
     }
 
     #[test]
+    fn check_target_keeps_drafts_and_routing_on_their_own_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stored.yaml");
+        let missing = dir.path().join("gone.yaml");
+        fs::write(&path, "mode: rule").unwrap();
+        let mut primary = batch_profile(1, Source::Local(path.clone()), &path);
+        let mut other = batch_profile(2, Source::Local(missing.clone()), &missing);
+        primary
+            .routes
+            .sites
+            .insert("qa.test".into(), "DIRECT".into());
+        other.routes.sites.insert("qa.test".into(), "REJECT".into());
+        let library = Catalog {
+            items: vec![primary, other],
+            active: Some(1),
+            ..Default::default()
+        };
+        let (stored, routes) = library.check_target(Some(1), None).unwrap();
+        assert_eq!(stored, "mode: rule");
+        assert_eq!(routes.sites["qa.test"], "DIRECT");
+        assert!(library.check_target(Some(2), None).is_none());
+        let (draft, routes) = library
+            .check_target(Some(2), Some("mode: global".into()))
+            .unwrap();
+        assert_eq!(draft, "mode: global");
+        assert_eq!(routes.sites["qa.test"], "REJECT");
+        assert!(
+            library
+                .check_target(Some(3), Some("mode: rule".into()))
+                .is_none()
+        );
+        assert!(library.check_target(None, None).is_none());
+        assert_eq!(
+            library
+                .check_target(None, Some("mode: rule".into()))
+                .unwrap()
+                .1
+                .sites["qa.test"],
+            "DIRECT"
+        );
+    }
+
+    #[test]
     fn batch_summary_lists_each_outcome_and_leaves_out_empty_parts() {
         let s = &t().subscription;
         let full = Batch {
@@ -3324,6 +3432,7 @@ rules: ["MATCH,DIRECT"]
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let stop = AtomicBool::new(true);
         // Update all covers remote profiles only.
@@ -3375,6 +3484,7 @@ rules: ["MATCH,DIRECT"]
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let stop = AtomicBool::new(false);
         let mut next = catalog
@@ -3409,6 +3519,7 @@ rules: ["MATCH,DIRECT"]
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         assert!(
             local_only

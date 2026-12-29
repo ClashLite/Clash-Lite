@@ -19,8 +19,9 @@ pub(crate) mod archives;
 pub(crate) mod checks;
 #[cfg(any(target_os = "android", test))]
 mod cloud;
+pub(crate) mod config_check;
 pub(crate) mod document;
-mod enhance;
+pub(crate) mod enhance;
 mod geodata;
 #[cfg(any(target_os = "android", test))]
 mod migration;
@@ -239,6 +240,10 @@ enum Call {
     },
     Import {
         text: String,
+    },
+    ConfigCheck {
+        id: String,
+        command: config_check::Command,
     },
     Document {
         id: String,
@@ -1245,6 +1250,8 @@ fn dispatch(call: Call) -> Result<Value> {
         }
         Call::Open { page } => {
             if page != Page::Files {
+                config_check::release();
+                enhance::release();
                 document::release();
             }
             if page != Page::Logs {
@@ -1283,6 +1290,9 @@ fn dispatch(call: Call) -> Result<Value> {
             let id = card(&s, &id)?.id;
             let link = super::profiles::query(|tx| Message::ReadLink(id, tx))?.ok_or("profile")?;
             Ok(json!({"link":link}))
+        }
+        Call::ConfigCheck { id, command } => {
+            config_check::handle(&s, library_version, &id, command)
         }
         Call::Document { id, command } => document::handle(&s, library_version, &id, command),
         Call::ProfileOptions { id, command } => {
@@ -1417,7 +1427,7 @@ fn dispatch(call: Call) -> Result<Value> {
             profile,
             revision,
             command,
-        } => enhance::handle(&s, profile.as_deref(), revision, *command),
+        } => enhance::handle(&s, library_version, profile.as_deref(), revision, *command),
         Call::Overlay { id, command } => overlays::handle(&s, &id, library_version, *command),
         Call::Rules { id } => {
             let routes = &card(&s, &id)?.routes;

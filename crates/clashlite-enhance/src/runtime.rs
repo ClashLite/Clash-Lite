@@ -33,12 +33,20 @@ static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
 #[cfg(target_os = "android")]
 static ANDROID_WORKER: OnceLock<PathBuf> = OnceLock::new();
 
-/// Android's current executable is the framework runtime. Only use the launcher
-/// packaged alongside libnsh in the application's read-only native library dir.
+/// The launcher and the exact runtime loaded by android/native/enhance.c must
+/// both be installed in the app's read-only native library directory.
+#[cfg(any(target_os = "android", test))]
+fn compose_launcher(libs: &Path) -> Option<PathBuf> {
+    let launcher = libs.join("libenhance.so");
+    (launcher.is_absolute()
+        && launcher.is_file()
+        && libs.join("libclashlite_android_ffi.so").is_file())
+    .then_some(launcher)
+}
+
 #[cfg(target_os = "android")]
 pub fn install_android_worker(libs: &Path) {
-    let launcher = libs.join("libenhance.so");
-    if launcher.is_absolute() && launcher.is_file() && libs.join("libnsh.so").is_file() {
+    if let Some(launcher) = compose_launcher(libs) {
         let _ = ANDROID_WORKER.set(launcher);
         BOOTSTRAPPED.store(true, Ordering::SeqCst);
     }
@@ -714,9 +722,17 @@ pub fn panel_summary() -> Value {
             })
         });
     let event = rt.last_event.as_ref().map(|e| {
-        json!({
+        let mut event = json!({
             "request":e["request_id"],"ok":e["ok"],"error":e["diagnostics"][0]["code"]
-        })
+        });
+        if e["action"] == "dry_run_script"
+            && e["ok"] == true
+            && let Some(summary) = rt.last_dry_run.as_ref().filter(|s| s["ok"] == true)
+        {
+            event["trial"] = json!({"duration":summary["duration_ms"],"added":summary["added"],
+                "removed":summary["removed"],"changed":summary["changed"]});
+        }
+        event
     });
     json!({"initialized":rt.dir.is_some(),"revision":rt.state.revision,"items":items,"preview":preview,
         "worker":worker_available(),"storage":rt.load_error.is_none(),"undo":rt.undo.is_some(),
@@ -732,6 +748,42 @@ pub fn panel_definition(revision: u64, id: &str) -> Option<Value> {
     }
     let item = rt.state.items.iter().find(|i| i.id == id)?;
     Some(item.definition.clone())
+}
+
+/// Only return the one historical definition explicitly selected by the
+/// editor, never a full state with source URLs or trust metadata.
+pub fn panel_history(revision: u64, id: &str, index: usize) -> Option<Value> {
+    let rt = lock_runtime();
+    if revision != rt.state.revision {
+        return None;
+    }
+    let item = rt.state.items.iter().find(|i| i.id == id)?;
+    let old = item.history.get(index)?;
+    if old.profile_id != item.profile_id || old.scope != item.scope {
+        return None;
+    }
+    Some(json!({"name":old.name,"revision":old.rev,"time":old.ts,
+        "kind":old.kind,"definition":old.definition}))
+}
+
+/// A scoped, completed preview only. The host converts pointers to known
+/// schema keys before IPC. Values (even redacted ones) stay in the engine.
+pub fn panel_changes(revision: u64, target: &str, job: u64) -> Option<Value> {
+    let rt = lock_runtime();
+    let pending = rt.preview.as_ref()?;
+    if revision != rt.state.revision
+        || revision != pending.base_revision
+        || pending.job != job
+        || pending.profile_id != target
+        || pending.status != "ready"
+    {
+        return None;
+    }
+    let diff = pending.diff.as_ref()?;
+    let rows=diff["entries"].as_array()?.iter().map(|entry|{
+        json!({"path":entry["path"],"change":entry["change"],"category":entry["category"]})
+    }).collect::<Vec<_>>();
+    Some(json!({"entries":rows,"truncated":diff["truncated"]}))
 }
 
 fn remember_outcome(action: &str, reply: &FeatureReply) {
@@ -2803,7 +2855,15 @@ pub fn observe_source(profile_id: &str, revision: u64, tree: &Value) -> bool {
         },
     );
     rt.source_metas.insert(profile_id.to_owned(), meta);
-    discard_invalid_applied(&mut rt);
+    // An unrelated card seen first during startup cannot invalidate a
+    // confirmation that is still waiting for its own source binding.
+    if rt
+        .last_applied
+        .as_ref()
+        .is_some_and(|v| v["enhanced"]["profile_id"] == profile_id)
+    {
+        discard_invalid_applied(&mut rt);
+    }
     true
 }
 
@@ -2823,71 +2883,60 @@ pub fn dynamic_replace_preview(name: &str, pattern: &str, replacement: &str) -> 
     super::nodes::dynamic_replace(name, pattern, replacement)
 }
 
-/// Runs enabled and trusted extensions against each supplied `(profile_id, revision, tree)`
-/// for P2 cross-subscription global impact precheck. Never modifies state or publishes.
+/// Runs enabled and trusted extensions without changing the preview or authorizing publication.
 pub fn precheck_all(sources: Vec<(String, u64, Value)>) -> Value {
-    let limits = Limits::default();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let worker_ok = worker_available();
-    let mut results = Vec::with_capacity(sources.len());
-    for (profile_id, revision, tree) in sources {
-        let chain = {
-            let rt = lock_runtime();
-            chain_for(&rt.state, &profile_id)
-        };
-        if chain.is_empty() {
-            results.push(json!({
-                "profile_id": profile_id,
-                "status": "skipped",
-                "reason": "no_enabled_items",
-            }));
-            continue;
-        }
-        let candidate_val = json!({
-            "profile_id": profile_id,
-            "revision": revision,
-            "tree": tree,
-        });
-        let Ok(candidate) = Candidate::parse(&candidate_val) else {
-            results.push(json!({
-                "profile_id": profile_id,
-                "status": "failed",
-                "reason": "invalid_candidate",
-            }));
-            continue;
-        };
-        let outcome = run_chain(&candidate, &chain, &limits, &cancel, worker_ok);
-        if let Some(diff) = outcome.diff {
-            let added = diff["added"].as_u64().unwrap_or(0);
-            let removed = diff["removed"].as_u64().unwrap_or(0);
-            let changed = diff["changed"].as_u64().unwrap_or(0);
-            let status = if added + removed + changed == 0 {
-                "no_match"
-            } else {
-                "ok"
-            };
-            results.push(json!({
-                "profile_id": profile_id,
-                "status": status,
-                "added": added,
-                "removed": removed,
-                "changed": changed,
-                "item_count": chain.len(),
-            }));
-        } else {
-            let reason = outcome
-                .diagnostics
-                .first()
-                .and_then(|d| d["code"].as_str())
-                .unwrap_or("enhance.preview.failed");
-            results.push(json!({
-                "profile_id": profile_id,
-                "status": "failed",
-                "reason": reason,
-            }));
-        }
-    }
+    let cancel = AtomicBool::new(false);
+    let results: Vec<_> = sources
+        .into_iter()
+        .map(|(id, revision, tree)| precheck_one(&id, revision, tree, &cancel))
+        .collect();
     json!({ "results": results })
+}
+
+/// Hosts can read one catalog entry at a time. The same cancellation flag
+/// reaches the script worker, including during the final step.
+pub fn precheck_one(profile_id: &str, revision: u64, tree: Value, cancel: &AtomicBool) -> Value {
+    let chain = chain_for(&lock_runtime().state, profile_id);
+    if chain.is_empty() {
+        return json!({"profile_id":profile_id, "status":"skipped","reason":"no_enabled_items"});
+    }
+    let mut input = json!({"profile_id":profile_id,"revision":revision});
+    input["tree"] = tree;
+    let Ok(candidate) = Candidate::parse(&input) else {
+        return json!({"profile_id":profile_id,"status":"failed","reason":"invalid_candidate"});
+    };
+    drop(input);
+    let outcome = run_chain(
+        &candidate,
+        &chain,
+        &Limits::default(),
+        cancel,
+        worker_available(),
+    );
+    if let Some(diff) = outcome.diff {
+        let added = diff["added"].as_u64().unwrap_or(0);
+        let removed = diff["removed"].as_u64().unwrap_or(0);
+        let changed = diff["changed"].as_u64().unwrap_or(0);
+        let status = if added + removed + changed == 0 {
+            "no_match"
+        } else {
+            "ok"
+        };
+        json!({"profile_id":profile_id,"status":status,"added":added,
+            "removed":removed,"changed":changed,"item_count":chain.len()})
+    } else {
+        let reason = outcome
+            .diagnostics
+            .first()
+            .and_then(|d| d["code"].as_str())
+            .unwrap_or("enhance.preview.failed");
+        json!({"profile_id":profile_id,"status":"failed","reason":reason})
+    }
+}
+
+/// The host rejects a report if a definition changed while it read the library.
+pub fn panel_revision() -> u64 {
+    lock_runtime().state.revision
 }
 
 /// Stores the latest host-driven cross-subscription precheck summary for the UI.
@@ -2946,7 +2995,69 @@ pub fn recompute_authorized(
         }
         return Ok(None);
     }
-    for item in &chain {
+    let (draft, mut applied) = recompute_output(
+        profile_id,
+        revision,
+        tree,
+        default_name,
+        &chain,
+        rt.state.revision,
+    )?;
+    applied["source_binding"] = serde_json::to_value(&binding).unwrap_or(Value::Null);
+    let Some(dir) = rt.dir.clone() else {
+        return Err("enhance.storage.uninitialized".to_owned());
+    };
+    write_applied(
+        &dir,
+        &AppliedRecord {
+            value: applied.clone(),
+            source: Some(binding),
+        },
+    )?;
+    rt.last_applied = Some(applied);
+    Ok(Some(draft))
+}
+
+/// Rebuild only an existing copy after the catalog has validated new source
+/// bytes. This path never changes the interactive preview or grants permission
+/// to publish a different subscription. The catalog verifies the derived YAML.
+pub fn refreshed_copy(
+    profile_id: &str,
+    revision: u64,
+    tree: &Value,
+    name: &str,
+    version: u64,
+) -> Result<Option<clashlite_common::Draft>, String> {
+    let chain = {
+        let rt = lock_runtime();
+        if rt.dir.is_none()
+            || rt.load_error.is_some()
+            || rt.state.revision != version
+            || !tree.is_object()
+        {
+            return Err("enhance.source.stale".to_owned());
+        }
+        chain_for(&rt.state, profile_id)
+    };
+    if chain.is_empty() {
+        return Ok(None);
+    }
+    let (draft, _) = recompute_output(profile_id, revision, tree, name, &chain, version)?;
+    if panel_revision() != version {
+        return Err("enhance.source.stale".to_owned());
+    }
+    Ok(Some(draft))
+}
+
+fn recompute_output(
+    profile_id: &str,
+    revision: u64,
+    tree: &Value,
+    default_name: &str,
+    chain: &[Item],
+    version: u64,
+) -> Result<(clashlite_common::Draft, Value), String> {
+    for item in chain {
         if !validate_item(item).is_empty() || item_digest(item) != item.digest || !item.is_trusted()
         {
             return Err("enhance.item.untrusted".to_owned());
@@ -2962,7 +3073,7 @@ pub fn recompute_authorized(
     let cancel = AtomicBool::new(false);
     let outcome = run_chain(
         &candidate,
-        &chain,
+        chain,
         &Limits::default(),
         &cancel,
         worker_available(),
@@ -2979,31 +3090,20 @@ pub fn recompute_authorized(
     let digest = tree_digest(&result["tree"]);
     let applied = json!({
         "enhanced": result,
-        "chain_digest": chain_digest(&chain),
+        "chain_digest": chain_digest(chain),
         "tree_digest": digest,
         "diff": outcome.diff,
         "steps": outcome.steps,
-        "base_revision": rt.state.revision,
-        "source_binding": serde_json::to_value(&binding).unwrap_or(Value::Null),
+        "base_revision": version,
     });
-    let Some(dir) = rt.dir.clone() else {
-        return Err("enhance.storage.uninitialized".to_owned());
-    };
-    write_applied(
-        &dir,
-        &AppliedRecord {
-            value: applied.clone(),
-            source: Some(binding),
-        },
-    )?;
-    rt.last_applied = Some(applied);
-    Ok(Some(clashlite_common::Draft {
+    let draft = clashlite_common::Draft {
         key: format!("enhanced:{profile_id}"),
         name: default_name.to_owned(),
         yaml: serde_yaml::to_string(&result["tree"])
             .map_err(|_| "enhance.applied.write_failed".to_owned())?,
         digest,
-    }))
+    };
+    Ok((draft, applied))
 }
 
 // Only publish the confirmed tree. A second script run could produce different output.

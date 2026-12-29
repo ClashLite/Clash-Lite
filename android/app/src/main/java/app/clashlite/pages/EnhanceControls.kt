@@ -14,13 +14,27 @@ import org.json.JSONObject
 
 @Composable
 internal fun ExtensionEditor(
-    value: ExtensionEdit, enabled: Boolean, change: (ExtensionEdit) -> Unit, cancel: () -> Unit, save: () -> Unit
+    value: ExtensionEdit, enabled: Boolean, worker: Boolean, trial: JSONObject?,
+    change: (ExtensionEdit) -> Unit, review: (ExtensionReview) -> Unit, cancel: () -> Unit, save: () -> Unit
 ) {
     LiteField(value.name, tr(R.string.name)) { if (enabled) change(value.copy(name = it)) }
     SettingSelect(tr(R.string.overlay_kind), ExtensionKind.entries.map { tr(it.label) }, value.kind.ordinal,
         enabled = enabled && value.allowKindChange) { change(value.switch(ExtensionKind.entries[it])) }
     LiteField(value.body, tr(if (value.kind == ExtensionKind.Script) R.string.enhance_code else R.string.enhance_body),
         minLines = 6, maxLines = 12) { if (enabled) change(value.copy(body = it)) }
+    if (value.kind == ExtensionKind.Script) {
+        val context = LocalContext.current
+        LiteTool({
+            review(ExtensionReview(context.getString(R.string.enhance_test),
+                context.getString(R.string.enhance_test_note), value.revision,
+                ExtensionAction("dry_run", "source" to value.body, "reviewed" to true)))
+        }, enabled = enabled && worker && value.body.isNotBlank()) { Text(tr(R.string.enhance_test)) }
+        if (!worker) Caption(tr(R.string.enhance_worker), palette.error)
+        trial?.let {
+            Caption(tr(R.string.enhance_test_result, it.optLong("duration"), it.optInt("added"),
+                it.optInt("removed"), it.optInt("changed")))
+        }
+    }
     Caption(tr(R.string.enhance_draft))
     DialogFooter {
         LiteTool(cancel, enabled = enabled, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
@@ -31,7 +45,8 @@ internal fun ExtensionEditor(
 @Composable
 internal fun ExtensionRow(
     row: JSONObject, version: Long, index: Int, count: Int, open: Boolean, enabled: Boolean,
-    toggle: () -> Unit, edit: () -> Unit, submit: (ExtensionAction) -> Unit, confirm: (ExtensionReview) -> Unit
+    toggle: () -> Unit, edit: () -> Unit, submit: (ExtensionAction) -> Unit, confirm: (ExtensionReview) -> Unit,
+    inspect: (ExtensionInspection) -> Unit
 ) {
     val id = row.text("id")
     val trusted = row.optBoolean("trusted")
@@ -71,10 +86,9 @@ internal fun ExtensionRow(
         var pos by remember(version) { mutableIntStateOf(0) }
         SettingSelect(tr(R.string.history), List(history) { tr(R.string.enhance_previous, it + 1) },
             pos, enabled = enabled) { pos = it }
-        LiteTool({
-            confirm(ExtensionReview(context.getString(R.string.enhance_restore), context.getString(R.string.enhance_restore_note),
-                version, ExtensionAction("restore", "id" to id, "index" to pos, "confirmed" to true)))
-        }, enabled = enabled) { Text(tr(R.string.enhance_restore)) }
+        LiteTool({ inspect(ExtensionInspection.History(id, pos)) }, enabled = enabled) {
+            Text(tr(R.string.enhance_history_show))
+        }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         LiteTool({ submit(ExtensionAction("duplicate", "id" to id)) }, enabled = enabled, tone = Tone.Plain) {
@@ -90,7 +104,8 @@ internal fun ExtensionRow(
 @Composable
 internal fun ExtensionPreview(
     data: JSONObject, running: Boolean, enabled: Boolean,
-    submit: (ExtensionAction) -> Unit, confirm: (ExtensionReview) -> Unit
+    submit: (ExtensionAction) -> Unit, confirm: (ExtensionReview) -> Unit,
+    inspect: (ExtensionInspection) -> Unit
 ) {
     val context = LocalContext.current
     val title = data.text("target_name")
@@ -111,6 +126,9 @@ internal fun ExtensionPreview(
         val counts = tr(R.string.enhance_diff, result.optInt("steps"), result.optInt("added"),
             result.optInt("removed"), result.optInt("changed"))
         Caption(counts)
+        LiteTool({ inspect(ExtensionInspection.Changes(job)) }, enabled = enabled) {
+            Text(tr(R.string.enhance_changes_show))
+        }
         LiteAction({
             confirm(ExtensionReview(context.getString(R.string.enhance_approve),
                 title + "\n" + counts + "\n" + context.getString(R.string.enhance_apply_note), version,

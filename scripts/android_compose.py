@@ -36,6 +36,20 @@ def check_runtime_symbols(symbols: str) -> None:
             raise SystemExit(f"Missing Android runtime symbol: {name}")
 
 
+def check_worker_pair(launcher: bytes, runtime: bytes) -> None:
+    """Both halves must agree on the library beside libenhance.so.
+
+    Valid ELF headers and exported symbols alone cannot catch a launcher
+    looking for the NSH library omitted from a Compose APK.
+    """
+    for name, data in (("libenhance.so", launcher), (LIB, runtime)):
+        if b"libnsh.so" in data or LIB.encode("ascii") not in data:
+            raise SystemExit(f"{name}: wrong Compose worker runtime")
+        for marker in (b"clashlite_android_enhance_worker", b"CLASH_LITE_ENHANCE_WORKER", b"libenhance.so"):
+            if marker not in data:
+                raise SystemExit(f"{name}: missing enhancement worker entry")
+
+
 def check_alignment(headers: str, name: str) -> None:
     loads = [line.split() for line in headers.splitlines() if line.split()[:1] == ["LOAD"]]
     if not loads or any(len(row) < 8 or int(row[-1], 0) < 16384 for row in loads):
@@ -227,6 +241,7 @@ def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shar
             "-Wall", "-Wextra", "-Werror", "-Wl,-z,max-page-size=16384", "-Wl,-z,defs",
             "-DCLASHLITE_COMPOSE", ROOT / "android/native/enhance.c", "-ldl", "-o", stage / "libenhance.so",
         ], check=True)
+        check_worker_pair((stage / "libenhance.so").read_bytes(), dest.read_bytes())
         (output / abi).mkdir(exist_ok=True)
         for file in stage.glob("*.so"):
             headers = subprocess.check_output([readelf, "-h", "-lW", "-d", "-n", file], text=True)

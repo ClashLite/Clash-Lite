@@ -5,6 +5,44 @@ use crate::routing::{
     Routes, Rule, RuleSet, export_custom_rules, match_rule, overlay_in, parse_custom_rules_batch,
 };
 
+fn expect_rules_request(stream: &TcpStream) {
+    use std::io::{BufRead, BufReader};
+
+    // Winsock may inherit nonblocking mode from the listening socket.
+    // Accepting a connection does not mean its first frame has arrived.
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut input = BufReader::new(stream.take(16 * 1024));
+    let mut line = String::new();
+    input.read_line(&mut line).unwrap();
+    assert!(line.starts_with("GET /local "));
+    loop {
+        line.clear();
+        assert_ne!(input.read_line(&mut line).unwrap(), 0, "incomplete request");
+        if line == "\r\n" {
+            break;
+        }
+    }
+}
+
+#[test]
+fn rule_server_accepts_delayed_fragmented_headers() {
+    let server = free().unwrap();
+    server.set_nonblocking(true).unwrap();
+    let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    let (stream, _) = server.accept().unwrap();
+    let sender = std::thread::spawn(move || {
+        for part in ["GE", "T /local HTTP/1.1\r\n", "Host: localhost\r\n", "\r\n"] {
+            sleep(Duration::from_millis(10));
+            client.write_all(part.as_bytes()).unwrap();
+        }
+    });
+    expect_rules_request(&stream);
+    sender.join().unwrap();
+}
+
 #[test]
 #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
 fn live_batch_preview_and_merged_targets() {
@@ -83,12 +121,7 @@ fn live_batch_preview_and_merged_targets() {
         let mut fetched = false;
         while Instant::now() < until && requests.len() < hosts.len() {
             if let Ok((mut stream, _)) = source.accept() {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let mut bytes = [0; 4096];
-                let size = stream.read(&mut bytes).unwrap();
-                assert!(bytes[..size].starts_with(b"GET /local "));
+                expect_rules_request(&stream);
                 let body = "payload:\n  - DOMAIN,selected.test\n";
                 write!(
                     stream,

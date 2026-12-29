@@ -75,6 +75,7 @@ struct Draft {
     parts: Vec<Part>,
     bytes: usize,
     pending: Option<Receipt>,
+    edition: u64,
 }
 
 /// A successful unrelated library operation must not dismiss an unsaved editor.
@@ -167,6 +168,7 @@ impl Draft {
             parts,
             bytes: body.len(),
             pending: None,
+            edition: 0,
             body: body.into(),
         })
     }
@@ -197,6 +199,7 @@ impl Draft {
         let part = &mut self.parts[index];
         part.replacement = (text != self.body[part.start..part.end]).then(|| text.into());
         self.pending = None;
+        self.edition = self.edition.wrapping_add(1);
         self.bytes = size;
         Ok(())
     }
@@ -310,6 +313,29 @@ impl Store {
         self.active = Some(doc);
         Ok(page)
     }
+}
+
+/// Hand an unsaved draft directly to the shared checker, never through the UI.
+pub(super) fn check_edition(id: u64, token: u64) -> Result<u64> {
+    let mut store = STORE.lock().map_err(|_| "storage")?;
+    let doc = store.check(token, id)?;
+    if doc.preview.is_some() || doc.pending.is_some() {
+        return Err("check_stale");
+    }
+    Ok(doc.edition)
+}
+
+pub(super) fn check_body(id: u64, token: u64, edition: u64) -> Result<String> {
+    let mut store = STORE.lock().map_err(|_| "storage")?;
+    let doc = store.check(token, id)?;
+    if doc.preview.is_some() || doc.pending.is_some() || doc.edition != edition {
+        return Err("check_stale");
+    }
+    let text = document::restore_newlines(doc.assemble(), doc.crlf);
+    if text.len() > document::MAX_BYTES {
+        return Err("document_limit");
+    }
+    Ok(text)
 }
 
 pub(crate) fn release() {

@@ -73,6 +73,8 @@ SERVICE = {
     "mobile_session": "compose_session",
     "mobile_network": "mobile_network",
     "mobile_document": "mobile_document",
+    "mobile_check": "mobile_check",
+    "mobile_enhance": "mobile_enhance",
     "mobile_library": "mobile_library",
 }
 

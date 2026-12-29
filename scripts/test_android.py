@@ -337,6 +337,15 @@ class AndroidHelperTests(unittest.TestCase):
         self.assertIn('android:exported="false"', release)
         self.assertIn('android:grantUriPermissions="true"', release)
 
+    def test_compose_worker_rejects_a_mixed_runtime_even_with_valid_symbols(self):
+        good = (b"libenhance.so\0libclashlite_android_ffi.so\0"
+                b"clashlite_android_enhance_worker\0CLASH_LITE_ENHANCE_WORKER")
+        stale = good.replace(b"libclashlite_android_ffi.so", b"libnsh.so")
+        android_compose.check_worker_pair(good, good)
+        for launcher, runtime in ((stale, good), (good, stale), (good, b""), (good[:-1], good)):
+            with self.assertRaises(SystemExit):
+                android_compose.check_worker_pair(launcher, runtime)
+
     def test_compose_load_segments_require_16k_even_for_a_single_library(self):
         segment = "  LOAD   0x00 0x00 0x00 0x120 0x240 R E 0x4000"
         android_compose.check_alignment(segment, "sample")

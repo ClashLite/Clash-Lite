@@ -45,6 +45,7 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
     val enabled = editor.available && editor.valid
     val save = enabled && !client.state.busy
     val label = when (editor.pane) {
+        DocumentPane.Check -> R.string.config_check
         DocumentPane.Changes -> R.string.document_compare
         DocumentPane.Copy -> R.string.mobile_copy_profile
         else -> when (kind) {
@@ -79,6 +80,7 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
                     }
                 }
             }
+            DocumentPane.Check -> ConfigCheck(client, id, editor.checkToken, ::back)
             DocumentPane.Changes -> {
                 if (editor.lines.isEmpty()) Caption(tr(R.string.document_no_change))
                 editor.lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
@@ -101,6 +103,9 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
+                    if (!preview) IconTool(R.drawable.ic_shield, tr(R.string.config_check), enabled = save, compact = true) {
+                        launch { checkDraft() }
+                    }
                     IconTool(R.drawable.ic_refresh, tr(R.string.document_reload),
                         enabled = editor.available && !client.state.busy, compact = true) {
                         if (editor.dirty) editor.pane = DocumentPane.Reload else launch { open(reset = true) }

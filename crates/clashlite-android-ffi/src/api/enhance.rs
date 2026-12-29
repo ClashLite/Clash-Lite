@@ -9,10 +9,38 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod precheck;
+pub(crate) use precheck::release;
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     Status {
+        offset: usize,
+    },
+    DryRun {
+        source: String,
+        reviewed: bool,
+    },
+    Recover {
+        confirmed: bool,
+    },
+    Precheck {
+        confirmed: bool,
+    },
+    PrecheckPage {
+        ticket: u64,
+        offset: usize,
+    },
+    ClosePrecheck {
+        ticket: u64,
+    },
+    History {
+        id: String,
+        index: usize,
+    },
+    Changes {
+        job: u64,
         offset: usize,
     },
     Read {
@@ -107,17 +135,74 @@ fn summary(snapshot: &Value, scope: Option<&str>, target: Option<&str>, offset: 
     answer
 }
 
+// Impact rows and change rows have a bounded schema (IDs and counts or
+// redacted field names). Keep both secure dialogs to 12 rows per page.
+fn report_page(items: &[Value], offset: usize, project: impl Fn(&Value) -> Value) -> Value {
+    let rows: Vec<_> = items.iter().skip(offset).take(12).map(project).collect();
+    json!({"rows":rows,"count":items.len()})
+}
+
+fn changes(
+    data: &Value,
+    target: Option<&str>,
+    version: u64,
+    job: u64,
+    offset: usize,
+) -> Result<Value> {
+    let pid = target.ok_or("profile")?;
+    if data["preview"]["profile_id"] != pid || data["preview"]["job_id"] != job {
+        return Err("stale");
+    }
+    let diff = enhance::panel_changes(version, pid, job).ok_or("stale")?;
+    let entries = diff["entries"].as_array().ok_or("stale")?;
+    if offset > 0 && offset >= entries.len() {
+        return Err("invalid");
+    }
+    let mut page = report_page(entries, offset, |e| {
+        let path = e["path"].as_str().unwrap_or_default();
+        json!({"field":safe_pointer(path),"change":e["change"],"category":e["category"]})
+    });
+    page["truncated"] = diff["truncated"].clone();
+    Ok(page)
+}
+
+fn safe_pointer(pointer: &str) -> String {
+    let mut path = String::new();
+    for segment in pointer.split('/').skip(1).take(7) {
+        if let Ok(index) = segment.parse::<u32>() {
+            path.push_str(&format!("[{index}]"));
+        } else if segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            if !path.is_empty() {
+                path.push('.');
+            }
+            path.push_str(segment);
+        } else {
+            break;
+        }
+    }
+    super::config_check::field(&path)
+}
+
+fn original(c: &clashlite::subscriptions::Card) -> bool {
+    !c.draft
+        .as_ref()
+        .is_some_and(|(key, _)| key.starts_with("enhanced:"))
+}
+
 pub(super) fn handle(
     status: &Status,
+    library: u64,
     profile: Option<&str>,
     revision: Option<u64>,
     command: Command,
 ) -> Result<Value> {
-    let original = |c: &clashlite::subscriptions::Card| {
-        !c.draft
-            .as_ref()
-            .is_some_and(|(key, _)| key.starts_with("enhanced:"))
-    };
+    if let Command::ClosePrecheck { ticket } = command {
+        precheck::close(ticket);
+        return Ok(json!({}));
+    }
     let scope = profile.map(|id| card(status, id)).transpose()?;
     if scope.is_some_and(|c| !original(c)) {
         return Err("profile");
@@ -150,6 +235,19 @@ pub(super) fn handle(
         return Err("busy");
     }
     let action = match command {
+        Command::Precheck { confirmed: true } if scope.is_none() && snapshot["storage"] == true => {
+            return precheck::start(status, library, version);
+        }
+        Command::PrecheckPage { ticket, offset } if scope.is_none() => {
+            return precheck::page(status, library, version, ticket, offset);
+        }
+        Command::History { id, index } => {
+            entry(&snapshot, scope, &id)?;
+            return enhance::history(version, &id, index).ok_or("stale");
+        }
+        Command::Changes { job, offset } => {
+            return changes(&snapshot, pid.as_deref(), version, job, offset);
+        }
         Command::Read { id } => {
             let item = entry(&snapshot, scope, &id)?;
             let kind = item["kind"].as_str().ok_or("invalid")?;
@@ -188,6 +286,18 @@ fn prepare(
     let ready =
         |job: u64| target.is_some_and(|v| preview["profile_id"] == v) && preview["job_id"] == job;
     let msg = match cmd {
+        Command::DryRun {
+            source,
+            reviewed: true,
+        } if !source.trim().is_empty() && data["storage"] == true => {
+            if data["worker"] != true {
+                return Err("enhance_worker");
+            }
+            ("dry_run_script", json!({"reviewed":true,"source":source}))
+        }
+        Command::Recover { confirmed: true } if scope.is_none() && data["storage"] == false => {
+            ("recover", json!({"confirm":true}))
+        }
         Command::Save {
             id,
             name,
@@ -219,6 +329,9 @@ fn prepare(
             let item = get(&id)?;
             if enabled && item["trusted"] != true {
                 return Err("enhance_trust");
+            }
+            if enabled && item["kind"] == "script" && data["worker"] != true {
+                return Err("enhance_worker");
             }
             ("set_enabled", json!({"id":id,"enabled":enabled}))
         }

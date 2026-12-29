@@ -277,11 +277,13 @@ pub enum Message {
     /// Stops the running batch refresh after the download in flight.
     CancelUpdates,
     Feature(crate::features::common::FeatureCommand),
+    #[serde(skip)]
+    CheckProfile(crate::features::compat::check::LocalRequest),
+    #[serde(skip)]
+    PrecheckExtensions(crate::features::enhance::review::Request),
 
     #[serde(skip)]
     Prepared(crate::subscriptions::Prepared),
-    #[serde(skip)]
-    EnhanceDrafts(Vec<crate::features::Draft>),
     Proxy(crate::proxy::Request),
     Run(Action),
     Pick(PathBuf),

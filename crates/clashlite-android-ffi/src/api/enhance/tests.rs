@@ -108,6 +108,22 @@ fn edits_cannot_cross_scope_or_reuse_a_different_preview() {
 }
 
 #[test]
+fn impact_pagination_and_diff_fields_are_bounded() {
+    let data: Vec<_> = (0..25).map(Value::from).collect();
+    let middle = report_page(&data, 12, Value::clone);
+    assert_eq!(middle["rows"].as_array().unwrap(), &data[12..24]);
+    assert_eq!(middle["count"], 25);
+    assert_eq!(report_page(&data, 24, Value::clone)["rows"], json!([24]));
+    assert_eq!(safe_pointer("/proxies/8/name"), "proxies[8].name");
+    assert_eq!(safe_pointer("/hosts/personal.example"), "hosts");
+    assert_eq!(
+        safe_pointer("/proxy-providers/Private~1id/url"),
+        "proxy-providers"
+    );
+    assert_eq!(safe_pointer("/userToken"), "$");
+}
+
+#[test]
 fn drafts_use_host_yaml_parser_and_never_take_trust_from_client() {
     let data = fixture();
     let scope = Some("native-1");

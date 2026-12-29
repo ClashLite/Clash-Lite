@@ -635,6 +635,9 @@ fn source_bound_preview_rejects_changed_source_and_cannot_target_another_profile
     assert_eq!(snapshot()["applied_stale"], true);
     assert_eq!(snapshot()["stale_applied"]["profile_id"], "p1");
     assert_eq!(snapshot()["stale_applied"]["tree_digest"], digest.as_str());
+    // A catalog observes entries in display order; the confirmed one may come last.
+    assert!(observe_source("p2", 1, &tree));
+    assert!(dir.path().join(APPLIED_FILE).is_file());
     assert!(publication(&publish_cmd("p1", &digest), "Enhance").is_none());
     observe_source("p1", 10, &tree);
     assert!(snapshot()["last_applied"].is_object());
@@ -697,6 +700,24 @@ fn successful_list_mutation_and_undo_invalidate_applied_and_remove_persisted_rec
     assert!(snapshot()["last_applied"].is_null());
     assert!(!dir.path().join(APPLIED_FILE).exists());
     assert!(publication(&publish_cmd("p1", &second), "Enhance").is_none());
+}
+
+#[test]
+fn compose_launcher_requires_the_compose_runtime_not_the_old_nsh_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = dir.path().join("libenhance.so");
+    let engine = dir.path().join("libclashlite_android_ffi.so");
+    fs::write(&launcher, []).unwrap();
+    assert!(compose_launcher(dir.path()).is_none());
+    fs::write(&engine, []).unwrap();
+    assert_eq!(compose_launcher(dir.path()), Some(launcher.clone()));
+    assert!(compose_launcher(Path::new(".")).is_none());
+    fs::remove_file(&engine).unwrap();
+    fs::write(dir.path().join("libnsh.so"), []).unwrap();
+    assert!(compose_launcher(dir.path()).is_none());
+    fs::remove_file(launcher).unwrap();
+    fs::write(&engine, []).unwrap();
+    assert!(compose_launcher(dir.path()).is_none());
 }
 
 #[test]

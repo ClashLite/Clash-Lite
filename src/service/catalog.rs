@@ -159,20 +159,17 @@ pub(super) fn start_operation(cx: OperationCx<'_>, op: Operation) -> OperationSt
     } = cx;
     let (catalog, exe, folder) = (files.profiles.clone(), files.exe.clone(), folder.to_owned());
     // Only one catalog job runs at a time, so one flag serves the batch.
-    *update_cancel = None;
-    if batch {
-        let cancel = Arc::new(AtomicBool::new(false));
-        *update_cancel = Some(Arc::clone(&cancel));
-        spawn_catalog(pending, move || {
-            catalog.apply_via_cancellable(op, &folder, &exe, port, Some(&cancel))
-        });
-    } else {
-        spawn_catalog(pending, move || {
-            #[cfg(target_os = "android")]
-            let _picked = picked;
-            catalog.apply_via(op, &folder, &exe, port)
-        });
-    }
+    let cancel = batch.then(|| Arc::new(AtomicBool::new(false)));
+    *update_cancel = cancel.clone();
+    spawn_catalog(pending, move || {
+        #[cfg(target_os = "android")]
+        let _picked = picked;
+        let bindings = catalog.enhanced_bindings();
+        let mut updated =
+            catalog.apply_via_cancellable(op, &folder, &exe, port, cancel.as_deref())?;
+        updated.refresh_copies(bindings, &folder, &exe);
+        Ok(updated)
+    });
     OperationStart::Started(batch)
 }
 

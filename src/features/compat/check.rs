@@ -403,21 +403,90 @@ impl Stage {
 static RESULTS: Mutex<VecDeque<(String, CheckOutcome)>> = Mutex::new(VecDeque::new());
 const RESULTS_KEPT: usize = 8;
 
-/// Service entry: runs the whole check off the service loop. The payload carries what
-/// only the service knows: the source text, the policy and where the kernel lives.
-pub(crate) fn handle(command: crate::features::common::FeatureCommand) -> FeatureReply {
-    use crate::features::common::{FeaturePhase, RequestEnvelope};
-    let mut envelope: RequestEnvelope = command.envelope.clone();
-    let payload = &command.payload;
-    let id = command.envelope.request_id.clone();
-    let fail = |code: &str| {
-        let mut failed = envelope.clone();
-        failed.phase = FeaturePhase::Failed;
-        FeatureReply::error(failed, "config_check", code, code)
-    };
-    let Some(yaml) = payload.get("yaml").and_then(Value::as_str) else {
-        return fail("check_target_missing");
-    };
+/// A read-only in-process check returns directly to the requesting editor.
+/// No access to the command envelope, kernel path or host policy crosses Binder.
+pub struct LocalRequest {
+    command: crate::features::common::FeatureCommand,
+    reply: LocalReply,
+}
+
+pub struct LocalReport {
+    pub outcome: CheckOutcome,
+    /// Includes the unredacted source and routing. Never sent to the UI.
+    pub fingerprint: String,
+}
+
+pub(crate) struct LocalReply {
+    expected: Option<String>,
+    tx: async_channel::Sender<LocalReport>,
+}
+
+impl LocalRequest {
+    pub fn prepare(
+        id: u64,
+        draft: Option<String>,
+        acknowledged: &[String],
+        expected: Option<String>,
+    ) -> (Self, async_channel::Receiver<LocalReport>) {
+        use crate::features::common::{FeatureCommand, RequestEnvelope};
+        let (tx, rx) = async_channel::bounded(1);
+        let mut payload = json!({"id":id, "acknowledged":acknowledged});
+        if let Some(yaml) = draft {
+            payload["yaml"] = Value::String(yaml);
+        }
+        let command = FeatureCommand::new(
+            "config_check",
+            "check",
+            RequestEnvelope::new("local-check", None, 0),
+            payload,
+        );
+        (
+            Self {
+                command,
+                reply: LocalReply { expected, tx },
+            },
+            rx,
+        )
+    }
+    pub(crate) fn split(self) -> (crate::features::common::FeatureCommand, LocalReply) {
+        (self.command, self.reply)
+    }
+}
+
+impl LocalReply {
+    pub(crate) fn finish(self, payload: &Value) {
+        if self.tx.is_closed() {
+            return;
+        }
+        let Some(yaml) = payload.get("yaml").and_then(Value::as_str) else {
+            return;
+        };
+        // Redaction makes the public report digest insensitive to a changed
+        // password. Bind acknowledgements to the private, exact candidate too.
+        let fingerprint = sha256_hex(
+            json!([
+                sha256_hex(yaml.as_bytes()),
+                &payload["policy"],
+                &payload["routes"]
+            ])
+            .to_string()
+            .as_bytes(),
+        );
+        if self
+            .expected
+            .is_some_and(|expected| expected != fingerprint)
+        {
+            return;
+        }
+        let outcome = run_candidate(payload, yaml);
+        let _ = self.tx.try_send(LocalReport {
+            outcome,
+            fingerprint,
+        });
+    }
+}
+
+fn run_candidate(payload: &Value, yaml: &str) -> CheckOutcome {
     let policy: HostPolicy = crate::features::common::from_json_value(&payload["policy"])
         .unwrap_or(HostPolicy { ipv6: true });
     let acknowledged: Vec<String> = payload
@@ -430,7 +499,7 @@ pub(crate) fn handle(command: crate::features::common::FeatureCommand) -> Featur
                 .collect()
         })
         .unwrap_or_default();
-    let outcome = check_with_kernel(yaml, &policy, &acknowledged, || {
+    check_with_kernel(yaml, &policy, &acknowledged, || {
         // The service only names the kernel after verifying it is the packaged one.
         match (
             payload.get("exe").and_then(Value::as_str),
@@ -451,7 +520,25 @@ pub(crate) fn handle(command: crate::features::common::FeatureCommand) -> Featur
             }
             _ => Err("kernel_unavailable".into()),
         }
-    });
+    })
+}
+
+/// Service entry: runs the whole check off the service loop. The payload carries what
+/// only the service knows: the source text, the policy and where the kernel lives.
+pub(crate) fn handle(command: crate::features::common::FeatureCommand) -> FeatureReply {
+    use crate::features::common::{FeaturePhase, RequestEnvelope};
+    let mut envelope: RequestEnvelope = command.envelope.clone();
+    let payload = &command.payload;
+    let id = command.envelope.request_id.clone();
+    let fail = |code: &str| {
+        let mut failed = envelope.clone();
+        failed.phase = FeaturePhase::Failed;
+        FeatureReply::error(failed, "config_check", code, code)
+    };
+    let Some(yaml) = payload.get("yaml").and_then(Value::as_str) else {
+        return fail("check_target_missing");
+    };
+    let outcome = run_candidate(payload, yaml);
     let mut results = RESULTS.lock().unwrap_or_else(|e| e.into_inner());
     if results.len() >= RESULTS_KEPT {
         results.pop_front();
@@ -655,6 +742,39 @@ mod tests {
             Ok(())
         });
         assert_eq!(runs, 0);
+    }
+
+    #[test]
+    fn private_acknowledgement_matches_exact_input_and_host_policy_only() {
+        let payload = json!({
+            "yaml":"mode: rule\nsecret: qa-one\nrules: ['MATCH,DIRECT']",
+            "policy":{"ipv6":false}, "routes":{}, "exe":"", "dir":""
+        });
+        let send = |value: &Value, expected: Option<String>| {
+            let (local, rx) = LocalRequest::prepare(7, None, &[], expected);
+            let (_, reply) = local.split();
+            reply.finish(value);
+            rx.try_recv().ok()
+        };
+        let first = send(&payload, None).unwrap();
+        let token = first.fingerprint;
+        assert!(send(&payload, Some(token.clone())).is_some());
+        let mut accepted = payload.clone();
+        accepted["acknowledged"] = json!(["proxy-groups[1].interface-name"]);
+        assert!(send(&accepted, Some(token.clone())).is_some());
+        for (field, change) in [
+            (
+                "yaml",
+                json!("mode: rule\nsecret: qa-two\nrules: ['MATCH,DIRECT']"),
+            ),
+            ("policy", json!({"ipv6":true})),
+            ("routes", json!({"enabled":true})),
+        ] {
+            let mut replaced = payload.clone();
+            replaced[field] = change;
+            assert!(send(&replaced, Some(token.clone())).is_none());
+        }
+        assert!(take("local-check").is_none());
     }
 
     #[test]

@@ -81,6 +81,17 @@ fun Options(labels: List<String>, selected: Int, onCanvas: Boolean = false, choo
 }
 
 @Composable
+internal fun ResultPaging(page: ResultWindow, shown: Int, total: Int, set: (ResultWindow) -> Unit) {
+    if (page.offset == 0 && total <= shown) return
+    DialogFooter {
+        LiteTool({ set(page.previous()) }, enabled = page.offset > 0) { Text(tr(R.string.mobile_prev_page)) }
+        LiteTool({ set(page.next(shown, total)) }, enabled = shown > 0 && page.offset + shown < total) {
+            Text(tr(R.string.mobile_next_page))
+        }
+    }
+}
+
+@Composable
 fun Entry(value: String, titleId: Int, error: Boolean = false, update: (String) -> Unit) {
     val search = titleId == R.string.search_nodes || titleId == R.string.search
     val numeric = titleId == R.string.test_interval || titleId == R.string.interval

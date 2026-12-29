@@ -114,6 +114,10 @@
 | [x] | M07、M10 · 编译 | Dev e4ec54a0，ARM64、最低 API 29 | JVM 114 项，无失败和跳过，Lint 0 错误、19 条警告。仅 Dev 身份，无正式更新安装权限。见 `dev33.log` |
 | [x] | M03–M19 · 本机复核入口 | `scripts/android_recheck.py`，Windows x64 与锁定 Concord | 9 组共 48 项按名称逐个验证通过。两节点组下载曾 14 轮失败 4 轮，测试服务读完整个请求头后 24 轮全过。增加切换订阅的旧确认测试后更正回环路径。见 `suite-mobile3.log`、`bw35-{probe,drain}-repeat.log`。未包含系统级操作与真实运营商链路。 |
 | [x] | M04、M19 · 桌面首页样本 | 无窗口共享会话、更新弹窗、实时速率 | 模拟遗留的显示请求后复现首页没有速率，按窗口处理顺序消费后连续 3 次通过。全仓 `gate-16.log` 通过，含桌面 231 项和 Android 脚本 37 项。 |
+| [x] | M07、M10 · 只读配置检查 | `mobile_check`、`ConfigReviewTest`、锁定版本的 Windows Concord | 本地和 HTTP 合成订阅经 Android 接口校验。错误语法不调用内核，无效策略由内核拒绝。核对逐项确认、过期、跨订阅拒绝、离开清理和报告隐私。检查未保存草稿前后回包 83、84，旧连接仍可用。`m07-check-live2.log`、`m07-check-libs2.log`、`dev37.log`，共享库 511、接口 82、JVM 116 项。未计真机 |
+| [x] | M10 · 扩展与刷新 | `mobile_enhance`、Windows Concord、本地文档和回环 HTTP 源 | 旧实现在只确认一份时把两份原订阅都生成副本，并切换到最后一份。`m10-enhance-live4.log` 复现，`m10-enhance-live7.log` 核对回包 85–94。两份原订阅只新增一份副本，刷新不改选择，执行失败保留旧副本。另验损坏备份、示例脚本子进程、拒绝未授权、版本恢复后取消信任、撤销、过期和跨订阅请求。`m10-cold-red.log` 复现冷启乱序丢确认，修正后扩展库 22 项通过。 |
+| [x] | M10 · 脚本入口与构建 | `compose_launcher`、`check_worker_pair`、ARM64 Dev `058c3a11` | 原包包含 Compose 库但脚本入口寻找旧库。`m10-launcher-red.log` 失败、`m10-launcher-green.log` 通过。打包检查拒绝 `377dae2f`，新包 5 个原生库核对通过，脚本双端均指向 Compose。构建脚本 38 项，JVM 118 项，Lint 0 错误、19 条警告。Android 子进程执行、触摸与后台取消待真机复测。 |
+| [x] | M14 · 规则集测试源 | `live_batch_preview_and_merged_targets` + 分片请求回归 | `suite-mobile4.log` 首次网络组 11/12。Windows 接收端继承非阻塞模式，首批字节未到即报 `WouldBlock`。改为有界读取完整请求头后，延迟分片用例和 20 轮各 18 个域名均通过，含动态规则集和两个回环出口。`m04-route-fixed1.log`、`m04-route-net2.log` 复跑网络组 12/12，未改生产规则语义。 |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -241,6 +245,10 @@ cargo test --locked -p clashlite-android-ffi --test mobile_session -- --ignored 
 ```powershell
 cargo test --locked -p clashlite-android-ffi --test mobile_document -- --ignored --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw "mobile_document" }
+cargo test --locked -p clashlite-android-ffi --test mobile_check -- --ignored --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_check" }
+cargo test --locked -p clashlite-android-ffi --test mobile_enhance -- --ignored --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_enhance" }
 cargo test --locked -p clashlite --lib -- subscriptions::tests::live_android_import_survives_picked_cache_removal --exact --ignored
 if ($LASTEXITCODE) { throw "picked document" }
 cargo test --locked -p clashlite-android-ffi --test mobile_library -- --ignored --test-threads=1 --nocapture

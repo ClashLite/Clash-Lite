@@ -437,6 +437,7 @@
     "routing_restarted": "分流已保存，服务已重启",
     "routing_later": "分流已保存，下次启动时生效",
     "subscription_updated": "订阅已更新",
+    "enhance_outdated": "原订阅已更新，增强副本更新失败，已保留上一版。",
     "subscription_saved": "订阅已保存",
     "subscription_removed": "订阅已删除",
     "subscription_undone": "已撤销删除",

@@ -437,6 +437,7 @@
     "routing_restarted": "Routing saved and the service restarted",
     "routing_later": "Routing saved. It takes effect the next time the service starts",
     "subscription_updated": "Subscription updated",
+    "enhance_outdated": "Source updated. The enhanced copy could not be refreshed and still uses its previous version.",
     "subscription_saved": "Subscription saved",
     "subscription_removed": "Subscription deleted",
     "subscription_undone": "Deletion undone",

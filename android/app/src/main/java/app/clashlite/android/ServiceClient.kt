@@ -211,6 +211,8 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         if (code == "runtime") failure = true
         else if (code != "empty") problem(context.getString(when (code) {
             "dns_invalid" -> R.string.dns_invalid
+            "check_stale" -> R.string.check_stale
+            "check_timeout" -> R.string.mobile_timeout
             "dns_stale" -> R.string.dns_stale
             "maintenance_stale" -> R.string.network_plan_stale
             "busy" -> R.string.mobile_busy
@@ -234,6 +236,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             "overlay_set" -> R.string.overlay_set_error
             "log_expired" -> R.string.log_stale
             "enhance_invalid" -> R.string.enhance_bad
+            "enhance_worker" -> R.string.enhance_worker
             "enhance_trust" -> R.string.enhance_trust_needed
             "archive_expired" -> R.string.archive_expired
             "archive_running" -> R.string.archive_running

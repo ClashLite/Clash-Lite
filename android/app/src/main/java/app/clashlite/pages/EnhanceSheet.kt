@@ -24,6 +24,8 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
     var selection by remember { mutableStateOf<String?>(null) }
     var original by remember { mutableStateOf<ExtensionEdit?>(null) }
     var editor by remember { mutableStateOf<ExtensionEdit?>(null) }
+    var trial by remember { mutableStateOf<JSONObject?>(null) }
+    var inspection by remember { mutableStateOf<ExtensionInspection?>(null) }
     var review by remember { mutableStateOf<ExtensionReview?>(null) }
     var discard by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -32,7 +34,7 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
     val running = preview?.text("status") in setOf("running", "cancelling")
     val locked = busy || state.busy || !client.ready || running
     val error = tr(R.string.enhance_error)
-    fun begin(value: ExtensionEdit?) { original = value; editor = value; discard = false }
+    fun begin(value: ExtensionEdit?) { original = value; editor = value; discard = false; trial = null }
     fun dismiss() {
         when {
             busy -> client.say(context.getString(R.string.enhance_pending_job))
@@ -70,6 +72,7 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
     fun submit(task: ExtensionAction, expected: Long = version) {
         if (busy || !client.ready) return
         busy = true
+        if (task.action == "dry_run") trial = null
         val previous = client.state.results
         scope.launch {
             try {
@@ -93,10 +96,13 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                             data = view
                             if (!event.optBoolean("ok")) client.problem(event.text("message").ifBlank { error })
                             else {
+                                if (task.action == "dry_run") trial = event.optJSONObject("trial")
                                 if (task.action == "save") begin(null)
                                 if (task.action == "delete") selection = null
                                 if (task.action != "preview" && task.action != "cancel") {
                                     client.success(context.getString(when (task.action) {
+                                        "dry_run" -> R.string.enhance_test_ok
+                                        "recover" -> R.string.enhance_recovered
                                         "save" -> R.string.enhance_saved
                                         "confirm" -> R.string.enhance_ready
                                         else -> R.string.enhance_updated
@@ -120,12 +126,20 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
             val draft = editor
             val snap = data
             when {
-                draft != null -> ExtensionEditor(draft, !locked, { editor = it }, ::dismiss) {
+                draft != null -> ExtensionEditor(draft, !locked, snap?.optBoolean("worker") == true, trial,
+                    { editor = it; trial = null }, { review = it }, ::dismiss) {
                     submit(ExtensionAction("save", "id" to draft.id, "name" to draft.name,
                         "kind" to draft.kind.wire, "body" to draft.body), draft.revision)
                 }
                 snap == null -> LiteTool({ refresh++ }, enabled = !busy) { Text(tr(R.string.cloud_refresh)) }
-                !snap.optBoolean("storage") -> Caption(error, palette.error)
+                !snap.optBoolean("storage") -> {
+                    Caption(tr(R.string.enhance_corrupt), palette.error)
+                    if (profile == null) LiteTool({
+                        review = ExtensionReview(context.getString(R.string.enhance_recover),
+                            context.getString(R.string.enhance_recover_note), version,
+                            ExtensionAction("recover", "confirmed" to true))
+                    }, enabled = !locked) { Text(tr(R.string.enhance_recover)) }
+                }
                 else -> {
                     Caption(tr(R.string.enhance_scope))
                     if (!snap.optBoolean("worker")) Caption(tr(R.string.enhance_worker), palette.error)
@@ -138,6 +152,10 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                                 context.getString(R.string.enhance_undo_note), version, ExtensionAction("undo", "confirmed" to true))
                         }, enabled = !locked, tone = Tone.Plain) { Text(tr(R.string.enhance_undo)) }
                     }
+                    if (profile == null) LiteTool({ inspection = ExtensionInspection.Library },
+                        Modifier.fillMaxWidth(), enabled = !locked && state.count > 0) {
+                        Text(tr(R.string.enhance_impact))
+                    }
                     val rows = snap.array("rows").objects()
                     if (rows.isEmpty()) Caption(tr(R.string.enhance_no_items))
                     rows.forEachIndexed { index, row ->
@@ -146,14 +164,23 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                             if (index != 0) SettingDivider()
                             ExtensionRow(row, version, index, rows.size, id == selection, !locked,
                                 toggle = { selection = if (selection == id) null else id },
-                                edit = { read(row) }, submit = { submit(it) }, confirm = { review = it })
+                                edit = { read(row) }, submit = { submit(it) }, confirm = { review = it },
+                                inspect = { inspection = it })
                         }
                     }
                     SettingDivider()
                     ExtensionPreview(snap, running, !busy && !state.busy && client.ready,
-                        { submit(it) }, { review = it })
+                        { submit(it) }, { review = it }, { inspection = it })
                 }
             }
+        }
+    }
+    inspection?.let { target ->
+        ExtensionReport(client, profile, version, target, { inspection = null }) {
+            inspection = null
+            review = ExtensionReview(context.getString(R.string.enhance_restore),
+                context.getString(R.string.enhance_restore_note), version, ExtensionAction("restore",
+                    "id" to it.id, "index" to it.index, "confirmed" to true))
         }
     }
     review?.let { op ->

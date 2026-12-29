@@ -388,85 +388,32 @@ fn core_startup_logs(
 /// cannot inherit the old confirmation binding.
 fn observe_enhance_sources(
     profiles: &crate::subscriptions::Catalog,
-    known: &mut std::collections::HashSet<String>,
+    known: &mut std::collections::HashMap<u64, (u64, PathBuf)>,
 ) {
-    let mut seen = std::collections::HashSet::new();
-    for card in profiles.cards() {
-        if card
-            .draft
-            .as_ref()
-            .is_some_and(|(key, _)| key.starts_with("enhanced:"))
-        {
-            continue;
-        }
-        let Some((_, yaml)) = profiles.snapshot_for_copy(card.id) else {
-            continue;
-        };
-        let Ok(tree) = serde_yaml::from_str::<serde_json::Value>(&yaml) else {
-            continue;
-        };
-        if !tree.is_object() {
-            continue;
-        }
-        let id = format!("native-{}", card.id);
-        crate::features::enhance::runtime::observe_source(&id, card.updated, &tree);
-        seen.insert(id);
-    }
-    for stale in known.difference(&seen) {
-        crate::features::enhance::runtime::forget_source(stale);
-    }
-    *known = seen;
-}
-
-/// Recompute every source whose enabled chain is authorized to run on refresh.
-/// The work happens off the service loop; drafts that already match the adopted
-/// enhanced card are filtered out so the resulting publish cannot loop forever.
-fn spawn_enhance_refresh(tx: &mpsc::Sender<Message>, profiles: &crate::subscriptions::Catalog) {
-    let cards = profiles.cards();
-    let mut sources = Vec::new();
-    for card in &cards {
-        if card
-            .draft
-            .as_ref()
-            .is_some_and(|(key, _)| key.starts_with("enhanced:"))
-        {
-            continue;
-        }
-        let Some((_, yaml)) = profiles.snapshot_for_copy(card.id) else {
-            continue;
-        };
-        let Ok(tree) = serde_yaml::from_str::<serde_json::Value>(&yaml) else {
-            continue;
-        };
-        if tree.is_object() {
-            sources.push((format!("native-{}", card.id), card.updated, tree));
-        }
-    }
-    let existing: Vec<(String, String)> =
-        cards.iter().filter_map(|card| card.draft.clone()).collect();
-    if sources.is_empty() {
-        return;
-    }
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        let mut drafts = Vec::new();
-        for (id, revision, tree) in sources {
-            let Ok(Some(draft)) =
-                crate::features::enhance::runtime::recompute_authorized(&id, revision, &tree)
-            else {
+    let mut next = std::collections::HashMap::new();
+    for card in profiles.precheck_sources() {
+        let stamp = (card.revision, card.path);
+        // Catalog snapshots are immutable. Changing a label, reordering cards
+        // or adopting a derived copy does not require parsing the same source.
+        if known.get(&card.id) != Some(&stamp) {
+            let tree = crate::subscriptions::read_snapshot(&stamp.1)
+                .ok()
+                .and_then(|text| serde_yaml::from_str::<serde_json::Value>(&text).ok());
+            let Some(tree) = tree.filter(serde_json::Value::is_object) else {
                 continue;
             };
-            if !existing
-                .iter()
-                .any(|(key, digest)| key == &draft.key && digest == &draft.digest)
-            {
-                drafts.push(draft);
-            }
+            crate::features::enhance::runtime::observe_source(
+                &format!("native-{}", card.id),
+                card.revision,
+                &tree,
+            );
         }
-        if !drafts.is_empty() {
-            let _ = tx.send(Message::EnhanceDrafts(drafts));
-        }
-    });
+        next.insert(card.id, stamp);
+    }
+    for id in known.keys().filter(|id| !next.contains_key(id)) {
+        crate::features::enhance::runtime::forget_source(&format!("native-{id}"));
+    }
+    *known = next;
 }
 
 enum DelayPoll {
@@ -659,8 +606,7 @@ fn serve_with_geo(
         let mut proxy_watch = crate::network::ProxyWatch::default();
         let mut proxy_checked = std::time::Instant::now();
         let mut pending: Option<mpsc::Receiver<crate::subscriptions::Prepared>> = None;
-        let mut feature_worker: Option<mpsc::Sender<crate::features::common::FeatureCommand>> =
-            None;
+        let mut feature_worker: Option<mpsc::Sender<crate::features::Work>> = None;
         // Cancel switch of the batch refresh running on the catalog thread, if any.
         let mut update_cancel: Option<std::sync::Arc<AtomicBool>> = None;
         // Settings and expected profile count from a restore waiting on `pending`.
@@ -670,7 +616,7 @@ fn serve_with_geo(
             Option<Vec<String>>,
             usize,
         )> = None;
-        let mut enhance_sources = std::collections::HashSet::new();
+        let mut enhance_sources = std::collections::HashMap::new();
         let mut native_apply_pending = false;
         #[cfg(not(test))]
         observe_enhance_sources(&files.profiles, &mut enhance_sources);
@@ -1301,27 +1247,48 @@ fn serve_with_geo(
             // A manual takeover request may also start the local service. Never
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
+            let (msg, local_check) = match msg {
+                Message::CheckProfile(request) => {
+                    let (command, reply) = request.split();
+                    (Message::Feature(command), Some(reply))
+                }
+                other => (other, None),
+            };
+            let needs_worker = matches!(&msg, Message::Feature(_) | Message::PrecheckExtensions(_));
             #[cfg(test)]
-            if matches!(&msg, Message::Feature(_)) {
+            if needs_worker {
                 feature_init.call_once(|| {
                     crate::features::init(&dir);
                     crate::features::network::sync_host_dns(&files.dns);
                     observe_enhance_sources(&files.profiles, &mut enhance_sources);
                 });
             }
-            if matches!(&msg, Message::Feature(_)) && feature_worker.is_none() {
+            if needs_worker && feature_worker.is_none() {
                 // Feature modules can block on host transactions (and some on
                 // the loopback core); keeping them off the service loop lets
                 // those transactions be answered here instead of deadlocking.
-                let (commands, incoming) =
-                    mpsc::channel::<crate::features::common::FeatureCommand>();
+                let (commands, incoming) = mpsc::channel::<crate::features::Work>();
                 std::thread::spawn(move || {
-                    for command in incoming {
-                        crate::features::dispatch(command);
+                    for work in incoming {
+                        work.run();
                     }
                 });
                 feature_worker = Some(commands);
             }
+            let queue_feature = |work: crate::features::Work| {
+                if let Some(worker) = &feature_worker {
+                    let _ = worker.send(work);
+                } else {
+                    work.run();
+                }
+            };
+            let precheck = |request| {
+                let batch = crate::features::enhance::review::Batch::new(
+                    files.profiles.precheck_sources(),
+                    request,
+                );
+                queue_feature(crate::features::Work::Precheck(batch));
+            };
             let mobile_reset = matches!(
                 &msg,
                 Message::MobileMaintenance(MobileMaintenance::Reset, _)
@@ -1374,26 +1341,18 @@ fn serve_with_geo(
                 {
                     // Only the service knows which snapshot a card id names, the policy
                     // and where the verified kernel is; the check itself runs on the worker.
-                    let request = command.payload.clone();
+                    let mut request = std::mem::take(&mut command.payload);
                     let id = request.get("id").and_then(serde_json::Value::as_u64);
-                    let draft = request.get("yaml").and_then(serde_json::Value::as_str);
-                    let card = id.and_then(|id| {
-                        files
-                            .profiles
-                            .snapshot_for_copy(id)
-                            .map(|(_, yaml)| (yaml, files.profiles.routes_for(id)))
-                    });
-                    // A draft is checked with the routing of the card it belongs to.
-                    let target = match (draft, card) {
-                        (Some(draft), Some((_, routes))) => Some((draft.to_owned(), routes)),
-                        (None, Some((yaml, routes))) => Some((yaml, routes)),
-                        (Some(draft), None) if id.is_none() => Some((
-                            draft.to_owned(),
-                            files.profiles.routes().cloned().unwrap_or_default(),
-                        )),
+                    let draft = match request.get_mut("yaml").map(serde_json::Value::take) {
+                        Some(serde_json::Value::String(text)) => Some(text),
                         _ => None,
                     };
-                    let Some((yaml, routes)) = target else {
+                    let Some((yaml, routes)) = files.profiles.check_target(id, draft) else {
+                        // Dropping the private sender tells the editor the target changed.
+                        // A read-only check must never complete an unrelated catalog job.
+                        if local_check.is_some() {
+                            continue;
+                        }
                         view.library.result = Some(Err(t().studio.stale.into()));
                         publish(&view, pending.is_some(), &updater);
                         continue;
@@ -1401,13 +1360,13 @@ fn serve_with_geo(
                     let kernel = verify_core(&files.exe).is_ok();
                     command.action = "run".into();
                     command.payload = serde_json::json!({
-                        "yaml": yaml,
                         "policy": crate::features::compat::check::HostPolicy { ipv6: files.prefs.ipv6 },
                         "acknowledged": request.get("acknowledged").cloned().unwrap_or_else(|| serde_json::json!([])),
                         "routes": serde_json::to_value(&routes).unwrap_or(serde_json::Value::Null),
                         "exe": if kernel { files.exe.to_string_lossy() } else { "".into() },
                         "dir": dir.to_string_lossy(),
                     });
+                    command.payload["yaml"] = serde_json::Value::String(yaml);
                     Message::Feature(command)
                 }
                 Message::Feature(command)
@@ -1490,7 +1449,9 @@ fn serve_with_geo(
             match msg {
                 #[cfg(any(target_os = "android", test))]
                 Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
-                Message::MobileMaintenance(..) => unreachable!("normalized before dispatch"),
+                Message::MobileMaintenance(..) | Message::CheckProfile(_) => {
+                    unreachable!("normalized before dispatch")
+                }
                 // Read-only queries were answered by `queries::handle` above.
                 #[cfg(any(target_os = "android", test))]
                 Message::StageBackup { .. } => {}
@@ -1593,45 +1554,11 @@ fn serve_with_geo(
                 Message::Feature(command)
                     if command.module == "enhance" && command.action == "precheck_all_native" =>
                 {
-                    let mut sources = Vec::new();
-                    let mut names = serde_json::Map::new();
-                    for card in files.profiles.cards() {
-                        let normal = !card
-                            .draft
-                            .as_ref()
-                            .is_some_and(|(key, _)| key.starts_with("enhanced:"));
-                        if !normal {
-                            continue;
-                        }
-                        if let Some((_, raw)) = files.profiles.snapshot_for_copy(card.id)
-                            && let Ok(tree) = serde_yaml::from_str::<serde_json::Value>(&raw)
-                            && tree.is_object()
-                        {
-                            let pid = format!("native-{}", card.id);
-                            crate::features::enhance::runtime::observe_source(
-                                &pid,
-                                card.updated,
-                                &tree,
-                            );
-                            names.insert(pid.clone(), serde_json::Value::String(card.name));
-                            sources.push((pid, card.updated, tree));
-                        }
-                    }
-                    let mut report = crate::features::enhance::precheck_all(sources);
-                    if let Some(arr) = report
-                        .get_mut("results")
-                        .and_then(serde_json::Value::as_array_mut)
-                    {
-                        for entry in arr {
-                            if let Some(pid) =
-                                entry.get("profile_id").and_then(serde_json::Value::as_str)
-                                && let Some(name) = names.get(pid)
-                            {
-                                entry["name"] = name.clone();
-                            }
-                        }
-                    }
-                    crate::features::enhance::set_last_precheck(report);
+                    precheck(None);
+                    continue;
+                }
+                Message::PrecheckExtensions(request) => {
+                    precheck(Some(request));
                     continue;
                 }
                 Message::Feature(ref command)
@@ -1674,22 +1601,6 @@ fn serve_with_geo(
                             );
                         }
                         Ok(outcome?)
-                    });
-                    view.library.automatic = false;
-                    view.library.result = None;
-                }
-                Message::EnhanceDrafts(drafts) => {
-                    if pending.is_some() || drafts.is_empty() {
-                        continue;
-                    }
-                    let (catalog, exe, folder) =
-                        (files.profiles.clone(), files.exe.clone(), dir.clone());
-                    spawn_catalog(&mut pending, move || {
-                        let mut next = catalog;
-                        for draft in drafts {
-                            next = next.publish_draft(draft, &folder, &exe)?;
-                        }
-                        Ok(next)
                     });
                     view.library.automatic = false;
                     view.library.result = None;
@@ -1820,11 +1731,10 @@ fn serve_with_geo(
                     continue;
                 }
                 Message::Feature(command) => {
-                    if let Some(worker) = &feature_worker {
-                        let _ = worker.send(command);
-                    } else {
-                        crate::features::dispatch(command);
-                    }
+                    queue_feature(match local_check {
+                        Some(reply) => crate::features::Work::Check(command, reply),
+                        None => crate::features::Work::Command(command),
+                    });
                     continue;
                 }
                 Message::Connections(token) => {
@@ -2373,9 +2283,11 @@ fn serve_with_geo(
                     let background = view.library.automatic;
                     let mut restored = None;
                     let mut batch = None;
+                    let mut copy_warning = false;
                     match msg {
                         Message::Prepared(Ok(mut profiles)) => {
                             batch = profiles.take_batch();
+                            copy_warning = profiles.take_copy_warning();
                             profiles.merge_choices(&files.profiles);
                             if let Some((prefs, dns, bypass, total)) = restoring.take() {
                                 let added = profiles.cards().len() - files.profiles.cards().len();
@@ -2558,8 +2470,13 @@ fn serve_with_geo(
                         // The catalog that ended an undo is the one on disk now.
                         files.profiles.purge_removed(&dir);
                         crate::features::network::sync_host_dns(&files.dns);
-                        observe_enhance_sources(&files.profiles, &mut enhance_sources);
-                        spawn_enhance_refresh(&self_tx, &files.profiles);
+                        if subscription {
+                            observe_enhance_sources(&files.profiles, &mut enhance_sources);
+                            if copy_warning {
+                                view.notice = Some(t().service.enhance_outdated.into());
+                                view.notice_success = Some(false);
+                            }
+                        }
                     }
                     if subscription && native_apply_pending {
                         native_apply_pending = false;
