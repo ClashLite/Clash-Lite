@@ -239,6 +239,10 @@ struct Inputs {
     vault_off: Signal<bool>,
     confirm_fail_open: Signal<bool>,
     confirm_reset: Signal<bool>,
+    #[cfg(windows)]
+    confirm_portable: Signal<Option<bool>>,
+    #[cfg(windows)]
+    portable_busy: Signal<bool>,
     confirm_repair: Signal<bool>,
     generated_config: Signal<Option<String>>,
     #[cfg(windows)]
@@ -432,6 +436,8 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
+            #[cfg(windows)]
+            inputs.confirm_portable.set(None);
         }
         if !visible || page.get() != Page::Proxy {
             inputs.node_detail.set(None);
@@ -1612,6 +1618,10 @@ impl Inputs {
             vault_off: signal(false),
             confirm_fail_open: signal(false),
             confirm_reset: signal(false),
+            #[cfg(windows)]
+            confirm_portable: signal(None),
+            #[cfg(windows)]
+            portable_busy: signal(false),
             confirm_repair: signal(false),
             generated_config: signal(None),
             #[cfg(windows)]

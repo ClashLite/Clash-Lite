@@ -739,7 +739,14 @@
       "keywords": "断网 保护 加密 doh dot 密钥 钥匙串 订阅链接"
     },
     "folders": {
-      "title": "数据与存储"
+      "title": "数据与存储",
+      "portable": "保存数据到程序目录",
+      "portable_hint": "将配置与订阅保存在应用程序所在目录的 data 文件夹中，便于整体迁移。当前目录：{path}",
+      "portable_readonly": "当前程序目录无写入权限，无法启用便携数据目录。",
+      "portable_enable_confirm": "将把当前配置与订阅复制到程序目录下的 data 文件夹并重启 Clash Lite。",
+      "portable_disable_confirm": "将把数据复制回系统用户目录并重启 Clash Lite，原 data 文件夹会保留为备份。",
+      "portable_apply": "迁移并重启",
+      "portable_failed": "切换数据目录失败，原数据未受影响。"
     },
     "dns": {
       "custom": "自定义 DNS",

@@ -14,6 +14,8 @@ pub struct Options {
     pub proxy_guard: bool,
     #[cfg(windows)]
     pub launch_proxy_guard: bool,
+    #[cfg(windows)]
+    pub relaunch_wait: Option<u32>,
     pub data_dir: Option<PathBuf>,
 }
 
@@ -74,6 +76,17 @@ where
             "--proxy-guard" => opts.proxy_guard = true,
             #[cfg(windows)]
             "--launch-proxy-guard" => opts.launch_proxy_guard = true,
+            #[cfg(windows)]
+            _ if s.starts_with("--relaunch-wait=") => {
+                let value = &s["--relaunch-wait=".len()..];
+                let Ok(pid) = value.parse::<u32>() else {
+                    return Outcome::Error(format!(
+                        "Invalid PID for --relaunch-wait=<PID>: {value}\n\n{}",
+                        usage()
+                    ));
+                };
+                opts.relaunch_wait = Some(pid);
+            }
             "--dev-host" if cfg!(debug_assertions) => opts.dev_host = true,
             "--watch-pipe" if cfg!(debug_assertions) => opts.watch_pipe = true,
             "--reload" if cfg!(debug_assertions) => opts.reload = true,
