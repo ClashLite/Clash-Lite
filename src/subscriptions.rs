@@ -759,6 +759,12 @@ impl Catalog {
             .collect()
     }
 
+    /// Only the catalog can choose a source path for a native editor.
+    pub(crate) fn editor_source(&self, id: u64) -> Option<(String, PathBuf, u64)> {
+        let p = self.items.iter().find(|p| p.id == id)?;
+        Some((p.name.clone(), p.path.clone(), p.updated))
+    }
+
     pub(crate) fn snapshot_for_copy(&self, id: u64) -> Option<(String, String)> {
         let item = self.items.iter().find(|p| p.id == id)?;
         Some((item.name.clone(), read_snapshot(&item.path).ok()?))

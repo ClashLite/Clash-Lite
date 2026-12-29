@@ -212,6 +212,12 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         else if (code != "empty") problem(context.getString(when (code) {
             "dns_invalid" -> R.string.dns_invalid
             "check_stale" -> R.string.check_stale
+            "editor_invalid" -> R.string.editor_invalid
+            "editor_rule" -> R.string.editor_rule
+            "editor_group" -> R.string.editor_group
+            "editor_reference" -> R.string.editor_reference
+            "editor_empty" -> R.string.editor_empty
+            "editor_name" -> R.string.editor_name
             "check_timeout" -> R.string.mobile_timeout
             "dns_stale" -> R.string.dns_stale
             "maintenance_stale" -> R.string.network_plan_stale

@@ -262,6 +262,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
     var interval by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
     var enhance by remember { mutableStateOf(false) }
+    var nodeCopy by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var copy by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
@@ -286,6 +287,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
     when {
         panel != null -> ProfileEditor(client, row.id, row.name, requireNotNull(panel), close)
         enhance -> EnhanceSheet(client, row.id, row.name, close)
+        nodeCopy -> NodeEditor(client, DraftSource(row.id, row.name), close)
         history -> ProfileHistory(client, row.id, row.name, close)
         copy -> CopyProfile(client, row.id, row.name, null, close)
         interval -> EditInterval(client, row.id, row.interval, close)
@@ -337,6 +339,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             }
             if (!row.remote && !row.enhanced) SheetAction(R.drawable.ic_pencil, tr(R.string.document_title),
                 drillIn = true) { show(ProfilePanel.Document) }
+            SheetAction(R.drawable.ic_server_stack_01, tr(R.string.editor_from_profile), drillIn = true) { nodeCopy = true }
             SheetAction(R.drawable.ic_shield, tr(R.string.config_check), drillIn = true) {
                 show(ProfilePanel.Check)
             }

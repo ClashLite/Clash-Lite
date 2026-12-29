@@ -19,6 +19,8 @@ use super::localnode;
 use super::model::*;
 use clashlite_common::{Diagnostic, FeatureCommand, FeatureReply, RequestEnvelope, Severity};
 
+pub mod panel;
+
 const STORE_FILE: &str = "nodes_store.json";
 // Selection clicks are kept in a small durable overlay so a click does not
 // rewrite and fsync the full node store. Any full commit writes the complete

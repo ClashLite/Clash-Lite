@@ -20,6 +20,7 @@ pub(crate) enum Work {
     Command(common::FeatureCommand),
     Check(common::FeatureCommand, compat::check::LocalReply),
     Precheck(enhance::review::Batch),
+    Nodes(Box<nodes::Task>),
 }
 
 impl Work {
@@ -28,6 +29,7 @@ impl Work {
             Self::Command(command) => dispatch(command),
             Self::Check(command, reply) => reply.finish(&command.payload),
             Self::Precheck(batch) => batch.run(),
+            Self::Nodes(task) => task.run(),
         }
     }
 }

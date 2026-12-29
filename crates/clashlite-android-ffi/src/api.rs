@@ -26,6 +26,7 @@ mod geodata;
 #[cfg(any(target_os = "android", test))]
 mod migration;
 mod network_settings;
+pub(crate) mod node_editor;
 mod overlays;
 mod policies;
 mod profile_options;
@@ -240,6 +241,12 @@ enum Call {
     },
     Import {
         text: String,
+    },
+    NodeEditor {
+        editor: Option<u64>,
+        profile: Option<String>,
+        revision: Option<u64>,
+        command: Box<node_editor::Command>,
     },
     ConfigCheck {
         id: String,
@@ -1249,6 +1256,9 @@ fn dispatch(call: Call) -> Result<Value> {
             Ok(result)
         }
         Call::Open { page } => {
+            if !matches!(page, Page::Files | Page::Proxy) {
+                node_editor::release();
+            }
             if page != Page::Files {
                 config_check::release();
                 enhance::release();
@@ -1291,6 +1301,12 @@ fn dispatch(call: Call) -> Result<Value> {
             let link = super::profiles::query(|tx| Message::ReadLink(id, tx))?.ok_or("profile")?;
             Ok(json!({"link":link}))
         }
+        Call::NodeEditor {
+            editor,
+            profile,
+            revision,
+            command,
+        } => node_editor::handle(&s, editor, profile.as_deref(), revision, *command),
         Call::ConfigCheck { id, command } => {
             config_check::handle(&s, library_version, &id, command)
         }

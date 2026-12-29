@@ -105,6 +105,7 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     var options by remember(currentGroup, ready) { mutableStateOf(false) }
     var selectedName by remember(currentGroup, ready) { mutableStateOf<String?>(null) }
     var pending by remember(state.id, state.mode, ready) { mutableStateOf<NodeChange?>(null) }
+    var editor by remember { mutableStateOf(false) }
     var overlays by remember(state.id) { mutableStateOf<OverlayStart?>(null) }
     val context = LocalContext.current
     val scroll = rememberLazyStaggeredGridState()
@@ -127,6 +128,7 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         }
         data = next
     }
+    if (editor) NodeEditor(client) { editor = false }
     NodeFeedback(client, pending, active) { pending = null }
     overlays?.let { OverlaySheet(client, it) { overlays = null } }
     PageHeader(Page.Nodes) {
@@ -149,6 +151,10 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                 }
             }
             PingButton(client, active.group.takeUnless { active.empty }.orEmpty())
+        } else {
+            IconTool(R.drawable.ic_pencil, tr(R.string.editor_title), enabled = client.ready && !state.busy) {
+                editor = true
+            }
         }
     }
     when {
@@ -188,7 +194,8 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                 }
             }
             if (options) NodeFilters(client, active, filter, { byGroup[active.group] = it }, ::restore,
-                { overlays = OverlayStart(OverlaySection.Group, editGroup = active.group.takeIf { active.editable }) }
+                { overlays = OverlayStart(OverlaySection.Group, editGroup = active.group.takeIf { active.editable }) },
+                { editor = true }
             ) { options = false }
             val target = selectedName?.let { name -> active.rows.find { it.name == name } }
             if (target != null) NodeActions(client, active, target, { selectedName = null }, { select(target) },

@@ -68,7 +68,7 @@ internal fun NodeFeedback(client: ServiceClient, change: NodeChange?, page: Memb
 @Composable
 internal fun NodeFilters(
     client: ServiceClient, page: Members, filter: GroupFilter, update: (GroupFilter) -> Unit,
-    restore: () -> Unit, manage: () -> Unit, close: () -> Unit
+    restore: () -> Unit, manage: () -> Unit, editor: () -> Unit, close: () -> Unit
 ) {
     val context = LocalContext.current
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
@@ -118,6 +118,8 @@ internal fun NodeFilters(
         SettingDivider()
         SheetAction(R.drawable.ic_layers, tr(if (page.editable) R.string.overlay_edit else R.string.overlay_groups),
             drillIn = true) { close(); manage() }
+        SettingDivider()
+        SheetAction(R.drawable.ic_pencil, tr(R.string.editor_title), drillIn = true) { close(); editor() }
         SettingDivider()
         SheetAction(if (filter.collapsed) R.drawable.ic_arrow_down_01 else R.drawable.ic_arrow_up_01,
             tr(if (filter.collapsed) R.string.node_expand else R.string.node_collapse)) {

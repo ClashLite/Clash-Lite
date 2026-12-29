@@ -1254,7 +1254,10 @@ fn serve_with_geo(
                 }
                 other => (other, None),
             };
-            let needs_worker = matches!(&msg, Message::Feature(_) | Message::PrecheckExtensions(_));
+            let needs_worker = matches!(
+                &msg,
+                Message::Feature(_) | Message::PrecheckExtensions(_) | Message::NodeEditor(..)
+            );
             #[cfg(test)]
             if needs_worker {
                 feature_init.call_once(|| {
@@ -1555,6 +1558,12 @@ fn serve_with_geo(
                     if command.module == "enhance" && command.action == "precheck_all_native" =>
                 {
                     precheck(None);
+                    continue;
+                }
+                Message::NodeEditor(command, reply) => {
+                    let task =
+                        crate::features::nodes::Task::prepare(command, reply, &files.profiles);
+                    queue_feature(crate::features::Work::Nodes(Box::new(task)));
                     continue;
                 }
                 Message::PrecheckExtensions(request) => {

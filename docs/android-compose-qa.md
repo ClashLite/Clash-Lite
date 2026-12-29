@@ -118,6 +118,8 @@
 | [x] | M10 · 扩展与刷新 | `mobile_enhance`、Windows Concord、本地文档和回环 HTTP 源 | 旧实现在只确认一份时把两份原订阅都生成副本，并切换到最后一份。`m10-enhance-live4.log` 复现，`m10-enhance-live7.log` 核对回包 85–94。两份原订阅只新增一份副本，刷新不改选择，执行失败保留旧副本。另验损坏备份、示例脚本子进程、拒绝未授权、版本恢复后取消信任、撤销、过期和跨订阅请求。`m10-cold-red.log` 复现冷启乱序丢确认，修正后扩展库 22 项通过。 |
 | [x] | M10 · 脚本入口与构建 | `compose_launcher`、`check_worker_pair`、ARM64 Dev `058c3a11` | 原包包含 Compose 库但脚本入口寻找旧库。`m10-launcher-red.log` 失败、`m10-launcher-green.log` 通过。打包检查拒绝 `377dae2f`，新包 5 个原生库核对通过，脚本双端均指向 Compose。构建脚本 38 项，JVM 118 项，Lint 0 错误、19 条警告。Android 子进程执行、触摸与后台取消待真机复测。 |
 | [x] | M14 · 规则集测试源 | `live_batch_preview_and_merged_targets` + 分片请求回归 | `suite-mobile4.log` 首次网络组 11/12。Windows 接收端继承非阻塞模式，首批字节未到即报 `WouldBlock`。改为有界读取完整请求头后，延迟分片用例和 20 轮各 18 个域名均通过，含动态规则集和两个回环出口。`m04-route-fixed1.log`、`m04-route-net2.log` 复跑网络组 12/12，未改生产规则语义。 |
+| [x] | M13 · 编辑副本 | `mobile_nodes` 使用 Windows 锁定 Concord 和两份合成源。七次双向 512 字节回包依次为 A、A、B、B、C、B、A。15 种协议、4 种分组、12 种规则仅验编辑合成。1,200 节点 60 页无重复，过期预览、空批量、无效引用和旧窗口均被拒绝 | `m13-nodes-live4.log`、`m13-node-libs1.log`、`m13-clippy2.log`、`dev42.log`。单独 5 项表单测试通过 |
+| [ ] | M13 · 副本真机 | 独立 Dev 从空白副本及订阅菜单进入，检查键盘、后台清除、翻页、区域筛选、分组成员、批量修改、预览取消、替代撤销及启用 | 仅对 QA 包验证实际出口，结束后断开 |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -249,11 +251,15 @@ cargo test --locked -p clashlite-android-ffi --test mobile_check -- --ignored --
 if ($LASTEXITCODE) { throw "mobile_check" }
 cargo test --locked -p clashlite-android-ffi --test mobile_enhance -- --ignored --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw "mobile_enhance" }
+cargo test --locked -p clashlite-android-ffi --test mobile_nodes -- --ignored --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_nodes" }
 cargo test --locked -p clashlite --lib -- subscriptions::tests::live_android_import_survives_picked_cache_removal --exact --ignored
 if ($LASTEXITCODE) { throw "picked document" }
 cargo test --locked -p clashlite-android-ffi --test mobile_library -- --ignored --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw "mobile_library" }
 ```
+
+节点副本复核看 `mobile_nodes` 的 95、96、97、99、100、101、98 七个回包。原始订阅和未启用副本使用 A，首次启用使用 B。取消删除后仍为 B，确认用 C 替代 B 并重新启用后使用 C，撤销后切回 B，最后恢复原订阅 A。协议与规则矩阵在未启用的空白副本中执行，仅验证编辑和合成。1,200 节点通过本机 HTTP 源导入，逐页验证稳定标识和总数。
 
 手机复核时从系统文件选择器导入同类合成文件，先关内核预览，再开启限定 QA 包的 Dev VPN。编辑后检查旧版本与新出口，退到后台再回来验证输入保留。切页、换订阅和退出后旧预览不可再读。仅使用无敏感数据的测试文件，安全窗口不做原文截图。锁屏、服务回收和自动更新需另记设备行为。
 
