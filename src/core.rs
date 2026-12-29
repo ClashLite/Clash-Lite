@@ -707,13 +707,42 @@ fn exited(runtime: &mut Runtime) -> Result<bool> {
     Ok(runtime.child.try_wait().map_err(|_| lost())?.is_some())
 }
 
+struct TrafficWatch {
+    checked: Instant,
+    silent: Duration,
+}
+
+impl TrafficWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            checked: now,
+            silent: Duration::ZERO,
+        }
+    }
+
+    fn expired(&mut self, now: Instant, mobile: bool) -> bool {
+        let gap = now.saturating_duration_since(self.checked);
+        self.checked = now;
+        // A cached Android process can be paused along with its embedded
+        // controller. Count at most one missed sample per empty poll. Hard
+        // transport errors and process exit still fail immediately.
+        let observed = if mobile {
+            gap.min(Duration::from_secs(1))
+        } else {
+            gap
+        };
+        self.silent = self.silent.saturating_add(observed);
+        self.silent > Duration::from_secs(6)
+    }
+}
+
 pub struct Core {
     pub controller: crate::proxy::Controller,
     process: Runtime,
     // Drop after Process so Windows releases any open config or database handles.
     _home: tempfile::TempDir,
     stream: BufReader<TcpStream>,
-    last: Instant,
+    traffic_watch: TrafficWatch,
     pub version: String,
     pub mode: crate::proxy::ProxyMode,
     pub endpoint: String,
@@ -1313,7 +1342,7 @@ impl Core {
                     process,
                     _home: home,
                     stream,
-                    last: Instant::now(),
+                    traffic_watch: TrafficWatch::new(Instant::now()),
                     version,
                     mode: v["mode"]
                         .as_str()
@@ -1353,7 +1382,10 @@ impl Core {
                 {
                     // A slow TUN transition may have queued several valid samples.
                     // Only expire a stream that has no data waiting.
-                    if self.last.elapsed() > Duration::from_secs(6) {
+                    if self
+                        .traffic_watch
+                        .expired(Instant::now(), cfg!(target_os = "android"))
+                    {
                         return Err(lost());
                     }
                     return Ok(None);
@@ -1373,7 +1405,7 @@ impl Core {
             return Ok(None);
         }
         let rate = serde_json::from_str(&line).map_err(|_| lost())?;
-        self.last = Instant::now();
+        self.traffic_watch = TrafficWatch::new(Instant::now());
         Ok(Some(rate))
     }
 }
@@ -1515,6 +1547,35 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             vec!["192.0.2.53".to_owned(), "2001:db8::53".to_owned()]
         });
         validated(&exe, dir.path(), &v).unwrap();
+    }
+
+    #[test]
+    fn traffic_timeout_counts_only_observed_android_silence() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut watch = TrafficWatch::new(start);
+        assert!(!watch.expired(at(650), true));
+        // Android paused both the controller and the service. The first
+        // post-resume read may beat the next one-second traffic sample.
+        assert!(!watch.expired(at(18_650), true));
+        assert!(!watch.expired(at(19_300), true));
+
+        // Repeated gaps cannot keep a dead stream alive indefinitely.
+        for i in 1..=7 {
+            watch.expired(at(19_300 + i * 20_000), true);
+        }
+        assert!(watch.expired(at(160_000), true));
+
+        // An actual sample resets the watchdog. While scheduled, the same
+        // six-second limit applies on all platforms.
+        for mobile in [false, true] {
+            let mut watch = TrafficWatch::new(start);
+            for i in 1..=12 {
+                assert!(!watch.expired(at(i * 500), mobile));
+            }
+            assert!(watch.expired(at(6_001), mobile));
+        }
+        assert!(TrafficWatch::new(start).expired(at(18_650), false));
     }
 
     #[test]
