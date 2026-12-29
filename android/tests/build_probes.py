@@ -6,9 +6,10 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+MIN_API = 26
 MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.clashlite.qa.{name}" android:versionCode="8" android:versionName="8">
-    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    package="app.clashlite.qa.{name}" android:versionCode="13" android:versionName="13">
+    <uses-sdk android:minSdkVersion="{min_api}" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <instrumentation android:name="qa.fixture.ProbeRunner" android:targetPackage="app.clashlite.qa.{name}" />
@@ -46,10 +47,10 @@ def build():
         run("javac", "--release", "11", "-Xlint:all,-classfile", "-Werror", "-encoding", "UTF-8",
             "-classpath", jar, "-d", tmp, HERE / "RouteProbe.java", HERE / "ProbeRunner.java",
             HERE / "ShareProbe.java", HERE / "FixtureProvider.java")
-        run(tools / ("d8" + batch), "--lib", jar, "--min-api", "29", "--output", tmp,
+        run(tools / ("d8" + batch), "--lib", jar, "--min-api", str(MIN_API), "--output", tmp,
             *sorted((work / "qa/fixture").glob("*.class")))
         for name in ("alpha", "beta"):
-            (work / "AndroidManifest.xml").write_text(MANIFEST.format(name=name), encoding="utf8")
+            (work / "AndroidManifest.xml").write_text(MANIFEST.format(name=name, min_api=MIN_API), encoding="utf8")
             apk = out / f"{name}.apk"
             run(tools / "aapt2", "link", "-I", jar, "--manifest", "AndroidManifest.xml", "-o", "raw.apk")
             with zipfile.ZipFile(work / "raw.apk", "a") as archive:

@@ -31,6 +31,17 @@ class MetricsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.frame_summary([])
 
+    def test_frame_percentiles_include_long_tail_and_drop_counts(self):
+        rows = [dict(frame=i, end_ns=i * 8_333_333, jank="None", present="On-time Present")
+                for i in range(100)]
+        rows[-1]["end_ns"] += 22_000_000
+        rows += [dict(frame=101, end_ns=None, jank="None", present="Dropped Frame")] * 2
+        result = m.frame_summary(rows)
+        self.assertEqual(result["p50_interval_ms"], 8.333333)
+        self.assertEqual(result["p99_interval_ms"], 30.333333)
+        self.assertEqual(result["max_interval_ms"], 30.333333)
+        self.assertEqual(result["dropped_tokens"], 1)
+
     def test_fixture_sizes(self):
         for size in (120, 1200):
             data = m.fixture(size)
@@ -65,6 +76,35 @@ class MetricsTests(unittest.TestCase):
         b["battery"]["powered"] = True
         b["wakeups"] = 0
         self.assertTrue(all(v is None for k, v in m.summary(a, b, 100).items() if k != "elapsed_s"))
+
+    def test_only_dev_uid_is_attributed_and_no_raw_names_leave_the_sample(self):
+        table = f"""UID PID NAME
+10064 120 {m.APP}
+10064 122 {m.APP}:vpn
+10064 125 /data/app/example/lib/arm64/libconcord.so
+10064 128 /tmp/other-name
+10065 140 app.clashlite
+"""
+        self.assertEqual(m.process_roles(table, 10064), {120: "ui", 122: "vpn", 125: "core", 128: "other"})
+        self.assertEqual(m.process_roles("", 10064), {})
+        self.assertEqual(m.process_roles("10064 121", 10064), {121: "unknown"})
+
+    def test_temperature_charge_counter_and_process_replacement(self):
+        self.assertEqual(m.battery_info("temperature: 354")["temperature_c"], 35.4)
+        self.assertIsNone(m.battery_info("USB powered: true")["temperature_c"])
+        base = {"battery": m.battery_info("USB powered: false\\nCharge counter: 1500"),
+                "processes": {"22": {"start": 9, "ticks": 15}}, "t": 1, "wakeups": 1}
+        end = {**base, "battery": m.battery_info("USB powered: false\\nCharge counter: 1599"), "t": 2}
+        self.assertIsNone(m.summary(base, end, 100)["device_charge_used_uah"])
+        rows = [{"processes": {"22": {"role": "ui", "start": 1, "pss_kib": 12288},
+                                "24": {"role": "vpn", "start": 1, "pss_kib": 20480}}},
+                {"processes": {"24": {"role": "vpn", "start": 2, "pss_kib": 10240}}}]
+        stats = m.memory_summary(rows)
+        self.assertEqual(stats["peak_observed_pss_kib"], 32768)
+        self.assertEqual(stats["end_by_role_kib"], {"vpn": 10240})
+        self.assertTrue(stats["process_changed"])
+        with self.assertRaises(ValueError):
+            m.memory_summary([])
 
     def test_exact_dev_identity_only(self):
         dev = m.Device("synthetic")

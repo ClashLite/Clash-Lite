@@ -14,10 +14,12 @@ PACKAGES = ("alpha", "beta")
 HOSTS = {
     "routes": ("one.test", "two.test", "direct.test"),
     "first": ("one.test",),
-    "resolver": ("resolver.test",),
+    "traffic": ("one.test",),
+    "resolver": ("resolver.home.arpa",),
 }
 HOSTS["dual"] = (*HOSTS["routes"], "192.0.2.123", "2001:db8::123")
 MARKS = {"90": "reply=90", "91": "reply=91", "92": "reply=92",
+         "bulk": "sent=2097152 received=2097152",
          "v4": "A=true AAAA=false", "dual": "A=true AAAA=true"}
 
 
@@ -53,7 +55,8 @@ def parse(check, spec):
         return {}
     keys = HOSTS[check]
     values = spec.split(",")
-    choices = ("v4", "dual") if check == "resolver" else ("90", "91", "92", "closed")
+    choices = {"resolver": ("v4", "dual"), "traffic": ("bulk",)}.get(
+        check, ("90", "91", "92", "closed"))
     if len(keys) != len(values) or any(v not in choices for v in values):
         raise ValueError("expected a marker per fixture host")
     return dict(zip(keys, values))
@@ -89,6 +92,7 @@ def verify_events(package, expected, events):
         if not ok:
             # Do not print untrusted errors returned by the OS or another app.
             safe = ("closed", "dns UnknownHostException same VPN", "VPN changed", "bypass",
+                    "unexpected answer", "no fixture address or VPN changed",
                     "connect ConnectException same VPN", "reply SocketTimeoutException same VPN")
             outcome = observed if observed in MARKS.values() or observed in safe else "invalid/missing"
             raise ValueError(f"{package} {host}: expected {mark}, received {outcome}")
@@ -182,7 +186,7 @@ def main():
                         help="cold start each dedicated QA activity instead of instrumentation")
     parser.add_argument("--serial", required=True)
     parser.add_argument("check", choices=tuple(HOSTS))
-    parser.add_argument("alpha", help="comma-separated 90,91,92 or closed; DNS v4 or dual; or bypass")
+    parser.add_argument("alpha", help="comma-separated 90,91,92 or closed; DNS v4 or dual; traffic bulk; or bypass")
     parser.add_argument("beta")
     options = parser.parse_args()
     try:

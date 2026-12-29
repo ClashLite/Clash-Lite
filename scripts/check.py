@@ -129,6 +129,7 @@ OFFLINE_SCRIPT_TESTS = (
     "test_android.py",
     "test_android_compact.py",
     "test_android_metrics.py",
+    "test_android_routes.py",
     "test_changelog.py",
     "test_change_fragments.py",
     "test_file_ownership.py",

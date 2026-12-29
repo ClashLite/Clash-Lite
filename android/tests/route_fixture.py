@@ -1,5 +1,6 @@
 """Host-only routing fixture. Serves paired profiles and never forwards a request."""
 from contextlib import ExitStack, contextmanager
+import json
 import re
 from pathlib import Path
 from ipaddress import ip_address
@@ -9,8 +10,49 @@ from threading import Thread
 import time
 
 
+def node_matrix(count):
+    """Bounded phone fixture. Only the local marker responders are usable exits."""
+    if count not in (12, 120, 1200):
+        raise ValueError("unsupported fixture size")
+    names = ["AppExit", "WebExit"]
+    regions = ("香港", "日本", "新加坡", "美国", "德国", "英国")
+    for index in range(count - len(names)):
+        suffix = " · Long node name 跨行显示与搜索 0123456789" if index % 7 == 0 else ""
+        names.append(f"{regions[index % len(regions)]} QA-{index + 3:04}{suffix}")
+    proxies = [{"name": name, "type": "http", "server": "127.0.0.1",
+                "port": 19280 if i == 4 else 19281 + i % 2} for i, name in enumerate(names)]
+    # Port 19280 refuses probe requests. One timeout should be filterable after a test.
+    primary = ["WebExit", "AppExit", *names[2:]]
+    probe = {"url": "http://www.msftconnecttest.com/connecttest.txt", "interval": 3600, "lazy": True}
+    groups = [
+        {"name": "Balance", "type": "load-balance", "proxies": names[:2], **probe},
+        {"name": "Proxy", "type": "select", "proxies": primary},
+        {"name": "Auto", "type": "url-test", "proxies": names[:2], **probe},
+        {"name": "Fallback", "type": "fallback", "proxies": names[:2], **probe},
+        {"name": "🌐 Proxy", "type": "select", "proxies": names[:2]},
+        {"name": "🌍 自动选择 · 长分组", "type": "url-test", "proxies": names[:2], **probe},
+    ]
+    heads, tail = profile(False, "select").decode().split("proxies:\n", 1)
+    rules = tail.split("\nrules:\n", 1)[1]
+    return (heads + "proxies: " + json.dumps(proxies, ensure_ascii=False) + "\nproxy-groups: "
+            + json.dumps(groups, ensure_ascii=False) + "\nrules:\n" + rules).encode()
+
+
 def profile(swap, layout="plain"):
     app, web = ("WebExit", "AppExit") if swap else ("AppExit", "WebExit")
+    if layout == "match":
+        # A minimal subscription without DNS, UDP support or domain conditions.
+        # The device still needs to resolve fresh names before making a connection.
+        return f"""mode: rule
+ipv6: false
+proxies:
+  - {{name: AppExit, type: http, server: 127.0.0.1, port: 19281}}
+  - {{name: WebExit, type: http, server: 127.0.0.1, port: 19282}}
+proxy-groups:
+  - {{name: Proxy, type: select, proxies: [{web}, {app}]}}
+rules:
+  - MATCH,Proxy
+""".encode()
     match = "PROCESS-NAME,app.clashlite.qa.alpha"
     rule = f"{match},{app}"
     extra = ""
@@ -43,7 +85,7 @@ dns:
   use-hosts: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
-  fake-ip-filter: [resolver.test]
+  fake-ip-filter: [resolver.home.arpa]
   nameserver: [{"tcp://127.0.0.1:19284" if layout == "smart" else "127.0.0.1:19153"}]
 proxies:
   - {{name: AppExit, type: http, server: 127.0.0.1, port: 19281}}
@@ -82,10 +124,13 @@ class LocalHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "http://www.msftconnecttest.com/connecttest.txt":
             return self.answer_probe()
-        path = re.fullmatch(r"/(?:(sub|set|dual|select|smart)-)?([ab])\.yaml", self.path)
+        path = re.fullmatch(r"/(?:(sub|set|dual|select|smart|match)-)?([ab])\.yaml", self.path)
         if self.server.server_port != 19280:
             return self.send_error(404)
-        if self.path in ("/combined.yaml", "/combined-blocked.yaml", "/combined-nodes.yaml", "/combined-sites.yaml"):
+        if nodes := re.fullmatch(r"/matrix-(12|120|1200)\.yaml", self.path):
+            data = node_matrix(int(nodes[1]))
+            print("matrix", nodes[1], flush=True)
+        elif self.path in ("/combined.yaml", "/combined-blocked.yaml", "/combined-nodes.yaml", "/combined-sites.yaml"):
             blocked = self.path == "/combined-blocked.yaml"
             name = "combined.yaml.in" if blocked or self.path == "/combined.yaml" else self.path[1:]
             text = Path(__file__).with_name(name).read_text(encoding="utf8").replace("@PORT@", "19280")
@@ -122,6 +167,15 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         request = self.rfile.read(1)
+        if request == b"T" and self.path == "one.test:443":
+            for index in range(128):
+                data = self.rfile.read(16384)
+                if data != bytes([index]) * 16384:
+                    return
+                time.sleep(0.125)
+                self.wfile.write(data)
+            print("bulk", marker, 128 * 16384, flush=True)
+            return
         if request in (b"A", b"H"):
             self.wfile.write(bytes([marker]))
             print(self.path, marker, flush=True)
@@ -146,7 +200,7 @@ class Resolver(StreamRequestHandler):
             query = self.rfile.read(size)
             if len(query) != size or query[4:6] != b"\0\1":
                 return
-            names = {b"\x08resolver\x04test\0": "resolver.test",
+            names = {b"\x08resolver\x04home\x04arpa\0": "resolver.home.arpa",
                      b"\x05qa-cn\x08bilibili\x03com\0": "qa-cn.bilibili.com",
                      b"\x09qa-global\x06google\x03com\0": "qa-global.google.com"}
             wire = next((wire for wire in names if query[12:].lower().startswith(wire)), None)
@@ -159,8 +213,10 @@ class Resolver(StreamRequestHandler):
             kind = int.from_bytes(query[end:end + 2], "big")
             if kind not in (1, 28):
                 return
-            if name == "resolver.test":
-                ip = ip_address("192.0.2.123" if kind == 1 else "2001:db8::123").packed
+            if name == "resolver.home.arpa":
+                # Never return the addresses used to check literal IP routes.
+                # Concord remembers resolved names across a hot profile change.
+                ip = ip_address("198.51.100.53" if kind == 1 else "2001:db8:53::1").packed
             else:
                 ip = ip_address("127.0.0.1" if kind == 1 else "::1").packed
             reply = query[:2] + bytes.fromhex("81800001000100000000") + query[12:end + 4]

@@ -60,7 +60,10 @@ def frame_summary(rows):
             "flags": dict(sorted(Counter(x for labels in reasons.values() for x in labels).items())),
             "span_ms": (times[-1] - times[0]) / 1e6,
             "fps": round(len(gaps) * 1e9 / (times[-1] - times[0]), 2),
-            "p95_interval_ms": gaps[math.ceil(len(gaps) * .95) - 1] / 1e6}
+            "p50_interval_ms": gaps[math.ceil(len(gaps) * .50) - 1] / 1e6,
+            "p95_interval_ms": gaps[math.ceil(len(gaps) * .95) - 1] / 1e6,
+            "p99_interval_ms": gaps[math.ceil(len(gaps) * .99) - 1] / 1e6,
+            "max_interval_ms": gaps[-1] / 1e6}
 
 
 def fixture(count):
@@ -81,10 +84,37 @@ def pss_kib(meminfo):
     return int(match[1].replace(",", ""))
 
 
+def process_roles(table, uid):
+    """Do not retain cmdlines, raw process names or APK paths."""
+    names = {APP: "ui", APP + ":vpn": "vpn", "libconcord.so": "core", "libenhance.so": "worker"}
+    roles = {}
+    for row in table.splitlines():
+        parts = row.split(maxsplit=2)
+        if len(parts) < 2 or parts[0] != str(uid) or not parts[1].isdigit():
+            continue
+        role = names.get(parts[2].rsplit("/", 1)[-1], "other") if len(parts) == 3 else "unknown"
+        roles[int(parts[1])] = role
+    return roles
+
+
 def process_ids(table, uid):
-    # The app may start a child whose process name isn't the package name.
-    return sorted(int(parts[1]) for row in table.splitlines()
-                  if len(parts := row.split()) >= 2 and parts[0] == str(uid) and parts[1].isdigit())
+    return sorted(process_roles(table, uid))
+
+
+def memory_summary(samples):
+    if not samples or not all(sample["processes"] for sample in samples):
+        raise ValueError("No Dev PSS sample")
+    totals = []
+    identities = set()
+    for sample in samples:
+        by_role = Counter()
+        for proc in sample["processes"].values():
+            by_role[proc["role"]] += proc["pss_kib"]
+        totals.append(dict(by_role))
+        identities.add(tuple(sorted((pid, proc["start"]) for pid, proc in sample["processes"].items())))
+    return {"peak_observed_pss_kib": max(sum(roles.values()) for roles in totals),
+            "start_by_role_kib": totals[0], "end_by_role_kib": totals[-1],
+            "process_changed": len(identities) != 1}
 
 
 def cpu_stat(line):
@@ -108,7 +138,9 @@ def battery_info(text):
         found = re.search(rf"(?im)^\s*{label}:\s*(-?\d+)", text)
         return int(found[1]) if found else None
     plugged = re.findall(r"(?im)^\s*\w+ powered:\s*(true|false)", text)
+    temperature = number("temperature")
     return {"level": number("level"), "charge_uah": number("Charge counter"),
+            "temperature_c": temperature / 10 if temperature is not None else None,
             "powered": any(v.lower() == "true" for v in plugged) if plugged else None}
 
 
@@ -126,6 +158,8 @@ def summary(start, end, hz):
     a, b = start["battery"], end["battery"]
     unplugged = a["powered"] is False and b["powered"] is False
     valid = unplugged and all(x["charge_uah"] and x["charge_uah"] > 0 for x in (a, b))
+    if valid and b["charge_uah"] > a["charge_uah"]:
+        valid = False
     return {"elapsed_s": round(elapsed, 2), "wakeups_delta": wake,
             "cpu_one_core_pct": round(ticks * 100 / hz / elapsed, 3) if ticks is not None and hz else None,
             "device_charge_used_uah": a["charge_uah"] - b["charge_uah"] if valid else None}
@@ -154,12 +188,12 @@ class Device:
         return int(found[1]), int(version[1]), digest
 
     def sample(self, uid):
-        table = self.shell(f"ps -A -o UID,PID | awk '$1 == {uid}'")
+        table = self.shell(f"ps -A -o UID,PID,NAME | awk '$1 == {uid}'")
         processes = {}
-        for pid in process_ids(table, uid):
+        for pid, role in process_roles(table, uid).items():
             start, ticks = cpu_stat(self.shell(f"cat /proc/{pid}/stat 2>/dev/null || true"))
             pss = pss_kib(self.shell(f"dumpsys meminfo {pid}"))
-            processes[str(pid)] = {"start": start, "ticks": ticks, "pss_kib": pss}
+            processes[str(pid)] = {"role": role, "start": start, "ticks": ticks, "pss_kib": pss}
         if not processes:
             raise RuntimeError("No Dev process visible; start the Dev app before capture")
         return {"t": time.monotonic(), "processes": processes,
@@ -191,6 +225,7 @@ class Device:
             raise RuntimeError("Package changed during capture")
         result = {"app": APP, "version_code": version, "sha256": digest, "start": start, "end": end,
                   "summary": summary(start, end, int(tick) if tick.isdigit() else None)}
+        result["memory"] = memory_summary([start, end])
         if trace and processor:
             result["frames"] = analyze(processor, trace)
         return result

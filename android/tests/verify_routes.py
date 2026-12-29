@@ -32,9 +32,9 @@ def lookup(port, name):
 def verify_resolver():
     with socket.create_connection(("127.0.0.1", 19284), 5) as sock, sock.makefile("rb") as stream:
         for name, kind, expected in (
-            ("resolver.test", 1, "192.0.2.123"), ("resolver.test", 28, "2001:db8::123"),
+            ("resolver.home.arpa", 1, "198.51.100.53"), ("resolver.home.arpa", 28, "2001:db8:53::1"),
             ("qa-cn.bilibili.com", 1, "127.0.0.1"), ("qa-global.google.com", 1, "127.0.0.1"),
-            ("qa-global.google.com", 28, "::1"), ("resolver.test", 16, None),
+            ("qa-global.google.com", 28, "::1"), ("resolver.home.arpa", 16, None),
         ):
             query = bytes.fromhex("000101000001000000000000")
             query += b"".join(bytes([len(s)]) + s.encode() for s in name.split("."))

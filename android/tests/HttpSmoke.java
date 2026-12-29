@@ -74,7 +74,13 @@ public final class HttpSmoke {
         }
     }
 
+    // The transport also runs in a host JDK against the compiled AndroidBridge.
+    // Only configureApps needs the Android runtime (PackageManager exceptions).
     public static void main(String[] args) throws Exception {
+        if (args.length > 1 && "--network-only".equals(args[1])) {
+            transport(new File(args[0]));
+            return;
+        }
         java.util.List<String> calls = new java.util.ArrayList<>();
         ClashLiteVpnService.AppRule allow = pkg -> {
             if ("gone".equals(pkg)) throw new android.content.pm.PackageManager.NameNotFoundException();
@@ -90,13 +96,16 @@ public final class HttpSmoke {
         check(ClashLiteVpnService.configureApps("self", false, true, apps, allow, deny), "off");
         check(calls.toString().equals("[+a, +b, -self, -a, -b, -self]"), calls.toString());
         System.out.println("PASS VPN package selection " + calls);
-        File dir = new File(args[0]);
+        transport(new File(args[0]));
+        DocumentSmoke.main(args);
+    }
+
+    static void transport(File dir) throws Exception {
         probe(dir,"/redirect",13,200);
         probe(dir,"/proxy",17,200);
         probe(dir,"/busy",0,429);
         for (int n = LIMIT-1; n <= LIMIT+1; n++) probe(dir,"/size",n,n > LIMIT ? -3 : 200);
         probe(dir,"/timeout",0,-5);
         probe(dir,"/drip",6,-5);
-        DocumentSmoke.main(args);
     }
 }

@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-from verify_smart import check, validate
+from verify_smart import check, check_tun, validate
 
 ROWS = """mixed-port: 7890
   nameserver:
@@ -29,6 +29,36 @@ def fixture(cmd, duplicate=False):
 
 
 class SmartVerifier(unittest.TestCase):
+    @patch("verify_smart.network_reader")
+    def test_tun_requires_fresh_replies_from_both_apps(self, network):
+        calls = []
+
+        def call(*args):
+            if args[0] == "reverse":
+                return MAPPINGS
+            cmd = args[1]
+            if not cmd.startswith("am instrument"):
+                return fixture(cmd)
+            calls.append(cmd)
+            name = "alpha" if ".alpha/" in cmd else "beta"
+            pair = (92, 90) if name == "alpha" else (91, 91)
+            lines = [f"INSTRUMENTATION_STATUS: observation=app.clashlite.qa.{name} {host} reply={mark}"
+                     for host, mark in zip(("qa-cn.bilibili.com", "qa-global.google.com"), pair)]
+            return "\n".join(lines + ["INSTRUMENTATION_CODE: -1"])
+
+        network.return_value.return_value = "12"
+        expected = {"alpha": (92, 90), "beta": (91, 91)}
+        self.assertIn("beta=91,91", check_tun(call, expected))
+        self.assertEqual(len(calls), 2)
+        with self.assertRaisesRegex(ValueError, "received"):
+            check_tun(call, {"alpha": (91, 91)})
+        network.return_value.side_effect = ["12", "12", "15"]
+        with self.assertRaisesRegex(ValueError, "changed"):
+            check_tun(call, expected)
+        for invalid in ({}, {"wrong": (90, 91)}, {"alpha": (99, 91)}, {"alpha": (92,)}):
+            with self.assertRaises(ValueError):
+                check_tun(call, invalid)
+
     def test_explicit_loopback_only(self):
         validate(ROWS)
         for bad in (ROWS + "  qa-cn.bilibili.com: 127.0.0.1",

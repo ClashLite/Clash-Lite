@@ -1,5 +1,8 @@
 """Offline tests for the fixture verifier. These never require an ADB connection."""
+import json
 import unittest
+
+from route_fixture import node_matrix
 
 from verify_device import foreground, parse, run, scope, verify
 
@@ -13,6 +16,30 @@ def report(*observations):
 
 
 class DeviceVerifier(unittest.TestCase):
+    def test_node_matrix_is_bounded_and_keeps_the_actual_exit_in_the_second_group(self):
+        for total in (12, 120, 1200):
+            lines = node_matrix(total).decode().splitlines()
+            nodes, groups = [json.loads(line.split(": ", 1)[1]) for line in lines
+                             if line.startswith(("proxies: ", "proxy-groups: "))]
+            self.assertEqual(len({n["name"] for n in nodes}), total)
+            self.assertTrue(all(n["server"] == "127.0.0.1" and n["port"] in (19280, 19281, 19282) for n in nodes))
+            self.assertEqual(groups[0]["type"], "load-balance")
+            self.assertEqual(groups[1]["proxies"][0], "WebExit")
+            self.assertEqual(len(groups[1]["proxies"]), total)
+            self.assertIn("  - MATCH,REJECT", lines)
+        with self.assertRaises(ValueError):
+            node_matrix(1000000)
+
+    def test_traffic_needs_complete_bidirectional_transfer(self):
+        expected = parse("traffic", "bulk")
+        good = report("alpha one.test sent=2097152 received=2097152")
+        self.assertEqual(verify("alpha", expected, good), ["one.test=bulk"])
+        for bad in (good.replace("sent=2097152", "sent=0"), good.replace("received=2097152", "received=0")):
+            with self.assertRaises(ValueError):
+                verify("alpha", expected, bad)
+        with self.assertRaises(ValueError):
+            parse("traffic", "90")
+
     def test_only_exact_test_scope(self):
         self.assertEqual(scope(ENTRY, 11000, [11001, 11002]), "12")
         one = ENTRY.replace("11001-11002, 21001-21002", "11001")
@@ -45,7 +72,7 @@ class DeviceVerifier(unittest.TestCase):
                 verify("alpha", expected, report("alpha " + response))
 
     def test_dns_both_families(self):
-        both = report("beta resolver.test A=true AAAA=true")
+        both = report("beta resolver.home.arpa A=true AAAA=true")
         verify("beta", parse("resolver", "dual"), both)
         with self.assertRaises(ValueError):
             verify("beta", parse("resolver", "v4"), both)

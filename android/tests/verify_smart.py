@@ -1,11 +1,11 @@
-"""Verify smart policies through Dev's mixed port, independently of app TUN probes."""
+"""Verify smart policies on an isolated Dev VPN, via its mixed port or two QA UIDs."""
 import argparse
 import re
 import socket
 import subprocess
 import sys
 
-from verify_device import DEV, QA, PACKAGES, device, network_reader
+from verify_device import DEV, QA, PACKAGES, device, network_reader, verify
 
 NAMES = ("qa-cn.bilibili.com", "qa-global.google.com")
 RUNTIME = r"files/run-[a-zA-Z0-9_-]+/accepted/[a-f0-9]+[.]body"
@@ -79,7 +79,7 @@ def probe(port, name):
         return result[0]
 
 
-def check(call, selected, expected):
+def guarded_fixture(call, selected):
     def shell(command):
         return call("shell", command)
 
@@ -90,17 +90,40 @@ def check(call, selected, expected):
     for port in range(19281, 19285):
         if [f"tcp:{port}"] * 2 not in mappings:
             raise ValueError("missing QA reverse mapping")
+
+    def confirm():
+        if network() != initial or runtime(shell) != path:
+            raise ValueError("Dev network or active profile changed")
+
+    return initial, confirm
+
+
+def check_tun(call, expected):
+    if not expected or not set(expected).issubset(PACKAGES) or any(
+            len(pair) != 2 or any(mark not in (90, 91, 92) for mark in pair) for pair in expected.values()):
+        raise ValueError("expected two markers per QA package")
+    initial, confirm = guarded_fixture(call, expected)
+    rows = []
+    for name, pair in expected.items():
+        confirm()
+        output = call("shell", f"am instrument -w -r -e check smart {QA}{name}/qa.fixture.ProbeRunner")
+        verify(name, dict(zip(NAMES, map(str, pair))), output)
+        confirm()
+        rows.append(f"{name}={pair[0]},{pair[1]}")
+    return f"PASS TUN smart network={initial} " + " ".join(rows)
+
+
+def check(call, selected, expected):
+    initial, confirm = guarded_fixture(call, selected)
     forwarded = call("forward", "tcp:0", "tcp:7890").strip()
     if not re.fullmatch(r"[1-9]\d{0,4}", forwarded) or int(forwarded) > 65535:
         raise ValueError("cannot establish a temporary port")
     try:
         replies = []
         for name in NAMES:
-            if network() != initial or runtime(shell) != path:
-                raise ValueError("Dev network or active profile changed")
+            confirm()
             replies.append(probe(int(forwarded), name))
-        if network() != initial or runtime(shell) != path:
-            raise ValueError("Dev network or active profile changed")
+        confirm()
         if replies != list(expected):
             raise ValueError(f"unexpected replies {replies}")
         return f"PASS mixed-port smart network={initial} cn={replies[0]} global={replies[1]}"
@@ -112,12 +135,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--alpha-only", action="store_true")
+    parser.add_argument("--tun", action="store_true", help="verify the actual Android app traffic")
+    parser.add_argument("--beta", nargs=2, type=int, choices=(90, 91, 92), metavar=("CN", "GLOBAL"),
+                        help="expected second QA app results when its package rule differs")
     parser.add_argument("cn", type=int, choices=(90, 91, 92))
     parser.add_argument("international", type=int, choices=(90, 91, 92))
     args = parser.parse_args()
+    if args.beta and (not args.tun or args.alpha_only):
+        parser.error("--beta requires --tun and both QA apps")
     try:
-        print(check(device(args.serial), ("alpha",) if args.alpha_only else PACKAGES,
-                    (args.cn, args.international)))
+        selected = ("alpha",) if args.alpha_only else PACKAGES
+        pair = (args.cn, args.international)
+        if args.tun:
+            expected = dict.fromkeys(selected, pair)
+            if args.beta:
+                expected["beta"] = tuple(args.beta)
+            print(check_tun(device(args.serial), expected))
+        else:
+            print(check(device(args.serial), selected, pair))
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         sys.exit("FAIL " + (str(error) if isinstance(error, ValueError) else "device or fixture unavailable"))
 

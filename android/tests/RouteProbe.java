@@ -3,14 +3,19 @@ package qa.fixture;
 import android.app.Activity;
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.io.DataInputStream;
+import java.io.OutputStream;
+import java.util.Arrays;
 import java.util.function.Consumer;
 
 /** Two independent QA package identities. Test names and payloads are fixed. */
@@ -61,6 +66,25 @@ public final class RouteProbe extends Activity {
             probe(context, cm, vpn, emit, "one.test", false, false);
             return;
         }
+        if ("traffic".equals(check)) {
+            transfer(context, cm, vpn, emit);
+            return;
+        }
+        if ("smart".equals(check)) {
+            // Only the self-instrumentation runner can select this flow. The host
+            // also checks the active profile and the closed loopback resolver.
+            LinkProperties links = cm.getLinkProperties(vpn);
+            if (links == null || (Build.VERSION.SDK_INT >= 28 && links.isPrivateDnsActive())
+                    || links.getDnsServers().size() != 1
+                    || !"172.19.0.2".equals(links.getDnsServers().get(0).getHostAddress())) {
+                emit.accept(context.getPackageName() + " unexpected VPN resolver");
+                return;
+            }
+            for (String name : new String[]{"qa-cn.bilibili.com", "qa-global.google.com"}) {
+                probe(context, cm, vpn, emit, name, false, false);
+            }
+            return;
+        }
         for (String host : new String[]{"one.test", "two.test", "direct.test"}) {
             probe(context, cm, vpn, emit, host, false, false);
         }
@@ -71,14 +95,48 @@ public final class RouteProbe extends Activity {
         }
     }
 
+    // Bounded synthetic traffic for the home graph. No retries, public server or user data.
+    private static void transfer(Context context, ConnectivityManager cm, Network vpn, Consumer<String> emit) {
+        String label = context.getPackageName() + " one.test ";
+        try (Socket socket = vpn.getSocketFactory().createSocket()) {
+            InetAddress target = fakeIp(vpn, "one.test");
+            if (target == null || !vpn.equals(cm.getActiveNetwork())) {
+                emit.accept(label + "no fixture address or VPN changed");
+                return;
+            }
+            socket.connect(new InetSocketAddress(target, 443), 4000);
+            socket.setSoTimeout(4000);
+            socket.setTcpNoDelay(true);
+            OutputStream out = socket.getOutputStream();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            byte[] block = new byte[16384], reply = new byte[block.length];
+            out.write('T');
+            for (int i = 0; i < 128; ++i) {
+                Arrays.fill(block, (byte)i);
+                out.write(block);
+                in.readFully(reply);
+                if (!Arrays.equals(block, reply) || !vpn.equals(cm.getActiveNetwork())) {
+                    emit.accept(label + "invalid payload or VPN changed");
+                    return;
+                }
+            }
+            int count = 128 * block.length;
+            emit.accept(label + "sent=" + count + " received=" + count);
+        } catch (Exception e) {
+            emit.accept(label + e.getClass().getSimpleName());
+        }
+    }
+
     private static void checkResolver(Context context, ConnectivityManager cm, Network vpn, Consumer<String> emit) {
-        String label = context.getPackageName() + " resolver.test ";
+        // Use an excluded local name for real A/AAAA records. Normal .test
+        // routes must still return fake addresses, as verified in probe().
+        String label = context.getPackageName() + " resolver.home.arpa ";
         try {
             boolean v4 = false;
             boolean v6 = false;
-            for (InetAddress ip : vpn.getAllByName("resolver.test")) {
-                if (ip.equals(InetAddress.getByName("192.0.2.123"))) v4 = true;
-                else if (ip.equals(InetAddress.getByName("2001:db8::123"))) v6 = true;
+            for (InetAddress ip : vpn.getAllByName("resolver.home.arpa")) {
+                if (ip.equals(InetAddress.getByName("198.51.100.53"))) v4 = true;
+                else if (ip.equals(InetAddress.getByName("2001:db8:53::1"))) v6 = true;
                 else {
                     emit.accept(label + "unexpected answer");
                     return;
