@@ -262,7 +262,45 @@ pub(super) fn appearance_section(
     narrow: bool,
 ) -> AnyElement {
     let st = &t().settings;
-    let body = view()
+    let engine = s.prefs.ui_backend;
+    let engine_selector = view()
+        .flex_row()
+        .gap(px(4.))
+        .child(
+            segment_button(
+                crate::ui_shared::ids::UI_ENGINE_NSH_LABEL,
+                engine == clashlite::preferences::UiBackend::Nsh,
+                true,
+                || {
+                    if session::status().prefs.ui_backend != clashlite::preferences::UiBackend::Nsh
+                    {
+                        session::send(Message::Set(Change::UiBackend(
+                            clashlite::preferences::UiBackend::Nsh,
+                        )));
+                    }
+                },
+            )
+            .test_id(crate::ui_shared::ids::UI_ENGINE_NSH)
+            .accessibility_label(crate::ui_shared::ids::UI_ENGINE_NSH_LABEL),
+        )
+        .child(
+            segment_button(
+                crate::ui_shared::ids::UI_ENGINE_CPUI_LABEL,
+                engine == clashlite::preferences::UiBackend::Cpui,
+                true,
+                || {
+                    if session::status().prefs.ui_backend != clashlite::preferences::UiBackend::Cpui
+                    {
+                        session::send(Message::Set(Change::UiBackend(
+                            clashlite::preferences::UiBackend::Cpui,
+                        )));
+                    }
+                },
+            )
+            .test_id(crate::ui_shared::ids::UI_ENGINE_CPUI)
+            .accessibility_label(crate::ui_shared::ids::UI_ENGINE_CPUI_LABEL),
+        );
+    let mut body = view()
         .gap(px(2.))
         .child(theme_selector(s.prefs.dark))
         .child(b4_row(

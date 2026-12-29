@@ -28,6 +28,10 @@ pub(super) use super::motion::{
     MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_PANEL, MOTION_TAP,
     PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring,
 };
+pub(super) use crate::ui_shared::tokens::{
+    BTN_H, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, DISABLED_OPACITY, PILL_RADIUS,
+    PRESSED_OPACITY, SUBCARD_RADIUS, TEXT_BODY, TEXT_CAPTION, TEXT_PAGE, TEXT_SMALL, TEXT_TITLE,
+};
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
 /// Content that appears after a page, tab or section change.

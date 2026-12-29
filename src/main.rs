@@ -18,11 +18,173 @@ use nsh_platform_macos as nsh_platform;
 #[cfg(all(feature = "ui", target_os = "windows"))]
 use nsh_platform_windows as nsh_platform;
 
+/// Crash-guard marker: written when switching to (or starting) CPUI,
+/// cleared by the CPUI frontend after its first frame. A leftover marker
+/// at startup means the previous CPUI run died before first frame.
+const CPUI_PENDING_FILE: &str = "cpui-pending";
+
+fn cpui_pending_path(dir: &std::path::Path) -> PathBuf {
+    dir.join(CPUI_PENDING_FILE)
+}
+
+/// Precedence: `--ui` override > crash-guard fallback > saved preference,
+/// then availability in this build (a frontend that was not compiled in
+/// can never be selected).
+fn resolve_backend(
+    dir: &std::path::Path,
+    override_backend: Option<clashlite::preferences::UiBackend>,
+) -> clashlite::preferences::UiBackend {
+    use clashlite::preferences::UiBackend;
+    let wanted = if let Some(backend) = override_backend {
+        if backend == UiBackend::Cpui {
+            // Forced choice bypasses a stale guard marker.
+            let _ = std::fs::remove_file(cpui_pending_path(dir));
+        }
+        backend
+    } else if cpui_pending_path(dir).exists() {
+        let _ = std::fs::remove_file(cpui_pending_path(dir));
+        UiBackend::Nsh
+    } else {
+        service::saved_prefs(dir)
+            .map(|prefs| prefs.ui_backend)
+            .unwrap_or_default()
+    };
+    match wanted {
+        UiBackend::Cpui if !cfg!(feature = "ui-cpui") => UiBackend::Nsh,
+        UiBackend::Nsh if !cfg!(feature = "ui") && cfg!(feature = "ui-cpui") => UiBackend::Cpui,
+        backend => backend,
+    }
+}
+
+/// Waits (bounded) for `pid` to exit; used by frontend-switch relaunches so
+/// the new process can take the single-instance lock the old one held.
+fn wait_for_pid(pid: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if !pid_alive(pid) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    // SAFETY: kill(pid, 0) only probes existence; no signal is delivered.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: OpenProcess with query-only rights; handle closed on all paths.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE;
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn pid_alive(_pid: u32) -> bool {
+    false
+}
+
+/// Controlled frontend switch: starts the other frontend and ends this
+/// one. The service/agent (and therefore core, system proxy and TUN) is
+/// untouched on macOS; on Windows/Linux the new process waits for this
+/// pid, then the service is asked to quit gracefully before exit.
+pub(crate) fn relaunch_with_backend(
+    dir: PathBuf,
+    backend: clashlite::preferences::UiBackend,
+    page: clashlite::preferences::Page,
+) {
+    use clashlite::preferences::UiBackend;
+    if backend == UiBackend::Cpui {
+        let _ = std::fs::write(cpui_pending_path(&dir), b"1");
+    } else {
+        let _ = std::fs::remove_file(cpui_pending_path(&dir));
+    }
+    let exe = std::env::current_exe().ok();
+    if let Some(exe) = exe {
+        let mut command = std::process::Command::new(&exe);
+        command
+            .args(["--ui", backend.id(), "--relaunch-wait-pid"])
+            .arg(std::process::id().to_string());
+        if cfg!(debug_assertions) && std::env::var_os("CLASH_LITE_DATA_DIR").is_none() {
+            // Dev launches keep their isolated directory via --dev-host in
+            // the watcher; a plain switch carries the explicit data dir.
+        }
+        command.args(["--data-dir"]).arg(&dir);
+        #[cfg(target_os = "macos")]
+        {
+            let page_value = serde_json::to_value(page)
+                .ok()
+                .and_then(|v| v.as_str().map(ToOwned::to_owned));
+            command.env("CLASH_LITE_ROLE", "helper");
+            command.env("CLASH_LITE_DATA_DIR", &dir);
+            if let Some(page_value) = page_value {
+                command.env("CLASH_LITE_PAGE", page_value);
+            }
+        }
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = command.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    if mac_lite::is_helper_process() {
+        // The agent keeps running; only this window/helper exits.
+        session::request_local_quit();
+        return;
+    }
+    // Single-process platforms: graceful service quit releases the lock
+    // the relaunched process is waiting on.
+    session::send(service::Message::Quit);
+}
+
 #[allow(unreachable_code)]
 fn main() {
     #[cfg(feature = "ui-preview")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--preview")) {
-        if let Err(error) = ui::preview::run() {
+        let args: Vec<String> = std::env::args().collect();
+        let want_cpui = args.iter().any(|a| a == "--ui=cpui")
+            || args.windows(2).any(|w| w[0] == "--ui" && w[1] == "cpui");
+        let result: Result<(), String> = {
+            #[cfg(all(feature = "ui-cpui", feature = "ui"))]
+            {
+                if want_cpui {
+                    ui_cpui::preview::run()
+                } else {
+                    ui::preview::run()
+                }
+            }
+            #[cfg(all(feature = "ui-cpui", not(feature = "ui")))]
+            {
+                let _ = want_cpui;
+                ui_cpui::preview::run()
+            }
+            #[cfg(all(feature = "ui", not(feature = "ui-cpui")))]
+            {
+                let _ = want_cpui;
+                ui::preview::run()
+            }
+            #[cfg(not(any(feature = "ui", feature = "ui-cpui")))]
+            {
+                let _ = want_cpui;
+                Err("--preview needs a frontend feature (ui or ui-cpui)".to_owned())
+            }
+        };
+        if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(2);
         }
