@@ -1,0 +1,7 @@
+<resources>
+    <string name="smart_apps">Use built-in Android app rules</string>
+    <string name="smart_prefer">Prefer smart routing</string>
+    <string name="smart_dns">Use preset DNS</string>
+    <string name="apply_rules">Apply</string>
+    <string name="source_rules">Subscription rules</string>
+</resources>

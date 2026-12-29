@@ -54,7 +54,67 @@ pub(super) enum OperationStart {
     Started(bool),
 }
 
+// Only the file created for this import may be released. The catalog saves its
+// own copy before returning. Also clean up rejected, failed and cancelled imports.
+#[cfg(any(target_os = "android", test))]
+struct PickedInput(std::path::PathBuf);
+
+#[cfg(any(target_os = "android", test))]
+impl PickedInput {
+    fn owned(op: &Operation, files: &Path) -> Option<Self> {
+        let Operation::Import(crate::subscriptions::Source::Local(path)) = op else {
+            return None;
+        };
+        let cache = files.parent()?.join("cache/picked");
+        let name = path.file_name()?.to_str()?;
+        if crate::subscriptions::picked_label(path, name) == name
+            || path.is_symlink()
+            || path.parent()?.canonicalize().ok()? != cache.canonicalize().ok()?
+        {
+            return None;
+        }
+        Some(Self(path.clone()))
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Drop for PickedInput {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn import_owns_only_its_private_staged_input() {
+    use crate::subscriptions::Source;
+    let temp = tempfile::tempdir().unwrap();
+    let files = temp.path().join("files");
+    let picked = temp.path().join("cache/picked");
+    let foreign = temp.path().join("other/cache/picked");
+    for dir in [&files, &picked, &foreign] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let label = "1798437756066-demo.yaml";
+    let staged = picked.join(label);
+    for path in [
+        &staged,
+        &picked.join("original.yaml"),
+        &files.join(label),
+        &foreign.join(label),
+    ] {
+        std::fs::write(path, "test").unwrap();
+        let op = Operation::Import(Source::Local(path.clone()));
+        let guard = PickedInput::owned(&op, &files);
+        assert!(path.exists());
+        drop(guard);
+        assert_eq!(path.exists(), path != &staged);
+    }
+}
+
 pub(super) fn start_operation(cx: OperationCx<'_>, op: Operation) -> OperationStart {
+    #[cfg(target_os = "android")]
+    let picked = PickedInput::owned(&op, cx.folder);
     if cx.pending.is_some() {
         return OperationStart::Busy;
     }
@@ -80,7 +140,11 @@ pub(super) fn start_operation(cx: OperationCx<'_>, op: Operation) -> OperationSt
             catalog.apply_via_cancellable(op, &folder, &exe, port, Some(&cancel))
         });
     } else {
-        spawn_catalog(pending, move || catalog.apply_via(op, &folder, &exe, port));
+        spawn_catalog(pending, move || {
+            #[cfg(target_os = "android")]
+            let _picked = picked;
+            catalog.apply_via(op, &folder, &exe, port)
+        });
     }
     OperationStart::Started(batch)
 }

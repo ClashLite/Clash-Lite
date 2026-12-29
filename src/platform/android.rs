@@ -418,6 +418,62 @@ pub struct InstalledApp {
     pub shared_uid: bool,
 }
 
+/// A configured package can be on a different page, a system app or absent from
+/// the current Android user. Keep unavailable assignments removable without
+/// ever using their display names to infer identity.
+pub fn selected_apps(
+    catalog: &[InstalledApp],
+    packages: &[String],
+    text: &str,
+    mut exact: impl FnMut(&str) -> Option<InstalledApp>,
+) -> Vec<(InstalledApp, bool)> {
+    let needle = text.trim().to_lowercase();
+    packages
+        .iter()
+        .filter_map(|package| {
+            let app = catalog
+                .iter()
+                .find(|p| p.package == *package)
+                .cloned()
+                .or_else(|| exact(package).filter(|p| p.package == *package));
+            let missing = app.is_none();
+            let row = app.unwrap_or_else(|| InstalledApp {
+                package: package.clone(),
+                label: package.clone(),
+                system: false,
+                shared_uid: false,
+            });
+            (needle.is_empty()
+                || package.to_lowercase().contains(&needle)
+                || row.label.to_lowercase().contains(&needle))
+            .then_some((row, missing))
+        })
+        .collect()
+}
+
+#[test]
+fn selected_packages_resolve_names_outside_first_page_and_survive_uninstall() {
+    let row = |n| InstalledApp {
+        package: format!("app.qa.package{n}"),
+        label: "合成测试".into(),
+        system: n == 71,
+        shared_uid: n == 72,
+    };
+    let mut apps = (0..73).map(row).collect::<Vec<_>>();
+    let keys = vec![row(71).package, row(72).package, row(73).package];
+    let results = selected_apps(&apps, &keys, "合成", |_| None);
+    assert_eq!(results, [(row(71), false), (row(72), false)]);
+    let exact = selected_apps(&apps, &keys, "PACKAGE73", |_| Some(row(74)));
+    assert_eq!(exact.len(), 1);
+    assert!(exact[0].1);
+    assert_eq!(exact[0].0.package, keys[2]);
+    apps.pop();
+    let removed = selected_apps(&apps, &keys, "", |_| None);
+    assert!(removed[1].1);
+    let restored = selected_apps(&apps, &keys, "package72", |_| Some(row(72)));
+    assert_eq!(restored, [(row(72), false)]);
+}
+
 #[cfg(any(target_os = "android", test))]
 fn parse_exact_app(package: &str, json: &str) -> Option<(InstalledApp, PackageIdentity)> {
     #[derive(Deserialize)]
@@ -614,6 +670,21 @@ mod jni_bridge {
             Ok(BridgeState { vm, class, app_ctx })
         });
         res.as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+
+    /// A bound service supplies its application context from a Java thread.
+    /// Retain only global references and get the class from that thread's loader.
+    pub fn init_from_service(env: &mut JNIEnv<'_>, app: &JObject<'_>) -> Result<(), String> {
+        let result = BRIDGE.get_or_init(|| {
+            let vm = env.get_java_vm().map_err(|e| clear_err(env, e))?;
+            let app_ctx = env.new_global_ref(app).map_err(|e| clear_err(env, e))?;
+            let bridge = env
+                .find_class("app/clashlite/android/AndroidBridge")
+                .map_err(|e| clear_err(env, e))?;
+            let class = env.new_global_ref(bridge).map_err(|e| clear_err(env, e))?;
+            Ok(BridgeState { vm, class, app_ctx })
+        });
+        result.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
     fn clear_err(env: &mut JNIEnv<'_>, err: jni::errors::Error) -> String {
@@ -1194,12 +1265,12 @@ mod jni_bridge {
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
     EmbeddedCore, can_post_boot_reminder, clipboard_image, create_document, extract_bundled_geo,
-    http_get, init as init_bridge, installed_package, is_ignoring_battery_optimizations,
-    legacy_snapshot, list_installed_apps, lookup_installed_app, open_document, open_url,
-    package_identity, paths, prepare_vpn_intent, probe_http, read_clipboard_text,
-    request_ignore_battery_optimizations, request_vpn_permission, set_auto_connect_on_boot,
-    start_vpn_service, stop_vpn_service, take_share, update_notification, verify_update,
-    vpn_prepared,
+    http_get, init as init_bridge, init_from_service, installed_package,
+    is_ignoring_battery_optimizations, legacy_snapshot, list_installed_apps, lookup_installed_app,
+    open_document, open_url, package_identity, paths, prepare_vpn_intent, probe_http,
+    read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
+    set_auto_connect_on_boot, start_vpn_service, stop_vpn_service, take_share, update_notification,
+    verify_update, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]

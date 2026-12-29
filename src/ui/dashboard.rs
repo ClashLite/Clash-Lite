@@ -627,23 +627,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     card(body).test_id("home-subscription").into_element()
 }
 
-/// Follows the selection from the first visible group down to the server that carries traffic.
-pub(super) fn exit_node(
-    snapshot: &clashlite::proxy::Snapshot,
-    mode: clashlite::proxy::ProxyMode,
-) -> Option<(Vec<String>, String)> {
-    let first = snapshot.groups.iter().find(|g| g.shown(mode))?;
-    let mut path = vec![first.name.clone()];
-    let mut now = first.now.clone();
-    while let Some(next) = snapshot.groups.iter().find(|g| g.name == now) {
-        if path.len() > 8 || path.contains(&next.name) {
-            break;
-        }
-        path.push(next.name.clone());
-        now = next.now.clone();
-    }
-    (!now.is_empty()).then_some((path, now))
-}
+pub(super) use clashlite::proxy::exit_node;
 
 fn exit(running: bool, mode: clashlite::proxy::ProxyMode) -> Option<AnyElement> {
     let snapshot = session::groups().filter(|_| running)?;
@@ -849,35 +833,10 @@ fn mask_ip(ip: std::net::IpAddr) -> String {
     mask_address(ip, cfg!(target_os = "android"))
 }
 
-fn mask_address(ip: std::net::IpAddr, mobile: bool) -> String {
-    match ip.to_canonical() {
-        std::net::IpAddr::V4(addr) => {
-            let [a, b, ..] = addr.octets();
-            let mask = if mobile { "***" } else { "•••" };
-            format!("{a}.{b}.{mask}.{mask}")
-        }
-        std::net::IpAddr::V6(addr) => {
-            let [a, b, c, d, e, f, ..] = addr.segments();
-            let mask = if mobile { "****" } else { "••••" };
-            format!("{a:x}:{b:x}:{c:x}:{d:x}:{e:x}:{f:x}:{mask}:{mask}")
-        }
-    }
-}
+use clashlite::ipinfo::mask_address;
 
 pub(super) fn lookup_key(s: &Status) -> Option<String> {
-    Route::current(s).map(|route| match route {
-        Route::Local => format!("local|{:?}|{:?}", s.phase, s.network),
-        Route::Proxy(port) => format!(
-            "{port}|{:?}|{}|{}|{:?}|{:?}",
-            s.network,
-            s.started_at,
-            s.yaml,
-            s.mode,
-            session::groups()
-                .and_then(|g| exit_node(&g, s.mode))
-                .map(|(_, node)| node)
-        ),
-    })
+    clashlite::ipinfo::lookup_key(s, session::groups().as_deref())
 }
 
 fn sync_ip(i: Inputs, s: &Status) -> Option<Route> {

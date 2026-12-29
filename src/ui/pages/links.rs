@@ -1,5 +1,7 @@
 use super::*;
-use clashlite::connections::Flow;
+use clashlite::connections::{
+    Flow, display_host, exit_node, host_only, is_direct, matches_flow, matches_route,
+};
 
 mod detail;
 
@@ -27,62 +29,6 @@ fn metric(flow: &Flow, index: usize) -> u64 {
         4 => flow.upload_rate.unwrap_or_default(),
         _ => 0,
     }
-}
-fn matches_flow(flow: &Flow, q: &str) -> bool {
-    [&flow.process, &flow.host, &flow.ip, &flow.chain, &flow.rule]
-        .iter()
-        .any(|v| v.to_lowercase().contains(q))
-}
-/// The chain's last hop is the exit the core actually used (`PROXY → Group → Node`).
-fn exit_node(chain: &str) -> &str {
-    chain
-        .rsplit(" → ")
-        .next()
-        .map_or(chain, str::trim)
-        .trim_matches(|c| c == ' ' || c == '\t')
-}
-fn is_direct(chain: &str) -> bool {
-    exit_node(chain).eq_ignore_ascii_case("DIRECT")
-}
-fn matches_route(flow: &Flow, route: usize) -> bool {
-    match route {
-        1 => !is_direct(&flow.chain),
-        2 => is_direct(&flow.chain),
-        _ => true,
-    }
-}
-/// Strips a trailing `:80`/`:443` for display; the detail popup keeps the full host.
-fn display_host(host: &str) -> String {
-    strip_port(host, true).to_owned()
-}
-/// Host without any port, for site-icon lookup.
-fn host_only(host: &str) -> &str {
-    strip_port(host, false)
-}
-fn strip_port(host: &str, only_default: bool) -> &str {
-    if let Some(rest) = host.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            let suffix = &rest[end + 1..];
-            if let Some(port) = suffix.strip_prefix(':')
-                && port.bytes().all(|b| b.is_ascii_digit())
-                && (!only_default || port == "80" || port == "443")
-            {
-                return &host[..host.len() - suffix.len()];
-            }
-        }
-        return host;
-    }
-    // One colon: host:port. Anything with more colons is a bare IPv6 literal.
-    if host.matches(':').count() == 1
-        && let Some((name, port)) = host.split_once(':')
-        && !name.is_empty()
-        && !port.is_empty()
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && (!only_default || port == "80" || port == "443")
-    {
-        return name;
-    }
-    host
 }
 /// A compact area sparkline drawn directly as canvas vector operations.
 /// Empty or all-zero input draws the flat baseline; no curve is invented.

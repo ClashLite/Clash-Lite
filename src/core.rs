@@ -285,7 +285,19 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     sanitized_profile(raw, api, secret).map(|(v, _)| v)
 }
 
-fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, Option<bool>)> {
+/// Scalar preferences for Android's generated resolver. No profile listeners
+/// or upstream servers survive sanitization.
+#[derive(Debug, Default)]
+struct ProfileDnsHints {
+    #[cfg(any(target_os = "android", test))]
+    enabled: bool,
+    #[cfg(any(target_os = "android", test))]
+    use_hosts: Option<bool>,
+    #[cfg(any(target_os = "android", test))]
+    ipv6: Option<bool>,
+}
+
+fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, ProfileDnsHints)> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
     v.apply_merge().map_err(|_| invalid())?;
     // Nodes and selectors share Concord's target namespace after YAML merges.
@@ -310,12 +322,14 @@ fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, Option
     // DNS listener or changing resolution for unrelated hosts. The policy is
     // moved out here because the retain below drops the profile's whole
     // `dns` subtree anyway.
-    // Keep only the hosts lookup preference for Android's generated resolver.
-    // Never copy the subscription's listen address or upstream servers.
-    let use_hosts = v
-        .get("dns")
-        .and_then(|dns| dns.get("use-hosts"))
-        .and_then(Value::as_bool);
+    let hints = ProfileDnsHints {
+        #[cfg(any(target_os = "android", test))]
+        enabled: v["dns"]["enable"].as_bool() == Some(true),
+        #[cfg(any(target_os = "android", test))]
+        use_hosts: v["dns"]["use-hosts"].as_bool(),
+        #[cfg(any(target_os = "android", test))]
+        ipv6: v["dns"]["ipv6"].as_bool(),
+    };
     let split_dns = match v.get_mut("dns") {
         Some(dns) if dns.get("enable").and_then(Value::as_bool) == Some(true) => dns
             .as_mapping_mut()
@@ -361,7 +375,7 @@ fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, Option
         v["find-process-mode"] = "always".into();
     }
     v["log-level"] = "silent".into();
-    Ok((v, use_hosts))
+    Ok((v, hints))
 }
 const FALLBACK_DNS: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -617,8 +631,8 @@ fn prepare(
     secret: &str,
     prefs: Preferences,
     dns: &crate::dns::Settings,
-) -> Result<(Value, Vec<Reservation>, Option<bool>)> {
-    let (mut v, use_hosts) = sanitized_profile(raw, api, secret)?;
+) -> Result<(Value, Vec<Reservation>, ProfileDnsHints)> {
+    let (mut v, hints) = sanitized_profile(raw, api, secret)?;
     if dns.custom {
         dns.validate()?;
         dns.apply(&mut v);
@@ -665,7 +679,7 @@ fn prepare(
         v[key] = guard.number.into();
         ports.push(guard);
     }
-    Ok((v, ports, use_hosts))
+    Ok((v, ports, hints))
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
@@ -712,32 +726,56 @@ pub struct Core {
 /// The SOCKS bridge sends DNS as ordinary UDP to public resolvers. Android
 /// must hand its TUN to Concord for the configured resolver or UID rules.
 #[cfg(any(target_os = "android", test))]
-fn prepare_android_dns(config: &mut Value, use_hosts: Option<bool>) {
-    // App rules alone can select the inherited TUN after route overlays.
-    // Without a resolver, Android sends DNS to a peer with no upstream.
-    if config.get("dns").is_none() && requires_android_tun(config) {
+fn android_conditions(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    // Only condition heads count. A route target may itself be named UID.
+    line.split('(').filter_map(|part| {
+        let (kind, args) = part.split_once(',')?;
+        Some((kind.trim(), args.split([',', ')']).next()?.trim()))
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn prepare_android_dns(config: &mut Value, hints: ProfileDnsHints) {
+    // A SOCKS relay sees the resolved IP and cannot recover the original domain.
+    // Keep that identity for domain-only policies too, without restoring profile
+    // listeners or untrusted upstreams. Explicit DNS settings still take priority.
+    let routes_by_name = || {
+        rule_lines(config)
+            .flat_map(android_conditions)
+            .any(|(kind, _)| {
+                matches!(
+                    kind.to_ascii_uppercase().as_str(),
+                    "DOMAIN"
+                        | "DOMAIN-SUFFIX"
+                        | "DOMAIN-KEYWORD"
+                        | "DOMAIN-REGEX"
+                        | "DOMAIN-WILDCARD"
+                        | "GEOSITE"
+                        | "RULE-SET"
+                )
+            })
+    };
+    if config.get("dns").is_none()
+        && (hints.enabled || requires_android_tun(config) || routes_by_name())
+    {
         prepare_tun_dns(config, Vec::new);
-        if let Some(enabled) = use_hosts {
+        if let Some(enabled) = hints.use_hosts {
             config["dns"]["use-hosts"] = enabled.into();
         }
-        config["dns"]["ipv6"] = config
-            .get("ipv6")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            .into();
+    }
+    // Concord switches AAAA queries independently of IPv6 routing. Inherit
+    // the profile unless advanced settings or the user's IPv6 switch override it.
+    let ipv6 = config["ipv6"].as_bool();
+    if config["dns"]["enable"].as_bool() == Some(true)
+        && config["dns"].get("ipv6").is_none()
+        && let Some(enabled) = hints.ipv6.or(ipv6)
+    {
+        config["dns"]["ipv6"] = (enabled && ipv6 != Some(false)).into();
     }
 }
 
 #[cfg(any(target_os = "android", test))]
 fn requires_android_tun(config: &Value) -> bool {
-    fn conditions(line: &str) -> impl Iterator<Item = (&str, &str)> {
-        // Only condition heads count. A route target may itself be named UID.
-        line.split('(').filter_map(|part| {
-            let (kind, args) = part.split_once(',')?;
-            Some((kind.trim(), args.split([',', ')']).next()?.trim()))
-        })
-    }
-
     fn identity(kind: &str) -> bool {
         [
             "PROCESS-NAME",
@@ -765,7 +803,7 @@ fn requires_android_tun(config: &Value) -> bool {
                     entries
                         .iter()
                         .filter_map(Value::as_str)
-                        .flat_map(conditions)
+                        .flat_map(android_conditions)
                         .any(|(kind, _)| identity(kind))
                 })
     }
@@ -775,14 +813,16 @@ fn requires_android_tun(config: &Value) -> bool {
         .and_then(|v| v.get("enable"))
         .and_then(Value::as_bool)
         == Some(true)
-        || rule_lines(config).flat_map(conditions).any(|(kind, name)| {
-            identity(kind)
-                || (kind.eq_ignore_ascii_case("RULE-SET")
-                    && config
-                        .get("rule-providers")
-                        .and_then(|p| p.get(name))
-                        .is_some_and(needs_owner))
-        })
+        || rule_lines(config)
+            .flat_map(android_conditions)
+            .any(|(kind, name)| {
+                identity(kind)
+                    || (kind.eq_ignore_ascii_case("RULE-SET")
+                        && config
+                            .get("rule-providers")
+                            .and_then(|p| p.get(name))
+                            .is_some_and(needs_owner))
+            })
 }
 
 /// Starts the core once on candidate databases in `dir`. Downloads point at a closed loopback
@@ -897,13 +937,13 @@ pub fn inspect(
     raw: &str,
     routes: &crate::routing::Routes,
 ) -> Result<usize> {
-    let (mut v, _use_hosts) = sanitized_profile(raw, 1, "validation")?;
+    let (mut v, _hints) = sanitized_profile(raw, 1, "validation")?;
     if let Some(active) = &routes.smart {
         active.apply_dns(&mut v)?;
     }
     crate::routing::overlay_in(&mut v, routes, dir)?;
     #[cfg(target_os = "android")]
-    prepare_android_dns(&mut v, _use_hosts);
+    prepare_android_dns(&mut v, _hints);
     crate::geo::stage(exe, dir)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
@@ -976,7 +1016,7 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
     if raw.len() > 8388608 {
         return Err(crate::i18n::t().proxy.too_large);
     }
-    let (mut v, _use_hosts) = sanitized_profile(&raw, 0, REDACTED)?;
+    let (mut v, _hints) = sanitized_profile(&raw, 0, REDACTED)?;
     if files.dns.custom {
         files.dns.validate()?;
         files.dns.apply(&mut v);
@@ -1006,7 +1046,7 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
         crate::routing::overlay_in(&mut v, routes, dir)?;
     }
     #[cfg(target_os = "android")]
-    prepare_android_dns(&mut v, _use_hosts);
+    prepare_android_dns(&mut v, _hints);
     redact_value(&mut v);
     serde_yaml::to_string(&v).map_err(|_| invalid())
 }
@@ -1082,6 +1122,11 @@ impl Core {
         if let Some(choices) = choices {
             choices.restore(&core.controller, core.mode)?;
         }
+        if core.mode == crate::proxy::ProxyMode::Global {
+            core.controller
+                .bind_global(choices)
+                .map_err(|_| crate::i18n::t().proxy.restore_failed)?;
+        }
         Ok(core)
     }
     pub(crate) fn start_raw(
@@ -1095,7 +1140,7 @@ impl Core {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| crate::i18n::t().core.secret_failed)?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
-        let (mut v, reservations, _use_hosts) =
+        let (mut v, reservations, _hints) =
             prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
         if !files.dns.custom
             && !files.prefs.secure_dns
@@ -1128,7 +1173,7 @@ impl Core {
             crate::routing::overlay_in(&mut v, routes, dir)?;
         }
         #[cfg(target_os = "android")]
-        prepare_android_dns(&mut v, _use_hosts);
+        prepare_android_dns(&mut v, _hints);
         let bundled_geo = files
             .bundled_geo
             .as_deref()
@@ -1506,15 +1551,38 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
     }
 
     #[test]
+    fn android_dns_keeps_profile_intent_for_domain_only_groups() {
+        for profile in [
+            "dns: {enable: true, listen: '0.0.0.0:5353', use-hosts: false, nameserver: [192.0.2.73]}\nrules: ['MATCH,DIRECT']",
+            "rules: ['DOMAIN,one.test,Proxy', 'MATCH,REJECT']",
+            "rules: ['AND,((NETWORK,tcp),(DOMAIN-SUFFIX,example.test)),DIRECT']",
+            "rules: ['RULE-SET,web,Proxy', 'MATCH,DIRECT']\nrule-providers:\n  web: {type: inline, behavior: domain, payload: [one.test]}",
+        ] {
+            let (mut v, hints) = sanitized_profile(profile, 1, "test").unwrap();
+            prepare_android_dns(&mut v, hints);
+            assert!(requires_android_tun(&v), "{profile}");
+            assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+            assert!(v["dns"].get("listen").is_none());
+            assert!(
+                !v["dns"]["nameserver"]
+                    .as_sequence()
+                    .unwrap()
+                    .contains(&Value::from("192.0.2.73"))
+            );
+            assert_eq!(v["tun"]["enable"], false);
+        }
+    }
+
+    #[test]
     fn android_owner_tunnel_resolves_domains_without_exposing_profile_listeners() {
-        let (mut v, _use_hosts) = sanitized_profile(
+        let (mut v, _hints) = sanitized_profile(
             "dns: {enable: true, use-hosts: false, listen: '0.0.0.0:53'}\nrules: ['PROCESS-NAME,app.test,DIRECT']",
             1,
             "test",
         )
         .unwrap();
         assert!(requires_android_tun(&v));
-        prepare_android_dns(&mut v, _use_hosts);
+        prepare_android_dns(&mut v, _hints);
         assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
         assert_eq!(v["dns"]["enable"], true);
         assert!(v["dns"].get("listen").is_none());
@@ -1526,8 +1594,48 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         ] {
             let mut value: Value = serde_yaml::from_str(yaml).unwrap();
             let before = value.clone();
-            prepare_android_dns(&mut value, Some(false));
+            prepare_android_dns(
+                &mut value,
+                ProfileDnsHints {
+                    use_hosts: Some(false),
+                    ..Default::default()
+                },
+            );
             assert_eq!(value, before);
+        }
+    }
+
+    #[test]
+    fn android_dns_respects_profile_and_user_ipv6_choices() {
+        let custom = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["tcp://127.0.0.1:19284".into()],
+            ..Default::default()
+        };
+        for (pref, root, dns, expected) in [
+            (true, "true", "", true),
+            (true, "true", "ipv6: false", false),
+            (true, "false", "ipv6: true", false),
+            (false, "true", "ipv6: true", false),
+        ] {
+            let raw = format!(
+                "ipv6: {root}\ndns: {{enable: true, {dns}}}\nrules: ['PROCESS-NAME,app.test,DIRECT']"
+            );
+            for kind in ["custom", "secure", "automatic"] {
+                let prefs = Preferences {
+                    ipv6: pref,
+                    secure_dns: kind == "secure",
+                    ..Default::default()
+                };
+                let default = crate::dns::Settings::default();
+                let settings = if kind == "custom" { &custom } else { &default };
+                let (mut value, _, hints) = prepare(&raw, 1, "test", prefs, settings).unwrap();
+                prepare_android_dns(&mut value, hints);
+                assert_eq!(value["dns"]["ipv6"], expected, "{kind} {pref} {raw}");
+                if kind == "custom" {
+                    assert_eq!(value["dns"]["nameserver"][0], custom.nameserver[0]);
+                }
+            }
         }
     }
 

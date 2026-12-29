@@ -29,6 +29,105 @@ pub struct Flow {
     pub upload_rate: Option<u64>,
 }
 
+/// Search the same five fields on desktop and mobile. The caller normalizes the query.
+pub fn matches_flow(flow: &Flow, q: &str) -> bool {
+    [&flow.process, &flow.host, &flow.ip, &flow.chain, &flow.rule]
+        .iter()
+        .any(|v| v.to_lowercase().contains(q))
+}
+/// The chain's last hop is the exit the core actually used (`PROXY → Group → Node`).
+pub fn exit_node(chain: &str) -> &str {
+    chain
+        .rsplit(" → ")
+        .next()
+        .map_or(chain, str::trim)
+        .trim_matches(|c| c == ' ' || c == '\t')
+}
+pub fn is_direct(chain: &str) -> bool {
+    exit_node(chain).eq_ignore_ascii_case("DIRECT")
+}
+pub fn matches_route(flow: &Flow, route: usize) -> bool {
+    match route {
+        1 => !is_direct(&flow.chain),
+        2 => is_direct(&flow.chain),
+        _ => true,
+    }
+}
+/// Strips a trailing `:80`/`:443` for display; the detail popup keeps the full host.
+pub fn display_host(host: &str) -> String {
+    strip_port(host, true).to_owned()
+}
+/// Host without any port, for site-icon lookup.
+pub fn host_only(host: &str) -> &str {
+    strip_port(host, false)
+}
+fn strip_port(host: &str, only_default: bool) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let suffix = &rest[end + 1..];
+            if let Some(port) = suffix.strip_prefix(':')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (!only_default || port == "80" || port == "443")
+            {
+                return &host[..host.len() - suffix.len()];
+            }
+        }
+        return host;
+    }
+    // One colon: host:port. Anything with more colons is a bare IPv6 literal.
+    if host.matches(':').count() == 1
+        && let Some((name, port)) = host.split_once(':')
+        && !name.is_empty()
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && (!only_default || port == "80" || port == "443")
+    {
+        return name;
+    }
+    host
+}
+
+// Some Android builds restrict bulk package enumeration. Only offer an
+// exact, user-entered package after PackageManager confirms it is installed.
+pub fn package_candidate(name: &str) -> bool {
+    name.len() <= 255
+        && name.contains('.')
+        && name.split('.').all(|part| {
+            part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+}
+
+pub fn flow_package(process: &str, unique_owner: impl FnOnce(&str) -> bool) -> Option<String> {
+    let package = process.split(':').next()?;
+    (package_candidate(package) && unique_owner(package)).then(|| package.to_owned())
+}
+
+#[test]
+fn mobile_route_candidates_use_the_same_display_fields() {
+    let flow = Flow {
+        host: "example.test:8443".into(),
+        process: "app.clashlite.qa.alpha:worker".into(),
+        chain: "Proxy → DIRECT".into(),
+        ip: "192.0.2.2".into(),
+        ..Default::default()
+    };
+    assert!(matches_route(&flow, 2));
+    assert!(matches_flow(&flow, "192.0.2"));
+    assert_eq!(
+        crate::routing::domain(host_only(&flow.host)).as_deref(),
+        Some("example.test")
+    );
+    assert_eq!(
+        flow_package(&flow.process, |p| p == "app.clashlite.qa.alpha").as_deref(),
+        Some("app.clashlite.qa.alpha")
+    );
+    assert!(flow_package(&flow.process, |_| false).is_none());
+    for host in ["[2001:db8::1]:443", "192.0.2.123:80"] {
+        assert!(crate::routing::domain(host_only(host)).is_none());
+    }
+}
+
 pub fn fetch(api: &Controller) -> Result<Vec<Flow>, String> {
     let v = api
         .call("GET", "/connections", None)

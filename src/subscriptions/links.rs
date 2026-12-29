@@ -601,7 +601,35 @@ mod tests {
             }
             for (kind, text) in inputs {
                 let dir = tempfile::tempdir().unwrap();
-                let yaml = links::convert(&text).unwrap_or(text);
+                let yaml = links::convert(&text).unwrap_or_else(|| text.clone());
+                // Exercise both Android entrances. Any parsing difference here must fail
+                // the case before we pin its probe and HTTP destination to loopback.
+                #[cfg(feature = "qr")]
+                {
+                    use crate::subscriptions::{
+                        Operation, Source, read_snapshot, shared_operation,
+                    };
+                    let file = dir.path().join(if kind == "yaml" {
+                        "profile.yaml"
+                    } else {
+                        "shared.txt"
+                    });
+                    fs::write(&file, &text).unwrap();
+                    for input in [format!("text:{text}"), format!("file:{}", file.display())] {
+                        let op =
+                            shared_operation(&input, dir.path()).expect("shared input rejected");
+                        let normalized = match op {
+                            Operation::Import(Source::Local(path)) => read_snapshot(&path).unwrap(),
+                            Operation::Paste(body) => links::convert(&body).unwrap(),
+                            _ => panic!("expected a local operation for {name}:{kind}"),
+                        };
+                        assert!(
+                            normalized.trim() == yaml.trim(),
+                            "{name}:{kind} differs in Android import"
+                        );
+                    }
+                    println!("shared input {name} {kind} text=ok file=ok");
+                }
                 let parsed: Value = serde_yaml::from_str(&yaml).unwrap();
                 let node = &parsed["proxies"][0];
                 assert_eq!(node["name"].as_str(), Some(name));

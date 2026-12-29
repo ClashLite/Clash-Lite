@@ -14,7 +14,7 @@ final class DocumentCache {
         if (raw == null || raw.isEmpty()) {
             return "document";
         }
-        String base = raw.replace('\\', '_').replace('/', '_').replace("..", "_").trim();
+        String base = raw.replaceAll("[\\p{Cntrl}\\p{Cf}]", "_").replace('\\', '_').replace('/', '_').replace("..", "_").trim();
         if (base.isEmpty()) {
             return "document";
         }
@@ -31,13 +31,17 @@ final class DocumentCache {
     }
 
     static File stage(InputStream in, File dest, boolean[] oversized) {
+        return stage(in, dest, oversized, MAX_IMPORT_BYTES);
+    }
+
+    static File stage(InputStream in, File dest, boolean[] oversized, long limit) {
         long total = 0;
         try (FileOutputStream out = new FileOutputStream(dest, false)) {
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) != -1) {
                 total += n;
-                if (total > MAX_IMPORT_BYTES) {
+                if (total > limit || total > MAX_IMPORT_BYTES) {
                     oversized[0] = true;
                     // Close the stream before deleting the partial file.
                     throw new java.io.IOException("document exceeds import limit");

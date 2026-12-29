@@ -1,0 +1,26 @@
+<resources>
+    <string name="log_diagnostic_export">Export diagnostic report</string>
+    <string name="log_export_failed">Could not save log</string>
+    <string name="log_copy">Copy</string>
+    <string name="log_copy_failed">Could not copy event</string>
+    <string name="log_diagnostic_privacy">The report excludes subscription URLs, node names, IP addresses and raw exception text.</string>
+    <string name="pref_general">General</string>
+    <string name="pref_network">Network</string>
+    <string name="pref_about">About</string>
+    <string name="pref_accent">Accent color</string>
+    <string name="pref_search">Search settings</string>
+    <string name="pref_hex">Hex color</string>
+    <string name="pref_apply">Apply color</string>
+    <string name="pref_default">Brand blue</string>
+    <string name="pref_color">Color %1$s</string>
+    <string name="pref_port">Port</string>
+    <string name="pick_color">Pick color</string>
+    <string name="about_core">Core</string>
+    <string name="about_ui">UI framework</string>
+    <string name="about_section_info">Software info</string>
+    <string name="about_section_links">Project links</string>
+    <string name="about_website">Website</string>
+    <string name="about_source">Source code</string>
+    <string name="about_repository">Website repository</string>
+    <string name="about_community">Community</string>
+</resources>

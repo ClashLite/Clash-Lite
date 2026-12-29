@@ -121,6 +121,36 @@ pub struct Snapshot {
     pub nodes: BTreeMap<String, Node>,
     pub mode: ProxyMode,
 }
+/// Display path for the current mode. Keep a bounded partial path even if a
+/// malformed profile contains a circular group reference.
+pub fn exit_node(snapshot: &Snapshot, mode: ProxyMode) -> Option<(Vec<String>, String)> {
+    let first = match mode {
+        ProxyMode::Direct => return None,
+        ProxyMode::Rule => snapshot.groups.iter().find(|g| g.shown(mode)),
+        ProxyMode::Global => snapshot.groups.iter().find(|g| g.name == GLOBAL),
+    }?;
+    selection_path(snapshot, first)
+}
+
+/// Only resolved leaves can be used for routing and the active VPN notification.
+pub fn resolve_exit(snapshot: &Snapshot, first: &Group) -> Option<(Vec<String>, String)> {
+    selection_path(snapshot, first)
+        .filter(|(_, leaf)| !snapshot.groups.iter().any(|g| g.name == *leaf))
+}
+
+fn selection_path(snapshot: &Snapshot, first: &Group) -> Option<(Vec<String>, String)> {
+    let mut path = vec![first.name.clone()];
+    let mut now = first.now.clone();
+    while let Some(next) = snapshot.groups.iter().find(|g| g.name == now) {
+        if path.len() > 8 || path.contains(&next.name) {
+            break;
+        }
+        path.push(next.name.clone());
+        now = next.now.clone();
+    }
+    (!now.is_empty()).then_some((path, now))
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Choices {
     pub mode: Option<String>,
@@ -174,6 +204,87 @@ impl Choices {
         Ok(())
     }
 }
+/// Concord exposes a hidden GLOBAL selector whose initial choice is DIRECT.
+/// Link it to the subscription group so future changes in that group follow
+/// through. An explicit GLOBAL choice, including DIRECT, takes precedence.
+fn global_binding<'a>(
+    snapshot: &'a Snapshot,
+    choices: Option<&Choices>,
+) -> Option<(&'a Group, &'a str)> {
+    let global = snapshot
+        .groups
+        .iter()
+        .find(|g| g.name == GLOBAL && g.selectable())?;
+    let member = |name: &str| {
+        global
+            .members
+            .iter()
+            .find(|n| n.as_str() == name && n.as_str() != GLOBAL)
+    };
+    if let Some(saved) = choices.and_then(|c| c.pinned.get(GLOBAL)) {
+        // A missing explicit choice must never silently turn into DIRECT.
+        return member(saved).map(|n| (global, n.as_str()));
+    }
+    let available = |name: &str| {
+        snapshot.nodes.get(name).is_some_and(|n| {
+            !matches!(
+                n.kind.as_str(),
+                "Direct"
+                    | "Reject"
+                    | "RejectDrop"
+                    | "Reject-Drop"
+                    | "—"
+                    | "Pass"
+                    | "Compatible"
+                    | "Selector"
+                    | "Fallback"
+                    | "URLTest"
+                    | "LoadBalance"
+                    | "Relay"
+            )
+        })
+    };
+    let usable = |g: &&Group| {
+        g.name != GLOBAL
+            && member(&g.name).is_some()
+            && resolve_exit(snapshot, g).is_some_and(|(_, leaf)| {
+                // A user-selected blocking policy must not be replaced by a
+                // reachable server when switching modes or restoring a session.
+                available(&leaf)
+                    || (choices.and_then(|c| c.pinned.get(&g.name)) == Some(&g.now)
+                        && snapshot.nodes.get(&leaf).is_some_and(|n| {
+                            matches!(n.kind.as_str(), "Reject" | "RejectDrop" | "Reject-Drop")
+                        }))
+            })
+    };
+    // Respect an already active selection when reconnecting to a running core.
+    if let Some(current) = member(&global.now)
+        && (available(current)
+            || snapshot
+                .groups
+                .iter()
+                .find(|g| g.name == *current)
+                .as_ref()
+                .is_some_and(usable))
+    {
+        return Some((global, current));
+    }
+    let target = snapshot
+        .groups
+        .iter()
+        .find(|g| g.selectable() && usable(g))
+        .or_else(|| snapshot.groups.iter().find(usable))
+        .map(|g| g.name.as_str())
+        .or_else(|| {
+            global
+                .members
+                .iter()
+                .find(|n| available(n) && !matches!(n.as_str(), "REJECT" | "REJECT-DROP" | "PASS"))
+                .map(String::as_str)
+        })?;
+    Some((global, target))
+}
+
 pub type Reply = Result<Snapshot, String>;
 fn fail() -> &'static str {
     crate::i18n::t().proxy.read_failed
@@ -383,7 +494,10 @@ fn snapshot(value: Value, mode: ProxyMode) -> Reply {
                 delay,
             },
         );
-        if p["all"].is_array() && !p["hidden"].as_bool().unwrap_or_default() {
+        if p["all"].is_array()
+            && ((name == GLOBAL && mode == ProxyMode::Global)
+                || !p["hidden"].as_bool().unwrap_or_default())
+        {
             data.groups.push(Group {
                 name: name.clone(),
                 kind,
@@ -758,6 +872,33 @@ impl Controller {
         )?;
         Ok(())
     }
+    pub(crate) fn bind_global(&self, choices: Option<&Choices>) -> Result<(), String> {
+        let before = snapshot(self.call("GET", "/proxies", None)?, ProxyMode::Global)?;
+        let (group, target) =
+            global_binding(&before, choices).ok_or(crate::i18n::t().proxy.restore_failed)?;
+        if group.now != target {
+            self.select(GLOBAL, target)?;
+            // A successful PUT alone does not prove that the active selector changed.
+            let current = self.call("GET", "/proxies/GLOBAL", None)?;
+            if current["now"].as_str() != Some(target) {
+                return Err(crate::i18n::t().proxy.restore_failed.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_for_profile(
+        &self,
+        request: Request,
+        mode: &mut ProxyMode,
+        choices: Option<&Choices>,
+    ) -> Reply {
+        if matches!(request, Request::Mode(ProxyMode::Global)) {
+            self.bind_global(choices)?;
+        }
+        self.apply(request, mode)
+    }
+
     pub fn apply(&self, request: Request, mode: &mut ProxyMode) -> Reply {
         match request {
             Request::Refresh => {}
@@ -789,6 +930,142 @@ pub(crate) fn segment(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn global_binding_skips_control_targets_and_recursive_groups() {
+        let input = json!({"proxies":{
+            "GLOBAL":{"type":"Selector","hidden":true,"all":["Block","Loop","Zero","Route","A"],"now":"DIRECT"},
+            "Block":{"type":"Selector","all":["Zero"],"now":"Zero"},
+            "Zero":{"type":"Reject"},
+            "Loop":{"type":"Selector","all":["Loop"],"now":"Loop"},
+            "Route":{"type":"Selector","all":["A"],"now":"A"},
+            "A":{"type":"Http"}
+        }});
+        let s = snapshot(input, ProxyMode::Global).unwrap();
+        assert_eq!(global_binding(&s, None).unwrap().1, "Route");
+        let cycle = s.groups.iter().find(|g| g.name == "Loop").unwrap();
+        assert!(resolve_exit(&s, cycle).is_none());
+        let mut choices = Choices::default();
+        choices.record(Request::Select("Block".into(), "Zero".into()));
+        assert_eq!(global_binding(&s, Some(&choices)).unwrap().1, "Block");
+        choices.record(Request::Select(GLOBAL.into(), "Zero".into()));
+        assert_eq!(global_binding(&s, Some(&choices)).unwrap().1, "Zero");
+    }
+
+    #[test]
+    fn global_binding_respects_choices_and_skips_direct_defaults() {
+        let snapshot = snapshot(json!({"proxies":{
+            "GLOBAL":{"type":"Selector","hidden":true,"all":["DIRECT","REJECT","Route","A","B"],"now":"DIRECT"},
+            "DIRECT":{"type":"Direct"},
+            "REJECT":{"type":"Reject"},
+            "Route":{"type":"Selector","all":["A","B"],"now":"A"},
+            "A":{"type":"Http"},
+            "B":{"type":"Http"}
+        }}), ProxyMode::Global).unwrap();
+        let mut choices = Choices::default();
+        assert_eq!(global_binding(&snapshot, None).unwrap().1, "Route");
+        for node in ["DIRECT", "B"] {
+            choices.record(Request::Select(GLOBAL.into(), node.into()));
+            assert_eq!(global_binding(&snapshot, Some(&choices)).unwrap().1, node);
+        }
+        choices.record(Request::Select(GLOBAL.into(), "gone".into()));
+        assert!(global_binding(&snapshot, Some(&choices)).is_none());
+        let mut no_group = snapshot.clone();
+        no_group.groups.retain(|g| g.name == GLOBAL);
+        assert_eq!(global_binding(&no_group, None).unwrap().1, "A");
+        no_group
+            .nodes
+            .retain(|key, _| key == "DIRECT" || key == "REJECT");
+        assert!(global_binding(&no_group, None).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_global_selects_the_displayed_exit() {
+        use crate::core::{Core, Files};
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("global.yaml"),
+            ..Default::default()
+        };
+        std::fs::write(
+            &files.yaml,
+            r#"mode: rule
+proxies:
+  - {name: A, type: http, server: 127.0.0.1, port: 1}
+  - {name: B, type: http, server: 127.0.0.1, port: 2}
+proxy-groups:
+  - {name: Route, type: select, proxies: [A, B]}
+rules:
+  - MATCH,Route
+"#,
+        )
+        .unwrap();
+        let mut c = Core::start(&files, dir.path()).unwrap();
+        let mut choices = Choices::default();
+        let core = &c.controller;
+        let mode = &mut c.mode;
+        let apply = |req, mode: &mut ProxyMode, choices: &Choices| {
+            core.apply_for_profile(req, mode, Some(choices)).unwrap()
+        };
+        let start = apply(Request::Mode(ProxyMode::Global), mode, &choices);
+        assert_eq!(start.groups[0].name, GLOBAL);
+        assert_eq!(start.groups[0].now, "Route");
+        assert_eq!(exit_node(&start, *mode).unwrap().1, "A");
+        let changed = apply(Request::Select("Route".into(), "B".into()), mode, &choices);
+        assert_eq!(exit_node(&changed, *mode).unwrap().1, "B");
+        apply(Request::Mode(ProxyMode::Rule), mode, &choices);
+        choices.record(Request::Select(GLOBAL.into(), "missing".into()));
+        assert!(
+            core.apply_for_profile(Request::Mode(ProxyMode::Global), mode, Some(&choices))
+                .is_err()
+        );
+        assert_eq!(*mode, ProxyMode::Rule);
+        assert_eq!(core.call("GET", "/configs", None).unwrap()["mode"], "rule");
+        choices.record(Request::Select(GLOBAL.into(), "DIRECT".into()));
+        let explicit = apply(Request::Mode(ProxyMode::Global), mode, &choices);
+        assert_eq!(exit_node(&explicit, *mode).unwrap().1, "DIRECT");
+        drop(c);
+        let x = std::fs::read_to_string(&files.yaml)
+            .unwrap()
+            .replace("mode: rule", "mode: global");
+        std::fs::write(&files.yaml, x).unwrap();
+        let mut c = Core::start(&files, dir.path()).unwrap();
+        let fresh = c.controller.apply(Request::Refresh, &mut c.mode).unwrap();
+        assert_eq!(exit_node(&fresh, c.mode).unwrap().1, "A");
+    }
+
+    #[test]
+    fn global_snapshot_keeps_only_the_reserved_hidden_group() {
+        let value = json!({"proxies":{
+            "GLOBAL":{"type":"Selector","hidden":true,"all":["DIRECT","REJECT","One","Proxy"],"now":"DIRECT"},
+            "DIRECT":{"type":"Direct"},
+            "One":{"type":"Http"},
+            "Proxy":{"type":"Selector","all":["One"],"now":"One"},
+            "Invisible":{"type":"Selector","hidden":true,"all":["One"],"now":"One"}
+        }});
+        let rule = snapshot(value.clone(), ProxyMode::Rule).unwrap();
+        assert_eq!(
+            rule.groups
+                .iter()
+                .filter(|g| g.shown(ProxyMode::Rule))
+                .count(),
+            1
+        );
+        let global = snapshot(value, ProxyMode::Global).unwrap();
+        assert_eq!(
+            global
+                .groups
+                .iter()
+                .map(|g| g.name.as_str())
+                .collect::<Vec<_>>(),
+            [GLOBAL, "Proxy"]
+        );
+        assert_eq!(exit_node(&global, ProxyMode::Global).unwrap().1, "DIRECT");
+        assert!(exit_node(&rule, ProxyMode::Global).is_none());
+        assert!(exit_node(&rule, ProxyMode::Direct).is_none());
+    }
+
     #[test]
     fn proxy_mode_parses_profile_spelling_and_hides_global_group() {
         assert_eq!(ProxyMode::parse("Global"), Some(ProxyMode::Global));

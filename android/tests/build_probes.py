@@ -7,11 +7,16 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.clashlite.qa.{name}" android:versionCode="3" android:versionName="3">
+    package="app.clashlite.qa.{name}" android:versionCode="8" android:versionName="8">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <instrumentation android:name="qa.fixture.ProbeRunner" android:targetPackage="app.clashlite.qa.{name}" />
     <application android:label="ClashLite QA 测试" android:allowBackup="false">
+        <provider android:name="qa.fixture.FixtureProvider"
+            android:authorities="app.clashlite.qa.{name}.fixtures"
+            android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name="qa.fixture.ShareProbe" android:exported="true" />
         <activity android:name="qa.fixture.RouteProbe" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -39,15 +44,19 @@ def build():
 
         batch = ".bat" if os.name == "nt" else ""
         run("javac", "--release", "11", "-Xlint:all,-classfile", "-Werror", "-encoding", "UTF-8",
-            "-classpath", jar, "-d", tmp, HERE / "RouteProbe.java")
+            "-classpath", jar, "-d", tmp, HERE / "RouteProbe.java", HERE / "ProbeRunner.java",
+            HERE / "ShareProbe.java", HERE / "FixtureProvider.java")
         run(tools / ("d8" + batch), "--lib", jar, "--min-api", "29", "--output", tmp,
-            work / "qa/fixture/RouteProbe.class")
+            *sorted((work / "qa/fixture").glob("*.class")))
         for name in ("alpha", "beta"):
             (work / "AndroidManifest.xml").write_text(MANIFEST.format(name=name), encoding="utf8")
             apk = out / f"{name}.apk"
             run(tools / "aapt2", "link", "-I", jar, "--manifest", "AndroidManifest.xml", "-o", "raw.apk")
             with zipfile.ZipFile(work / "raw.apk", "a") as archive:
                 archive.write(work / "classes.dex", "classes.dex")
+                archive.write(HERE / "select-a.qr", "assets/select-a.qr")
+                combined = (HERE / "combined.yaml.in").read_text(encoding="utf8").replace("@PORT@", "19280")
+                archive.writestr("assets/combined.yaml", combined.replace("\n", "\r\n").encode())
             run(tools / "zipalign", "-f", "4", "raw.apk", "aligned.apk")
             run(tools / ("apksigner" + batch), "sign", "--ks", key,
                 "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android",

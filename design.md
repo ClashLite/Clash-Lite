@@ -2,11 +2,19 @@
 
 适用于 Windows、macOS 和 Linux 的 NSH 原生桌面界面。**复用优先**：改动或新建任何界面前，必须先查[共享组件](src/ui/components.rs)和相近[页面](src/ui/pages)；能用已有组件、参数或组合实现的，**严禁在页面内重造同类控件或硬编码颜色、圆角和尺寸魔数**。颜色、尺寸、状态和交互均以共享实现为准。
 
-## Android 复用边界
+## Android 架构与设计要求
 
-- 普通页面统一由 [page_body](src/ui/shell.rs) 分发，使用同一套页面、组件、主题和状态。窄屏优先调整共享布局。[移动外壳](src/ui/shell_mobile.rs) 只处理安全区、底部导航、返回键和极简首页等移动交互。
-- 页面通过共享命令和 session 驱动 Rust 服务。订阅解析、规则生成、节点选择、测速和 Concord 控制只维护一份。Android 的 [启动入口](crates/clashlite-android/src/lib.rs) 负责绑定运行目录、内核路径和系统回调。
-- 平台差异由适配层处理。桌面系统代理开关不在 Android 显示。Android 开启 TUN 前申请系统授权，使用 [VpnService](android/java/src/app/clashlite/android/ClashLiteVpnService.java) 建立隧道。应用白名单仅决定哪些应用进入隧道，不能代替按包名选择出口的内核规则。
+[Compose 开发与验收表](docs/android-compose.md) 记录分层、首版范围、原计划编号与各项验证结果。下文的 NSH 组件规范用于桌面端和保留的移动对照版。
+
+| 层次 | 复用 | Android 适配 |
+| --- | --- | --- |
+| 核心 | 主仓库 Rust 服务与业务 crate，关闭默认 UI 特性 | 通过独立动态库绑定目录、网络权限和系统回调 |
+| 桌面端 | Windows、macOS、Linux 继续使用 NSH | 新界面独立运行后，逐步移除桌面 UI 的移动分支 |
+| 后台 | 复用 Concord 调度、分流、测速、配置与日志 | `:vpn` 进程管理 VpnService、TUN、通知与磁贴，应用名单和包名出口规则分开验证 |
+| 顶部提示 | 共用 Compose 胶囊。成功青绿 `#00866A`，失败红 `#C62D40`，普通黑 `#000000`，白字居中 | 明暗主题保持一致，不跟随强调色。按事件类型决定颜色，避免通过译文推断。弹窗切换时不重复计时 |
+| 界面 | 迁入 ClashLite-Android 的 Compose 主题、组件与页面 | 首页、节点、订阅、规则、更多。Binder 传递命令、限频状态与按需列表，页面退出后停止绘制和订阅 |
+
+首版沿用原生蓝色主题、猫形图标、悬浮导航、顶部通知、深浅色与中英文。视觉精修放在真实交互之后。保留 [旧移动外壳](src/ui/shell_mobile.rs) 与 [NSH 启动入口](crates/clashlite-android/src/lib.rs) 对照验证。
 
 ## 如何选择组件
 

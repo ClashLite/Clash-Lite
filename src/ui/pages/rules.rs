@@ -56,8 +56,6 @@ fn app_mark(i: Inputs, exe: &str, path: &str) -> impl IntoElement {
         .justify_center()
         .child(icons::mark(i, exe, path, "", 20.))
 }
-// The target is an assignment, not evidence of a routed connection.
-// Android maps sockets to UIDs, which cannot distinguish sibling packages.
 #[cfg(any(target_os = "android", test))]
 fn route_warning(
     shared_uid: Option<bool>,
@@ -65,13 +63,8 @@ fn route_warning(
     allowlist: bool,
     listed: bool,
 ) -> Option<&'static str> {
-    let r = &t().rules;
-    match shared_uid {
-        Some(true) => Some(r.shared_uid),
-        None => Some(r.package_unknown),
-        Some(false) if enabled && allowlist != listed => Some(r.vpn_bypass),
-        Some(false) => None,
-    }
+    clashlite::routing::app_warning(shared_uid, enabled, allowlist, listed)
+        .map(|warning| warning.message())
 }
 
 #[test]

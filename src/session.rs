@@ -421,7 +421,13 @@ pub fn library_results() -> u64 {
 // Capture completions before the UI coalesces busy and finished snapshots.
 fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'a str)> {
     if let Some(msg) = new.notice.as_deref() {
-        return Some((ToastLevel::Info, msg));
+        // The service republishes a repeated network failure as a one-shot notice.
+        let level = if new.notice == new.network_error || new.save_failed {
+            ToastLevel::Error
+        } else {
+            ToastLevel::Info
+        };
+        return Some((level, msg));
     }
     if !new.library.busy
         && !new.library.automatic
@@ -773,6 +779,14 @@ impl State {
     }
 }
 
+/// Monotonic revision for rule lists and targets exposed through mobile IPC.
+pub fn rules_rev() -> u64 {
+    CH_RULES.load(Ordering::Acquire)
+}
+
+pub fn providers_rev() -> u64 {
+    CH_PROVIDERS.load(Ordering::Acquire)
+}
 pub fn groups_rev() -> u64 {
     CH_GROUPS.load(Ordering::Acquire)
 }
@@ -1054,6 +1068,10 @@ fn global_errors_toast_once_per_attempt() {
     assert_eq!(completion(&failed, &clean), None);
     let previous = failed.clone();
     failed.notice = Some(message.into());
+    assert_eq!(
+        completion_event(&previous, &failed),
+        Some((ToastLevel::Error, message))
+    );
     assert_eq!(completion(&previous, &failed), Some(message));
     assert_eq!(completion(&failed, &previous), None);
     let app_error = Status {

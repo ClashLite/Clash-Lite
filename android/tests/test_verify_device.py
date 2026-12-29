@@ -1,0 +1,101 @@
+"""Offline tests for the fixture verifier. These never require an ADB connection."""
+import unittest
+
+from verify_device import foreground, parse, run, scope, verify
+
+ENTRY = ("NetworkAgentInfo{network{12} ni{VPN CONNECTED extra: VPN:app.clashlite.android} "
+         "Uids: <{11001-11002, 21001-21002}> OwnerUid: 11000 AdminUids: [11000]}")
+
+
+def report(*observations):
+    return "".join("INSTRUMENTATION_STATUS: observation=app.clashlite.qa." + line + "\n"
+                   for line in observations) + "INSTRUMENTATION_CODE: -1\n"
+
+
+class DeviceVerifier(unittest.TestCase):
+    def test_only_exact_test_scope(self):
+        self.assertEqual(scope(ENTRY, 11000, [11001, 11002]), "12")
+        one = ENTRY.replace("11001-11002, 21001-21002", "11001")
+        self.assertEqual(scope(one, 11000, [11001]), "12")
+        for bad in ("", ENTRY + "\n" + ENTRY, ENTRY.replace(".android}", "}"),
+                    ENTRY.replace("21001-21002", "11009"), ENTRY.replace("11000", "11003"),
+                    ENTRY.replace("11001-11002", "10000-19999"), one):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                scope(bad, 11000, [11001, 11002])
+
+    def test_missing_mismatched_or_old_results_never_pass(self):
+        expected = parse("first", "90")
+        good = report("alpha one.test reply=90")
+        self.assertEqual(verify("alpha", expected, good), ["one.test=90"])
+        for bad in ("", good.replace("alpha", "beta"), good.replace("one.", "two."),
+                    good + good, good.replace("reply=90", "reply=92"),
+                    good.replace("STATUS:", "RESULT:"), good.replace("-1", "0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify("alpha", expected, bad)
+
+    def test_fault_distinct_from_bypass_dns_or_network_change(self):
+        expected = parse("first", "closed")
+        verify("alpha", expected, report("alpha one.test closed"))
+        verify("alpha", expected, report("alpha one.test reply SocketException same VPN"))
+        verify("beta", parse("routes", "bypass"), report("beta bypass"))
+        for response in ("bypass", "one.test dns UnknownHostException same VPN",
+                         "one.test reply SocketTimeoutException same VPN",
+                         "one.test connect SocketException VPN changed", "one.test reply=92"):
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                verify("alpha", expected, report("alpha " + response))
+
+    def test_dns_both_families(self):
+        both = report("beta resolver.test A=true AAAA=true")
+        verify("beta", parse("resolver", "dual"), both)
+        with self.assertRaises(ValueError):
+            verify("beta", parse("resolver", "v4"), both)
+        with self.assertRaises(ValueError):
+            parse("dual", "90,91,92")
+
+    def test_foreground_is_scoped_to_fresh_pid_and_timestamp(self):
+        def response(command):
+            if command == "date +%s.%3N":
+                return "1767225600.123"
+            if command.startswith("am start"):
+                self.assertIn("-S -W", command)
+                self.assertIn("app.clashlite.qa.alpha/", command)
+                return "Status: ok"
+            if command.startswith("pidof"):
+                return "9876"
+            self.assertIn("--pid=9876", command)
+            self.assertIn("-T 1767225600.123", command)
+            return "app.clashlite.qa.alpha one.test reply=90"
+        expect = parse("first", "90")
+        self.assertEqual(foreground(response, "alpha", "routes", expect), ["one.test=90"])
+
+    def test_foreground_rejects_incomplete_or_stale_output(self):
+        for response in ("", "app.clashlite.qa.beta one.test reply=90",
+                         "app.clashlite.qa.alpha one.test dns UnknownHostException same VPN"):
+            replies = iter(["1767225600.123", "Status: ok", "123", response])
+            with self.assertRaises(ValueError):
+                foreground(lambda _:next(replies), "alpha", "routes", parse("first", "90"), timeout=0)
+        with self.assertRaises(ValueError):
+            foreground(lambda _: "1", "alpha", "routes", {})
+        with self.assertRaises(ValueError):
+            foreground(lambda _: "", "alpha", "smart", {})
+
+    def test_run_rechecks_owner_before_accepting(self):
+        networks = iter([ENTRY, ENTRY, ENTRY, ENTRY, ENTRY.replace("network{12}", "network{13}")])
+        ids = {"android": 11000, "alpha": 11001, "beta": 11002}
+
+        def shell(command):
+            if command.startswith("pm list"):
+                pkg = command.split()[-1]
+                return f"package:{pkg} uid:{ids[pkg.split('.')[-1]]}\n"
+            if command.startswith("dumpsys"):
+                return next(networks)
+            name = "alpha" if "alpha/" in command else "beta"
+            return report(f"{name} one.test reply=91")
+
+        self.assertEqual(run(shell, "first", ["91", "91"])[0], "PASS first network=12")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            run(shell, "first", ["91", "91"])
+
+
+if __name__ == "__main__":
+    unittest.main()

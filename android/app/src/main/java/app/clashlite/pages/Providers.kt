@@ -1,0 +1,122 @@
+package app.clashlite.pages
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.res.stringResource as tr
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import app.clashlite.R
+import app.clashlite.android.*
+import app.clashlite.ui.*
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+private data class FeedRow(
+    val kind: String, val name: String, val count: Int, val updated: String, val remote: Boolean
+) {
+    val key get() = "$kind:$name"
+}
+
+private data class FeedList(
+    val rows: List<FeedRow> = emptyList(), val count: Int = 0, val empty: Int = 0,
+    val busy: String = "", val error: String = ""
+)
+
+private suspend fun readFeeds(client: ServiceClient, id: String, pages: Int): FeedList? {
+    val rows = mutableListOf<FeedRow>()
+    var page: JSONObject? = null
+    for (i in 0 until pages) {
+        val response = client.request("providers", "id" to id, "offset" to rows.size) ?: return null
+        if (response.optBoolean("pending") && response.text("error").isEmpty()) return null
+        page = response
+        val chunk = response.array("rows").objects()
+        for (row in chunk) rows.add(FeedRow(row.text("kind"), row.text("name"),
+            row.optInt("count"), row.text("updated"), row.text("vehicle") == "HTTP"))
+        if (chunk.isEmpty() || rows.size >= response.optInt("count")) break
+    }
+    return page?.let {
+        FeedList(rows.distinctBy(FeedRow::key), it.optInt("count"), it.optInt("empty"),
+            it.text("busy"), it.text("error"))
+    }
+}
+
+@Composable
+internal fun ProviderButton(client: ServiceClient) {
+    val state = client.state
+    val id = state.id
+    var feeds by remember(id) { mutableStateOf(FeedList()) }
+    var pages by remember(id) { mutableIntStateOf(1) }
+    var opened by rememberSaveable(id) { mutableStateOf(false) }
+    var pending by remember(id) { mutableStateOf<String?>(null) }
+    var reload by remember(id) { mutableIntStateOf(0) }
+    val failed = tr(R.string.mobile_read_failed)
+    val completed = tr(R.string.mobile_feed_success)
+    LaunchedEffect(client.ready, id, state.providersRevision, pages, reload) {
+        if (!client.ready || id.isBlank() || state.phase != "running") return@LaunchedEffect
+        val next = readFeeds(client, id, pages)
+        if (next == null) {
+            // The first lookup starts an asynchronous read. A new revision restarts this effect.
+            delay(6000)
+            feeds = feeds.copy(error = failed)
+            pending = null
+            return@LaunchedEffect
+        }
+        if (pending != null && next.busy.isEmpty()) {
+            if (next.error.isEmpty()) client.success(completed) else client.problem(next.error)
+            pending = null
+        }
+        feeds = next
+    }
+    if (feeds.count > 0 || feeds.error.isNotBlank()) {
+        LiteTool({ opened = true }, tone = if (feeds.empty > 0 || feeds.error.isNotBlank()) Tone.Danger else Tone.Secondary) {
+            Text(tr(R.string.mobile_feeds) + if (feeds.count > 0) " · ${feeds.count}" else "", maxLines = 1)
+        }
+    }
+    if (!opened) return
+    val locked = feeds.busy.isNotEmpty() || pending != null || state.busy
+    LiteSheet(tr(R.string.mobile_feeds_title), close = { opened = false }, leading = {
+        LiteTool({
+            client.send("reload_providers", "id" to id) { reload++ }
+        }, enabled = !locked, icon = R.drawable.ic_refresh) { Text(tr(R.string.refresh)) }
+    }) {
+        if (feeds.error.isNotBlank()) Caption(feeds.error, palette.error)
+        else if (feeds.empty > 0) Caption(tr(R.string.mobile_feed_problem), palette.onSurfaceVariant)
+        if (feeds.rows.isEmpty() && feeds.error.isEmpty()) Caption(tr(R.string.mobile_loading))
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+            itemsIndexed(feeds.rows, key = { _, row -> row.key }) { index, row ->
+                if (index != 0) SettingDivider()
+                FeedItem(row, locked, pending?.let { row.key == it } ?: (row.name == feeds.busy)) {
+                    client.send("update_provider", "id" to id, "kind" to row.kind, "name" to row.name) {
+                        pending = row.key
+                        reload++
+                    }
+                }
+            }
+            if (feeds.rows.size < feeds.count) item("more") {
+                LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedItem(row: FeedRow, locked: Boolean, updating: Boolean, retry: () -> Unit) {
+    val label = tr(if (row.kind == "Proxy") R.string.mobile_feed_proxy else R.string.mobile_feed_rule)
+    val empty = row.count == 0 && row.remote
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(row.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            val size = if (empty) tr(R.string.mobile_feed_empty) else row.count.toString()
+            Caption("$label · $size", if (empty) palette.error else palette.onSurfaceVariant)
+            if (row.updated.isNotBlank()) Caption(row.updated)
+        }
+        if (updating) CircularProgressIndicator(Modifier.padding(14.dp).size(20.dp), strokeWidth = 2.dp)
+        else if (row.remote) IconTool(R.drawable.ic_refresh,
+            "${tr(if (empty) R.string.mobile_retry else R.string.refresh)} ${row.name}", !locked, onClick = retry)
+    }
+}

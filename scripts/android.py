@@ -56,10 +56,9 @@ FORBIDDEN_ANDROID_NEEDED = (
     "ld-linux-",
 )
 
-REQUIRED_JNI_SYMBOLS = (
+SHARED_JNI_SYMBOLS = (
     "clashlite_android_enhance_worker",
     "Java_app_clashlite_android_NativeBridge_nativeExpandGeo",
-    "Java_com_longbridge_nsh_Native_runRust",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStarted",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult",
@@ -68,6 +67,8 @@ REQUIRED_JNI_SYMBOLS = (
     "Java_app_clashlite_android_NativeBridge_nativeUiState",
     "Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult",
 )
+
+REQUIRED_JNI_SYMBOLS = ("Java_com_longbridge_nsh_Native_runRust", *SHARED_JNI_SYMBOLS)
 
 ABI_TARGETS = {
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),

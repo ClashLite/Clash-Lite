@@ -17,6 +17,7 @@ members = [
     "crates/clashlite-nodes",
     "crates/clashlite-migration",
     "crates/clashlite-android",
+    "crates/clashlite-android-ffi",
 ]
 
 [workspace.package]
@@ -77,11 +78,10 @@ path = "src/agent_main.rs"
 [features]
 default = ["ui"]
 ui-preview = ["ui"]
+qr = ["dep:image", "dep:qrcode", "dep:rqrr"]
 ui = [
-    "dep:image",
+    "qr",
     "dep:arboard",
-    "dep:qrcode",
-    "dep:rqrr",
     "dep:resvg",
     "dep:nsh-core",
     "dep:nsh-base",

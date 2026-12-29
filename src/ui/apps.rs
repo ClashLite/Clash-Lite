@@ -127,26 +127,8 @@ fn package_catalog(
     items
 }
 
-// Some Android builds restrict bulk package enumeration. Only offer an
-// exact, user-entered package after PackageManager confirms it is installed.
 #[cfg(any(target_os = "android", test))]
-pub(super) fn package_candidate(name: &str) -> bool {
-    name.len() <= 255
-        && name.contains('.')
-        && name.split('.').all(|part| {
-            part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        })
-}
-
-#[cfg(any(target_os = "android", test))]
-pub(super) fn flow_package(
-    process: &str,
-    unique_owner: impl FnOnce(&str) -> bool,
-) -> Option<String> {
-    let package = process.split(':').next()?;
-    (package_candidate(package) && unique_owner(package)).then(|| package.to_owned())
-}
+pub(super) use clashlite::connections::{flow_package, package_candidate};
 
 #[test]
 fn flow_rules_need_a_unique_installed_package() {

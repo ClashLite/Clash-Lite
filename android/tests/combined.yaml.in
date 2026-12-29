@@ -1,0 +1,33 @@
+# 合成回环样本。节点与规则提供器都只访问测试服务。
+mode: rule
+defaults: &transport {type: http, server: 127.0.0.1}
+feed: &feed {type: http, interval: 3600, proxy: DIRECT}
+hosts:
+  direct.test: 127.0.0.1
+dns:
+  enable: true
+  use-hosts: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver: [tcp://127.0.0.1:19284]
+proxies:
+  - {<<: *transport, name: AppExit, port: 19281}
+  - {<<: *transport, name: '备用 · 香港', port: 19282}
+proxy-providers:
+  Nodes:
+    <<: *feed
+    url: 'http://127.0.0.1:@PORT@/combined-nodes.yaml'
+    filter: '^WebExit$'
+rule-providers:
+  Sites:
+    <<: *feed
+    behavior: classical
+    url: 'http://127.0.0.1:@PORT@/combined-sites.yaml'
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [AppExit, FromSet, '备用 · 香港']}
+  - {name: FromSet, type: select, use: [Nodes], filter: '^WebExit$'}
+rules:
+  - DOMAIN,direct.test,DIRECT
+  - DOMAIN,one.test,Proxy
+  - RULE-SET,Sites,FromSet
+  - MATCH,REJECT

@@ -134,6 +134,55 @@ pub fn valid_field(value: &str) -> bool {
             .chars()
             .any(|c| c.is_control() || matches!(c, ',' | '(' | ')'))
 }
+/// An assignment alone cannot establish how an Android socket is routed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AppWarning {
+    Unknown,
+    Shared,
+    Bypass,
+}
+
+impl AppWarning {
+    pub fn message(self) -> &'static str {
+        let r = &t().rules;
+        match self {
+            Self::Shared => r.shared_uid,
+            Self::Unknown => r.package_unknown,
+            Self::Bypass => r.vpn_bypass,
+        }
+    }
+}
+
+pub fn app_warning(
+    shared_uid: Option<bool>,
+    enabled: bool,
+    allowlist: bool,
+    listed: bool,
+) -> Option<AppWarning> {
+    match shared_uid {
+        None => Some(AppWarning::Unknown),
+        Some(true) => Some(AppWarning::Shared),
+        Some(false) if enabled && allowlist != listed => Some(AppWarning::Bypass),
+        Some(false) => None,
+    }
+}
+
+#[test]
+fn app_assignment_uses_owner_then_android_scope() {
+    use AppWarning::*;
+    for list in [false, true] {
+        for present in [false, true] {
+            assert_eq!(app_warning(None, true, list, present), Some(Unknown));
+            assert_eq!(app_warning(Some(true), true, list, present), Some(Shared));
+            assert_eq!(app_warning(Some(false), false, list, present), None);
+            assert_eq!(
+                app_warning(Some(false), true, list, present),
+                (list != present).then_some(Bypass)
+            );
+        }
+    }
+}
+
 pub fn validate_process(name: &str) -> Result<()> {
     if !valid_field(name) || name.contains(['/', '\\', '*', '?', ':']) || matches!(name, "." | "..")
     {

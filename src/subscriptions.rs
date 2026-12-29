@@ -354,7 +354,7 @@ fn android_picked_label_only_removes_the_staging_prefix() {
 }
 
 /// Only the Android bridge constructs these tags. Shared text cannot supply a path.
-#[cfg(all(feature = "ui", any(target_os = "android", test)))]
+#[cfg(feature = "qr")]
 pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
     use crate::qr;
     let payload = if let Some(file) = input.strip_prefix("image:") {
@@ -383,6 +383,18 @@ pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
             .any(|line| line.starts_with("proxies:") || line.starts_with("proxy-providers:"))
             || text.starts_with('{') && text.contains("\"proxies\"")
         {
+            // Android imports a private snapshot. Stage it beside SAF documents so the
+            // catalog adopts its own validated copy and the picker guard drops the input.
+            #[cfg(target_os = "android")]
+            let path = {
+                let folder = dir.parent().ok_or_else(io)?.join("cache/picked");
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| io())?
+                    .as_millis();
+                keep(&folder, &format!("{stamp}-shared-"), text)?
+            };
+            #[cfg(not(target_os = "android"))]
             let path = keep(&dir.join("pasted"), "shared-", text)?;
             return Ok(Operation::Import(Source::Local(path)));
         }
@@ -393,7 +405,7 @@ pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
     payload.into_operation()
 }
 
-#[cfg(all(feature = "ui", test))]
+#[cfg(all(feature = "qr", test))]
 #[test]
 fn shared_text_never_supplies_a_file_path_or_invalid_url() {
     let root = tempfile::tempdir().unwrap();
@@ -1605,7 +1617,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let template =
             "proxies: [{name: A, type: socks5, server: 127.0.0.1, port: 9}]\nrules: ['MATCH,A']\n#";
-        for limit in [512 * 1024, 8 * 1024 * 1024] {
+        for limit in [512 * 1024, 1024 * 1024, 8 * 1024 * 1024] {
             for size in limit - 1..=limit + 1 {
                 let body = format!("{template}{}", "x".repeat(size - template.len()));
                 let raw = read(body.as_bytes());
@@ -1620,6 +1632,140 @@ mod tests {
                 }
             }
         }
+    }
+
+    // This exact file also goes through the document picker and the QA URL on Android.
+    #[test]
+    #[ignore = "requires packaged Concord and loopback curl"]
+    fn live_combined_profile_imports() {
+        use std::io::{BufRead, BufReader};
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let raw = include_str!("../android/tests/combined.yaml.in")
+            .replace("@PORT@", &port.to_string())
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n");
+        listener.set_nonblocking(true).unwrap();
+        let (done, exit) = mpsc::channel::<()>();
+        let body = raw.clone();
+        let peer = std::thread::spawn(move || {
+            let mut visits = [0u32; 3];
+            while matches!(exit.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let head = lines.next().unwrap().unwrap();
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let (index, data) = match head.split_whitespace().nth(1).unwrap() {
+                    "/combined.yaml" => (0, body.as_str()),
+                    "/combined-nodes.yaml" => {
+                        (1, include_str!("../android/tests/combined-nodes.yaml"))
+                    }
+                    "/combined-sites.yaml" => {
+                        (2, include_str!("../android/tests/combined-sites.yaml"))
+                    }
+                    _ => panic!("unexpected loopback request"),
+                };
+                visits[index] += 1;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                    data.len()
+                )
+                .unwrap();
+            }
+            visits
+        });
+        let mut results = Vec::new();
+        for remote in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let path = dir.join("合成配置.yaml");
+            fs::write(&path, &raw).unwrap();
+            let source = if remote {
+                Source::Remote(format!("http://127.0.0.1:{port}/combined.yaml"))
+            } else {
+                Source::Local(path)
+            };
+            let catalog = Catalog::default()
+                .apply(Operation::Import(source), dir, &exe)
+                .unwrap();
+            assert_eq!(catalog.items[0].nodes, Some(2));
+            let files = crate::core::Files {
+                exe: exe.clone(),
+                yaml: catalog.current(),
+                profiles: catalog,
+                ..Default::default()
+            };
+            let core = crate::core::Core::start(&files, dir).unwrap();
+            let started = std::time::Instant::now();
+            let nodes = loop {
+                let nodes = core.controller.call("GET", "/proxies", None).unwrap();
+                if nodes["proxies"]["FromSet"]["all"] != serde_json::json!(["COMPATIBLE"])
+                    || started.elapsed() >= Duration::from_secs(5)
+                {
+                    break nodes;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            let groups = &nodes["proxies"];
+            let members = &groups["FromSet"]["all"];
+            assert_eq!(members, &serde_json::json!(["WebExit"]));
+            assert_eq!(
+                groups["Proxy"]["all"],
+                serde_json::json!(["AppExit", "FromSet", "备用 · 香港"])
+            );
+            let rules = core
+                .controller
+                .call("GET", "/providers/rules", None)
+                .unwrap();
+            assert_eq!(rules["providers"]["Sites"]["ruleCount"], 1);
+            results.push((fs::read(&files.yaml).unwrap(), members.clone()));
+        }
+        // The same feed without an explicit download route is blocked by MATCH,REJECT.
+        // Preserve that user policy and distinguish the empty-group fallback from a real node.
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = crate::core::Files {
+            exe,
+            yaml: tmp.path().join("blocked.yaml"),
+            ..Default::default()
+        };
+        fs::write(&blocked.yaml, raw.replace(", proxy: DIRECT", "")).unwrap();
+        let blocked_core = crate::core::Core::start(&blocked, tmp.path()).unwrap();
+        let data = blocked_core
+            .controller
+            .call("GET", "/proxies", None)
+            .unwrap();
+        assert_eq!(
+            data["proxies"]["FromSet"]["all"],
+            serde_json::json!(["COMPATIBLE"])
+        );
+        assert_eq!(data["proxies"]["COMPATIBLE"]["type"], "Compatible");
+        let sources = blocked_core
+            .controller
+            .providers()
+            .unwrap()
+            .providers
+            .unwrap();
+        assert_eq!(sources.len(), 2);
+        assert!(sources.iter().all(|provider| provider.count == 0));
+        drop(blocked_core);
+        done.send(()).unwrap();
+        let visits = peer.join().unwrap();
+        assert_eq!(visits[0], 1);
+        assert!(visits[1] >= 2 && visits[2] >= 2);
+        assert_eq!(results[0], results[1]);
     }
 
     #[test]

@@ -1,10 +1,9 @@
 package app.clashlite.android;
 
 /**
- * JNI callbacks implemented in {@code crates/clashlite-android}.
+ * JNI callbacks implemented in {@code crates/clashlite-android-ffi}.
  *
- * <p>All methods are safe to call only after {@code libnsh.so} is loaded by the
- * hosting NSH runtime. Calls before initialization are caught and ignored so
+ * <p>All methods are safe to call only after the Rust runtime has loaded. Calls before initialization are caught and ignored so
  * system-triggered service or tile events never crash a cold process.</p>
  */
 public final class NativeBridge {

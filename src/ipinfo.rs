@@ -91,6 +91,40 @@ impl Route {
     }
 }
 
+pub fn mask_address(ip: std::net::IpAddr, mobile: bool) -> String {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(addr) => {
+            let [a, b, ..] = addr.octets();
+            let mask = if mobile { "***" } else { "•••" };
+            format!("{a}.{b}.{mask}.{mask}")
+        }
+        std::net::IpAddr::V6(addr) => {
+            let [a, b, c, d, e, f, ..] = addr.segments();
+            let mask = if mobile { "****" } else { "••••" };
+            format!("{a:x}:{b:x}:{c:x}:{d:x}:{e:x}:{f:x}:{mask}:{mask}")
+        }
+    }
+}
+
+pub fn lookup_key(
+    s: &crate::service::Status,
+    groups: Option<&crate::proxy::Snapshot>,
+) -> Option<String> {
+    Route::current(s).map(|route| match route {
+        Route::Local => format!("local|{:?}|{:?}", s.phase, s.network),
+        Route::Proxy(port) => format!(
+            "{port}|{:?}|{}|{}|{:?}|{:?}",
+            s.network,
+            s.started_at,
+            s.yaml,
+            s.mode,
+            groups
+                .and_then(|g| crate::proxy::exit_node(g, s.mode))
+                .map(|(_, node)| node)
+        ),
+    })
+}
+
 #[cfg(target_os = "android")]
 pub fn lookup(route: Route) -> Result<IpInfo, String> {
     let errors = &crate::i18n::t().probes;

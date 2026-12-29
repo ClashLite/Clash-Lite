@@ -128,7 +128,7 @@ pub fn decode_rgba(width: usize, height: usize, rgba: &[u8]) -> Result<Payload, 
 }
 
 /// Reads an image from the system clipboard on explicit user action and extracts a payload.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "ui", not(target_os = "android")))]
 pub fn decode_clipboard() -> Result<Payload, &'static str> {
     let mut clipboard = arboard::Clipboard::new().map_err(|_| t().files.qr_clipboard_empty)?;
     let image = clipboard
@@ -147,7 +147,6 @@ fn decode_clipboard_file(path: Option<&Path>) -> Result<Payload, &'static str> {
     decode_staged(path.ok_or(t().files.qr_clipboard_empty)?)
 }
 
-#[cfg(any(target_os = "android", test))]
 pub fn decode_staged(path: &Path) -> Result<Payload, &'static str> {
     let result = decode_file(path);
     if path.parent().is_some_and(|d| d.ends_with("cache/picked")) {
@@ -221,6 +220,31 @@ mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn android_share_grid_encodes_only_the_synthetic_subscription() {
+        let value = "http://127.0.0.1:19280/select-a.yaml";
+        let grid = include_str!("../android/tests/select-a.qr");
+        let code = QrCode::new(value.as_bytes()).unwrap();
+        assert_eq!(grid.lines().count(), code.width());
+        for (y, row) in grid.lines().enumerate() {
+            assert_eq!(row.len(), code.width());
+            for (x, pixel) in row.chars().enumerate() {
+                assert_eq!(
+                    pixel,
+                    if code[(x, y)] == Color::Dark {
+                        '#'
+                    } else {
+                        '.'
+                    }
+                );
+            }
+        }
+        assert_eq!(
+            decode_bytes(&synthetic_qr_png(value)),
+            Ok(Payload::Remote(value.into()))
+        );
     }
 
     #[test]
@@ -335,6 +359,7 @@ mod tests {
         let url = "https://sub.example.test/api/v1/client?token=demo123";
         let svg = encode_svg(url).unwrap();
         assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>"));
+        #[cfg(feature = "ui")]
         assert!(nsh_core::svg::drawing(&svg).is_ok());
 
         let png = synthetic_qr_png(url);

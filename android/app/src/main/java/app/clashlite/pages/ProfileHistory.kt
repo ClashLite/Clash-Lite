@@ -1,0 +1,118 @@
+package app.clashlite.pages
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource as tr
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import app.clashlite.R
+import app.clashlite.android.*
+import app.clashlite.ui.*
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+
+private data class Version(val id: String, val time: Long, val count: Int?, val kind: String)
+
+@Composable
+internal fun UndoRemoval(client: ServiceClient, name: String, busy: Boolean, dismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(tr(R.string.mobile_removed, name), Modifier.weight(1f), maxLines = 1,
+            overflow = TextOverflow.Ellipsis, color = palette.onSurfaceVariant, fontSize = 14.sp)
+        LiteTool({ client.send("undo_remove", "removed" to name) }, enabled = !busy, tone = Tone.Accent) {
+            Text(tr(R.string.undo))
+        }
+        IconTool(R.drawable.ic_cancel_01, tr(R.string.mobile_undo_dismiss), !busy) {
+            client.send("dismiss_removal", "removed" to name, onAccepted = dismiss)
+        }
+    }
+}
+
+@Composable
+internal fun CopyProfile(client: ServiceClient, id: String, title: String, version: String?, close: () -> Unit) {
+    val initial = tr(R.string.mobile_copy_title, title)
+    var name by remember { mutableStateOf(initial) }
+    var pending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LiteDialog(tr(R.string.mobile_copy_profile), close) {
+        LiteField(name, tr(R.string.name)) { name = it }
+        Caption(tr(R.string.mobile_copy_note))
+        DialogFooter {
+            LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            LiteAction({
+                pending = true
+                scope.launch {
+                    if (client.request("copy_profile", "id" to id, "name" to name.trim(), "version" to version) != null)
+                        close()
+                    else pending = false
+                }
+            }, enabled = client.ready && !client.state.busy && !pending && name.isNotBlank()) {
+                Text(tr(R.string.save))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProfileHistory(client: ServiceClient, id: String, title: String, close: () -> Unit) {
+    val locale = LocalConfiguration.current.locales[0]
+    val formatter = remember(locale) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
+    }
+    var versions by remember(id) { mutableStateOf(emptyList<Version>()) }
+    var loading by remember(id) { mutableStateOf(true) }
+    var error by remember(id) { mutableStateOf(false) }
+    var selected by remember(id) { mutableStateOf<Version?>(null) }
+    var copy by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(client.ready, id) {
+        if (!client.ready) return@LaunchedEffect
+        loading = true
+        val response = client.request("profile_history", "id" to id)
+        error = response == null
+        versions = response?.array("rows")?.objects()?.map {
+            Version(it.text("id"), it.optLong("at").takeIf { time -> time > 0 } ?: it.optLong("saved"),
+                if (it.isNull("nodes")) null else it.optInt("nodes"), it.text("kind"))
+        }.orEmpty()
+        loading = false
+    }
+
+    val version = selected
+    when {
+        copy && version != null -> CopyProfile(client, id, title, version.id, close)
+        version != null -> LiteDialog(tr(R.string.restore), { selected = null }) {
+            Text(formatter.format(Date(version.time * 1000)), fontWeight = FontWeight.SemiBold)
+            Caption(tr(R.string.restore_hint))
+            DialogFooter {
+                LiteTool({ copy = true }, tone = Tone.Secondary) { Text(tr(R.string.mobile_copy_profile)) }
+                LiteAction({
+                    client.send("restore_version", "id" to id, "version" to version.id, onAccepted = close)
+                }, enabled = client.ready && !client.state.busy) { Text(tr(R.string.restore)) }
+            }
+        }
+        else -> LiteDialog(tr(R.string.history), close) {
+            when {
+                loading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                error -> Caption(tr(R.string.mobile_history_loading_failed))
+                versions.isEmpty() -> Caption(tr(R.string.mobile_no_history))
+                else -> versions.forEachIndexed { i, row ->
+                    if (i > 0) SettingDivider()
+                    val detail = when (row.kind) {
+                        "update" -> tr(R.string.update)
+                        "restore" -> tr(R.string.restore)
+                        "edit" -> tr(R.string.edit)
+                        else -> null
+                    }
+                    SettingRow(formatter.format(Date(row.time * 1000)), detail, open = { selected = row }) {
+                        row.count?.let { Caption(tr(R.string.mobile_count, it)) }
+                            ?: Caption(tr(R.string.mobile_history_open))
+                    }
+                }
+            }
+        }
+    }
+}

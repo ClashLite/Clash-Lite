@@ -534,13 +534,16 @@ pub fn start_with_paths(
     dir: PathBuf,
     exe: PathBuf,
     bundled_geo: PathBuf,
+    language: Option<crate::i18n::Language>,
     publish: impl Fn(Status) + Send + 'static,
     groups: impl Fn(crate::proxy::Reply) + Send + 'static,
     flows: impl Fn(crate::connections::Response) + Send + 'static,
     logs: impl Fn(Vec<crate::logs::Entry>) + Send + Sync + 'static,
     finished: impl FnOnce() + Send + 'static,
 ) -> Sender<Message> {
-    let saved = saved_prefs(&dir).map(|p| p.language).unwrap_or_default();
+    let saved = language
+        .or_else(|| saved_prefs(&dir).map(|p| p.language))
+        .unwrap_or_default();
     crate::i18n::apply(saved, crate::i18n::environment().iter().map(String::as_str));
     serve_with_geo(
         dir,
@@ -2011,7 +2014,11 @@ fn serve_with_geo(
                                 }
                             });
                         } else {
-                            let reply = c.controller.apply(req.clone(), &mut c.mode);
+                            let reply = c.controller.apply_for_profile(
+                                req.clone(),
+                                &mut c.mode,
+                                files.profiles.choices(),
+                            );
                             if reply.is_ok() && files.profiles.remember(req) {
                                 save_state(&path, &files, &mut view);
                                 view.mode = c.mode;

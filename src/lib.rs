@@ -43,7 +43,7 @@ pub mod network;
 pub mod platform;
 pub mod preferences;
 pub mod proxy;
-#[cfg(feature = "ui")]
+#[cfg(feature = "qr")]
 pub mod qr;
 pub mod regions;
 pub mod routing;

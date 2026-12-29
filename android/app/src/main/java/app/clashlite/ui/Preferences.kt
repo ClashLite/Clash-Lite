@@ -1,0 +1,162 @@
+package app.clashlite.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.*
+import app.clashlite.R
+
+// 按实际字体排布完整标签。优先一行，空间不足时均分两行，大字号回退到下拉选择。
+internal fun tabColumns(available: Int, cell: Int, count: Int): Int = when {
+    available >= count * cell -> count
+    available >= ((count + 1) / 2) * cell -> (count + 1) / 2
+    else -> 1
+}
+
+@Composable
+internal fun AdaptiveTabs(labels: List<String>, selected: Int, choose: (Int) -> Unit) {
+    val measure = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    val widest = remember(labels, measure, style) {
+        labels.maxOf { measure.measure(it, style, softWrap = false).size.width }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = with(density) {
+            tabColumns(constraints.maxWidth - 6.dp.roundToPx(), maxOf(48.dp.roundToPx(), widest + 15.dp.roundToPx()), labels.size)
+        }
+        if (columns == 1) {
+            ChoiceMenu("", labels, selected, choose)
+        } else Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            labels.chunked(columns).forEachIndexed { row, items ->
+                val start = row * columns
+                LiteSegments(items, (selected - start).takeIf { it in items.indices } ?: -1,
+                    compact = true, onCanvas = true) { choose(start + it) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingRow(
+    title: String, detail: String? = null, icon: Int? = null,
+    open: (() -> Unit)? = null, trailing: @Composable () -> Unit
+) {
+    val interaction = if (open == null) Modifier else Modifier.optionHover().clickable(role = Role.Button, onClick = open)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val limit = maxWidth * .54f
+        Row(Modifier.fillMaxWidth().then(interaction).heightIn(min = 54.dp).padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+                if (!detail.isNullOrBlank()) Caption(detail)
+            }
+            Box(Modifier.widthIn(max = limit), contentAlignment = Alignment.CenterEnd) { trailing() }
+        }
+    }
+}
+
+@Composable
+internal fun SettingAction(
+    title: String, action: String, detail: String? = null, icon: Int? = null,
+    enabled: Boolean = true, tone: Tone = Tone.Accent, click: () -> Unit
+) {
+    SettingRow(title, detail, icon) {
+        LiteTool(click, enabled = enabled, tone = tone) { Text(action) }
+    }
+}
+
+@Composable
+internal fun SettingSelect(
+    title: String, labels: List<String>, selected: Int, enabled: Boolean = true,
+    detail: String? = null, marks: List<Pair<Int,Boolean>>? = null, choose: (Int) -> Unit
+) {
+    var open by remember(enabled) { mutableStateOf(false) }
+    SettingRow(title, detail) {
+        LiteTool({ open = true }, enabled = enabled) {
+            marks?.getOrNull(selected)?.let { (id, monochrome) ->
+                if (monochrome) Glyph(id, size = 16.dp) else Image(painterResource(id), null, Modifier.size(16.dp))
+            }
+            Text(labels[selected], Modifier.weight(1f, fill = false))
+            Glyph(R.drawable.ic_arrow_down_01, size = 14.dp)
+        }
+        LitePopupMenu(open, { open = false }) {
+            labels.forEachIndexed { index, label ->
+                LiteMenuOption(label, index == selected) { open = false; if (index != selected) choose(index) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NumericSetting(title: String, value: Int, range: IntRange, enabled: Boolean, save: (Int) -> Unit) {
+    var editing by remember(value, enabled) { mutableStateOf(false) }
+    SettingRow(title) {
+        LiteTool({ editing = true }, enabled = enabled) {
+            Text(value.toString())
+            if (enabled) Glyph(R.drawable.ic_arrow_right_01, size = 15.dp)
+        }
+    }
+    if (editing && enabled) {
+        var draft by remember { mutableStateOf(value.toString()) }
+        val number = draft.toIntOrNull()
+        val valid = number != null && number in range
+        LiteDialog(title, { editing = false }, stringResource(R.string.cancel)) {
+            LiteField(draft, "${range.first}–${range.last}", error = !valid, keyboard = KeyboardType.Number) { input ->
+                if (input.length <= range.last.toString().length && input.all { it in '0'..'9' }) draft = input
+            }
+            DialogFooter(divided = true) {
+                LiteTool({ editing = false }) { Text(stringResource(R.string.cancel)) }
+                LiteAction({
+                    if (number != null && number in range) save(number)
+                    editing = false
+                }, enabled = valid && number != value) { Text(stringResource(R.string.save)) }
+            }
+        }
+    }
+}
+
+internal class ButtonAction(
+    val label: String, val icon: Int, val enabled: Boolean = true,
+    val tone: Tone = Tone.Secondary, val click: () -> Unit
+)
+
+// 独立操作按钮不维护选中项。按当前文字宽度为图标、间距和点击区域留出空间。
+@Composable
+internal fun ActionGrid(actions: List<ButtonAction>) {
+    if (actions.isEmpty()) return
+    val measure = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
+    val density = LocalDensity.current
+    val widest = remember(actions.map { it.label }, measure, style) {
+        actions.maxOf { measure.measure(it.label, style, softWrap = false).size.width }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = with(density) {
+            tabColumns(constraints.maxWidth + 4.dp.roundToPx(), widest + 64.dp.roundToPx(), actions.size)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            actions.chunked(columns).forEach { line ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    line.forEach { action ->
+                        LiteAction(action.click, Modifier.weight(1f), enabled = action.enabled,
+                            tone = action.tone, icon = action.icon) { Text(action.label) }
+                    }
+                    repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}

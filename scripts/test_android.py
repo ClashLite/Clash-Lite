@@ -13,9 +13,40 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import android
+import android_compose
 
 
 class AndroidHelperTests(unittest.TestCase):
+    def test_compose_load_segments_require_16k_even_for_a_single_library(self):
+        segment = "  LOAD   0x00 0x00 0x00 0x120 0x240 R E 0x4000"
+        android_compose.check_alignment(segment, "sample")
+        for invalid in ("", "  Type Offset Align", segment + "\n" + segment.replace("4000", "1000")):
+            with self.assertRaisesRegex(SystemExit, "16 KiB"):
+                android_compose.check_alignment(invalid, "sample")
+
+    def test_compose_packaging_preserves_verified_runtime_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            runtime = base / android_compose.ABI
+            runtime.mkdir()
+            apk = base / "dev.apk"
+            contents = {name: name.encode() for name in android_compose.RUNTIME}
+            for name, data in contents.items():
+                (runtime / name).write_bytes(data)
+
+            def pack(assets):
+                with zipfile.ZipFile(apk, "w") as bundle:
+                    for name, data in assets.items():
+                        bundle.writestr(f"lib/{android_compose.ABI}/{name}", data)
+
+            pack(contents)
+            android_compose.verify_packaged(base, apk)
+            for bad in ({}, dict(contents, **{"libconcord.so": b"stripped"}),
+                        dict(contents, **{"libnsh.so": b"unexpected"})):
+                pack(bad)
+                with self.assertRaises(SystemExit):
+                    android_compose.verify_packaged(base, apk)
+
     def test_dev_and_upgrade_identity_are_isolated(self):
         cfg = json.loads((android.ROOT / "nsh.json").read_text(encoding="utf-8"))
         before = json.dumps(cfg)

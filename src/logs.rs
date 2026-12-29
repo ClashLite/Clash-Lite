@@ -14,6 +14,20 @@ use std::{
 pub const LOG_PAGE: usize = 200;
 pub type LogRow = (u64, String, String);
 
+/// Both frontends filter in source order before applying their own page size.
+pub fn matching_rows<'a>(
+    entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
+    level: Option<&str>,
+    query: &str,
+) -> impl Iterator<Item = (u64, &'a str, &'a str)> {
+    entries
+        .into_iter()
+        .filter(move |(_, entry_level, message)| {
+            level.is_none_or(|level| level == *entry_level)
+                && (query.is_empty() || message.to_lowercase().contains(query))
+        })
+}
+
 /// Counts every matching record in source order, but owns messages only for rows on screen.
 pub fn visible_rows<'a>(
     entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
@@ -24,13 +38,7 @@ pub fn visible_rows<'a>(
     let capacity = limit.min(LOG_PAGE);
     let mut rows = Vec::with_capacity(capacity);
     let mut total = 0;
-    for (time, entry_level, msg) in entries {
-        if level.is_some_and(|level| level != entry_level) {
-            continue;
-        }
-        if !query.is_empty() && !msg.to_lowercase().contains(query) {
-            continue;
-        }
+    for (time, entry_level, msg) in matching_rows(entries, level, query) {
         total += 1;
         if rows.len() < limit {
             rows.push((time, entry_level.to_owned(), msg.to_owned()));
