@@ -217,6 +217,7 @@
     "unconfirmed": "无法确认切换结果  ·  {best}"
   },
   "proxy": {
+    "global_unavailable": "全局模式没有可用的代理节点，请检查节点或改用规则模式。",
     "restore_failed": "无法恢复代理组选择，请检查订阅。",
     "read_failed": "无法读取代理组，请刷新后重试。",
     "open_failed": "无法打开配置文件。",
@@ -435,6 +436,8 @@
     "routing_later": "分流已保存，下次启动时生效",
     "subscription_updated": "订阅已更新",
     "subscription_saved": "订阅已保存",
+    "subscription_removed": "订阅已删除",
+    "subscription_undone": "已撤销删除",
     "subscription_save_failed": "无法保存订阅，请检查目录权限。",
     "no_profile": "尚未导入订阅，无法启动代理。请先导入订阅链接或本地配置文件。",
     "profile_missing": "找不到当前订阅的配置文件，请在「订阅」中更新或重新导入。",

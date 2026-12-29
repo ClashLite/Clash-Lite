@@ -352,17 +352,22 @@ fun DialogFooter(
     }
 }
 
-// Status colors stay legible with white text in both themes, regardless of accent.
-internal fun noticeColor(kind: NoticeKind) = when (kind) {
-    NoticeKind.Normal -> Color.Black
-    NoticeKind.Success -> Color(0xff00866a)
-    NoticeKind.Failure -> Color(0xffc62d40)
+internal data class NoticeColors(val background: Color, val text: Color, val outline: Color? = null)
+
+// The pair stays independent of the user's accent and the current theme.
+internal fun noticeColors(kind: NoticeKind) = when (kind) {
+    NoticeKind.Normal -> NoticeColors(Color.Black, Color.White)
+    NoticeKind.Success -> NoticeColors(Color(0xffd1fae5), Color(0xff065f46), Color(0xffa7f3d0))
+    NoticeKind.Failure -> NoticeColors(Color(0xffc62d40), Color.White)
 }
 
 @Composable
 internal fun Capsule(notice: Notice, modifier: Modifier) {
+    val colors = noticeColors(notice.kind)
     Surface(modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape,
-        color = noticeColor(notice.kind), contentColor = Color.White, shadowElevation = 8.dp) {
+        color = colors.background, contentColor = colors.text,
+        border = colors.outline?.let { BorderStroke(1.dp, it) },
+        shadowElevation = if (notice.kind == NoticeKind.Success) 4.dp else 8.dp) {
         Text(notice.message, Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
             fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
             style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))

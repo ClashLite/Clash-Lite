@@ -872,16 +872,26 @@ impl Controller {
         )?;
         Ok(())
     }
-    pub(crate) fn bind_global(&self, choices: Option<&Choices>) -> Result<(), String> {
-        let before = snapshot(self.call("GET", "/proxies", None)?, ProxyMode::Global)?;
-        let (group, target) =
-            global_binding(&before, choices).ok_or(crate::i18n::t().proxy.restore_failed)?;
+    pub(crate) fn bind_global(&self, choices: Option<&Choices>) -> Result<(), &'static str> {
+        let strings = &crate::i18n::t().proxy;
+        let value = self.call("GET", "/proxies", None).map_err(|_| fail())?;
+        let before = snapshot(value, ProxyMode::Global).map_err(|_| fail())?;
+        let (group, target) = global_binding(&before, choices).ok_or_else(|| {
+            if choices.is_some_and(|c| c.pinned.contains_key(GLOBAL)) {
+                strings.restore_failed
+            } else {
+                strings.global_unavailable
+            }
+        })?;
         if group.now != target {
-            self.select(GLOBAL, target)?;
+            self.select(GLOBAL, target)
+                .map_err(|_| strings.restore_failed)?;
             // A successful PUT alone does not prove that the active selector changed.
-            let current = self.call("GET", "/proxies/GLOBAL", None)?;
+            let current = self
+                .call("GET", "/proxies/GLOBAL", None)
+                .map_err(|_| fail())?;
             if current["now"].as_str() != Some(target) {
-                return Err(crate::i18n::t().proxy.restore_failed.into());
+                return Err(strings.restore_failed);
             }
         }
         Ok(())

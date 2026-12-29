@@ -1123,9 +1123,7 @@ impl Core {
             choices.restore(&core.controller, core.mode)?;
         }
         if core.mode == crate::proxy::ProxyMode::Global {
-            core.controller
-                .bind_global(choices)
-                .map_err(|_| crate::i18n::t().proxy.restore_failed)?;
+            core.controller.bind_global(choices)?;
         }
         Ok(core)
     }

@@ -217,6 +217,7 @@
     "unconfirmed": "Unable to confirm the switch  ·  {best}"
   },
   "proxy": {
+    "global_unavailable": "Global mode needs a proxy. Check your nodes or use Rule mode.",
     "restore_failed": "Unable to restore proxy group selections. Check the subscription.",
     "read_failed": "Unable to read proxy groups. Refresh and try again.",
     "open_failed": "Unable to open the configuration file.",
@@ -435,6 +436,8 @@
     "routing_later": "Routing saved. It takes effect the next time the service starts",
     "subscription_updated": "Subscription updated",
     "subscription_saved": "Subscription saved",
+    "subscription_removed": "Subscription deleted",
+    "subscription_undone": "Deletion undone",
     "subscription_save_failed": "Unable to save the subscription. Check folder permissions.",
     "no_profile": "No subscription yet, so the proxy cannot start. Import a subscription link or a local configuration file first.",
     "profile_missing": "The current subscription's configuration file is missing. Update or re-import it under Subscriptions.",

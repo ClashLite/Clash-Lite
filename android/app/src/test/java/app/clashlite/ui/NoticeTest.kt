@@ -14,13 +14,20 @@ class NoticeTest {
     private val idle = Overview(phase = "idle")
     private val live = Overview(phase = "running", connected = true)
 
-    @Test fun colorsAreIndependentOfThemeAndLegibleOnWhiteText() {
-        val expected = mapOf(NoticeKind.Normal to 0xff000000, NoticeKind.Success to 0xff00866a,
-            NoticeKind.Failure to 0xffc62d40)
-        for ((type, color) in expected) {
-            val background = noticeColor(type)
-            assertEquals(color.toInt(), background.toArgb())
-            assertTrue(1.05f / (background.luminance() + .05f) >= 4.5f)
+    @Test fun everyNoticeHasItsOwnLegibleForegroundAndBackground() {
+        val expected = mapOf(
+            NoticeKind.Normal to (0xff000000 to 0xffffffff),
+            NoticeKind.Success to (0xffd1fae5 to 0xff065f46),
+            NoticeKind.Failure to (0xffc62d40 to 0xffffffff)
+        )
+        for ((kind, pair) in expected) {
+            val colors = noticeColors(kind)
+            assertEquals(kind.name, pair.first.toInt(), colors.background.toArgb())
+            assertEquals(kind.name, pair.second.toInt(), colors.text.toArgb())
+            val ink = colors.text.luminance()
+            val fill = colors.background.luminance()
+            val ratio = (maxOf(ink, fill) + .05f) / (minOf(ink, fill) + .05f)
+            assertTrue(kind.name, ratio >= 4.5f)
         }
     }
 

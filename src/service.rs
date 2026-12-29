@@ -687,7 +687,7 @@ fn serve_with_geo(
         let mut dns_restart = false;
         // Status is rebuilt during a core restart. Keep the operation identity
         // through download, validation and applying the active profile.
-        let refreshing = std::cell::Cell::new(None);
+        let catalog_change = std::cell::Cell::new(catalog::PendingChange::Save);
         let proxy_started_at = std::cell::Cell::new(0u64);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
@@ -710,9 +710,9 @@ fn serve_with_geo(
             status.geo = geo.borrow().clone();
             status.library.busy = busy;
             if !busy {
-                refreshing.set(None);
+                catalog_change.set(catalog::PendingChange::Save);
             }
-            status.library.refreshing = refreshing.get();
+            status.library.refreshing = catalog_change.get().refreshing();
             status.update_prompt = updater.prompt;
             status.update_confirm = updater.confirm;
             (*status.update).clone_from(&updater.state);
@@ -2108,6 +2108,7 @@ fn serve_with_geo(
                             continue;
                         }
                         catalog::UndoStart::Started => {
+                            catalog_change.set(catalog::PendingChange::Undo);
                             view.library.automatic = false;
                             view.library.result = None;
                         }
@@ -2130,14 +2131,11 @@ fn serve_with_geo(
                         folder: &dir,
                         port: core.as_ref().and_then(|c| c.http_port),
                     };
-                    let refresh_id = match &op {
-                        Operation::Update(id) => Some(*id),
-                        _ => None,
-                    };
+                    let accepted = catalog::PendingChange::for_operation(&op);
                     match catalog::start_operation(cx, op) {
                         catalog::OperationStart::Busy => continue,
                         catalog::OperationStart::Started(batch) => {
-                            refreshing.set(refresh_id);
+                            catalog_change.set(accepted);
                             view.library.automatic = automatic;
                             view.library.result = None;
                             view.library.updates = batch.then(crate::subscriptions::Batch::default);
@@ -2452,22 +2450,24 @@ fn serve_with_geo(
                                     n => t().service.restored_partial(added, n),
                                 })
                             } else {
-                                Ok(if routing {
-                                    if resume.is_some() {
+                                use catalog::PendingChange;
+                                let notice = match catalog_change.get() {
+                                    PendingChange::Remove => t().service.subscription_removed,
+                                    PendingChange::Undo => t().service.subscription_undone,
+                                    _ if routing && resume.is_some() => {
                                         t().service.routing_restarted
-                                    } else {
-                                        t().service.routing_later
                                     }
-                                } else if old.current() == files.yaml
-                                    && old.smart_checked() != files.profiles.smart_checked()
-                                {
-                                    t().smart.checked
-                                } else if refreshing.get().is_some() {
-                                    t().service.subscription_updated
-                                } else {
-                                    t().service.subscription_saved
-                                }
-                                .into())
+                                    _ if routing => t().service.routing_later,
+                                    _ if old.current() == files.yaml
+                                        && old.smart_checked()
+                                            != files.profiles.smart_checked() =>
+                                    {
+                                        t().smart.checked
+                                    }
+                                    PendingChange::Refresh(_) => t().service.subscription_updated,
+                                    PendingChange::Save => t().service.subscription_saved,
+                                };
+                                Ok(notice.into())
                             }
                         } else {
                             candidate.cleanup(&files, &dir);

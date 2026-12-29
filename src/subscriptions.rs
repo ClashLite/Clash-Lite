@@ -2521,9 +2521,12 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
             listener.local_addr().unwrap()
         );
         let remote = yaml.replace("direct", "rule");
-        let changed = remote.replace("rule\n", "global\n");
+        let empty_global = remote.replace("rule\n", "global\n");
+        let changed = format!(
+            "{empty_global}proxies:\n  - {{name: LocalQA, type: http, server: 127.0.0.1, port: 1}}\n"
+        );
         std::thread::spawn(move || {
-            for body in [&remote, &changed, "<html>invalid</html>"] {
+            for body in [&remote, &empty_global, &changed, "<html>invalid</html>"] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf).unwrap();
@@ -2646,6 +2649,15 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
         let s = op(Operation::Select(2), true);
         assert!(s.library.cards[1].routes.apps.is_empty());
         assert_eq!(s.mode.as_str(), "rule");
+        // A refresh can require global mode without supplying a selectable proxy.
+        // Preserve the existing rule mode and saved configuration, then allow a valid retry.
+        let saved = fs::read(root.join("files.json")).unwrap();
+        let blocked = op(Operation::Update(2), false);
+        assert_eq!(blocked.phase, Phase::Running);
+        assert_eq!(blocked.mode.as_str(), "rule");
+        assert_eq!(saved, fs::read(root.join("files.json")).unwrap());
+        let error = blocked.library.result.unwrap().unwrap_err();
+        assert!(error.contains(t().proxy.global_unavailable), "{error}");
         let s = op(Operation::Update(2), true);
         assert_eq!(s.phase, Phase::Running);
         assert_eq!(s.mode.as_str(), "global");
@@ -2669,24 +2681,44 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
         assert_eq!(s.yaml, "工作");
         op(Operation::Update(1), true);
         let s = op(Operation::Remove(2), true);
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_removed
+        );
         assert_eq!(s.mode.as_str(), "direct");
         assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
         // The card removed before it is kept, with its cache, until it can no longer be
         // undone; coming back it is the enabled configuration again.
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 2);
         let s = op(Operation::UndoRemove, true);
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_undone
+        );
         assert_eq!(s.library.cards.len(), 2);
         assert_eq!(s.yaml, "工作");
         let s = op(Operation::Remove(2), true);
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_removed
+        );
         assert_eq!(s.mode.as_str(), "direct");
         assert_eq!(s.library.removed.as_deref(), Some("工作"));
         // The next change to a card's content ends the undo and takes the file.
         let s = op(save(yaml.replace("direct", "rule")), true);
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_saved
+        );
         assert!(s.library.removed.is_none());
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);
         // Local-only service stops when the final card is removed.
         assert_eq!(s.network, crate::network::Mode::Local);
         let removed = op(Operation::Remove(1), true);
+        assert_eq!(
+            removed.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_removed
+        );
         assert_eq!(removed.phase, Phase::Idle);
         assert!(removed.library.cards.is_empty());
         assert_eq!(

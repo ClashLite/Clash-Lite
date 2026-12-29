@@ -9,6 +9,33 @@ use std::{
     },
 };
 
+/// Keep the accepted operation alongside the single catalog worker. Status is
+/// rebuilt if the active profile restarts, so it cannot carry this distinction.
+#[derive(Clone, Copy)]
+pub(super) enum PendingChange {
+    Save,
+    Refresh(u64),
+    Remove,
+    Undo,
+}
+
+impl PendingChange {
+    pub(super) fn for_operation(op: &Operation) -> Self {
+        match op {
+            Operation::Update(id) => Self::Refresh(*id),
+            Operation::Remove(_) => Self::Remove,
+            _ => Self::Save,
+        }
+    }
+
+    pub(super) fn refreshing(self) -> Option<u64> {
+        match self {
+            Self::Refresh(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 /// Whether an undone removal becomes the enabled card again: only when it was
 /// active before removal and the card it fell back to is still the enabled one.
 fn undo_reclaim(was_active: bool, active: Option<u64>, fallback: Option<u64>) -> bool {
