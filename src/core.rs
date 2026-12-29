@@ -280,7 +280,12 @@ fn validate_provider_references(v: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
+    sanitized_profile(raw, api, secret).map(|(v, _)| v)
+}
+
+fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, Option<bool>)> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
     v.apply_merge().map_err(|_| invalid())?;
     // Nodes and selectors share Concord's target namespace after YAML merges.
@@ -305,6 +310,12 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
     // DNS listener or changing resolution for unrelated hosts. The policy is
     // moved out here because the retain below drops the profile's whole
     // `dns` subtree anyway.
+    // Keep only the hosts lookup preference for Android's generated resolver.
+    // Never copy the subscription's listen address or upstream servers.
+    let use_hosts = v
+        .get("dns")
+        .and_then(|dns| dns.get("use-hosts"))
+        .and_then(Value::as_bool);
     let split_dns = match v.get_mut("dns") {
         Some(dns) if dns.get("enable").and_then(Value::as_bool) == Some(true) => dns
             .as_mapping_mut()
@@ -350,7 +361,7 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         v["find-process-mode"] = "always".into();
     }
     v["log-level"] = "silent".into();
-    Ok(v)
+    Ok((v, use_hosts))
 }
 const FALLBACK_DNS: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -606,8 +617,8 @@ fn prepare(
     secret: &str,
     prefs: Preferences,
     dns: &crate::dns::Settings,
-) -> Result<(Value, Vec<Reservation>)> {
-    let mut v = sanitized(raw, api, secret)?;
+) -> Result<(Value, Vec<Reservation>, Option<bool>)> {
+    let (mut v, use_hosts) = sanitized_profile(raw, api, secret)?;
     if dns.custom {
         dns.validate()?;
         dns.apply(&mut v);
@@ -654,7 +665,7 @@ fn prepare(
         v[key] = guard.number.into();
         ports.push(guard);
     }
-    Ok((v, ports))
+    Ok((v, ports, use_hosts))
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
@@ -700,6 +711,23 @@ pub struct Core {
 }
 /// The SOCKS bridge sends DNS as ordinary UDP to public resolvers. Android
 /// must hand its TUN to Concord for the configured resolver or UID rules.
+#[cfg(any(target_os = "android", test))]
+fn prepare_android_dns(config: &mut Value, use_hosts: Option<bool>) {
+    // App rules alone can select the inherited TUN after route overlays.
+    // Without a resolver, Android sends DNS to a peer with no upstream.
+    if config.get("dns").is_none() && requires_android_tun(config) {
+        prepare_tun_dns(config, Vec::new);
+        if let Some(enabled) = use_hosts {
+            config["dns"]["use-hosts"] = enabled.into();
+        }
+        config["dns"]["ipv6"] = config
+            .get("ipv6")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            .into();
+    }
+}
+
 #[cfg(any(target_os = "android", test))]
 fn requires_android_tun(config: &Value) -> bool {
     fn conditions(line: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -869,11 +897,13 @@ pub fn inspect(
     raw: &str,
     routes: &crate::routing::Routes,
 ) -> Result<usize> {
-    let mut v = sanitized(raw, 1, "validation")?;
+    let (mut v, _use_hosts) = sanitized_profile(raw, 1, "validation")?;
     if let Some(active) = &routes.smart {
         active.apply_dns(&mut v)?;
     }
     crate::routing::overlay_in(&mut v, routes, dir)?;
+    #[cfg(target_os = "android")]
+    prepare_android_dns(&mut v, _use_hosts);
     crate::geo::stage(exe, dir)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
@@ -946,7 +976,7 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
     if raw.len() > 8388608 {
         return Err(crate::i18n::t().proxy.too_large);
     }
-    let mut v = sanitized(&raw, 0, REDACTED)?;
+    let (mut v, _use_hosts) = sanitized_profile(&raw, 0, REDACTED)?;
     if files.dns.custom {
         files.dns.validate()?;
         files.dns.apply(&mut v);
@@ -975,6 +1005,8 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
     if let Some(routes) = files.profiles.routes() {
         crate::routing::overlay_in(&mut v, routes, dir)?;
     }
+    #[cfg(target_os = "android")]
+    prepare_android_dns(&mut v, _use_hosts);
     redact_value(&mut v);
     serde_yaml::to_string(&v).map_err(|_| invalid())
 }
@@ -1063,7 +1095,8 @@ impl Core {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| crate::i18n::t().core.secret_failed)?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
-        let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
+        let (mut v, reservations, _use_hosts) =
+            prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
         if !files.dns.custom
             && !files.prefs.secure_dns
             && let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref())
@@ -1094,6 +1127,8 @@ impl Core {
         if let Some(routes) = files.profiles.routes() {
             crate::routing::overlay_in(&mut v, routes, dir)?;
         }
+        #[cfg(target_os = "android")]
+        prepare_android_dns(&mut v, _use_hosts);
         let bundled_geo = files
             .bundled_geo
             .as_deref()
@@ -1305,7 +1340,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_tun_pins_default_dns_before_hot_switch() {
-        let (mut v, _) = prepare(
+        let (mut v, ..) = prepare(
             "mode: direct",
             1,
             "test",
@@ -1390,7 +1425,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
     fn macos_tun_preserves_explicit_dns_and_split_policy() {
         let raw =
             "mode: direct\ndns: {enable: true, nameserver-policy: {'+.corp.test': [192.0.2.1]}}";
-        let (mut v, _) =
+        let (mut v, ..) =
             prepare(raw, 1, "test", Preferences::default(), &Default::default()).unwrap();
         prepare_tun_dns(&mut v, || vec!["192.0.2.53".to_owned()]);
         assert_eq!(v["dns"]["nameserver"][0], "192.0.2.53");
@@ -1409,7 +1444,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             fallback: vec!["system".into(), "192.0.2.2".into()],
             ..Default::default()
         };
-        let (mut v, _) = prepare("mode: direct", 1, "test", Preferences::default(), &dns).unwrap();
+        let (mut v, ..) = prepare("mode: direct", 1, "test", Preferences::default(), &dns).unwrap();
         prepare_tun_dns(&mut v, || vec!["192.0.2.53".to_owned()]);
         assert_eq!(v["dns"]["nameserver"][0], "https://dns.example/dns-query");
         assert_eq!(v["dns"]["default-nameserver"][0], "192.0.2.53");
@@ -1425,7 +1460,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         crate::service::verify_core(&exe).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let api = free().unwrap();
-        let (mut v, _) = prepare(
+        let (mut v, ..) = prepare(
             "mode: direct",
             api.local_addr().unwrap().port(),
             "test",
@@ -1468,6 +1503,32 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         assert!(!needs(
             "rules: ['RULE-SET,sites,UID']\nrule-providers:\n  sites: {type: inline, behavior: classical, payload: ['DOMAIN,example.test']}"
         ));
+    }
+
+    #[test]
+    fn android_owner_tunnel_resolves_domains_without_exposing_profile_listeners() {
+        let (mut v, _use_hosts) = sanitized_profile(
+            "dns: {enable: true, use-hosts: false, listen: '0.0.0.0:53'}\nrules: ['PROCESS-NAME,app.test,DIRECT']",
+            1,
+            "test",
+        )
+        .unwrap();
+        assert!(requires_android_tun(&v));
+        prepare_android_dns(&mut v, _use_hosts);
+        assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+        assert_eq!(v["dns"]["enable"], true);
+        assert!(v["dns"].get("listen").is_none());
+        assert_eq!(v["dns"]["use-hosts"], false);
+        assert_eq!(v["tun"]["enable"], false);
+        for yaml in [
+            "mode: direct",
+            "dns: {enable: true, enhanced-mode: redir-host, nameserver: [192.0.2.53]}",
+        ] {
+            let mut value: Value = serde_yaml::from_str(yaml).unwrap();
+            let before = value.clone();
+            prepare_android_dns(&mut value, Some(false));
+            assert_eq!(value, before);
+        }
     }
 
     #[test]
@@ -1514,7 +1575,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             secure_dns: true,
             ..Default::default()
         };
-        let (v, _) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
         assert_eq!(v["dns"]["nameserver"][1], "tls://1.0.0.1:853");
         assert!(v["dns"].get("listen").is_none());
         assert_eq!(v["tun"]["enable"], false);
@@ -1527,20 +1588,20 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             ipv6: false,
             ..Default::default()
         };
-        let (v, _) = prepare(raw, 1, "test", off, &Default::default()).unwrap();
+        let (v, ..) = prepare(raw, 1, "test", off, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], false);
         assert_eq!(v["dns"]["ipv6"], false);
-        let (v, _) = prepare("mode: direct", 1, "test", off, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", off, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], false);
         assert!(v.get("dns").is_none());
         let on = Preferences {
             ipv6: true,
             ..Default::default()
         };
-        let (v, _) = prepare(raw, 1, "test", on, &Default::default()).unwrap();
+        let (v, ..) = prepare(raw, 1, "test", on, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], true);
         assert!(v["dns"].get("ipv6").is_none());
-        let (v, _) = prepare("mode: direct", 1, "test", on, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", on, &Default::default()).unwrap();
         assert!(v.get("ipv6").is_none());
     }
     #[test]
@@ -1665,7 +1726,7 @@ dns:
 
     #[test]
     fn lan_access_is_opt_in_and_limited_to_private_ranges() {
-        let (v, _) = prepare(
+        let (v, ..) = prepare(
             "mode: direct",
             1,
             "test",
@@ -1679,7 +1740,7 @@ dns:
             allow_lan: true,
             ..Default::default()
         };
-        let (v, _) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
         if cfg!(target_os = "android") {
             assert_eq!(v["allow-lan"], false);
             assert_eq!(v["bind-address"], "127.0.0.1");
@@ -2332,7 +2393,7 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
     }
     #[test]
     fn restricts_inbound_and_controller() {
-        let (v,p)=prepare("mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{}]\ndns: {listen: ':53'}",1,"new",Preferences::default(),&Default::default()).unwrap();
+        let (v, p, ..)=prepare("mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{}]\ndns: {listen: ':53'}",1,"new",Preferences::default(),&Default::default()).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(v["mode"], "direct");
         assert_eq!(v["secret"], "new");
@@ -2364,7 +2425,7 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         let busy = free().unwrap();
         let first = busy.local_addr().unwrap().port();
         let raw = format!("mixed-port: {first}\nport: {first}");
-        let (v, guards) =
+        let (v, guards, ..) =
             prepare(&raw, 1, "", Preferences::default(), &Default::default()).unwrap();
         assert!(guards[0].number > first);
         // HTTP only requires TCP. A lower port with busy UDP may still be usable.
@@ -2392,7 +2453,7 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
             secure_dns: true,
             ..Default::default()
         };
-        let (mut config, _ports) = prepare(raw, 0, "test", prefs, &Default::default()).unwrap();
+        let (mut config, _ports, ..) = prepare(raw, 0, "test", prefs, &Default::default()).unwrap();
         let routes = Routes {
             groups: vec![Group {
                 name: "Office".into(),
