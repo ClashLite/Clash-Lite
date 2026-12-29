@@ -70,10 +70,7 @@ fn main() {
     let visible = if reloading {
         std::fs::read(dir.join("dev-visible")).map_or(!silent, |state| state == b"1")
     } else {
-        !opts.start_hidden(
-            (opts.login || !cfg!(windows))
-                && service::saved_prefs(&dir).is_some_and(|p| p.silent_start),
-        )
+        !opts.start_hidden(service::saved_prefs(&dir).is_some_and(|p| p.silent_start))
     };
     #[cfg(target_os = "macos")]
     let visible = if mac_lite::is_helper_process() {

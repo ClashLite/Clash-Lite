@@ -343,12 +343,15 @@ pub(super) fn startup_section(
     let mut body = view()
         .gap(px(2.))
         .child(b4_row(
-            if cfg!(windows) {
-                st.startup.login_window_display
-            } else {
-                st.startup.window_display
-            },
-            None,
+            st.startup.window_display,
+            Some(
+                if cfg!(target_os = "linux") {
+                    st.startup.silent_hint_linux
+                } else {
+                    st.startup.silent_hint
+                }
+                .to_owned(),
+            ),
             mode_dropdown,
         ))
         .child(b4_row(

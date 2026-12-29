@@ -26,7 +26,7 @@ pub enum Outcome {
 
 impl Options {
     pub fn start_hidden(&self, tray_preference: bool) -> bool {
-        self.silent || (tray_preference && (self.login || !cfg!(windows)))
+        self.silent || tray_preference
     }
 }
 
@@ -134,15 +134,15 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn manual_launch_ignores_tray_preference() {
+    fn start_hidden_respects_tray_preference_and_flags() {
         let Outcome::Run(login) = parse(["clashlite", "--login"]) else {
             panic!()
         };
         assert!(login.start_hidden(true));
         assert!(!login.start_hidden(false));
-        assert!(!Options::default().start_hidden(true));
+        assert!(Options::default().start_hidden(true));
+        assert!(!Options::default().start_hidden(false));
         assert!(
             Options {
                 silent: true,
