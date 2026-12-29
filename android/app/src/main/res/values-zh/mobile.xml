@@ -669,4 +669,5 @@
     <string name="enhance_recover">重建扩展库</string>
     <string name="enhance_recover_note">将旧扩展库移到应用私有目录备份，再创建空扩展库。订阅和已有副本会保留。</string>
     <string name="enhance_recovered">扩展库已重建</string>
+    <string name="overlay_delete_count">涉及 %1$d 条规则、%2$d 个分组和 %3$d 条代理链</string>
 </resources>

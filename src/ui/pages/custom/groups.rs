@@ -451,39 +451,6 @@ pub(super) fn strategy_icon(kind: &str) -> &'static str {
 // Candidate indexing, filtering, batching, ordering, and validation
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct GroupRefs {
-    pub(super) rules: usize,
-    pub(super) groups: usize,
-    pub(super) chains: usize,
-}
-
-impl GroupRefs {
-    pub(super) fn any(self) -> bool {
-        self.rules > 0 || self.groups > 0 || self.chains > 0
-    }
-}
-
-pub(super) fn group_references(name: &str, lists: &Lists, editing_idx: Option<usize>) -> GroupRefs {
-    let rules = lists.rules.iter().filter(|r| r.target == name).count();
-    let groups = lists
-        .groups
-        .iter()
-        .enumerate()
-        .filter(|(idx, g)| Some(*idx) != editing_idx && g.members.iter().any(|m| m == name))
-        .count();
-    let chains = lists
-        .chains
-        .iter()
-        .filter(|ch| ch.hops.iter().any(|h| h == name))
-        .count();
-    GroupRefs {
-        rules,
-        groups,
-        chains,
-    }
-}
-
 fn is_generated_chain_hop(name: &str, chain_names: &HashSet<&str>) -> bool {
     chain_names.iter().any(|ch| {
         name.strip_prefix(ch)

@@ -13,6 +13,8 @@ use std::{
 
 #[derive(Default)]
 pub struct RuleList {
+    /// A successfully read profile may legitimately declare zero rules.
+    pub loaded: bool,
     pub items: Vec<crate::routing::Rule>,
     pub processes: std::collections::HashSet<String>,
 }
@@ -24,7 +26,11 @@ impl RuleList {
             .filter_map(|rule| rule.process())
             .map(str::to_lowercase)
             .collect();
-        Self { items, processes }
+        Self {
+            loaded: true,
+            items,
+            processes,
+        }
     }
 }
 
@@ -761,6 +767,24 @@ pub fn route_targets() -> Arc<Vec<(String, bool)>> {
 pub fn rules() -> Arc<RuleList> {
     Arc::clone(&state().lock().unwrap().rules)
 }
+/// Consistent source rules, destination names and revisions for mobile queries.
+pub struct RoutingView {
+    pub rules: Arc<RuleList>,
+    pub targets: Arc<Vec<(String, bool)>>,
+    pub revision: u64,
+    pub version: u64,
+}
+
+pub fn routing_view() -> RoutingView {
+    let current = state().lock().expect("session");
+    RoutingView {
+        rules: current.rules.clone(),
+        targets: current.route_targets.clone(),
+        revision: rules_rev(),
+        version: current.library_results,
+    }
+}
+
 /// Pair original rule positions with the revision that owns them.
 pub fn rules_view() -> (Arc<RuleList>, u64) {
     let current = state().lock().expect("session");
@@ -845,7 +869,9 @@ pub fn note_groups(reply: crate::proxy::Reply) {
                 return;
             }
             let error_changed = state.error.take().is_some();
-            let rules_changed = state.rules.items != rules.items || *state.route_targets != targets;
+            let rules_changed = !state.rules.loaded
+                || state.rules.items != rules.items
+                || *state.route_targets != targets;
             if rules_changed {
                 state.rules = rules;
                 state.route_targets = Arc::new(targets);
@@ -1491,6 +1517,24 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     release_ui_caches();
     assert!(rules().items.is_empty());
     assert!(route_targets().is_empty());
+    assert!(!routing_view().rules.loaded);
+    let vacant = rules_rev();
+    let empty = || {
+        Ok(Snapshot {
+            rules: Some(Vec::new()),
+            ..Default::default()
+        })
+    };
+    note_groups(empty());
+    assert!(routing_view().rules.loaded);
+    let loaded = rules_rev();
+    assert!(
+        loaded > vacant,
+        "first successful read of an empty file must wake readers"
+    );
+    note_groups(empty());
+    assert_eq!(rules_rev(), loaded);
+    release_ui_caches();
 }
 
 #[test]

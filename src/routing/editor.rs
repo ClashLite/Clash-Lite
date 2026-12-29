@@ -34,21 +34,8 @@ pub fn rename_references(
     }
 }
 
-/// Apply the desktop editor's confirmed deletion to a draft, before the service
-/// validates and atomically persists the complete overlay.
-pub fn remove_references(
-    rules: &mut Vec<Custom>,
-    groups: &mut Vec<Group>,
-    chains: &mut Vec<Chain>,
-    name: &str,
-) {
-    rules.retain(|r| r.target != name);
-    for group in &mut *groups {
-        group.members.retain(|m| m != name);
-    }
-    groups.retain(|g| !g.members.is_empty());
-    chains.retain(|c| !c.hops.iter().any(|m| m == name));
-}
+mod removal;
+pub use removal::{References, Removal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupField {

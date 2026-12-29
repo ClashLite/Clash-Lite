@@ -678,4 +678,5 @@
     <string name="enhance_recover">Rebuild library</string>
     <string name="enhance_recover_note">The damaged library will be backed up in private app storage. A new, empty extension library will be created. Existing profiles and copies are kept.</string>
     <string name="enhance_recovered">Extension library rebuilt</string>
+    <string name="overlay_delete_count">Rules %1$d · Groups %2$d · Chains %3$d</string>
 </resources>

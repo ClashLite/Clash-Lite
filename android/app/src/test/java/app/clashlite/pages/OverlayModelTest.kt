@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OverlayModelTest {
+    @Test fun groupAndChainDeletionRequiresTheImpactOfTheSavedVersion() {
+        val saved = OverlayDraft(version = 43L, index = 1)
+        assertTrue(saved.canDelete(OverlaySection.Rule))
+        assertFalse(saved.copy(index = null).canDelete(OverlaySection.Rule))
+        for (section in listOf(OverlaySection.Group, OverlaySection.Chain)) {
+            assertFalse(saved.canDelete(section))
+            val impact = RemovalImpact(4, 3, 1, false)
+            val draft = saved.copy(impact = impact)
+            assertTrue(impact.related)
+            assertTrue(draft.canDelete(section))
+            assertEquals(impact, draft.toggle("A").copy(name = "edit").impact)
+            assertFalse(saved.copy(impact = impact.copy(rules = -1)).canDelete(section))
+            assertFalse(saved.copy(impact = impact.copy(blocked = true)).canDelete(section))
+            val independent = RemovalImpact(0, 0, 0, false)
+            assertFalse(independent.related)
+            assertTrue(saved.copy(impact = independent).canDelete(section))
+        }
+    }
+
     @Test fun entryGroupsAreOnlyForTheFirstHop() {
         assertEquals("members", overlayScope(OverlaySection.Group, 200))
         assertEquals("entry", overlayScope(OverlaySection.Chain, 0))

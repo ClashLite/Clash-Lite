@@ -123,6 +123,12 @@
 | [x] | M03–M19 · M16 后复跑 | Windows x64，`suite-mobile5.log`、`gate-20.log` | 13 组共 52 项通过。包括 Windows 规则集请求、升级迁移、运行中换解析器、配置检查、失败回滚、扩展与节点编辑。仓库门禁通过，含 515 项共享库、231 项桌面和 88 项 Android 入口测试。协议矩阵另计，见[逐项清单](android-protocols.md) |
 | [x] | M16 · 高级 DNS | Dev 1b0493e4，125 项 JVM 测试，Lint 0 错误 | 9 项网络入口、3 项应用范围、3 组 IPv6 组合通过。五个回环 DNS 服务分辨节点、直连、分域、普通、指定备用查询。切换真实地址并遵循分流后再验证两次回包。旧表单被拒，恢复默认重新启用自动引导解析。隧道预览不返回包名或范围指纹 |
 | [ ] | M16 · 高级网络真机 | 独立 Dev，限两个 QA 包 | 核对预览、取消、保存、重开、启停前后实际 DNS 去向及 MTU、IPv6 与系统回包。隐藏的备用条件不阻断编辑，预览不能触发 VPN 授权 |
+| [x] | M13 · 分组和链路删除 | `m13-delete-red1.log`、`m13-delete-green4.log`、`m13-delete-ui2.log` | 旧实现遗留间接引用，且未识别网站引用了将被删除的链。修复后 2 项依赖图、6 项移动接口、9 项桌面编辑器通过。含 4,097 层、循环、共享子组、部分成员及外部引用阻断 |
+| [x] | M01、M14 · 规则未读完 | `m14-flow8.log`、`m14-empty-red.log`、`m14-empty-green.log`、`m14-flow9.log` | 先复现删除后预览丢失及空规则首读不通知，再核对从连接页冷读、有效空列表、同一快照不重复唤醒、重排、删除及回退原规则。确认只重读查询 |
+| [x] | M16 · 指定直连解析 | `m16-tun-red2.log`、`m16-tun-green.log`、`m16-net6.log`、`m14-flow9.log` | 修复 Windows 直连覆盖自选上游。自定义与加密 DNS 的生成配置对照 Android，显式直连上游保留。12 项网络复测和标记 124 的本地实收通过 |
+| [ ] | M13 · 删除与匹配真机 | Dev，合成分组与引用 | 先查看影响数量再取消，网站引用时不可删除。解除后删除入口分组，立即预览匹配，核对剩余规则的真实出口 |
+| [x] | M01、M10、M13、M14 · 出口矩阵 | Windows x64，`m14-flow9.log` 至 `m14-flow12.log`，Dev 126d16f4 | [25 条实收连接](#分流与连接矩阵)连续 4 轮通过。两次双跳逐一校验 A 到 B 的目的地址与双向字节。ARM64 Dev 编译、127 项 JVM 通过，Lint 0 错误、19 条警告。实际 VPN 与手机对话框单列 |
+| [x] | M01–M19 · 分流调整后复跑 | Windows x64，`suite-mobile6.log`、`gate-21.log` | 14 组共 53 项通过，含分流矩阵、编辑、启动恢复、升级迁移和后台刷新。仓库门禁通过，含共享库 518 项、桌面 231 项、Android 接口 90 项。手机和系统相关步骤单列 |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -260,6 +266,8 @@ cargo test --locked -p clashlite-android-ffi --test mobile_network -- mobile_net
 if ($LASTEXITCODE) { throw "mobile_network" }
 cargo test --locked -p clashlite-android-ffi --test mobile_dns -- mobile_dns --ignored --exact --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw "mobile_dns" }
+cargo test --locked -p clashlite-android-ffi --test mobile_routing -- mobile_routing --ignored --exact --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_routing" }
 cargo test --locked -p clashlite --lib -- subscriptions::tests::live_android_import_survives_picked_cache_removal --exact --ignored
 if ($LASTEXITCODE) { throw "picked document" }
 cargo test --locked -p clashlite-android-ffi --test mobile_library -- --ignored --test-threads=1 --nocapture
@@ -267,6 +275,23 @@ if ($LASTEXITCODE) { throw "mobile_library" }
 ```
 
 节点副本复核看 `mobile_nodes` 的 95、96、97、99、100、101、98 七个回包。原始订阅和未启用副本使用 A，首次启用使用 B。取消删除后仍为 B，确认用 C 替代 B 并重新启用后使用 C，撤销后切回 B，最后恢复原订阅 A。协议与规则矩阵在未启用的空白副本中执行，仅验证编辑和合成。1,200 节点通过本机 HTTP 源导入，逐页验证稳定标识和总数。
+
+#### 分流与连接矩阵
+
+分流与连接复核用 [mobile_routing](../crates/clashlite-android-ffi/tests/mobile_routing.rs)。从连接页冷读，检查尚在读取时没有命中结论，收到新版本后再匹配。入口、回包端、两个节点和 DNS 都在回环。国内与海外域名仅用作分流样本，由本地 DNS 应答。下表按执行顺序核对实际接收数据的端点，每条完整连接双向各 512 字节。
+
+| 标记 | 操作 | 国内样本 / 海外样本或实际结果 |
+| --- | --- | --- |
+| 109、124 | 默认出口及指定直连域名 | A，直连由指定 DNS 解析 |
+| 110–113 | 原订阅，随后改第一条规则 | B / B，直连 / B。旧版本拒绝写入 |
+| 114–117 | 还原原规则。国内分流先不优先，再设优先 | B / B，直连 / A |
+| 125、126 | 持有两条长连接，分别按代理、直连和域名筛选 | 导出网站目标。拒绝未确认的全断。单断后直连端断开，另一条仍有数据。确认全断后两端都已结束 |
+| 118–123 | 海外回国，添加网站，再删除网站 | A / 直连，B / 直连，A / 直连 |
+| 129、130 | 关闭智能分流 | B / B |
+| 131–133 | [分组改名、批量导入、排序、撤销排序](../crates/clashlite-android-ffi/tests/mobile_routing/edits.rs) | A → B，仅 B，A → B。校验首跳只能转发给合成的 B，非法第二跳和错误第三行不保存 |
+| 135、134 | 网站引用阻止删除。解除后删除入口分组，最后移除备用规则 | 删除确认影响 1 条规则和 1 条链。先仅 B，再回到原订阅 A。静态预览与真实出口一致 |
+
+#### 网络配置与 DNS
 
 网络配置复核看 `mobile_network` 的 81、82 和 `mobile_dns` 的 102–108。后者分别验证节点域名、直连、分域优先、默认解析、只到备用服务器的域名、运行中改为真实地址并遵循分流后的默认与分域解析。普通域名可并发请求主备。每条连接双向各收发 512 字节，同时检查 DNS 实收名称、旧请求拒绝与停机后的配置。此项使用主机内核，不代表手机系统隧道已验证。
 

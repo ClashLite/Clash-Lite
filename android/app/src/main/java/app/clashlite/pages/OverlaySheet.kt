@@ -58,9 +58,16 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
         }
     }
     suspend fun load(data: OverlayPage, current: OverlaySection, row: OverlayRow) {
-        val item = client.overlay(state.id, "read", "version" to data.version, "section" to current.code,
-            "index" to row.index)?.optJSONObject("value") ?: return
-        if (section == current && client.state.id == state.id) begin(OverlayDraft.open(data, current, row, item))
+        val response = client.overlay(state.id, "read", "version" to data.version, "section" to current.code,
+            "index" to row.index) ?: return
+        val item = response.optJSONObject("value") ?: return
+        val impact = response.optJSONObject("impact")?.let {
+            RemovalImpact(it.optInt("rules", -1), it.optInt("groups", -1), it.optInt("chains", -1),
+                it.optBoolean("blocked", true))
+        }
+        if (section == current && client.state.id == state.id) {
+            begin(OverlayDraft.open(data, current, row, item).copy(impact = impact))
+        }
     }
     fun apply(version: Long, change: JSONObject) {
         if (loading || waiting != null || state.busy) return
@@ -193,8 +200,19 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
     if (deleting && editing?.index != null) {
         LiteDialog(tr(R.string.remove), { deleting = false }, secure = true) {
             Text(tr(R.string.overlay_delete, editing.original))
-            if (section.nodes) Caption(tr(R.string.overlay_delete_related))
-            ConfirmActions(tr(R.string.cancel), tr(R.string.remove), { deleting = false }) {
+            if (section.nodes) {
+                val impact = editing.impact
+                when {
+                    impact == null || !impact.valid -> Caption(tr(R.string.overlay_changed), palette.error)
+                    impact.blocked -> Caption(tr(R.string.overlay_used), palette.error)
+                    impact.related -> {
+                        Caption(tr(R.string.overlay_delete_count, impact.rules, impact.groups, impact.chains))
+                        Caption(tr(R.string.overlay_delete_related))
+                    }
+                }
+            }
+            ConfirmActions(tr(R.string.cancel), tr(R.string.remove), { deleting = false },
+                enabled = !locked && editing.canDelete(section)) {
                 deleting = false
                 apply(editing.version, JSONObject().put("edit", "delete")
                     .put("section", section.code).put("index", editing.index))
@@ -204,10 +222,11 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
 }
 
 @Composable
-private fun ConfirmActions(cancel: String, confirm: String, dismiss: () -> Unit, submit: () -> Unit) {
+private fun ConfirmActions(cancel: String, confirm: String, dismiss: () -> Unit,
+                           enabled: Boolean = true, submit: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         LiteAction(dismiss, Modifier.weight(1f), tone = Tone.Secondary) { Text(cancel) }
-        LiteAction(submit, Modifier.weight(1f), tone = Tone.Danger) { Text(confirm) }
+        LiteAction(submit, Modifier.weight(1f), enabled = enabled, tone = Tone.Danger) { Text(confirm) }
     }
 }
 

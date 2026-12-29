@@ -6,6 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverviewTest {
+    @Test fun aRuleReloadMustNeverReplayChanges() {
+        listOf("rules", "targets", "profile_rules", "rule_for_connection").forEach {
+            assertTrue(canRepeatRuleQuery(it))
+        }
+        assertTrue(canRepeatRuleQuery("overlay", "match"))
+        assertFalse(canRepeatRuleQuery("overlay", "apply"))
+        assertFalse(canRepeatRuleQuery("overlay"))
+        listOf("smart", "route", "retarget", "close_connection", "connect", "import").forEach {
+            assertFalse(canRepeatRuleQuery(it, "match"))
+        }
+    }
+
     @Test fun connectingIsNotAnEmptyLibrary() {
         assertFalse(Overview().available)
         assertFalse(Overview(phase = "unknown").available)

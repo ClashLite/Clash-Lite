@@ -44,6 +44,8 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     val context = LocalContext.current
     var page by rememberSaveable { mutableIntStateOf(0) }
     var data by remember(state.id) { mutableStateOf<Policies?>(null) }
+    var retry by remember(state.id) { mutableIntStateOf(0) }
+    var failed by remember(state.id) { mutableStateOf(false) }
     var overlays by remember(state.id) { mutableStateOf(false) }
     var originals by remember(state.id) { mutableStateOf(false) }
     if (overlays) OverlaySheet(client, OverlayStart(OverlaySection.Rule)) { overlays = false }
@@ -59,9 +61,12 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         if (scope != null) ScopeSelector(client, scope)
         if (page == 2 && state.id.isNotBlank()) IconTool(R.drawable.ic_plus_sign, tr(R.string.add)) { edit = "" }
     }
-    LaunchedEffect(client.ready, state.id, state.rulesRevision, state.results, state.busy, state.phase) {
+    LaunchedEffect(client.ready, state.id, state.rulesRevision, state.results, state.busy, state.phase, retry) {
         if (!client.ready || state.id.isEmpty()) return@LaunchedEffect
-        client.request("rules", "id" to state.id)?.let { data = Policies.parse(it) }
+        failed = false
+        val next = client.request("rules", "id" to state.id)
+        failed = next == null
+        if (next != null) data = Policies.parse(next)
     }
     val policies = data
     Spacer(Modifier.height(6.dp))
@@ -73,6 +78,10 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         else ApplicationRules(client, bottom, emptyMap(), scope) {
             client.say(context.getString(R.string.mobile_scope_profile))
         }
+        return
+    }
+    if (failed) {
+        LiteTool({ retry++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_retry)) }
         return
     }
     if (policies == null) {

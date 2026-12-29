@@ -56,14 +56,22 @@ internal suspend fun ServiceClient.overlays(
         it.array("kinds").strings(), it.array("formats").strings(), it.getInt("max_hops"), it.text("test_url")) }
 }
 
+internal data class RemovalImpact(val rules: Int, val groups: Int, val chains: Int, val blocked: Boolean) {
+    val related get() = rules > 0 || groups > 0 || chains > 0
+    val valid get() = rules >= 0 && groups >= 0 && chains >= 0
+}
+
 // Only the draft for the specific item the user opened crosses the process boundary.
 // Never keep URLs, rules, or server names in a saved instance state bundle.
 internal data class OverlayDraft(
     val version: Long, val index: Int? = null, val original: String = "",
     val name: String = "", val kind: String = "", val url: String = "", val interval: String = "300",
     val members: List<String> = emptyList(), val target: String = "DIRECT", val format: String = "",
-    val batch: Boolean = false
+    val batch: Boolean = false, val impact: RemovalImpact? = null
 ) {
+    fun canDelete(section: OverlaySection) = index != null && !batch &&
+        (!section.nodes || impact?.let { it.valid && !it.blocked } == true)
+
     fun payload(section: OverlaySection): JSONObject {
         if (batch) return JSONObject().put("edit", "append").put("input", name)
         val value = when (section) {

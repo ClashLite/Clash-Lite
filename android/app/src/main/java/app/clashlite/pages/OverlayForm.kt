@@ -15,7 +15,6 @@ import app.clashlite.R
 import app.clashlite.android.*
 import app.clashlite.ui.*
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
@@ -176,16 +175,27 @@ private fun OverlayCandidates(
 
 @Composable
 internal fun OverlayMatch(client: ServiceClient) {
-    val scope = rememberCoroutineScope()
-    var input by remember { mutableStateOf("") }
-    var result by remember(input, client.state.results, client.state.rulesRevision) { mutableStateOf<JSONObject?>(null) }
+    val state = client.state
+    var input by remember(state.id) { mutableStateOf("") }
+    var query by remember(input, state.id) { mutableIntStateOf(0) }
+    var result by remember(input, state.id) { mutableStateOf<JSONObject?>(null) }
+    var loading by remember(input, state.id) { mutableStateOf(false) }
+    LaunchedEffect(query, client.ready, state.results, state.rulesRevision, state.busy) {
+        result = null
+        if (query == 0 || !client.ready || state.busy) return@LaunchedEffect
+        loading = true
+        try {
+            result = client.overlay(state.id, "match", "input" to input.trim())
+        } finally {
+            loading = false
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         LiteField(input, tr(R.string.overlay_match_input), keyboard = KeyboardType.Uri) { input = it }
         Caption(tr(R.string.rule_static_note))
-        LiteAction({ scope.launch {
-            result = client.overlay(client.state.id, "match", "input" to input.trim())
-        } }, Modifier.fillMaxWidth(), enabled = input.isNotBlank() && !client.state.busy) {
-            Text(tr(R.string.overlay_match_action))
+        LiteAction({ query++ }, Modifier.fillMaxWidth(),
+            enabled = input.isNotBlank() && client.ready && !state.busy && !loading) {
+            Text(tr(if (loading) R.string.mobile_loading else R.string.overlay_match_action))
         }
         result?.let { data ->
             if (!data.optBoolean("hit")) Caption(tr(R.string.overlay_no_hit))

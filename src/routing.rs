@@ -111,14 +111,17 @@ impl Routes {
             .chain(self.chains.iter().flat_map(|chain| &chain.hops))
     }
 
-    /// The custom editor must not silently redirect another feature's overrides.
-    pub fn has_external_reference(&self, name: &str) -> bool {
+    fn external_targets(&self) -> impl Iterator<Item = &String> {
         self.apps
             .values()
             .chain(self.sites.values())
             .chain(self.overrides.iter().map(|(_, target)| target))
             .chain(self.smart.iter().map(|active| &active.settings.target))
-            .any(|target| target == name)
+    }
+
+    /// The custom editor must not silently redirect another feature's overrides.
+    pub fn has_external_reference(&self, name: &str) -> bool {
+        self.external_targets().any(|target| target == name)
     }
 
     // Only report names referenced by local rules. The rejected profile is never saved.

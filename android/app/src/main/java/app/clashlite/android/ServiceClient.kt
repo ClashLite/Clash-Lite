@@ -5,6 +5,7 @@ import android.os.IBinder
 import androidx.compose.runtime.*
 import app.clashlite.R
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -51,6 +52,13 @@ internal data class Overview(
 
     fun canResumeGrant(requested: String) =
         available && requested.isNotEmpty() && id == requested && !connected && !busy && !authorizing
+}
+
+/** A late rules reply can only replay read-only operations. */
+internal fun canRepeatRuleQuery(op: String, action: String? = null): Boolean = when (op) {
+    "rule_for_connection", "rules", "profile_rules", "targets" -> true
+    "overlay" -> action == "match"
+    else -> false
 }
 
 internal data class Flow(val up: Long, val down: Long, val second: Long)
@@ -185,8 +193,36 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         return result.takeIf { epoch == generation }
     }
 
-    /** No disk, JSON decoding or synchronous Binder call on the main thread. */
     suspend fun request(op: String, vararg fields: Pair<String, Any?>): JSONObject? {
+        val epoch = generation
+        val profile = state.id
+        val answer = exchange(op, fields) ?: return null
+        if (!answer.optBoolean("rules_pending")) return answer
+        val command = fields.firstOrNull { it.first == "command" }?.second as? JSONObject
+        if (!canRepeatRuleQuery(op, command?.text("action"))) return null
+        val revision = answer.optLong("revision")
+        // Never wait while holding the Binder mutex. The normal status sampler
+        // delivers the revision, even when the user opened Connections first.
+        fun current() = ready && generation == epoch && state.id == profile && !failure
+        val updated = withTimeoutOrNull(5_000) {
+            snapshotFlow { !current() || state.rulesRevision > revision }.first { it }
+        }
+        if (!current()) return null
+        if (updated == null) {
+            problem(context.getString(R.string.mobile_timeout))
+            return null
+        }
+        val next = exchange(op, fields) ?: return null
+        if (!current()) return null
+        if (next.optBoolean("rules_pending")) {
+            problem(context.getString(R.string.check_stale))
+            return null
+        }
+        return next
+    }
+
+    /** No disk, JSON decoding or synchronous Binder call on the main thread. */
+    private suspend fun exchange(op: String, fields: Array<out Pair<String, Any?>>): JSONObject? {
         val active = port ?: return null
         val epoch = generation
         val answer = try {

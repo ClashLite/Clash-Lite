@@ -82,12 +82,9 @@ fn both_editors_rewrite_the_same_references_and_respect_external_rules() {
     assert_eq!(routes.chains[0].hops, ["new", "exit"]);
     assert_eq!(routes.custom[0].target, "new");
     assert_eq!(routes.apps["app.clashlite.qa.alpha"], "old");
-    remove_references(
-        &mut routes.custom,
-        &mut routes.groups,
-        &mut routes.chains,
-        "new",
-    );
+    let plan = Removal::plan("new", &routes.custom, &routes.groups, &routes.chains);
+    assert!(!plan.blocked_by(&routes));
+    plan.apply(&mut routes.custom, &mut routes.groups, &mut routes.chains);
     assert!(routes.chains.is_empty() && routes.custom.is_empty());
     assert_eq!(routes.groups[0].members, ["exit"]);
 }

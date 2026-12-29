@@ -196,14 +196,15 @@ pub(super) fn prepare(
             }
             Section::Group | Section::Chain => {
                 let name = if section == Section::Group {
-                    remove(&mut groups, index)?.name
+                    &groups.get(index).ok_or(STALE)?.name
                 } else {
-                    remove(&mut chains, index)?.name
+                    &chains.get(index).ok_or(STALE)?.name
                 };
-                if protected(&name) {
+                let removal = editor::Removal::plan(name, &rules, &groups, &chains);
+                if removal.blocked_by(routes) {
                     return Err(USED);
                 }
-                editor::remove_references(&mut rules, &mut groups, &mut chains, &name);
+                removal.apply(&mut rules, &mut groups, &mut chains);
             }
         },
     }

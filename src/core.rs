@@ -590,6 +590,14 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
         }
     };
     let had_explicit_dns = v.get("dns").is_some();
+    // A separate direct resolver bypasses the main upstreams in Concord.
+    // Pin one for automatic DNS and inherited system-only profiles. For an
+    // explicit primary keep the normal resolver, fallback and policies unless
+    // the user also supplied a dedicated direct resolver.
+    let use_system_direct = !had_explicit_dns
+        || v["dns"]["nameserver"]
+            .as_sequence()
+            .is_some_and(|values| !values.is_empty() && values.iter().all(|s| s == "system"));
     if !had_explicit_dns {
         v["dns"]["enable"] = true.into();
         // Use domestic encrypted DoH (reachable without proxy) alongside Fake-IP:
@@ -623,7 +631,7 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     if dns.get("proxy-server-nameserver").is_none() {
         dns["proxy-server-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
-    if dns.get("direct-nameserver").is_none() {
+    if use_system_direct && dns.get("direct-nameserver").is_none() {
         dns["direct-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
     default_tun_mapping(dns);
@@ -2083,6 +2091,53 @@ dns:
         assert!(v["dns"].get("enhanced-mode").is_none());
         let disabled = sanitized(&raw.replace("enable: true", "enable: false"), 1, "test").unwrap();
         assert!(disabled.get("dns").is_none());
+    }
+
+    #[test]
+    fn direct_dns_honors_custom_and_secure_upstreams_without_a_second_resolver() {
+        let address = "127.0.0.1:19953";
+        for secure in [false, true] {
+            let settings = crate::dns::Settings {
+                custom: !secure,
+                nameserver: vec![address.into()],
+                ..Default::default()
+            };
+            let prefs = Preferences {
+                secure_dns: secure,
+                ..Default::default()
+            };
+            for explicit in [false, true] {
+                let (mut desktop, _, hints) =
+                    prepare("mode: direct", 1, "test", prefs, &settings).unwrap();
+                if explicit {
+                    desktop["dns"]["direct-nameserver"] = Value::Sequence(vec!["192.0.2.1".into()]);
+                }
+                let mut mobile = desktop.clone();
+                prepare_tun_dns(&mut desktop, || vec!["192.0.2.53".into()]);
+                prepare_android_dns(&mut mobile, hints);
+                for key in ["nameserver", "direct-nameserver"] {
+                    assert_eq!(
+                        desktop["dns"][key], mobile["dns"][key],
+                        "{key}, secure = {secure}, explicit = {explicit}"
+                    );
+                }
+                for dns in [&desktop["dns"], &mobile["dns"]] {
+                    assert_eq!(
+                        dns["nameserver"][0],
+                        if secure {
+                            "https://1.1.1.1/dns-query"
+                        } else {
+                            address
+                        }
+                    );
+                    if explicit {
+                        assert_eq!(dns["direct-nameserver"][0], "192.0.2.1");
+                    } else {
+                        assert!(dns.get("direct-nameserver").is_none());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

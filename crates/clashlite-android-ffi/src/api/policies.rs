@@ -13,6 +13,23 @@ pub(super) fn active<'a>(status: &'a Status, id: &str) -> Result<&'a Card> {
     Ok(profile)
 }
 
+/// A cold cache is not a successful query with zero results. The Binder thread
+/// only queues a read; the caller can resume after the rules revision advances.
+pub(super) fn read(
+    version: u64,
+    render: impl FnOnce(&clashlite::session::RoutingView) -> Result<Value>,
+) -> Result<Value> {
+    let view = clashlite::session::routing_view();
+    if version != view.version {
+        return Err("stale");
+    }
+    if !view.rules.loaded {
+        clashlite::session::send(clashlite::service::Message::ReadRules);
+        return Ok(json!({"rules_pending":true,"revision":view.revision}));
+    }
+    render(&view)
+}
+
 pub(super) fn page(
     routes: &Routes,
     rules: &[Rule],

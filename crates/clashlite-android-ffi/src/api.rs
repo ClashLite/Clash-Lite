@@ -1102,12 +1102,14 @@ fn dispatch(call: Call) -> Result<Value> {
             if app.is_none() && domain.is_none() {
                 return Err("no_target");
             }
-            let mut choices = target_page(&c.routes, &session::route_targets(), "", 0);
-            choices["site_target"] = json!(domain.as_ref().and_then(|d| c.routes.sites.get(d)));
-            choices["app_target"] = json!(app.as_ref().and_then(|a| c.routes.apps.get(a)));
-            choices["site"] = domain.into();
-            choices["app"] = app.into();
-            Ok(choices)
+            policies::read(library_version, |view| {
+                let mut choices = target_page(&c.routes, &view.targets, "", 0);
+                choices["site_target"] = json!(domain.as_ref().and_then(|d| c.routes.sites.get(d)));
+                choices["app_target"] = json!(app.as_ref().and_then(|a| c.routes.apps.get(a)));
+                choices["site"] = domain.into();
+                choices["app"] = app.into();
+                Ok(choices)
+            })
         }
         Call::CloseConnection { id } => {
             if s.phase != Phase::Running
@@ -1448,11 +1450,13 @@ fn dispatch(call: Call) -> Result<Value> {
         } => enhance::handle(&s, library_version, profile.as_deref(), revision, *command),
         Call::Overlay { id, command } => overlays::handle(&s, &id, library_version, *command),
         Call::Rules { id } => {
-            let routes = &card(&s, &id)?.routes;
-            let mut page = target_page(routes, &session::route_targets(), "", 0);
-            page["smart"] = json!(routes.smart.as_ref().map(|a| &a.settings));
-            page["checked"] = json!(routes.smart.as_ref().map(|a| a.checked));
-            Ok(page)
+            let routes = &policies::active(&s, &id)?.routes;
+            policies::read(library_version, |view| {
+                let mut page = target_page(routes, &view.targets, "", 0);
+                page["smart"] = json!(routes.smart.as_ref().map(|a| &a.settings));
+                page["checked"] = json!(routes.smart.as_ref().map(|a| a.checked));
+                Ok(page)
+            })
         }
         Call::ProfileRules {
             id,
@@ -1462,18 +1466,19 @@ fn dispatch(call: Call) -> Result<Value> {
             offset,
         } => {
             let profile = policies::active(&s, &id)?;
-            let (rules, revision) = session::rules_view();
-            let mut page = policies::page(
-                &profile.routes,
-                &rules.items,
-                &search,
-                category,
-                changed,
-                offset,
-            )?;
-            page["revision"] = revision.into();
-            page["version"] = library_version.into();
-            Ok(page)
+            policies::read(library_version, |view| {
+                let mut page = policies::page(
+                    &profile.routes,
+                    &view.rules.items,
+                    &search,
+                    category,
+                    changed,
+                    offset,
+                )?;
+                page["revision"] = view.revision.into();
+                page["version"] = library_version.into();
+                Ok(page)
+            })
         }
         Call::Retarget {
             id,
@@ -1521,13 +1526,10 @@ fn dispatch(call: Call) -> Result<Value> {
             subscription(Operation::RefreshSmart(profile.id))
         }
         Call::Targets { id, offset, search } => {
-            let routes = &card(&s, &id)?.routes;
-            Ok(target_page(
-                routes,
-                &session::route_targets(),
-                &search,
-                offset,
-            ))
+            let routes = &policies::active(&s, &id)?.routes;
+            policies::read(library_version, |view| {
+                Ok(target_page(routes, &view.targets, &search, offset))
+            })
         }
         Call::Overrides {
             id,

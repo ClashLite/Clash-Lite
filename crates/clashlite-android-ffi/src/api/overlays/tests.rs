@@ -71,6 +71,63 @@ fn original_indices_unchanged_when_filtered_or_paged_and_no_credentials_in_lists
     assert_eq!(check_version(&status, 2, 2), Err("busy"));
 }
 
+fn nested_overlays() -> Card {
+    let mut card = card_with_overlays();
+    // Picker -> Relay -> OnlyRelay -> Outer. Partial still has B.
+    for (name, members) in [
+        ("OnlyRelay", vec!["Relay"]),
+        ("Outer", vec!["OnlyRelay"]),
+        ("Partial", vec!["Relay", "OnlyRelay", "B"]),
+    ] {
+        card.routes.groups.push(
+            serde_json::from_value(json!({"name":name,"kind":"select","members":members})).unwrap(),
+        );
+    }
+    for name in ["Relay", "OnlyRelay", "Outer", "Partial"] {
+        card.routes.custom.push(
+            serde_json::from_value(
+                json!({"kind":"DOMAIN","value":format!("{name}.test"),"target":name}),
+            )
+            .unwrap(),
+        );
+    }
+    card
+}
+
+#[test]
+fn deleting_entry_removes_transitive_references_and_keeps_partial_groups() {
+    let tree = nested_overlays();
+    let view = read(&tree.routes, Section::Group, 0).unwrap();
+    assert_eq!(
+        view["impact"],
+        json!({"rules":4,"groups":3,"chains":1,"blocked":false})
+    );
+    assert!(view["value"].get("impact").is_none());
+    let delete = json!({"edit":"delete","section":"group","index":0});
+    let next = change(&tree, delete).unwrap();
+    assert_eq!(next.routes.custom.len(), 1);
+    assert_eq!(next.routes.custom[0].target, "Partial");
+    assert!(next.routes.chains.is_empty());
+    assert_eq!(next.routes.groups.len(), 1);
+    assert_eq!(next.routes.groups[0].name, "Partial");
+    assert_eq!(next.routes.groups[0].members, ["B"]);
+    assert_eq!(tree.routes.groups.len(), 4);
+    assert_eq!(tree.routes.custom.len(), 5);
+}
+
+#[test]
+fn deleting_entry_rejects_external_routes_to_any_indirectly_removed_name() {
+    let delete = json!({"edit":"delete","section":"group","index":0});
+    for target in ["Relay", "OnlyRelay", "Outer"] {
+        let mut tree = nested_overlays();
+        tree.routes.sites.insert("keep.test".into(), target.into());
+        let view = read(&tree.routes, Section::Group, 0).unwrap();
+        assert_eq!(view["impact"]["blocked"], true);
+        assert_eq!(refused(&tree, delete.clone()), Issue::Code("overlay_used"));
+        assert_eq!(tree.routes.sites["keep.test"], target);
+    }
+}
+
 #[test]
 fn rename_reorders_deletes_and_protected_targets_are_transactional() {
     let p = card_with_overlays();

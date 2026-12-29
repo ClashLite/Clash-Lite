@@ -275,44 +275,6 @@ impl ChainModalState {
     }
 }
 
-/// Counts how many rules, custom groups, and other chains reference `name`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ChainRefs {
-    pub rules: usize,
-    pub groups: usize,
-    pub chains: usize,
-}
-
-impl ChainRefs {
-    pub fn any(self) -> bool {
-        self.rules > 0 || self.groups > 0 || self.chains > 0
-    }
-}
-
-pub(super) fn chain_references(
-    name: &str,
-    lists: &Lists,
-    skip_chain_idx: Option<usize>,
-) -> ChainRefs {
-    let rules = lists.rules.iter().filter(|r| r.target == name).count();
-    let groups = lists
-        .groups
-        .iter()
-        .filter(|g| g.members.iter().any(|m| m == name))
-        .count();
-    let chains = lists
-        .chains
-        .iter()
-        .enumerate()
-        .filter(|(idx, ch)| Some(*idx) != skip_chain_idx && ch.hops.iter().any(|h| h == name))
-        .count();
-    ChainRefs {
-        rules,
-        groups,
-        chains,
-    }
-}
-
 /// Generates a non-conflicting copy name such as `"东京出口 副本"` or `"Tokyo Copy 2"`.
 pub(super) fn suggest_copy_name(base: &str, existing: &HashSet<String>, suffix: &str) -> String {
     let trimmed = base.trim();

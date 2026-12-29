@@ -115,10 +115,9 @@ pub(super) fn handle(status: &Status, id: &str, version: u64, command: Command) 
                 routes, &snapshot, scope, &exclude, &search, offset,
             ))
         }
-        Command::Match { input } => {
-            let rules = session::rules();
-            Ok(matched(routes, &rules.items, &input))
-        }
+        Command::Match { input } => super::policies::read(version, |view| {
+            Ok(matched(routes, &view.rules.items, &input))
+        }),
         Command::Export { version, offset } => {
             check(version)?;
             Ok(projected_page(routes.custom.iter(), offset, |r| {
@@ -211,7 +210,15 @@ fn read(routes: &Routes, section: Section, index: usize) -> Result<Value> {
         Section::Rule => json!(routes.custom.get(index).ok_or("stale")?),
         Section::Set => json!(routes.rule_sets.get(index).ok_or("stale")?),
     };
-    Ok(json!({"value":value}))
+    let mut result = json!({"value":value});
+    if matches!(section, Section::Group | Section::Chain) {
+        let name = result["value"]["name"].as_str().ok_or("stale")?;
+        let removal = editor::Removal::plan(name, &routes.custom, &routes.groups, &routes.chains);
+        let refs = removal.references;
+        result["impact"] = json!({"rules":refs.rules,"groups":refs.groups,"chains":refs.chains,
+            "blocked":removal.blocked_by(routes)});
+    }
+    Ok(result)
 }
 
 fn candidates(
