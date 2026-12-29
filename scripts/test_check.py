@@ -286,7 +286,7 @@ class CheckScriptTests(unittest.TestCase):
         code, output, _, run = self._run_main([], unreadable)
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: BLOCKED", output)
-        self.assertEqual(run.call_count, 5)
+        self.assertEqual(run.call_count, 6)
 
     def test_empty_rust_tests_fail_even_when_exit_zero(self):
         cargo_stdout = (
@@ -298,8 +298,8 @@ class CheckScriptTests(unittest.TestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertIn("RESULT: FAIL", stdout)
-        # fmt, ui-layer, unsafe-safety, clippy, cargo-test ran; later steps must not run.
-        self.assertEqual(run.call_count, 5)
+        # fmt, ui-layer, cpui-check, unsafe-safety, clippy, cargo-test ran; later steps must not run.
+        self.assertEqual(run.call_count, 6)
 
     def test_empty_script_tests_fail_even_when_exit_zero(self):
         code, stdout, _stderr, _run = self._run_main(

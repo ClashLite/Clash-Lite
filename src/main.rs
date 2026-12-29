@@ -2,16 +2,20 @@
 
 use clashlite::{DEV_DIR, cli, delay_cache, features, network, platform, service, session};
 
+#[cfg(feature = "ui")]
 mod ui;
+#[cfg(feature = "ui-cpui")]
+mod ui_cpui;
+mod ui_shared;
 #[cfg(target_os = "macos")]
 use clashlite::{mac_agent_tray, mac_lite};
 use std::path::PathBuf;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "ui", target_os = "linux"))]
 use nsh_platform_linux as nsh_platform;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "ui", target_os = "macos"))]
 use nsh_platform_macos as nsh_platform;
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "ui", target_os = "windows"))]
 use nsh_platform_windows as nsh_platform;
 
 #[allow(unreachable_code)]
@@ -64,6 +68,10 @@ fn main() {
         return;
     }
     std::fs::create_dir_all(&dir).expect("local storage");
+    let backend = resolve_backend(&dir, opts.ui_backend);
+    if let Some(pid) = opts.relaunch_wait_pid {
+        wait_for_pid(pid);
+    }
     delay_cache::init(&dir);
     let watched = opts.watch_pipe;
     let reloading = opts.reload;
@@ -126,22 +134,39 @@ fn main() {
                 wait_watch_pipe_eof(std::io::stdin(), session::request_local_quit);
             });
         }
-        nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
-        let _ = nsh_platform::run_app(
-            nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
-            nsh_platform::AppOptions {
-                login_item: true,
-                title: "Clash Lite".to_owned(),
-                app_id: if dev {
-                    "app.clashlite.nsh.dev"
-                } else {
-                    "app.clashlite.desktop"
-                }
-                .to_owned(),
-                size: (1100, 720),
-                ..Default::default()
-            },
-        );
+        #[cfg(feature = "ui-cpui")]
+        if backend == clashlite::preferences::UiBackend::Cpui {
+            if let Err(error) = ui_cpui::run(dir.clone(), page, true) {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+            return;
+        }
+        #[cfg(not(feature = "ui"))]
+        {
+            let _ = backend;
+            eprintln!("no frontend compiled in (enable ui or ui-cpui)");
+            std::process::exit(2);
+        }
+        #[cfg(feature = "ui")]
+        {
+            nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
+            let _ = nsh_platform::run_app(
+                nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
+                nsh_platform::AppOptions {
+                    login_item: true,
+                    title: "Clash Lite".to_owned(),
+                    app_id: if dev {
+                        "app.clashlite.nsh.dev"
+                    } else {
+                        "app.clashlite.desktop"
+                    }
+                    .to_owned(),
+                    size: (1100, 720),
+                    ..Default::default()
+                },
+            );
+        }
         return;
     }
     if !platform::primary(&dir, silent || opts.login, session::ask_show).expect("instance") {
@@ -149,8 +174,11 @@ fn main() {
     }
     // A watched reload resumes saved controls after the initial local-only launch.
     session::install(dir.clone(), local_once && !reloading, visible);
+    let page = service::saved_prefs(&dir)
+        .map(|prefs| prefs.page)
+        .unwrap_or_default();
     let tx = service::start(
-        dir,
+        dir.clone(),
         session::note_status,
         session::note_groups,
         session::note_flows,
@@ -167,35 +195,55 @@ fn main() {
         });
     }
     session::bind_commands(tx);
-    #[cfg(windows)]
-    let windows_assets = ui::windows_asset_dir();
-    #[cfg(windows)]
-    nsh_platform::set_ui_sets(vec![ui::desktop_widget_registry(windows_assets.as_deref())]);
-    #[cfg(not(windows))]
-    nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
-    #[cfg(target_os = "linux")]
-    platform::hint_ui_text();
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut options = nsh_platform::AppOptions {
-        login_item: true,
-        title: "Clash Lite".to_owned(),
-        app_id: if dev {
-            "app.clashlite.nsh.dev"
-        } else {
-            "app.clashlite.desktop"
+    let mut ran_frontend = false;
+    #[cfg(feature = "ui-cpui")]
+    if backend == clashlite::preferences::UiBackend::Cpui {
+        if let Err(error) = ui_cpui::run(dir.clone(), page, visible) {
+            eprintln!("{error}");
+            std::process::exit(2);
         }
-        .to_owned(),
-        size: (1100, 720),
-        ..Default::default()
-    };
-    #[cfg(windows)]
-    {
-        options.asset_base = windows_assets.map(nsh_platform::AssetBase::Directory);
+        ran_frontend = true;
     }
-    let _ = nsh_platform::run_app(
-        nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
-        options,
-    );
+    #[cfg(feature = "ui")]
+    if !ran_frontend {
+        #[cfg(windows)]
+        let windows_assets = ui::windows_asset_dir();
+        #[cfg(windows)]
+        nsh_platform::set_ui_sets(vec![ui::desktop_widget_registry(windows_assets.as_deref())]);
+        #[cfg(not(windows))]
+        nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
+        #[cfg(target_os = "linux")]
+        platform::hint_ui_text();
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut options = nsh_platform::AppOptions {
+            login_item: true,
+            title: "Clash Lite".to_owned(),
+            app_id: if dev {
+                "app.clashlite.nsh.dev"
+            } else {
+                "app.clashlite.desktop"
+            }
+            .to_owned(),
+            size: (1100, 720),
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        {
+            options.asset_base = windows_assets.map(nsh_platform::AssetBase::Directory);
+        }
+        let _ = nsh_platform::run_app(
+            nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
+            options,
+        );
+        ran_frontend = true;
+    }
+    let _ = ran_frontend;
+    #[cfg(not(any(feature = "ui", feature = "ui-cpui")))]
+    {
+        let _ = (backend, page, visible);
+        eprintln!("no frontend compiled in (enable ui or ui-cpui)");
+        std::process::exit(2);
+    }
     // The UI loop can end without the tray's Quit, for example when the display
     // goes away. Let the service stop the core and restore the network first.
     if !session::quit_requested() {

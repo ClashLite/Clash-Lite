@@ -239,7 +239,13 @@ def find_ui_layer_violations(root=None):
     violations = []
     for path in sorted(src.rglob("*.rs")):
         rel = path.relative_to(src)
-        if rel.parts[0] == "ui" or rel in (Path("main.rs"), Path("ui.rs")):
+        # `ui/`, `ui_cpui/` and `ui_shared/` are the two frontends and their
+        # shared layer, all declared by the desktop binary root (`main.rs`);
+        # the business library still must not reference any of them.
+        if rel.parts[0] in ("ui", "ui_cpui", "ui_shared") or rel in (
+            Path("main.rs"),
+            Path("ui.rs"),
+        ):
             continue
         for line in ui_layer_violations(path.read_text(encoding="utf-8")):
             violations.append(f"{rel}:{line}: business code references UI")
@@ -442,6 +448,19 @@ def build_steps(
         (
             "ui-layer",
             [py, str(ROOT / "scripts" / "check.py"), "--ui-layer-check"],
+        ),
+        (
+            "cpui-check",
+            [
+                "cargo",
+                "check",
+                "--locked",
+                "--no-default-features",
+                "--features",
+                "ui-cpui",
+                "--bin",
+                "clashlite",
+            ],
         ),
         (
             "unsafe-safety",

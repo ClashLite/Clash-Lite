@@ -41,4 +41,6 @@
 | NSH、页面、控件 | [界面](src/ui/AGENTS.md) |
 | 服务、会话与消息 | [服务](src/service/AGENTS.md) |
 | 接管与恢复、平台封装 | [网络](src/network/AGENTS.md)、[平台](src/platform/AGENTS.md) |
-| 验证、打包与发布 | [脚本](scripts/AGENTS.md) |
+|验证、打包与发布|[脚本](scripts/AGENTS.md)|
+
+双前端（NSH `src/ui/` 与 CPUI `src/ui_cpui/`）同步规范见 [界面](src/ui/AGENTS.md)：共享令牌/ID/光栅只放 `src/ui_shared/`，改任一前端须同步另一前端或共享层，门禁含 `cargo check --no-default-features --features ui-cpui`。

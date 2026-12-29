@@ -207,6 +207,20 @@ pub(crate) fn channel_revisions() -> ChannelRevs {
 
 fn bump(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::AcqRel);
+    wake_frontend();
+}
+
+static UI_WAKER: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+/// Registers the active frontend's wake callback (CPUI `Waker::wake`).
+pub fn set_ui_waker(wake: impl Fn() + Send + Sync + 'static) {
+    *UI_WAKER.lock().expect("ui waker") = Some(std::sync::Arc::new(wake));
+}
+
+fn wake_frontend() {
+    if let Some(wake) = UI_WAKER.lock().map_or(None, |w| w.clone()) {
+        wake();
+    }
 }
 static SHOW_PAGE: Mutex<Option<crate::preferences::Page>> = Mutex::new(None);
 static WAKE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
@@ -1685,6 +1699,7 @@ pub(crate) fn features_channel() -> FeaturesMsg {
 #[cfg(target_os = "macos")]
 fn wake_ui() {
     SHELL_DIRTY.store(true, Ordering::Release);
+    wake_frontend();
     if let Some(sender) = WAKE.get() {
         let _ = sender.try_send(());
     }

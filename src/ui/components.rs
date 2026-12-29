@@ -24,23 +24,6 @@ fn custom_accent() -> Option<u32> {
     }
 }
 
-fn blend_rgb(base: u32, target: u32, weight: f32) -> u32 {
-    let w = weight.clamp(0.0, 1.0);
-    let mix = |a: u32, b: u32| -> u32 { ((a as f32) * (1.0 - w) + (b as f32) * w).round() as u32 };
-    let r = mix((base >> 16) & 0xff, (target >> 16) & 0xff);
-    let g = mix((base >> 8) & 0xff, (target >> 8) & 0xff);
-    let b = mix(base & 0xff, target & 0xff);
-    (r << 16) | (g << 8) | b
-}
-
-pub(super) const BTN_H: f32 = 32.;
-pub(super) const CHIP_RADIUS: f32 = 6.;
-pub(super) const CONTROL_RADIUS: f32 = 8.;
-pub(super) const SUBCARD_RADIUS: f32 = 10.;
-pub(super) const CARD_RADIUS: f32 = 12.;
-pub(super) const PILL_RADIUS: f32 = 999.;
-pub(super) const DISABLED_OPACITY: f32 = 0.5;
-pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
     MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_PANEL, MOTION_TAP,
     PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring,
@@ -50,15 +33,7 @@ pub(super) const MOTION_FAST: f32 = MOTION_TAP;
 /// Content that appears after a page, tab or section change.
 pub(super) const MOTION_ENTER: f32 = MOTION_PAGE;
 
-// Type scale. Five steps tuned for compact desktop hierarchy.
-/// Tags, hints and secondary lines under a label.
-pub(super) const TEXT_CAPTION: f32 = 11.5;
-/// Controls, metadata and table cells.
-pub(super) const TEXT_SMALL: f32 = 12.5;
-pub(super) const TEXT_BODY: f32 = 13.5;
-/// Section and card headings.
-pub(super) const TEXT_TITLE: f32 = 15.;
-pub(super) const TEXT_PAGE: f32 = 20.;
+// Type scale comes from `ui_shared::tokens` (re-exported above).
 
 /// Font weights tuned per platform UI font: macOS and Windows use the original
 /// weights; Linux steps down one notch for MiSans VF.
@@ -100,136 +75,118 @@ pub(super) fn fixed(hex: u32) -> AdaptiveColor {
 pub(super) fn with_alpha(color: AdaptiveColor, alpha: u8) -> AdaptiveColor {
     color.opacity(f32::from(alpha) / 255.)
 }
+fn tone_of(t: crate::ui_shared::tokens::Tone) -> AdaptiveColor {
+    tone(t.dark, t.light)
+}
 pub(super) fn rail() -> AdaptiveColor {
-    tone(0x111214, 0xf3f4f6)
+    tone_of(crate::ui_shared::tokens::RAIL)
 }
 pub(super) fn backdrop() -> AdaptiveColor {
-    tone(0x16171a, 0xf7f8fa)
+    tone_of(crate::ui_shared::tokens::BACKDROP)
 }
 pub(super) fn surface() -> AdaptiveColor {
-    tone(0x1d1f23, 0xffffff)
+    tone_of(crate::ui_shared::tokens::SURFACE)
 }
 pub(super) fn surface_alt() -> AdaptiveColor {
-    tone(0x25272c, 0xf1f2f5)
+    tone_of(crate::ui_shared::tokens::SURFACE_ALT)
 }
 pub(super) fn control() -> AdaptiveColor {
-    tone(0x141518, 0xf6f7f9)
+    tone_of(crate::ui_shared::tokens::CONTROL)
 }
 pub(super) fn edge() -> AdaptiveColor {
-    tone(0x2c2f36, 0xe4e6eb)
+    tone_of(crate::ui_shared::tokens::EDGE)
 }
 pub(super) fn ink() -> AdaptiveColor {
-    tone(0xf2f3f5, 0x16181d)
+    tone_of(crate::ui_shared::tokens::INK)
 }
 pub(super) fn muted() -> AdaptiveColor {
-    tone(0x989da8, 0x5c6270)
+    tone_of(crate::ui_shared::tokens::MUTED)
 }
 pub(super) fn accent() -> AdaptiveColor {
-    match custom_accent() {
-        Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.22), rgb),
-        None => tone(0x53a6ff, 0x146cd6),
-    }
+    tone(
+        crate::ui_shared::tokens::accent_rgb(true, custom_accent()),
+        crate::ui_shared::tokens::accent_rgb(false, custom_accent()),
+    )
 }
 pub(super) fn primary_fill() -> AdaptiveColor {
-    match custom_accent() {
-        Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
-        None => tone(0x1f87f5, 0x1677e6),
-    }
+    tone(
+        crate::ui_shared::tokens::primary_fill_rgb(true, custom_accent()),
+        crate::ui_shared::tokens::primary_fill_rgb(false, custom_accent()),
+    )
 }
 pub(super) fn upload_tint() -> AdaptiveColor {
-    tone(0x66c2e8, 0x0a789c)
+    tone_of(crate::ui_shared::tokens::UPLOAD_TINT)
 }
 pub(super) fn mint() -> AdaptiveColor {
-    tone(0x38c99b, 0x0e8363)
+    tone_of(crate::ui_shared::tokens::MINT)
 }
 pub(super) fn warn_color() -> AdaptiveColor {
-    tone(0xeab348, 0xb06a00)
+    tone_of(crate::ui_shared::tokens::WARN)
 }
 pub(super) fn danger_color() -> AdaptiveColor {
-    tone(0xf06e6e, 0xc83741)
+    tone_of(crate::ui_shared::tokens::DANGER)
 }
 /// Hex values for SVG plots, which redraw on appearance changes themselves.
 pub(super) fn edge_hex() -> u32 {
-    if dark() { 0x2c2f36 } else { 0xe4e6eb }
+    crate::ui_shared::tokens::EDGE.pick(dark())
 }
 pub(super) fn accent_hex() -> u32 {
-    match custom_accent() {
-        Some(rgb) => {
-            if dark() {
-                blend_rgb(rgb, 0xffffff, 0.22)
-            } else {
-                rgb
-            }
-        }
-        None => {
-            if dark() {
-                0x53a6ff
-            } else {
-                0x146cd6
-            }
-        }
-    }
+    crate::ui_shared::tokens::accent_rgb(dark(), custom_accent())
 }
 pub(super) fn mint_hex() -> u32 {
-    if dark() { 0x38c99b } else { 0x0e8363 }
+    crate::ui_shared::tokens::MINT.pick(dark())
 }
 /// Hover fill for anything sitting on a card or control surface.
 pub(super) fn hover_fill() -> AdaptiveColor {
-    tone(0x2a2d33, 0xeceef2)
+    tone_of(crate::ui_shared::tokens::HOVER_FILL)
 }
 /// Hover fill for items on the darker sidebar rail.
 pub(super) fn rail_hover() -> AdaptiveColor {
-    tone(0x1f2126, 0xe8eaef)
+    tone_of(crate::ui_shared::tokens::RAIL_HOVER)
 }
 /// Fill and border of a selected or switched-on item.
 pub(super) fn selected_fill() -> AdaptiveColor {
-    match custom_accent() {
-        Some(rgb) => tone(
-            blend_rgb(0x1d1f23, rgb, 0.16),
-            blend_rgb(0xffffff, rgb, 0.10),
-        ),
-        None => tone(0x1d2b3d, 0xeaf3ff),
-    }
+    tone(
+        crate::ui_shared::tokens::selected_fill_rgb(true, custom_accent()),
+        crate::ui_shared::tokens::selected_fill_rgb(false, custom_accent()),
+    )
 }
 pub(super) fn selected_edge() -> AdaptiveColor {
-    match custom_accent() {
-        Some(rgb) => tone(
-            blend_rgb(0x1d1f23, rgb, 0.36),
-            blend_rgb(0xffffff, rgb, 0.30),
-        ),
-        None => tone(0x2d4b73, 0xbad7fc),
-    }
+    tone(
+        crate::ui_shared::tokens::selected_edge_rgb(true, custom_accent()),
+        crate::ui_shared::tokens::selected_edge_rgb(false, custom_accent()),
+    )
 }
 pub(super) fn danger_fill() -> AdaptiveColor {
-    fixed(0xc73742)
+    fixed(crate::ui_shared::tokens::DANGER_FILL.dark)
 }
 fn danger_hover() -> AdaptiveColor {
-    fixed(0xab2432)
+    fixed(crate::ui_shared::tokens::DANGER_FILL_HOVER.dark)
 }
 /// Foreground on the primary (brand-blue) fill, identical in both palettes.
 pub(super) fn on_primary() -> AdaptiveColor {
-    fixed(0xffffff)
+    fixed(crate::ui_shared::tokens::ON_PRIMARY.dark)
 }
 /// Faint red behind destructive icon buttons such as closing a connection.
 pub(super) fn danger_soft() -> AdaptiveColor {
-    tone(0x3a2a30, 0xfde8ea)
+    tone_of(crate::ui_shared::tokens::DANGER_SOFT)
 }
 /// Inverted prominent-action palette (dark button on light theme, light on
 /// dark): the probes "run all" action and similar high-contrast inversions.
 pub(super) fn inverse_fill() -> AdaptiveColor {
-    tone(0xf1f3f6, 0x2b3037)
+    tone_of(crate::ui_shared::tokens::INVERSE_FILL)
 }
 pub(super) fn inverse_fill_hover() -> AdaptiveColor {
-    tone(0xe2e6ec, 0x414855)
+    tone_of(crate::ui_shared::tokens::INVERSE_FILL_HOVER)
 }
 pub(super) fn inverse_edge() -> AdaptiveColor {
-    tone(0xdfe3e9, 0x242932)
+    tone_of(crate::ui_shared::tokens::INVERSE_EDGE)
 }
 pub(super) fn inverse_fg() -> AdaptiveColor {
-    tone(0x181a20, 0xffffff)
+    tone_of(crate::ui_shared::tokens::INVERSE_FG)
 }
 pub(super) fn warn_soft() -> AdaptiveColor {
-    tone(0x342f25, 0xfff7e5)
+    tone_of(crate::ui_shared::tokens::WARN_SOFT)
 }
 
 /// Shared press feedback (pointer cursor, fast transition, opacity + subtle scale).

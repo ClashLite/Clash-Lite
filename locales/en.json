@@ -698,6 +698,10 @@
       "accent_invalid": "Enter a 6-digit hex color (e.g. #00BCDF)",
       "accent_reset": "Default",
       "accent_keywords": "color",
+      "ui_engine": "UI renderer",
+      "ui_engine_hint": "CPUI is pure-CPU rendering with no animations and lower memory. Switching restarts only the interface; the proxy and system proxy/TUN keep running.",
+      "ui_engine_switch_now": "Switch now",
+      "ui_engine_keywords": "renderer engine cpui nsh ui",
       "shortcuts": "Global shortcuts",
       "shortcuts_hint": "Off by default. Turn on to assign custom system-wide shortcuts for each action.",
       "shortcuts_hint_linux": "Off by default. Turn on to assign custom system-wide shortcuts for each action. Linux desktops may ask you to confirm or pick other keys."

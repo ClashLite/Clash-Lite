@@ -5,7 +5,7 @@ pub(super) use crate::ui::icons::{ICON_ARROW_UP_RIGHT, ICON_CHEVRON, ICON_EXPORT
 mod network;
 mod system;
 
-const SETTINGS_MAX_W: f32 = 750.;
+use crate::ui_shared::tokens::SETTINGS_MAX_W;
 const LEFT_COL_W: f32 = 156.;
 const SETTINGS_HEADER_H: f32 = 64.;
 const SETTINGS_TITLE_FADE_PX: f32 = 32.;

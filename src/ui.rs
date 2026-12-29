@@ -260,21 +260,15 @@ use nsh_core::desktop::TitleBarControls;
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
 use nsh_core::prelude::*;
-/// The app draws the full-width top bar on every platform.
-const TITLE_BAR_HEIGHT: f32 = 40.;
+/// Window geometry lives in `ui_shared::tokens` (single source of truth).
 #[cfg(target_os = "macos")]
 const MAC_TRAFFIC_LIGHTS_X: f32 = 14.;
 #[cfg(target_os = "macos")]
 const MAC_TRAFFIC_LIGHTS_Y: f32 = 14.;
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
-const SIDEBAR_WIDTH: f32 = 176.;
-/// Below this window width the sidebar folds to icons so pages keep room for their content.
-const NARROW_WINDOW: f32 = 860.;
-/// Keeps the collapsed sidebar and content pane readable so resizing can never crush the UI
-/// or wrap the home proxy controls onto a second row.
-const MIN_WINDOW_WIDTH: f32 = 740.;
-const MIN_WINDOW_HEIGHT: f32 = 520.;
-const CONTENT_MAX_WIDTH: f32 = 1160.;
+use crate::ui_shared::tokens::{
+    CONTENT_MAX_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, NARROW_WINDOW, SIDEBAR_COLLAPSED_WIDTH,
+    SIDEBAR_WIDTH, TITLE_BAR_HEIGHT,
+};
 /// Sections on the Settings page: general, startup, network, security, DNS, geo,
 /// advanced, folders, update and about. Shared with the persisted open mask.
 pub(super) const SETTINGS_SECTIONS: usize = 10;

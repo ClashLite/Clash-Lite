@@ -271,10 +271,32 @@ pub(super) fn appearance_section(
             accent_control(s.prefs.accent, i),
         ))
         .child(b4_row(
-            t().language.title,
-            None,
-            language_control(s.prefs.language),
+            st.basic.ui_engine,
+            Some(st.basic.ui_engine_hint.into()),
+            engine_selector,
         ));
+    // This NSH process is the running frontend; offer the relaunch when the
+    // saved choice points at the other renderer.
+    if engine != clashlite::preferences::UiBackend::Nsh {
+        body = body.child(b4_row(
+            "",
+            None,
+            primary_action(st.basic.ui_engine_switch_now, true, move || {
+                i.notify(st.basic.ui_engine_switch_now);
+                crate::relaunch_with_backend(
+                    session::data_dir(),
+                    clashlite::preferences::UiBackend::Cpui,
+                    clashlite::preferences::Page::Settings,
+                );
+            })
+            .test_id(crate::ui_shared::ids::UI_ENGINE_SWITCH_NOW),
+        ));
+    }
+    let body = body.child(b4_row(
+        t().language.title,
+        None,
+        language_control(s.prefs.language),
+    ));
     split_section(
         ICON_APPEARANCE,
         st.section_appearance,
