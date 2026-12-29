@@ -438,7 +438,9 @@ impl Settings {
                 v["tun"] = json_to_yaml(&tree["tun"]);
                 v["tun"]["enable"] = false.into();
             }
-            if let Some(ipv6) = tree["ipv6"].as_bool() {
+            // Planning resolves an inherited null to true. A DNS-only edit
+            // must not overwrite the profile or the separate IPv6 preference.
+            if let Some(ipv6) = self.advanced.as_ref().and_then(|doc| doc["ipv6"].as_bool()) {
                 v["ipv6"] = ipv6.into();
                 dns["ipv6"] = ipv6.into();
             }

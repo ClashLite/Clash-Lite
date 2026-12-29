@@ -211,6 +211,10 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         if (code == "runtime") failure = true
         else if (code != "empty") problem(context.getString(when (code) {
             "dns_invalid" -> R.string.dns_invalid
+            "dns_respect" -> R.string.dns_respect_error
+            "dns_bootstrap" -> R.string.dns_bootstrap_error
+            "dns_range" -> R.string.dns_range_error
+            "dns_filter" -> R.string.dns_filter_error
             "check_stale" -> R.string.check_stale
             "editor_invalid" -> R.string.editor_invalid
             "editor_rule" -> R.string.editor_rule

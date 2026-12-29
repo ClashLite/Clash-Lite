@@ -31,7 +31,9 @@ private enum class Section(val tab: Int, vararg val terms: Int) {
     Network(R.string.pref_network, R.string.mobile_ip6, R.string.match_dns,
         R.string.pref_port, R.string.custom_dns, R.string.mobile_main_dns, R.string.mobile_alternate_dns,
         R.string.dns_policy, R.string.dns_exceptions, R.string.dns_cache, R.string.net_port_fallback,
-        R.string.net_sniffer, R.string.mobile_mtu, R.string.secure_dns),
+        R.string.net_sniffer, R.string.mobile_mtu, R.string.secure_dns, R.string.dns_tun,
+        R.string.dns_advanced, R.string.dns_proxy_server, R.string.dns_direct_server, R.string.dns_respect,
+        R.string.dns_bootstrap, R.string.dns_fallback_domains, R.string.dns_range),
     Engine(R.string.pref_network, R.string.mobile_core_state, R.string.mobile_engine, R.string.mobile_geo,
         R.string.mobile_core_control, R.string.mobile_startcore, R.string.mobile_core_stop, R.string.geo_manage,
         R.string.geo_title, R.string.geo_reset, R.string.core_retry, R.string.network_repair, R.string.network_reset),
@@ -48,6 +50,7 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var dns by remember { mutableStateOf(false) }
+    var tunnel by remember { mutableStateOf(false) }
     val report = rememberExport(client)
     val archive = rememberArchive(client)
     val migration = rememberMigration(client)
@@ -121,6 +124,10 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
                     }
                     SettingDivider()
                     MtuControl(client, policy)
+                    SettingDivider()
+                    SettingAction(tr(R.string.dns_tun), tr(R.string.dns_inspect), enabled = client.ready) {
+                        tunnel = true
+                    }
                 }
                 Section.Engine -> EngineControls(client)
                 Section.Software -> SoftwareInfo(client)
@@ -129,4 +136,5 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
         }
     }
     if (dns) DnsEditor(client) { dns = false }
+    if (tunnel) TunnelPreview(client) { tunnel = false }
 }

@@ -23,7 +23,15 @@ internal const val PLAY_SERVICES = "com.google.android.gms"
 internal enum class CaptureMode(val title: Int) {
     All(R.string.mobile_vpn_all),
     Include(R.string.mobile_vpn_include),
-    Exclude(R.string.mobile_vpn_exclude)
+    Exclude(R.string.mobile_vpn_exclude);
+
+    companion object {
+        fun from(enabled: Boolean, include: Boolean) = when {
+            !enabled -> All
+            include -> Include
+            else -> Exclude
+        }
+    }
 }
 
 // VPN 范围是设备级配置，和当前订阅的代理目标独立。切换模式时保留已选集合。
@@ -180,11 +188,7 @@ private suspend fun ServiceClient.readScope(): SavedScope? {
         if (rows.isEmpty() || packages.size > count) return null
         page = request("vpn", "offset" to packages.size) ?: return null
     }
-    val mode = when {
-        !first.optBoolean("enabled") -> CaptureMode.All
-        first.optBoolean("include") -> CaptureMode.Include
-        else -> CaptureMode.Exclude
-    }
+    val mode = CaptureMode.from(first.optBoolean("enabled"), first.optBoolean("include"))
     return SavedScope(AppScope(mode, packages), revision, first.optBoolean("invalid"))
 }
 

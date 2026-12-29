@@ -11,23 +11,27 @@ import app.clashlite.android.ServiceClient
 import app.clashlite.android.text
 import app.clashlite.ui.*
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 /** Keep the draft out of saved instance state. DNS URLs can contain user-specific paths. */
 internal data class DnsForm(
     val revision: Long, val custom: Boolean, val primary: String, val fallback: String,
-    val policy: String, val fakeIp: Boolean, val filter: String
+    val policy: String, val fakeIp: Boolean, val filter: String, val options: ResolverOptions? = null
 ) {
+    val complete get() = primary.isNotBlank() && options?.complete(fakeIp, fallback.isNotBlank()) != false
     fun canApply(base: DnsForm) = revision == base.revision &&
-        if (custom) primary.isNotBlank() && this != base else base.custom
+        if (custom) complete && this != base else base.custom
 
     fun arguments() = arrayOf<Pair<String, Any?>>(
         "revision" to revision, "custom" to custom, "nameserver" to primary,
         "fallback" to fallback, "policy" to policy, "fake_ip" to fakeIp, "fake_ip_filter" to filter
-    )
+    ).let { ordinary ->
+        if (options == null) ordinary else ordinary + ("advanced" to JSONObject(options.fields()))
+    }
 }
 
 @Composable
-private fun ResolverInput(label: Int, value: String, hint: String, change: (String) -> Unit) {
+internal fun ResolverInput(label: Int, value: String, hint: String, change: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Caption(tr(label))
         LiteField(value, hint, maxLines = 4, keyboard = KeyboardType.Uri, update = change)
@@ -36,6 +40,7 @@ private fun ResolverInput(label: Int, value: String, hint: String, change: (Stri
 
 @Composable
 internal fun DnsEditor(client: ServiceClient, close: () -> Unit) {
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
     var base by remember { mutableStateOf<DnsForm?>(null) }
     var draft by remember { mutableStateOf<DnsForm?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -52,12 +57,13 @@ internal fun DnsEditor(client: ServiceClient, close: () -> Unit) {
         }
         base = DnsForm(data.getLong("revision"), data.optBoolean("custom"),
             data.text("nameserver"), data.text("fallback"), data.text("policy"),
-            data.optBoolean("fake_ip", true), data.text("fake_ip_filter"))
+            data.optBoolean("fake_ip", true), data.text("fake_ip_filter"),
+            data.optJSONObject("advanced")?.let(ResolverOptions::read))
         draft = base
     }
     val state = client.state
     val ready = client.ready && state.networkEditable && !saving
-    LiteDialog(tr(R.string.match_dns), close) {
+    LiteDialog(tr(R.string.match_dns), close, secure = true) {
         val original = base
         val edit = draft
         if (original == null || edit == null) {
@@ -82,6 +88,19 @@ internal fun DnsEditor(client: ServiceClient, close: () -> Unit) {
             if (edit.fakeIp) ResolverInput(R.string.dns_exceptions, edit.filter, "*.lan, +.local") {
                 draft = edit.copy(filter = it)
             }
+            edit.options?.let { extra ->
+                AdvancedResolvers(extra, edit.fakeIp, edit.fallback.isNotBlank(), !saving) {
+                    draft = edit.copy(options = it)
+                }
+            }
+            SettingAction(tr(R.string.dns_preview), tr(R.string.dns_inspect), enabled = ready && edit.complete) {
+                saving = true
+                scope.launch {
+                    try {
+                        preview = client.request("preview_dns", *edit.arguments())
+                    } finally { saving = false }
+                }
+            }
         }
         if (state.phase == "running") {
             SettingDivider()
@@ -103,4 +122,5 @@ internal fun DnsEditor(client: ServiceClient, close: () -> Unit) {
             }, enabled = ready && edit.canApply(original)) { Text(tr(R.string.save)) }
         }
     }
+    preview?.let { ResolverPreview(it) { preview = null } }
 }

@@ -686,6 +686,35 @@ fn apply_profile_settings(
     Ok(())
 }
 
+/// Project only the edited DNS overlay. This is not a live lookup or a
+/// claim about profile-specific policy, the OS resolver or tunnel ownership.
+pub fn mobile_dns_preview(
+    prefs: &Preferences,
+    dns: &crate::dns::Settings,
+) -> Result<serde_json::Value> {
+    if !dns.custom {
+        return Err(crate::i18n::t().dns.invalid_server);
+    }
+    let mut config = Value::Mapping(Default::default());
+    apply_profile_settings(&mut config, prefs, dns)?;
+    let d = &mut config["dns"];
+    default_tun_mapping(d);
+    let count = |name: &str| d[name].as_sequence().map_or(0, Vec::len);
+    let filter = &d["fallback-filter"];
+    Ok(serde_json::json!({
+        "mode":d["enhanced-mode"].as_str(),
+        "nameserver":count("nameserver"), "fallback":count("fallback"),
+        "policies":d["nameserver-policy"].as_mapping().map_or(0, |m|m.len()),
+        "filter":count("fake-ip-filter"), "bootstrap":count("default-nameserver"),
+        "proxy":count("proxy-server-nameserver"), "direct":count("direct-nameserver"),
+        "respect":d["respect-rules"].as_bool().unwrap_or(false),
+        "follow":d["direct-nameserver-follow-policy"].as_bool().unwrap_or(false),
+        "geoip":filter["geoip"].as_bool().unwrap_or(false),
+        "domains":filter["domain"].as_sequence().map_or(0,Vec::len),
+        "cidr":filter["ipcidr"].as_sequence().map_or(0,Vec::len)
+    }))
+}
+
 fn apply_smart_dns(v: &mut Value, files: &Files) -> Result<()> {
     if !files.dns.custom
         && !files.prefs.secure_dns
@@ -1792,6 +1821,52 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
                 },
             );
             assert_eq!(value, before);
+        }
+    }
+
+    #[test]
+    fn android_advanced_dns_keeps_profile_ipv6_and_routes_direct_queries_by_name() {
+        use crate::features::network::AdvancedDns;
+        let custom = crate::dns::Settings {
+            custom: true,
+            fake_ip: true,
+            explicit_mode: true,
+            nameserver: vec!["127.0.0.1:15050".into()],
+            policy: vec![("+.qa.test".into(), vec!["127.0.0.1:15051".into()])],
+            ..Default::default()
+        };
+        let mut options = AdvancedDns::read(&custom);
+        options.proxy = "127.0.0.1:15052".into();
+        options.direct = "127.0.0.1:15053".into();
+        options.respect_rules = true;
+        options.fake_range = "198.19.0.1/16".into();
+        let settings = options.apply(custom).unwrap();
+        for (user, profile, expected) in [
+            (true, false, false),
+            (false, true, false),
+            (true, true, true),
+        ] {
+            let raw = format!(
+                "dns: {{enable: true, ipv6: {profile}, listen: '0.0.0.0:53', nameserver: [192.0.2.73]}}\nrules: ['MATCH,DIRECT']"
+            );
+            let (mut v, hints) = sanitized_profile(&raw, 1, "test").unwrap();
+            let prefs = Preferences {
+                ipv6: user,
+                ..Default::default()
+            };
+            apply_profile_settings(&mut v, &prefs, &settings).unwrap();
+            prepare_android_dns(&mut v, hints);
+            let d = &v["dns"];
+            assert_eq!(d["ipv6"], expected);
+            assert_eq!(d["enhanced-mode"], "fake-ip");
+            assert_eq!(d["fake-ip-range"], "198.19.0.1/16");
+            assert_eq!(d["respect-rules"], true);
+            assert_eq!(d["direct-nameserver-follow-policy"], true);
+            assert_eq!(d["nameserver"][0], "127.0.0.1:15050");
+            assert_eq!(d["nameserver-policy"]["+.qa.test"][0], "127.0.0.1:15051");
+            assert_eq!(d["proxy-server-nameserver"][0], "127.0.0.1:15052");
+            assert_eq!(d["direct-nameserver"][0], "127.0.0.1:15053");
+            assert!(d.get("listen").is_none());
         }
     }
 

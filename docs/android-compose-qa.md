@@ -108,7 +108,7 @@
 | [x] | M07 · 批量操作与后台服务 | `mobile_library`、Windows Concord、两个回环 HTTP 源 | 两份订阅使用相同节点名。第一个请求在途取消，得到一项更新、一项取消。再测无变化与失败，只重试失败源。合并为 4 个节点、两份原始各 2 个，删除并撤销恢复顺序。回退前后出口回包 71、72。停止内核并关闭界面轮询，1 分钟间隔在约 59 秒后由 2 节点更新到 3 个。关闭后 65 秒未收到请求。见 `m07-live-batch1.log`，不证明 Android 锁屏调度。 |
 | [x] | M07、M10 · 历史与生效配置 | 两个独立版本，敏感样本和长规则文件 | `mobile_document` 在停止内核后分别搜索到旧、新出口端口。无效版本、跨订阅、编辑、保存和比较被拒绝。共享查询 4 项通过，脱敏覆盖凭据、控制器、请求头、代理地址、路径、标签及 URL。预览不进入常驻快照 |
 | [x] | M16、M19 · 配置边界 | 共享设置、查询和 Android 网络层 | `mobile_network` 验证 DNS 优先级、旧确认拒绝、启动与重启的实际回包 81 和 82、运行时禁止重置及停机后保存。`m19-restart1.log` 覆盖关闭重试、异常重启、三次上限后手动启动。`m16-service-a3.log` 共享库 509 项与 FFI 78 项通过。独立 Dev fa021b4e 编译，JVM 114 项通过，Lint 0 错误、19 条警告。真机系统重建和撤权验证单列。 |
-| [ ] | M07、M10、M13、M16 · 扩展编辑器 | [对照表](android-desktop-parity.md)，隔离数据目录与锁定内核 | 配置检查、节点副本、扩展预检和网络边界分项记录。有入口不代表操作和失败路径已验证。 |
+| [x] | M07、M10、M13、M16 · 扩展编辑器 | [对照表](android-desktop-parity.md)，隔离数据目录与锁定内核 | 通过 `mobile_check`、`mobile_enhance`、`mobile_nodes` 和 `mobile_dns` 验证预检、副本、扩展及 DNS 准备与切换。设备编辑、授权和实际隧道另记。 |
 | [x] | M03、M16 · 直连解析策略 | 锁定 Concord、临时 DNS 和 HTTP 服务 | 旧逻辑查 DNS 成功，实际直连报 502 且独立解析器未收到该请求。修复后 HTTP 200，NXDOMAIN 不到达目标。双跳 TCP 和 UDP、自定义 DNS、缓存及端口回退共 4 项通过。见 `cross-network-green.log` |
 | [x] | M03、M07、M13、M16 · 交叉复测 | 共享 Rust 服务与锁定 Concord | 首轮 15/17。Windows 接收套接字继承非阻塞与直连 DNS 忽略策略修复后 17/17。含 64 MiB 上下各 1 字节、空内容、超时和恢复。5,000 节点、20 次选择，Rust 反馈 P95 为 15.601 ms，未测手机帧率。见 `cross-suite-a2.log` |
 | [x] | M07、M10 · 编译 | Dev e4ec54a0，ARM64、最低 API 29 | JVM 114 项，无失败和跳过，Lint 0 错误、19 条警告。仅 Dev 身份，无正式更新安装权限。见 `dev33.log` |
@@ -120,6 +120,9 @@
 | [x] | M14 · 规则集测试源 | `live_batch_preview_and_merged_targets` + 分片请求回归 | `suite-mobile4.log` 首次网络组 11/12。Windows 接收端继承非阻塞模式，首批字节未到即报 `WouldBlock`。改为有界读取完整请求头后，延迟分片用例和 20 轮各 18 个域名均通过，含动态规则集和两个回环出口。`m04-route-fixed1.log`、`m04-route-net2.log` 复跑网络组 12/12，未改生产规则语义。 |
 | [x] | M13 · 编辑副本 | `mobile_nodes` 使用 Windows 锁定 Concord 和两份合成源。七次双向 512 字节回包依次为 A、A、B、B、C、B、A。15 种协议、4 种分组、12 种规则仅验编辑合成。1,200 节点 60 页无重复，过期预览、空批量、无效引用和旧窗口均被拒绝 | `m13-nodes-live4.log`、`m13-node-libs1.log`、`m13-clippy2.log`、`dev42.log`。单独 5 项表单测试通过 |
 | [ ] | M13 · 副本真机 | 独立 Dev 从空白副本及订阅菜单进入，检查键盘、后台清除、翻页、区域筛选、分组成员、批量修改、预览取消、替代撤销及启用 | 仅对 QA 包验证实际出口，结束后断开 |
+| [x] | M03–M19 · M16 后复跑 | Windows x64，`suite-mobile5.log`、`gate-20.log` | 13 组共 52 项通过。包括 Windows 规则集请求、升级迁移、运行中换解析器、配置检查、失败回滚、扩展与节点编辑。仓库门禁通过，含 515 项共享库、231 项桌面和 88 项 Android 入口测试。协议矩阵另计，见[逐项清单](android-protocols.md) |
+| [x] | M16 · 高级 DNS | Dev 1b0493e4，125 项 JVM 测试，Lint 0 错误 | 9 项网络入口、3 项应用范围、3 组 IPv6 组合通过。五个回环 DNS 服务分辨节点、直连、分域、普通、指定备用查询。切换真实地址并遵循分流后再验证两次回包。旧表单被拒，恢复默认重新启用自动引导解析。隧道预览不返回包名或范围指纹 |
+| [ ] | M16 · 高级网络真机 | 独立 Dev，限两个 QA 包 | 核对预览、取消、保存、重开、启停前后实际 DNS 去向及 MTU、IPv6 与系统回包。隐藏的备用条件不阻断编辑，预览不能触发 VPN 授权 |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -253,6 +256,10 @@ cargo test --locked -p clashlite-android-ffi --test mobile_enhance -- --ignored 
 if ($LASTEXITCODE) { throw "mobile_enhance" }
 cargo test --locked -p clashlite-android-ffi --test mobile_nodes -- --ignored --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw "mobile_nodes" }
+cargo test --locked -p clashlite-android-ffi --test mobile_network -- mobile_network --ignored --exact --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_network" }
+cargo test --locked -p clashlite-android-ffi --test mobile_dns -- mobile_dns --ignored --exact --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_dns" }
 cargo test --locked -p clashlite --lib -- subscriptions::tests::live_android_import_survives_picked_cache_removal --exact --ignored
 if ($LASTEXITCODE) { throw "picked document" }
 cargo test --locked -p clashlite-android-ffi --test mobile_library -- --ignored --test-threads=1 --nocapture
@@ -260,6 +267,8 @@ if ($LASTEXITCODE) { throw "mobile_library" }
 ```
 
 节点副本复核看 `mobile_nodes` 的 95、96、97、99、100、101、98 七个回包。原始订阅和未启用副本使用 A，首次启用使用 B。取消删除后仍为 B，确认用 C 替代 B 并重新启用后使用 C，撤销后切回 B，最后恢复原订阅 A。协议与规则矩阵在未启用的空白副本中执行，仅验证编辑和合成。1,200 节点通过本机 HTTP 源导入，逐页验证稳定标识和总数。
+
+网络配置复核看 `mobile_network` 的 81、82 和 `mobile_dns` 的 102–108。后者分别验证节点域名、直连、分域优先、默认解析、只到备用服务器的域名、运行中改为真实地址并遵循分流后的默认与分域解析。普通域名可并发请求主备。每条连接双向各收发 512 字节，同时检查 DNS 实收名称、旧请求拒绝与停机后的配置。此项使用主机内核，不代表手机系统隧道已验证。
 
 手机复核时从系统文件选择器导入同类合成文件，先关内核预览，再开启限定 QA 包的 Dev VPN。编辑后检查旧版本与新出口，退到后台再回来验证输入保留。切页、换订阅和退出后旧预览不可再读。仅使用无敏感数据的测试文件，安全窗口不做原文截图。锁屏、服务回收和自动更新需另记设备行为。
 

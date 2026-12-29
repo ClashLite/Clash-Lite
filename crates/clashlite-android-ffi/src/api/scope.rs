@@ -86,10 +86,20 @@ impl Buffer {
     }
 }
 
-fn selection_page(packages: &[String], offset: usize) -> Value {
-    let mut data = page(packages.iter(), offset);
-    data["packages"] = data["rows"].take();
-    data.as_object_mut().unwrap().remove("rows");
+// Omit package names and the selection fingerprint from settings previews.
+fn selection(
+    enabled: bool,
+    include: bool,
+    packages: &[String],
+    invalid: bool,
+    offset: Option<usize>,
+) -> Value {
+    let mut data =
+        json!({"enabled":enabled,"include":include,"invalid":invalid,"count":packages.len()});
+    if let Some(offset) = offset {
+        data["packages"] = page(packages.iter(), offset)["rows"].take();
+        data["revision"] = version(enabled, include, packages, invalid).into();
+    }
     data
 }
 
@@ -135,14 +145,15 @@ mod device {
     }
     pub(in crate::api) fn load(summary: bool, offset: usize) -> Result<Value> {
         let (config, invalid) = read(android::data_dir().ok_or("storage")?)?;
-        let mut settings = json!({"enabled":config.per_app_enable,"include":config.per_app_whitelist,
-            "mtu":config.mtu,"boot":config.auto_connect_boot,"invalid":invalid});
-        if !summary {
-            let mut batch = selection_page(&config.per_app_packages, offset);
-            settings["packages"] = batch["packages"].take();
-            settings["count"] = batch["count"].take();
-            settings["revision"] = stamp(&config, invalid).into();
-        }
+        let mut settings = selection(
+            config.per_app_enable,
+            config.per_app_whitelist,
+            &config.per_app_packages,
+            invalid,
+            (!summary).then_some(offset),
+        );
+        settings["mtu"] = config.clamped_mtu().into();
+        settings["boot"] = config.auto_connect_boot.into();
         Ok(settings)
     }
     pub(in crate::api) fn save(status: &Status, chunk: Chunk) -> Result<Value> {

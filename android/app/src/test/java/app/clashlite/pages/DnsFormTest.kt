@@ -6,6 +6,35 @@ import org.junit.Test
 class DnsFormTest {
     private val automatic = DnsForm(Long.MAX_VALUE, false, "", "", "", true, "")
 
+    @Test fun advancedServersStaySeparateFromInterfaceAndListenerSettings() {
+        val options = ResolverOptions(bootstrap = "127.0.0.1", proxy = "127.0.0.2", direct = "127.0.0.3",
+            respect = true, geo = true, country = "jp", networks = "198.51.100.0/24", domains = "+.qa.test")
+        val payload = options.fields()
+        assertEquals("JP", payload["country"])
+        assertEquals(true, payload["respect_rules"])
+        assertEquals("127.0.0.2", payload["proxy"])
+        assertEquals("127.0.0.3", payload["direct"])
+        assertEquals(setOf("bootstrap", "proxy", "direct", "respect_rules", "fake_range", "geoip",
+            "country", "cidr", "domains"), payload.keys)
+        val current = automatic.copy(custom = true, primary = "system", fallback = "127.0.0.1", options = options)
+        assertFalse(current.canApply(current))
+        assertTrue(current.copy(options = ResolverOptions()).canApply(current))
+        assertFalse(current.copy(options = options.copy(proxy = " ")).canApply(current))
+        assertFalse(current.copy(options = options.copy(range = "")).canApply(current))
+        assertTrue(current.copy(options = options.copy(range = ""), fakeIp = false).canApply(current))
+        assertFalse(current.copy(options = options.copy(country = "")).canApply(current))
+        val withoutFallback = current.copy(fallback = "", options = options.copy(country = ""))
+        assertTrue(withoutFallback.canApply(current))
+        assertEquals("CN", withoutFallback.options?.fields()?.get("country"))
+    }
+
+    @Test fun tunnelSummaryUsesSameCaptureModeAsAppRules() {
+        assertEquals(CaptureMode.All, CaptureMode.from(false, true))
+        assertEquals(CaptureMode.All, CaptureMode.from(false, false))
+        assertEquals(CaptureMode.Include, CaptureMode.from(true, true))
+        assertEquals(CaptureMode.Exclude, CaptureMode.from(true, false))
+    }
+
     @Test fun unchangedIncompleteAndStaleFormsCannotReplaceTheSavedResolvers() {
         assertFalse(automatic.canApply(automatic))
         assertFalse(automatic.copy(custom = true, primary = "  ").canApply(automatic))

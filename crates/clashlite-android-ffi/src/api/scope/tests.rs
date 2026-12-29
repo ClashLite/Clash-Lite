@@ -15,6 +15,25 @@ fn chunk(list: &[String], offset: usize, token: Option<u64>) -> Chunk {
 }
 
 #[test]
+fn preview_reports_capture_scope_without_package_names_or_fingerprints() {
+    let names = ["app.qa.alpha".to_owned(), "app.qa.beta".to_owned()];
+    for (enabled, include, invalid) in [
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let packages = if invalid { &names[0..0] } else { &names[..] };
+        assert_eq!(
+            selection(enabled, include, packages, invalid, None),
+            json!({
+                "enabled":enabled, "include":include, "invalid":invalid,"count":packages.len()
+            })
+        );
+    }
+}
+
+#[test]
 fn maximum_scope_round_trips_in_bounded_pages_and_only_commits_once() {
     let list: Vec<_> = (0..MAX_PACKAGES)
         .map(|i| format!("qa.t{i:04}.{}", "a".repeat(246)))
@@ -26,7 +45,8 @@ fn maximum_scope_round_trips_in_bounded_pages_and_only_commits_once() {
     let mut token = None;
     let mut commits = 0;
     while offset < list.len() {
-        let page = selection_page(&list, offset);
+        let page = selection(true, true, &list, false, Some(offset));
+        assert_eq!(page["revision"], version(true, true, &list, false));
         assert!(page.to_string().len() < LIMIT);
         let up = chunk(&list, offset, token);
         assert_eq!(page["count"], list.len());

@@ -182,6 +182,7 @@ enum Call {
         id: String,
     },
     Dns {},
+    PreviewDns(network_settings::Draft),
     SaveDns(network_settings::Draft),
     FlushDns {},
     SecureDns {
@@ -1130,6 +1131,7 @@ fn dispatch(call: Call) -> Result<Value> {
             Ok(send(Message::Connections(0)))
         }
         Call::Dns {} => Ok(network_settings::form(&s)),
+        Call::PreviewDns(draft) => network_settings::preview(&s, draft),
         Call::SaveDns(draft) => network_settings::save(&s, draft).map(send),
         Call::FlushDns {} => network_settings::flush(&s).map(send),
         Call::SecureDns { enabled } => {
