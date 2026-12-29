@@ -90,7 +90,7 @@ fn atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
 
 /// Writes a profile the app owns, such as a restored backup or converted share links.
 /// A name the user chose for a card: trimmed, 1 to 64 characters, none a control one.
-pub(super) fn user_name(name: String) -> Result<String> {
+pub fn user_name(name: String) -> Result<String> {
     let name = name.trim().to_owned();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(t().subscription.name_length);
@@ -274,6 +274,14 @@ impl Catalog {
 
     /// Profiles whose snapshot cannot be read are left out and counted.
     pub fn export(&self, links: bool) -> (Vec<Exported>, usize) {
+        self.export_bounded(links, usize::MAX)
+            .expect("address space exceeds retained snapshots")
+    }
+    pub(crate) fn export_bounded(
+        &self,
+        links: bool,
+        mut remaining: usize,
+    ) -> Result<(Vec<Exported>, usize)> {
         let mut out = Vec::new();
         let mut skipped = 0;
         for p in &self.items {
@@ -281,6 +289,9 @@ impl Catalog {
                 skipped += 1;
                 continue;
             };
+            remaining = remaining
+                .checked_sub(config.len())
+                .ok_or(t().backup.too_large)?;
             out.push(Exported {
                 name: p.name.clone(),
                 link: links.then(|| self.link(p.id)).flatten(),
@@ -294,7 +305,7 @@ impl Catalog {
                 config,
             });
         }
-        (out, skipped)
+        Ok((out, skipped))
     }
     /// Adds backed-up profiles next to the existing ones. Every file written here
     /// is created by the app inside `dir`; nothing in the backup names a path.
@@ -316,7 +327,7 @@ impl Catalog {
         if verify {
             crate::service::verify_core(exe)?;
         }
-        let mut accepted = Vec::new();
+        let mut accepted: Vec<(Exported, Option<Source>, Option<usize>)> = Vec::new();
         for mut e in saved {
             e.name = e.name.trim().to_owned();
             if e.name.is_empty()
@@ -330,10 +341,12 @@ impl Catalog {
                 Some(Err(_)) => continue,
                 None => None,
             };
-            if link
-                .as_ref()
-                .is_some_and(|s| self.items.iter().any(|p| &p.source == s))
-                || e.config.len() as u64 > MAX
+            if link.as_ref().is_some_and(|s| {
+                self.items.iter().any(|p| &p.source == s)
+                    || accepted
+                        .iter()
+                        .any(|(_, source, _)| source.as_ref() == Some(s))
+            }) || e.config.len() as u64 > MAX
                 || looks_like_html(&e.config)
             {
                 continue;

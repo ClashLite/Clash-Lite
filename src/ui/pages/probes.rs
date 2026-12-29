@@ -1,45 +1,13 @@
 use super::*;
 use crate::ui::icons::{ICON_ARROW_UP_RIGHT as ICON_EXTERNAL_UP, ICON_CHEVRON};
+pub(in crate::ui) use clashlite::probes::SITES;
+use clashlite::probes::{MEDIA, Measurement, media_status, request};
+#[cfg(test)]
+use clashlite::probes::{proxy_args, site_locale};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-pub(in crate::ui) const SITES: [(&str, &str); 8] = [
-    ("Apple", "www.apple.com"),
-    ("Microsoft", "www.microsoft.com"),
-    ("Google", "www.google.com"),
-    ("GitHub", "github.com"),
-    ("YouTube", "www.youtube.com"),
-    ("X", "x.com"),
-    ("ChatGPT", "chatgpt.com"),
-    ("Gemini", "gemini.google.com"),
-];
-#[derive(Debug, Clone, PartialEq)]
-struct Measurement {
-    code: u16,
-    ms: u64,
-}
-impl Measurement {
-    fn parse(text: &str) -> Result<Self, String> {
-        let none = t().probes.no_response;
-        let (code, secs) = text.trim().split_once(' ').ok_or(none)?;
-        let code = code
-            .parse()
-            .ok()
-            .filter(|n| (100..600).contains(n))
-            .ok_or(none)?;
-        let seconds = secs
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite() && *n >= 0.)
-            .ok_or(none)?;
-        // A zero delay in the node UI means timeout. A completed request never does.
-        Ok(Self {
-            code,
-            ms: ((seconds * 1000.).round() as u64).max(1),
-        })
-    }
-}
 
 fn run_diagnosis(input: clashlite::diagnose::Input) -> Vec<clashlite::diagnose::Check> {
     let env_proxy = clashlite::network::diagnostic_env_proxy(
@@ -93,108 +61,9 @@ fn live_windows_diagnostic() {
     assert!(checks.iter().all(|c| c.level == Level::Pass), "{text}");
 }
 
-/// curl proxy arguments for a route: `Local` bypasses every proxy (including
-/// environment variables), `Proxy` forces the local mixed port.
-#[cfg(any(not(target_os = "android"), test))]
-fn proxy_args(route: clashlite::ipinfo::Route) -> (&'static str, String) {
-    match route {
-        clashlite::ipinfo::Route::Local => ("*", String::new()),
-        clashlite::ipinfo::Route::Proxy(port) => ("", format!("http://127.0.0.1:{port}")),
-    }
-}
 fn probe(url: &str, route: clashlite::ipinfo::Route) -> Result<Measurement, String> {
     request(url, route, None, &AtomicBool::new(false)).map(|(m, _)| m)
 }
-#[cfg(target_os = "android")]
-fn request(
-    url: &str,
-    route: clashlite::ipinfo::Route,
-    media: Option<&str>,
-    cancel: &AtomicBool,
-) -> Result<(Measurement, Option<String>), String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(t().probes.test_interrupted.into());
-    }
-    let port = match route {
-        clashlite::ipinfo::Route::Local => None,
-        clashlite::ipinfo::Route::Proxy(port) => Some(port),
-    };
-    let metrics = clashlite::platform::android::probe_http(url, port, media.is_some(), 0, cancel)?;
-    let (text, effective) = metrics.split_once('\n').ok_or(t().probes.no_response)?;
-    Ok((
-        Measurement::parse(text)?,
-        media.and_then(|host| site_locale(host, effective)),
-    ))
-}
-
-#[cfg(not(target_os = "android"))]
-fn request(
-    url: &str,
-    route: clashlite::ipinfo::Route,
-    media: Option<&str>,
-    cancel: &AtomicBool,
-) -> Result<(Measurement, Option<String>), String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(t().probes.test_interrupted.into());
-    }
-    let mut curl = clashlite::subscriptions::curl()?;
-    curl.arg("-q");
-    if media.is_some() {
-        curl.args(["--location", "--max-redirs", "3", "--proto-redir", "=https"]);
-    }
-    let (bypass, proxy) = proxy_args(route);
-    let output = curl
-        .args([
-            "--silent",
-            "--head",
-            "--noproxy",
-            bypass,
-            "--proxy",
-            &proxy,
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "8",
-            "--output",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-            "--write-out",
-            "%{http_code} %{time_total}\\n%{url_effective}",
-            url,
-        ])
-        .output()
-        .map_err(|_| t().probes.no_curl)?;
-    if !output.status.success() {
-        return Err(if output.status.code() == Some(28) {
-            t().probes.timeout
-        } else {
-            t().probes.connect_failed
-        }
-        .into());
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let (metrics, url) = text.split_once('\n').ok_or(t().probes.no_response)?;
-    Ok((
-        Measurement::parse(metrics)?,
-        media.and_then(|host| site_locale(host, url)),
-    ))
-}
-fn site_locale(host: &str, raw: &str) -> Option<String> {
-    let url = url::Url::parse(raw).ok()?;
-    let domain = host.strip_prefix("www.")?;
-    if url.scheme() != "https" || !matches!(url.host_str(),Some(h) if h==domain || h==host) {
-        return None;
-    }
-    let path = url.path_segments()?.next()?;
-    let region = match (domain, path.split_once('-')) {
-        ("netflix.com", None) => path,
-        ("netflix.com", Some((country, _))) => country,
-        ("disneyplus.com", Some((_, country))) => country,
-        _ => return None,
-    };
-    (region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()))
-        .then(|| region.to_ascii_uppercase())
-}
-
 const ICON_PLAY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M6 4.7q0-1.7 1.5-.8l12 7.3q1.3.8 0 1.6l-12 7.3Q6 21 6 19.3Z"/></svg>"#;
 const ICON_AGAIN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6"/></svg>"#;
 const ICON_BADGE_OK: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M4 12l5 5L20 6"/></svg>"#;
@@ -1202,103 +1071,101 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
 
     // Tool 3: Streaming (Netflix & Disney+ equal-width horizontal cards).
     let stream_cols = if columns >= 2 { 2 } else { 1 };
-    let stream_cards: Vec<AnyElement> = [
-        ("Netflix", "www.netflix.com", ICON_NETFLIX),
-        ("Disney+", "www.disneyplus.com", ICON_DISNEY),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (name, host, brand_svg))| {
-        let result = &checks.streams.get()[index];
-        let busy = result == p.detecting;
-        let status_text = if result.is_empty() {
-            p.unverified.to_owned()
-        } else {
-            result.clone()
-        };
-        let status_color = if result.contains(p.reachable) {
-            mint()
-        } else if result.contains(p.forbidden) || result.contains(p.restricted) {
-            danger_color()
-        } else {
-            muted()
-        };
-        panel_card(
-            is_dark,
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    button()
-                        .test_id(&format!("probes-stream-open-{index}"))
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.))
-                        .cursor_pointer()
-                        .tooltip(icon_tooltip(format!("{} · {}", p.open_site, p.media_hint)))
-                        .hover(|s| s.opacity(PRESSED_OPACITY))
-                        .on_press(move || commands::open_url(&format!("https://{host}/")))
-                        .child(
-                            view()
-                                .w(px(50.))
-                                .h(px(32.))
-                                .flex_shrink(0.)
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    svg(nsh_core::element::ImageSrc::svg_markup(brand_svg))
-                                        .w(px(44.))
-                                        .h(px(28.)),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .gap(px(2.))
-                                .child(
-                                    text(name)
-                                        .text_size(px(TEXT_BODY))
-                                        .font_weight(crate::ui::components::weight_semibold())
-                                        .text_color(ink())
-                                        .number_of_lines(1),
-                                )
-                                .child(
-                                    text(status_text)
-                                        .text_size(px(TEXT_SMALL))
-                                        .text_color(status_color)
-                                        .number_of_lines(1),
-                                ),
-                        ),
-                )
-                .child(
-                    icon_button(
-                        REFRESH,
-                        32.,
-                        16.,
-                        ready && !busy,
-                        false,
-                        busy,
-                        p.detect,
-                        move || {
-                            if let Some(port) = session::status().http_port {
-                                checks.media(index, host, port)
-                            }
-                        },
+    let stream_cards: Vec<AnyElement> = MEDIA
+        .into_iter()
+        .zip([ICON_NETFLIX, ICON_DISNEY])
+        .enumerate()
+        .map(|(index, ((name, host), brand_svg))| {
+            let result = &checks.streams.get()[index];
+            let busy = result == p.detecting;
+            let status_text = if result.is_empty() {
+                p.unverified.to_owned()
+            } else {
+                result.clone()
+            };
+            let status_color = if result.contains(p.reachable) {
+                mint()
+            } else if result.contains(p.forbidden) || result.contains(p.restricted) {
+                danger_color()
+            } else {
+                muted()
+            };
+            panel_card(
+                is_dark,
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        button()
+                            .test_id(&format!("probes-stream-open-{index}"))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.))
+                            .cursor_pointer()
+                            .tooltip(icon_tooltip(format!("{} · {}", p.open_site, p.media_hint)))
+                            .hover(|s| s.opacity(PRESSED_OPACITY))
+                            .on_press(move || commands::open_url(&format!("https://{host}/")))
+                            .child(
+                                view()
+                                    .w(px(50.))
+                                    .h(px(32.))
+                                    .flex_shrink(0.)
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg(nsh_core::element::ImageSrc::svg_markup(brand_svg))
+                                            .w(px(44.))
+                                            .h(px(28.)),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(2.))
+                                    .child(
+                                        text(name)
+                                            .text_size(px(TEXT_BODY))
+                                            .font_weight(crate::ui::components::weight_semibold())
+                                            .text_color(ink())
+                                            .number_of_lines(1),
+                                    )
+                                    .child(
+                                        text(status_text)
+                                            .text_size(px(TEXT_SMALL))
+                                            .text_color(status_color)
+                                            .number_of_lines(1),
+                                    ),
+                            ),
                     )
-                    .test_id(&format!("probes-stream-refresh-{index}"))
-                    .tooltip(icon_tooltip(p.detect)),
-                ),
-        )
-        .flex_1()
-        .min_w(px(0.))
-        .into_element()
-    })
-    .collect();
+                    .child(
+                        icon_button(
+                            REFRESH,
+                            32.,
+                            16.,
+                            ready && !busy,
+                            false,
+                            busy,
+                            p.detect,
+                            move || {
+                                if let Some(port) = session::status().http_port {
+                                    checks.media(index, host, port)
+                                }
+                            },
+                        )
+                        .test_id(&format!("probes-stream-refresh-{index}"))
+                        .tooltip(icon_tooltip(p.detect)),
+                    ),
+            )
+            .flex_1()
+            .min_w(px(0.))
+            .into_element()
+        })
+        .collect();
     let stream_body: AnyElement = if stream_cols == 2 {
         let mut iter = stream_cards.into_iter();
         view()
@@ -1453,16 +1320,6 @@ fn mobile_cancel_stops_site_workers_and_route_change_stops_media() {
     app.wait_for("route cleared").unwrap();
 }
 
-fn media_status(code: u16) -> &'static str {
-    let p = &t().probes;
-    match code {
-        200..=299 => p.reachable,
-        300..=399 => p.redirected,
-        403 => p.forbidden,
-        451 => p.restricted,
-        _ => p.unverified,
-    }
-}
 #[test]
 fn reachability_does_not_assert_playback() {
     assert_eq!(

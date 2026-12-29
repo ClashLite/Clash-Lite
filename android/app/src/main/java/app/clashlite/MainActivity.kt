@@ -15,20 +15,26 @@ import androidx.compose.ui.*
 
 import androidx.compose.ui.res.*
 import androidx.compose.ui.unit.*
+import androidx.core.content.edit
 import app.clashlite.android.ServiceClient
+import app.clashlite.android.StartedEffect
 import app.clashlite.android.NodePickerActivity
+import app.clashlite.android.TileEntryActivity
 import app.clashlite.android.IncomingShare
 import app.clashlite.pages.*
 import app.clashlite.ui.*
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    private var foreground by mutableStateOf(false)
-
     private var showNodes by mutableStateOf(false)
+    private var tileStart by mutableLongStateOf(0L)
     private var share by mutableStateOf<IncomingShare?>(null)
 
     private fun receive(intent: Intent) {
+        // Ignore all external extras for connection control. Only the
+        // non-exported tile destination can create this in-process receipt.
+        val issued = TileEntryActivity.takeRequest()
+        tileStart = if (intent.action == Intent.ACTION_MAIN) issued else 0L
         if (intent.getBooleanExtra(NodePickerActivity.SHOW_NODES, false)) {
             showNodes = true
             intent.removeExtra(NodePickerActivity.SHOW_NODES)
@@ -47,13 +53,8 @@ class MainActivity : ComponentActivity() {
         receive(intent)
     }
 
-    override fun onStart() {
-        super.onStart()
-        foreground = true
-    }
-
     override fun onStop() {
-        foreground = false
+        tileStart = 0L
         super.onStop()
     }
 
@@ -76,13 +77,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val scope = rememberCoroutineScope()
             val client = remember { ServiceClient(this, scope) }
-            DisposableEffect(foreground) {
-                if (foreground) client.bind()
-                onDispose { client.close() }
+            StartedEffect(client) {
+                client.bind()
+                client::close
             }
             var theme by remember { mutableIntStateOf(prefs.getInt("theme", 0)) }
             var accent by remember { mutableIntStateOf(prefs.getInt("accent",0)) }
-            var minimal by remember { mutableStateOf(prefs.getBoolean("minimalHome", false)) }
             val language = remember { prefs.getInt("language", 0) }
             val dark = if (theme == 0) isSystemInDarkTheme() else theme == 2
             SideEffect {
@@ -93,29 +93,32 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalNotice provides client.notices) {
                     NoticeTimeout(client.notices)
                     NoticeOverlay()
-                    Workspace(client, minimal, share, { share = null }, showNodes, { showNodes = false }) {
-                        Panel {
+                    AppUpdateDialog(client)
+                    Workspace(client, share, { share = null }, showNodes, { showNodes = false },
+                        tileStart, { tileStart = 0L }) {
+                        SectionPanel(R.drawable.ic_layers, stringResource(R.string.appearance)) {
                             val system = stringResource(R.string.system)
-                            SectionTitle(R.drawable.ic_layers, stringResource(R.string.appearance))
                             ThemeChoices(theme,accent, { choice ->
                                 theme = choice
-                                prefs.edit().putInt("theme",choice).apply()
+                                prefs.edit { putInt("theme", choice) }
                             }) { color ->
                                 client.success(getString(R.string.mobile_saved))
                                 accent = color
-                                prefs.edit().putInt("accent",color).apply()
-                            }
-                            SettingDivider()
-                            Toggle(stringResource(R.string.minimal_home), minimal) {
-                                minimal = it
-                                prefs.edit().putBoolean("minimalHome", it).apply()
+                                prefs.edit { putInt("accent", color) }
                             }
                             SettingDivider()
                             SettingSelect(stringResource(R.string.lang), listOf(system, "简体中文", "English"), language) {
                                 if (language != it) {
-                                    prefs.edit().putInt("language", it).apply()
+                                    prefs.edit { putInt("language", it) }
                                     recreate()
                                 }
+                            }
+                            SettingDivider()
+                            var automatic by remember { mutableStateOf(prefs.getBoolean("autoIp", false)) }
+                            Toggle(stringResource(R.string.mobile_auto_ip), automatic, stringResource(R.string.mobile_auto_ip_note)) {
+                                automatic = it
+                                prefs.edit { putBoolean("autoIp", it) }
+                                if (!it) client.send("clear_exit")
                             }
                         }
                     }

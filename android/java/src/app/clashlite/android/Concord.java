@@ -50,7 +50,8 @@ final class Concord {
 
     // Never wait for the Rust RPC on Android's main thread. A late stop must
     // not close a replacement tunnel, even when the service instance survives.
-    private ParcelFileDescriptor owner;
+    private final TunnelSession<VpnService> tunnel = new TunnelSession<>(
+            () -> call("tun.stop", obj()), () -> call("engine.start", obj()));
 
     void attach(VpnService vpn, ParcelFileDescriptor iface, int mtu, boolean ipv6,
             Runnable started, Runnable failed) {
@@ -60,16 +61,8 @@ final class Concord {
                     failed.run();
                     return;
                 }
-                try (ParcelFileDescriptor dup = ParcelFileDescriptor.dup(iface.getFileDescriptor())) {
-                    if (owner != null) call("tun.stop", obj());
-                    service = vpn;
-                    owner = iface;
-                    JSONArray addresses = new JSONArray().put("172.19.0.1/30");
-                    if (ipv6) addresses.put("fdfe:dcba:9876::1/126");
-                    long handle = adopt(dup.detachFd());
-                    if (handle == 0) throw new IllegalStateException("adopt");
-                    call("tun.start", obj("source", obj("kind", "inherited", "handle", handle),
-                            "address", addresses, "mtu", mtu, "dns", new JSONArray().put("172.19.0.2")));
+                try {
+                    tunnel.attach(iface, vpn, () -> startTunnel(iface, mtu, ipv6));
                     started.run();
                 } catch (Exception failure) {
                     failed.run();
@@ -78,16 +71,23 @@ final class Concord {
         });
     }
 
+    private void startTunnel(ParcelFileDescriptor iface, int mtu, boolean ipv6) throws Exception {
+        try (ParcelFileDescriptor dup = ParcelFileDescriptor.dup(iface.getFileDescriptor())) {
+            JSONArray addresses = new JSONArray().put("172.19.0.1/30");
+            if (ipv6) addresses.put("fdfe:dcba:9876::1/126");
+            long handle = adopt(dup.detachFd());
+            if (handle == 0) throw new IllegalStateException("adopt");
+            call("tun.start", obj("source", obj("kind", "inherited", "handle", handle),
+                    "address", addresses, "mtu", mtu, "dns", new JSONArray().put("172.19.0.2")));
+        }
+    }
+
     void detach(ParcelFileDescriptor iface) {
         tunnels.execute(() -> {
             synchronized (Concord.class) {
-                if (current != this || owner != iface) return;
+                if (current != this) return;
                 try {
-                    call("tun.stop", obj());
-                    service = null;
-                    owner = null;
-                    // tun.stop also ends local mixed-port listeners.
-                    call("engine.start", obj());
+                    tunnel.detach(iface);
                 } catch (Exception failure) {
                     Log.w("ClashLite", "Concord tunnel stop failed");
                 }
@@ -102,14 +102,14 @@ final class Concord {
 
     private final AtomicLong seq = new AtomicLong();
     private final ConcurrentHashMap<Long, CompletableFuture<JSONObject>> replies = new ConcurrentHashMap<>();
-    private volatile VpnService service;
     private long session;
 
     private boolean protectSocket(int fd) {
-        VpnService vpn = service;
+        VpnService vpn = tunnel.service();
         return vpn != null && vpn.protect(fd);
     }
 
+    @android.annotation.TargetApi(29)
     private static InetSocketAddress socket(String addr) {
         int colon = addr.lastIndexOf(':');
         String host = addr.startsWith("[") ? addr.substring(1, colon - 1) : addr.substring(0, colon);
@@ -118,7 +118,7 @@ final class Concord {
     }
 
     private int resolveUid(int protocol, String source, String target) {
-        VpnService vpn = service;
+        VpnService vpn = tunnel.service();
         if (Build.VERSION.SDK_INT < 29 || vpn == null || (protocol != 6 && protocol != 17)) return -1;
         try {
             return vpn.getSystemService(ConnectivityManager.class)
@@ -129,7 +129,7 @@ final class Concord {
     }
 
     private byte[] resolvePackage(int uid) {
-        VpnService vpn = service;
+        VpnService vpn = tunnel.service();
         if (vpn == null || uid < 0) return null;
         String[] names = vpn.getPackageManager().getPackagesForUid(uid);
         return names != null && names.length == 1 ? names[0].getBytes(StandardCharsets.UTF_8) : null;
@@ -184,11 +184,11 @@ final class Concord {
     void close() {
         if (session == 0) return;
         try {
-            call(service == null ? "engine.stop" : "tun.stop", obj());
+            if (tunnel.needsStop()) tunnel.shutdown();
+            else call("engine.stop", obj());
         } catch (Exception ignored) {
             Log.w("ClashLite", "Concord stop failed");
         } finally {
-            service = null;
             closeSession(session);
             session = 0;
         }

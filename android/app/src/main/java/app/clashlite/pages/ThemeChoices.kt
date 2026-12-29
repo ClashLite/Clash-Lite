@@ -137,7 +137,7 @@ internal fun ThemeChoices(theme: Int, accent: Int, change: (Int) -> Unit, tint: 
     }
     var custom by remember { mutableStateOf(false) }
     SettingDivider()
-    Row(Modifier.fillMaxWidth().optionHover().clickable { custom = true }.heightIn(min = 52.dp),
+    Row(Modifier.fillMaxWidth().optionHover().clickable { custom = true }.heightIn(min = SettingHeight),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(tr(R.string.pref_accent), Modifier.weight(1f))
         Spacer(Modifier.size(22.dp).background(palette.primary, CircleShape))
@@ -157,7 +157,7 @@ internal fun ThemeChoices(theme: Int, accent: Int, change: (Int) -> Unit, tint: 
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         (if (accent in colors) colors else colors + accent).forEach { color ->
             val selected = accent == color
-            val fill = if (color == 0) Color(0xff2f63d0) else Color(color)
+            val fill = if (color == 0) liteColors(palette.isDark, 0).primary else Color(color)
             val label = if (color == 0) tr(R.string.pref_default) else tr(R.string.pref_color, "#%06X".format(color and 0xffffff))
             Box(
                 Modifier.size(48.dp).clip(CircleShape)

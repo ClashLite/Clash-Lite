@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod view;
+
 pub const LOG_PAGE: usize = 200;
 pub type LogRow = (u64, String, String);
 
@@ -169,6 +171,8 @@ pub fn diagnostic<'a>(
         (strings.settings.android_vpn.empty_allowlist, "vpn.no_apps"),
         (strings.core.check_timeout, "validation.timeout"),
         (strings.core.port_busy, "listener.busy"),
+        (strings.core.android_port_busy, "listener.busy"),
+        (strings.core.android_owner_required, "vpn.owner_unavailable"),
         (strings.core.start_timeout, "startup.timeout"),
         (strings.subscription.request_timeout, "subscription.timeout"),
         (strings.subscription.invalid_link, "subscription.invalid"),

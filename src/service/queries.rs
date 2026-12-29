@@ -20,6 +20,16 @@ pub(super) fn handle(
     groups: &impl Fn(crate::proxy::Reply),
 ) -> Option<Message> {
     match msg {
+        #[cfg(any(target_os = "android", test))]
+        Message::StageBackup { links, tx } => {
+            let copy = files.clone();
+            let dir = dir.to_owned();
+            std::thread::spawn(move || {
+                // If the caller went away the temporary file is dropped here.
+                let _ = tx.try_send(crate::backup::mobile::stage(&copy, &dir, links));
+            });
+            None
+        }
         Message::ReadLink(id, tx) => {
             let _ = tx.try_send(files.profiles.link(id));
             None

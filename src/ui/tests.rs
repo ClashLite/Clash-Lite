@@ -3718,8 +3718,7 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
             fixed: false,
         }],
         nodes,
-        providers: Default::default(),
-        rules: Default::default(),
+        ..Default::default()
     };
     snap.groups.shrink_to_fit();
 
@@ -3824,8 +3823,7 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
             fixed: false,
         }],
         nodes,
-        providers: Default::default(),
-        rules: Default::default(),
+        ..Default::default()
     };
     let card = menu_demo_card();
     let mut status = clashlite::service::Status {

@@ -73,16 +73,18 @@ internal fun ProviderButton(client: ServiceClient) {
         feeds = next
     }
     if (feeds.count > 0 || feeds.error.isNotBlank()) {
-        LiteTool({ opened = true }, tone = if (feeds.empty > 0 || feeds.error.isNotBlank()) Tone.Danger else Tone.Secondary) {
-            Text(tr(R.string.mobile_feeds) + if (feeds.count > 0) " · ${feeds.count}" else "", maxLines = 1)
+        val problem = feeds.empty > 0 || feeds.error.isNotBlank()
+        LiteTool({ opened = true }, tone = Tone.Link) {
+            Text(tr(R.string.mobile_feeds) + if (feeds.count > 0) " · ${feeds.count}" else "",
+                color = if (problem) palette.error else LocalContentColor.current, maxLines = 1)
         }
     }
     if (!opened) return
     val locked = feeds.busy.isNotEmpty() || pending != null || state.busy
     LiteSheet(tr(R.string.mobile_feeds_title), close = { opened = false }, leading = {
-        LiteTool({
+        IconTool(R.drawable.ic_refresh, tr(R.string.refresh), enabled = !locked) {
             client.send("reload_providers", "id" to id) { reload++ }
-        }, enabled = !locked, icon = R.drawable.ic_refresh) { Text(tr(R.string.refresh)) }
+        }
     }) {
         if (feeds.error.isNotBlank()) Caption(feeds.error, palette.error)
         else if (feeds.empty > 0) Caption(tr(R.string.mobile_feed_problem), palette.onSurfaceVariant)

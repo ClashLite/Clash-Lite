@@ -20,19 +20,29 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.*
 import app.clashlite.R
 import kotlin.math.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+
+internal val DockWidth = 390.dp
+internal val DockHeight = 60.dp
+internal val DockBottom = 8.dp
+internal fun useNavigationRail(width: Dp, height: Dp) = width >= 600.dp && height >= 280.dp
 
 enum class Page(val title: Int, val icon: Int) {
     Home(R.string.home, R.drawable.ic_home_01),
     Nodes(R.string.nodes, R.drawable.ic_globe_02),
-    Profiles(R.string.profiles, R.drawable.ic_rss),
+    Profiles(R.string.profiles, R.drawable.ic_profile_card),
     Rules(R.string.rules, R.drawable.ic_filter),
     More(R.string.mobile_more, R.drawable.ic_more)
 }
 
 @Composable
-fun DockFrame(page: Page, go: (Page) -> Unit, body: @Composable (Dp) -> Unit) {
+fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (Dp) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val rail = maxWidth >= 600.dp && maxHeight >= 280.dp
+        val rail = useNavigationRail(maxWidth, maxHeight)
+        val keyboard = WindowInsets.ime.exclude(WindowInsets.systemBars)
         val layer = if (!rail && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
         val source = if (layer == null) Modifier else Modifier.drawWithContent {
             layer.record { this@drawWithContent.drawContent() }
@@ -40,35 +50,39 @@ fun DockFrame(page: Page, go: (Page) -> Unit, body: @Composable (Dp) -> Unit) {
         }
         Box(Modifier.fillMaxSize().then(source).padding(start = if (rail) 80.dp else 0.dp),
             contentAlignment = Alignment.TopCenter) {
-            body(if (rail) 16.dp else 92.dp)
+            body(if (rail) 12.dp else DockHeight + DockBottom + 20.dp)
         }
         val bounds = if (rail) Modifier.align(Alignment.CenterStart).padding(start = 12.dp).size(64.dp, minOf(340.dp, maxHeight - 20.dp))
-            else Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).width(minOf(360.dp, maxWidth - 32.dp)).height(62.dp)
+            else Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = DockBottom)
+                .width(minOf(DockWidth, maxWidth - 32.dp)).height(DockHeight)
         val dark = palette.isDark
         Box(bounds.shadow(
             elevation = if (dark) 10.dp else 8.dp,
             shape = CircleShape,
-            ambientColor = if (dark) Color.Black.copy(.42f) else palette.primary.copy(.14f),
-            spotColor = if (dark) Color.Black.copy(.55f) else palette.primary.copy(.24f)
+            ambientColor = if (dark) Color.Black.copy(.42f) else palette.onSurface.copy(.07f),
+            spotColor = if (dark) Color.Black.copy(.55f) else palette.onSurface.copy(.13f)
         ).clip(CircleShape)) {
             // 只有导航尺寸的图层使用 RenderEffect，复用同一帧正文绘制指令。
             if (layer != null) {
-                Spacer(Modifier.matchParentSize().blur(15.dp).drawBehind {
-                    translate((size.width - layer.size.width) / 2, size.height + 12.dp.toPx() - layer.size.height) {
+                Spacer(Modifier.matchParentSize().blur(22.dp).drawBehind {
+                    val lift = if (page == Page.Home) keyboard.getBottom(this) else 0
+                    translate((size.width - layer.size.width) / 2, size.height + DockBottom.toPx() + lift - layer.size.height) {
                         drawLayer(layer)
                     }
                 })
             }
-            Box(Modifier.fillMaxSize().background(palette.surface.copy(if (layer == null) .98f else if (dark) .82f else .86f))
-                .border(1.dp, if (dark) palette.primary.copy(.24f) else palette.primary.copy(.16f), CircleShape).padding(5.dp)) {
-                Track(page, rail, go)
+            val fill = palette.surface.copy(if (layer == null) .98f else if (dark) .82f else .86f)
+            Box(Modifier.fillMaxSize()
+                .componentSurface(ComponentPart.Navigation, CircleShape, fill) { background(fill) }
+                .padding(6.dp)) {
+                Track(page, rail, menu, go)
             }
         }
     }
 }
 
 @Composable
-private fun Track(page: Page, rail: Boolean, go: (Page) -> Unit) {
+private fun Track(page: Page, rail: Boolean, menu: Boolean, go: (Page) -> Unit) {
     val pages = Page.entries
     val select by rememberUpdatedState(go)
     var drag by remember(rail) { mutableStateOf<Float?>(null) }
@@ -86,15 +100,18 @@ private fun Track(page: Page, rail: Boolean, go: (Page) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().then(gestures).selectableGroup()) {
         val w = if (rail) maxWidth else maxWidth / pages.size
         val h = if (rail) maxHeight / pages.size else maxHeight
-        Spacer(Modifier.size(w, h).graphicsLayer {
+        val indicator = palette.primaryContainer
+        Spacer(Modifier.size(w, h).padding(horizontal = 1.dp).graphicsLayer {
             translationX = if (rail) 0f else position * w.toPx()
             translationY = if (rail) position * h.toPx() else 0f
             scaleX = 1f + stretch * .12f
             scaleY = 1f - stretch * .06f
-        }.background(palette.primaryContainer, CircleShape))
+        }.componentSurface(ComponentPart.NavigationIndicator, CircleShape, indicator) {
+            background(indicator, CircleShape)
+        })
         pages.forEachIndexed { i, item ->
             val selected = item == page
-            val tint by animateColorAsState(if (selected) palette.onPrimaryContainer else palette.onSurfaceVariant,
+            val tint by animateColorAsState(if (selected || menu && item == Page.More) palette.onPrimaryContainer else palette.onSurfaceVariant,
                 tween(160), label = "tabInk")
             Box(Modifier.offset(if (rail) 0.dp else w * i, if (rail) h * i else 0.dp)
                 .size(w, h).clip(CircleShape).selectable(selected, role = Role.Tab) { go(item) }
@@ -102,7 +119,13 @@ private fun Track(page: Page, rail: Boolean, go: (Page) -> Unit) {
                     scaleX = 1f + .12f * stretch * (1f - abs(position - i)).coerceAtLeast(0f)
                     scaleY = scaleX
                 }, contentAlignment = Alignment.Center) {
-                Glyph(item.icon, stringResource(item.title), 24.dp, tint)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Glyph(item.icon, size = 19.dp, tint = tint)
+                    BasicText(stringResource(item.title), maxLines = 1, softWrap = false,
+                        style = TextStyle(color = tint, lineHeight = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+                        autoSize = TextAutoSize.StepBased(8.sp, 10.5.sp, .5.sp))
+                }
             }
         }
     }

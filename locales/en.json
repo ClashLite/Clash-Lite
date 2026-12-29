@@ -267,6 +267,8 @@
   "core": {
     "permission": "Cannot read or execute the core. Check file permissions and security software logs.",
     "port_busy": "The local proxy port is in use. Change the mixed port or enable port fallback in Settings.",
+    "android_owner_required": "Package, UID and remote classical rule sets with possible app conditions require Android 10 or later. Remove those rules or use the VPN app list only.",
+    "android_port_busy": "Port in use. Choose another port in Settings → Network → Port and try again.",
     "port_denied": "The system denied access to the proxy port. Check port restrictions or change the mixed port.",
     "no_port": "No local proxy port is available. Check port usage or the configuration.",
     "invalid_yaml": "Invalid YAML. Check the configuration file.",
@@ -790,6 +792,7 @@
       "start_failed": "Failed to start the VPN service. Try connecting again.",
       "start_timeout": "VPN startup timed out. Tunnel shutdown requested.",
       "forward_failed": "The VPN forwarding engine failed to start.",
+      "scope_invalid": "Cannot read the VPN app selection. Review and save the scope under Rules, Apps.",
       "empty_allowlist": "Select at least one other installed app to use the VPN allowlist.",
       "empty_apps": "No matching applications",
       "saved": "VPN settings saved",
@@ -1632,7 +1635,7 @@
     "match_src_site": "Site route",
     "match_src_custom": "Custom rule",
     "match_src_profile": "Profile rule",
-    "match_dynamic_note": "Note: earlier GEOSITE / GEOIP / RULE-SET rules exist and may match first at runtime."
+    "match_dynamic_note": "Some rules depend on runtime data. The live result may differ."
   },
   "diagnose": {
     "title": "Diagnosis",

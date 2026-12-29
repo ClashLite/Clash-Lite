@@ -4,6 +4,28 @@
 use super::common::{FeatureCommand, FeatureReply};
 
 pub mod i18n;
+pub use clashlite_enhance::runtime::panel_summary;
+
+/// Use the host YAML parser for desktop merge/node definitions. JavaScript
+/// stays plain text and is never executed by the editor or by the IPC layer.
+pub fn parse_definition(kind: &str, text: &str) -> Option<serde_json::Value> {
+    match kind {
+        "script" => Some(serde_json::json!({"format":1,"source":text})),
+        "nodes" | "merge" => serde_yaml::from_str::<serde_json::Value>(text)
+            .ok()
+            .filter(|v| v.is_object()),
+        _ => None,
+    }
+}
+
+pub fn edit_definition(revision: u64, id: &str, kind: &str) -> Option<String> {
+    let definition = clashlite_enhance::runtime::panel_definition(revision, id)?;
+    match kind {
+        "script" => definition["source"].as_str().map(str::to_owned),
+        "nodes" | "merge" => serde_yaml::to_string(&definition).ok(),
+        _ => None,
+    }
+}
 
 /// Compatibility surface for existing `enhance::runtime::*` callers
 /// (service.rs). Functions that need a display name inject the host's

@@ -1,6 +1,5 @@
 package app.clashlite.pages
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -12,7 +11,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.clashlite.R
 import app.clashlite.android.*
@@ -28,14 +26,14 @@ private data class SmartPreset(
         .put("dns", dns).put("auto", auto).put("apps", apps).put("prefer", prefer)
 }
 
-private data class Policies(val targets: Targets, val smart: SmartPreset?) {
+private data class Policies(val targets: Targets, val smart: SmartPreset?, val checked: Long) {
     companion object {
         fun parse(json: JSONObject): Policies {
             val smart = json.optJSONObject("smart")?.run {
                 SmartPreset(text("preset"), text("target"), optBoolean("dns"),
                     optBoolean("auto"), optBoolean("apps"), optBoolean("prefer"))
             }
-            return Policies(Targets(json.array("rows").strings(), json.getInt("count")), smart)
+            return Policies(Targets(json.array("rows").strings(), json.getInt("count")), smart, json.optLong("checked"))
         }
     }
 }
@@ -43,32 +41,40 @@ private data class Policies(val targets: Targets, val smart: SmartPreset?) {
 @Composable
 internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     val state = client.state
+    val context = LocalContext.current
     var page by rememberSaveable { mutableIntStateOf(0) }
     var data by remember(state.id) { mutableStateOf<Policies?>(null) }
+    var overlays by remember(state.id) { mutableStateOf(false) }
+    var originals by remember(state.id) { mutableStateOf(false) }
+    if (overlays) OverlaySheet(client, OverlayStart(OverlaySection.Rule)) { overlays = false }
+    if (originals) data?.let { ProfileRulesSheet(client, it.targets) { originals = false } }
     var edit by remember(state.id, page) { mutableStateOf<String?>(null) }
-    var scope by remember { mutableStateOf(false) }
+    val scope = if (page == 1) rememberAppScope(client) else null
     PageHeader(Page.Rules) {
         if (state.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        if (page == 1 && !scope) IconTool(R.drawable.ic_shield, tr(R.string.mobile_policy)) { scope = true }
+        if (page == 0 && state.id.isNotBlank()) IconTool(R.drawable.ic_list, tr(R.string.rule_original_title),
+            enabled = data != null && !state.busy) { originals = true }
+        if (page == 0 && state.id.isNotBlank()) IconTool(R.drawable.ic_layers, tr(R.string.overlay_rules),
+            enabled = !state.busy) { overlays = true }
+        if (scope != null) ScopeSelector(client, scope)
         if (page == 2 && state.id.isNotBlank()) IconTool(R.drawable.ic_plus_sign, tr(R.string.add)) { edit = "" }
     }
-    if (scope) {
-        ScopeEditor(client, bottom) { scope = false }
-        return
-    }
-    if (state.id.isEmpty()) {
-        NoProfile(bottom, go)
-        return
-    }
     LaunchedEffect(client.ready, state.id, state.rulesRevision, state.results, state.busy, state.phase) {
-        if (!client.ready) return@LaunchedEffect
+        if (!client.ready || state.id.isEmpty()) return@LaunchedEffect
         client.request("rules", "id" to state.id)?.let { data = Policies.parse(it) }
     }
     val policies = data
     Spacer(Modifier.height(6.dp))
     ScrollableSegments(listOf(tr(R.string.mobile_smart), tr(R.string.apps), tr(R.string.sites)), page,
-        onCanvas = true) { page = it }
+        enabled = scope?.saving != true, onCanvas = true) { page = it }
     Spacer(Modifier.height(12.dp))
+    if (state.id.isEmpty()) {
+        if (scope == null) NoProfile(bottom, go)
+        else ApplicationRules(client, bottom, emptyMap(), scope) {
+            client.say(context.getString(R.string.mobile_scope_profile))
+        }
+        return
+    }
     if (policies == null) {
         EmptyHint(tr(R.string.mobile_loading), Modifier.fillMaxSize().padding(bottom = bottom))
         return
@@ -87,18 +93,8 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         return
     }
     val matches = overrides.rows
-    if (app) {
-        AppPicker(client, bottom, matches.keys, true) { app ->
-            val target = matches[app.id]
-            AppRow(app, target != null, { edit = app.id }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(targetLabel(target), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        color = if (target == null) palette.onSurfaceVariant else palette.primary,
-                        modifier = Modifier.weight(1f, fill = false))
-                    Glyph(R.drawable.ic_arrow_down_01, size = 16.dp, tint = palette.onSurfaceVariant)
-                }
-            }
-        }
+    if (scope != null) {
+        ApplicationRules(client, bottom, matches, scope) { edit = it }
     } else {
         if (matches.isEmpty()) EmptyHint(tr(if (query.isEmpty()) R.string.mobile_no_rules else R.string.mobile_none),
             Modifier.fillMaxSize().padding(bottom = bottom))
@@ -106,8 +102,7 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
             items(matches.keys.toList(), key = { it }) { name ->
                 Panel(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
                     SettingRow(name, tr(R.string.mobile_address), open = { edit = name }) {
-                        Text(targetLabel(matches[name]), color = palette.primary,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        ValueTag(targetLabel(matches[name]), arrow = R.drawable.ic_arrow_right_01)
                     }
                 }
             }
@@ -136,30 +131,64 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
     var target by remember { mutableStateOf(was ?: "DIRECT") }
     var editable by remember(app, name) { mutableStateOf(!app) }
     var warning by remember(app, name) { mutableStateOf("") }
-    LaunchedEffect(client.ready, app, name) {
-        if (!client.ready || !app) return@LaunchedEffect
+    var suggestion by remember(id, name, was) { mutableStateOf<JSONObject?>(null) }
+    var confirm by remember { mutableStateOf(false) }
+    val save = rememberRouteSave(client, close)
+    LaunchedEffect(client.ready, app, name, was, client.state.results) {
+        if (!client.ready) return@LaunchedEffect
+        if (!app) {
+            if (supportsAppRoutes && name.isNotBlank() && was != null) {
+                suggestion = client.request("site_correction", "id" to id, "host" to name)
+                    ?.takeIf { it.text("target") == was && it.text("package").isNotEmpty() }
+            }
+            return@LaunchedEffect
+        }
         editable = false
+        if (!supportsAppRoutes) return@LaunchedEffect
         val status = client.request("app_status", "package" to name) ?: return@LaunchedEffect
         editable = status.optBoolean("editable")
         warning = status.text("warning")
     }
     fun set(next: String?) {
-        client.send("route", "id" to id, "app" to app, "value" to value.trim(), "target" to next, onAccepted = close)
+        save.submit("route", "id" to id, "app" to app, "value" to value.trim(), "target" to next)
     }
-    LiteDialog(tr(if (app) R.string.apps else R.string.sites), close) {
+    LiteDialog(tr(if (app) R.string.apps else R.string.sites), close, secure = true) {
         if (name.isEmpty()) LiteField(value, tr(R.string.domain), keyboard = KeyboardType.Uri) { value = it }
         else Text(name, fontWeight = FontWeight.Medium)
+        if (app && !supportsAppRoutes) Caption(tr(R.string.mobile_owner_unavailable))
         if (warning.isNotBlank()) Caption(
             if (editable) tr(R.string.mobile_route_bypass) else warning + " · " + tr(R.string.mobile_owner_required),
             palette.error
         )
         if (editable) RouteChoice(client, targets, true, target) { target = it }
-        if (targets.count == 0 && client.state.phase == "idle") StartCore(client)
+        suggestion?.let { item ->
+            if (target == was) {
+                SettingDivider()
+                SettingAction(item.text("label"), tr(R.string.rule_change_site), enabled = !save.pending) { confirm = true }
+            }
+        }
+        if (editable && targets.count == 0 && client.state.phase == "idle") StartCore(client)
         DialogFooter(leading = if (was == null) null else ({
-            LiteTool({ set(null) }, tone = Tone.Danger) { Text(tr(R.string.remove)) }
+            LiteTool({ set(null) }, tone = Tone.Danger, enabled = !save.pending) { Text(tr(R.string.remove)) }
         })) {
-            LiteAction({ set(target) }, enabled = editable && value.isNotBlank() && !client.state.busy && target.isNotBlank()) {
+            if (app && !supportsAppRoutes) LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            else LiteAction({ set(target) }, enabled = editable && value.isNotBlank() && !save.pending && target.isNotBlank()) {
                 Text(tr(R.string.save))
+            }
+        }
+    }
+    if (confirm) suggestion?.let { item ->
+        LiteDialog(tr(R.string.rule_convert_title), { confirm = false }, secure = true) {
+            Text(item.text("package") + " → " + targetLabel(was))
+            Caption(tr(R.string.rule_change_note))
+            if (item.optBoolean("bypass")) Caption(tr(R.string.mobile_route_bypass), palette.error)
+            DialogFooter {
+                LiteTool({ confirm = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                LiteAction({
+                    confirm = false
+                    save.submit("convert_site", "id" to id, "host" to name, "package" to item.text("package"),
+                        "expected" to item.text("target"))
+                }, enabled = !save.pending) { Text(tr(R.string.rule_change_site)) }
             }
         }
     }
@@ -179,22 +208,21 @@ private fun SmartRules(client: ServiceClient, data: Policies, bottom: Dp) {
     var target by remember(id, smart, data.targets) { mutableStateOf(smart?.target ?: data.targets.rows.firstOrNull().orEmpty()) }
     var dns by remember(id, smart) { mutableStateOf(smart?.dns ?: false) }
     var auto by remember(id, smart) { mutableStateOf(smart?.auto ?: false) }
-    var apps by remember(id, smart) { mutableStateOf(smart?.apps ?: false) }
+    var apps by remember(id, smart) { mutableStateOf(supportsAppRoutes && smart?.apps == true) }
     var prefer by remember(id, smart) { mutableStateOf(smart?.prefer ?: false) }
     val choices = listOf("", "mainland", "overseas")
     val draft = if (preset.isEmpty()) null else SmartPreset(preset, target, dns, auto, apps, prefer)
     val valid = draft == null || (target.isNotBlank() && data.targets.count > 0)
     Feed(bottom) {
         item("mode") {
-            if (client.state.phase == "running") Panel {
-                SectionTitle(R.drawable.ic_globe_02, tr(R.string.mode))
-                Spacer(Modifier.height(12.dp))
-                ModeChooser(client)
+            if (client.state.phase == "running") SectionPanel(R.drawable.ic_globe_02, tr(R.string.mode)) {
+                Box(Modifier.fillMaxWidth().heightIn(min = SettingHeight), contentAlignment = Alignment.Center) {
+                    ModeChooser(client)
+                }
             } else Panel { StartCore(client) }
         }
         item("preset") {
-            Panel {
-                SectionTitle(R.drawable.ic_filter, tr(R.string.mobile_ruleset))
+            SectionPanel(R.drawable.ic_filter, tr(R.string.mobile_ruleset)) {
                 ChoiceMenu("", listOf(tr(R.string.source_rules), tr(R.string.mainland), tr(R.string.overseas)),
                     choices.indexOf(preset)) { preset = choices[it] }
                 if (draft != null) {
@@ -204,11 +232,28 @@ private fun SmartRules(client: ServiceClient, data: Policies, bottom: Dp) {
                     SettingDivider()
                     Toggle(tr(R.string.smart_dns), dns) { dns = it }
                     SettingDivider()
-                    Toggle(tr(R.string.smart_apps), apps) { apps = it }
-                    SettingDivider()
+                    if (supportsAppRoutes) {
+                        Toggle(tr(R.string.smart_apps), apps) { apps = it }
+                        SettingDivider()
+                    } else if (smart?.apps == true) {
+                        Caption(tr(R.string.mobile_owner_unavailable))
+                        SettingDivider()
+                    }
                     Toggle(tr(R.string.smart_prefer), prefer) { prefer = it }
                     SettingDivider()
                     Toggle(tr(R.string.auto_update), auto) { auto = it }
+                    if (draft == smart) {
+                        val stamp = data.checked.takeIf { it > 0 }?.let {
+                            tr(R.string.rule_checked, java.text.DateFormat.getDateTimeInstance(
+                                java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it * 1000)))
+                        }
+                        SettingDivider()
+                        SettingRow(tr(R.string.rule_refresh), stamp) {
+                            IconTool(R.drawable.ic_refresh, tr(R.string.rule_refresh), enabled = !client.state.busy) {
+                                client.send("refresh_smart", "id" to id)
+                            }
+                        }
+                    }
                 }
                 if (draft != smart) {
                     Spacer(Modifier.height(8.dp))

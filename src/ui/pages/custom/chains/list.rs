@@ -307,14 +307,12 @@ pub(super) fn list_view(
                                                 l.chains.iter().position(|c| c.name == del_name)
                                         {
                                             let removed = l.chains.remove(pos);
-                                            l.rules.retain(|r| r.target != removed.name);
-                                            for g in &mut l.groups {
-                                                g.members.retain(|m| *m != removed.name);
-                                            }
-                                            l.groups.retain(|g| !g.members.is_empty());
-                                            l.chains.retain(|other| {
-                                                !other.hops.contains(&removed.name)
-                                            });
+                                            clashlite::routing::editor::remove_references(
+                                                &mut l.rules,
+                                                &mut l.groups,
+                                                &mut l.chains,
+                                                &removed.name,
+                                            );
                                             l.save();
                                         }
                                         state.confirm_delete.set(None);

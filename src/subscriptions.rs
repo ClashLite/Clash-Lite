@@ -23,7 +23,7 @@ mod storage;
 pub mod vault;
 
 pub use fetch::{FetchVia, Usage};
-pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot};
+pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot, user_name};
 
 use fetch::{Fetched, download};
 #[allow(unused_imports)]
@@ -34,7 +34,7 @@ use fetch::{curl_failure, response_headers};
 pub(crate) use fetch::{decode_base64, looks_like_html};
 #[cfg(test)]
 use std::io::Read;
-use storage::{keep, read, user_name};
+use storage::{keep, read};
 
 type Result<T> = std::result::Result<T, &'static str>;
 fn io() -> &'static str {
@@ -1039,7 +1039,10 @@ impl Catalog {
                 let profile = &mut self.items[i];
                 let mut routes = profile.routes.clone();
                 #[cfg(target_os = "android")]
-                if !crate::platform::android::installed_package(&package) {
+                if !matches!(
+                    crate::platform::android::package_identity(&package),
+                    Some(crate::platform::android::PackageIdentity::Unique)
+                ) {
                     return Err(t().subscription.changed.into());
                 }
                 routes.convert_site_to_app(&host, &package, &expected_target)?;
@@ -1143,7 +1146,10 @@ impl Catalog {
                 routes.patch = patch;
                 let raw = read_snapshot(&self.items[i].path)?;
                 crate::service::verify_core(exe)?;
-                crate::core::inspect(exe, dir, &raw, &routes)?;
+                // A patch may replace the entire proxy list. Commit the validated
+                // count and the override together, including when clearing it.
+                let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
+                self.items[i].nodes = Some(nodes);
                 self.items[i].routes = routes;
                 return Ok(self);
             }
@@ -2976,6 +2982,89 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
             Catalog::version_text(root, 1, &history[HISTORY_KEPT - 1].id).unwrap(),
             "rules: ['MATCH,DIRECT'] # 2\n"
         );
+    }
+
+    /// Exercise the same catalog commands used by both editors with a real
+    /// validator. Only generated content may change, never the selected file.
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_editor_transform_patch_reset_and_reorder_keep_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        crate::service::verify_core(&exe).unwrap();
+        let raw = r#"proxies:
+  - {name: HK 1, type: socks5, server: 127.0.0.1, port: 10100}
+  - {name: HK expired, type: socks5, server: 127.0.0.1, port: 10101}
+  - {name: US 1, type: socks5, server: 127.0.0.1, port: 10102}
+proxy-groups:
+  - {name: Pick, type: select, proxies: [HK 1, HK expired, US 1]}
+rules: ["MATCH,Pick"]
+"#;
+        let file = root.join("qa.yaml");
+        fs::write(&file, raw).unwrap();
+        let catalog = Catalog::default()
+            .apply(Operation::Import(Source::Local(file.clone())), root, &exe)
+            .unwrap();
+        let id = catalog.items[0].id;
+        assert_eq!(catalog.items[0].nodes, Some(3));
+        let edit = Operation::Edit {
+            id,
+            name: "filtered".into(),
+            via: FetchVia::Auto,
+            interval: None,
+            source: None,
+            timeout_secs: None,
+            user_agent: None,
+            transform: Some(crate::routing::NodeTransform {
+                include: vec!["HK".into(), "US".into()],
+                exclude: vec!["expired".into()],
+                rename: vec![("HK".into(), "Hong Kong".into())],
+            }),
+        };
+        let catalog = catalog.apply(edit, root, &exe).unwrap();
+        assert_eq!(catalog.items[0].nodes, Some(2));
+        let patch = |s: &str| Operation::Patch {
+            id,
+            patch: Some(s.into()),
+        };
+        let override_one = r#"proxies:
+  - {name: local, type: socks5, server: 127.0.0.1, port: 10103}
+proxy-groups: []
+rules: ["MATCH,DIRECT"]
+"#;
+        let changed = catalog.apply(patch(override_one), root, &exe).unwrap();
+        assert_eq!(changed.items[0].nodes, Some(1));
+        assert!(
+            changed
+                .clone()
+                .apply(patch("rules: ["), root, &exe)
+                .is_err()
+        );
+        assert_eq!(changed.items[0].routes.patch.as_deref(), Some(override_one));
+        let reset = changed
+            .apply(Operation::Patch { id, patch: None }, root, &exe)
+            .unwrap();
+        assert_eq!(reset.items[0].nodes, Some(2));
+        let ordered = reset
+            .apply(
+                Operation::SaveLocalCopy {
+                    id,
+                    name: "copy".into(),
+                },
+                root,
+                &exe,
+            )
+            .unwrap();
+        let copy = ordered.items[1].id;
+        let active = ordered.active_id();
+        let reordered = ordered
+            .apply(Operation::Reorder { id: copy, to: 0 }, root, &exe)
+            .unwrap();
+        assert_eq!(reordered.items[0].id, copy);
+        assert_eq!(reordered.active_id(), active);
+        assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+        assert_eq!(read_snapshot(&reordered.items[1].path).unwrap(), raw);
     }
 
     /// Restoring and copying versions, with the kernel that validates each one.

@@ -21,7 +21,6 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import app.clashlite.home.bytesLabel
 import java.text.DateFormat
@@ -29,7 +28,7 @@ import java.util.Date
 
 private data class ProfileRow(
     val id: String, val name: String, val active: Boolean, val remote: Boolean,
-    val count: Int?, val updated: Long, val used: Long, val total: Long, val expires: Long, val interval: Int, val outcome: String
+    val count: Int?, val updated: Long, val used: Long, val total: Long, val expires: Long, val interval: Int, val outcome: String, val enhanced: Boolean, val missing: Int
 ) {
     companion object {
         fun read(row: JSONObject): ProfileRow {
@@ -37,7 +36,7 @@ private data class ProfileRow(
             return ProfileRow(row.text("id"), row.text("name"), row.optBoolean("active"),
                 row.optBoolean("remote"), if (row.isNull("nodes")) null else row.getInt("nodes"),
                 row.optLong("updated"), (usage?.optLong("upload") ?: 0) + (usage?.optLong("download") ?: 0),
-                usage?.optLong("total") ?: 0, usage?.optLong("expire") ?: 0, row.optInt("interval"), row.text("outcome"))
+                usage?.optLong("total") ?: 0, usage?.optLong("expire") ?: 0, row.optInt("interval"), row.text("outcome"), row.optBoolean("enhanced"), row.optInt("missing"))
         }
     }
 }
@@ -49,8 +48,10 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
     var rows by remember { mutableStateOf<List<ProfileRow>>(emptyList()) }
     var requested by remember { mutableIntStateOf(1) }
     val batch = remember { BatchSelection() }
+    var global by remember { mutableStateOf(false) }
     var removed by remember { mutableStateOf("") }
     var dialog by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ProfileRow?>(null) }
     var document by remember { mutableStateOf<Pick?>(null) }
     var confirmation by remember { mutableStateOf<Pick?>(null) }
@@ -70,6 +71,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         if (share != null) {
             batch.reset()
             editing = null
+            scanning = false
             dialog = false
             initial = ""
             confirmation = null
@@ -110,8 +112,9 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         if (batch.choosing) IconTool(R.drawable.ic_cancel_01, tr(R.string.cancel)) { batch.reset() }
         else if (!busy) {
+            IconTool(R.drawable.ic_code, tr(R.string.enhance_global)) { global = true }
             if (state.count > 1) IconTool(R.drawable.ic_list, tr(R.string.mobile_batch)) { batch.choosing = true }
-            if (batch.remote > 0) IconTool(R.drawable.ic_refresh, tr(R.string.update_all)) { client.send("update_all") }
+            if (batch.remote > 1) IconTool(R.drawable.ic_refresh, tr(R.string.update_all)) { client.send("update_all") }
         }
     }
     val canUpdate = batch.ids.isNotEmpty() && batch.ids.all { id -> rows.any { it.id == id && it.remote } }
@@ -127,10 +130,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         }, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_code) {
             Text(tr(R.string.local_yaml), maxLines = 1)
         }
-        IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_pick), enabled = !busy) {
-            runCatching { imagePicker.launch(arrayOf("image/*")) }
-                .onFailure { client.problem(context.getString(R.string.mobile_storage)) }
-        }
+        IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
     }
     if (removed.isNotBlank() && !batch.choosing) UndoRemoval(client, removed, busy) { removed = "" }
     if (rows.isEmpty()) {
@@ -152,6 +152,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
             LiteTool({ requested++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
         }
     }
+    if (global) EnhanceSheet(client, null, tr(R.string.enhance_global)) { global = false }
     confirmation?.let { pick ->
         val close = { confirmation = null }
         LiteDialog(tr(R.string.import_title), close, secure = true) {
@@ -163,6 +164,14 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
                 }
             }
         }
+    }
+    if (scanning) QrScanner(client, close = { scanning = false }, album = {
+        scanning = false
+        runCatching { imagePicker.launch(arrayOf("image/*")) }
+            .onFailure { client.problem(context.getString(R.string.mobile_storage)) }
+    }) { value ->
+        scanning = false
+        draft(value)
     }
     if (dialog) {
         val close = { dialog = false; initial = "" }
@@ -177,15 +186,8 @@ private fun ProfileCard(row: ProfileRow, busy: Boolean, batch: BatchSelection, s
     val date = remember(locale) { DateFormat.getDateInstance(DateFormat.MEDIUM, locale) }
     val selected = row.id in batch.ids
     Panel(Modifier.clickable(enabled = !busy && (batch.choosing || !row.active), onClick = select),
-        highlighted = if (batch.choosing) selected else row.active, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Glyph(if (row.remote) R.drawable.ic_rss else R.drawable.ic_code, size = 19.dp, tint = palette.primary)
-            Spacer(Modifier.width(9.dp))
-            Text(row.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            if (batch.choosing) LiteSwitch(selected)
-            else IconTool(R.drawable.ic_more, tr(R.string.mobile_menu), !busy, onClick = edit)
-        }
+        highlighted = if (batch.choosing) selected else row.active,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), contentSpacing = CardContentGap) {
         val resultLabel = when (row.outcome) {
             "failed" -> R.string.mobile_batch_failed
             "unchanged" -> R.string.mobile_batch_nochange
@@ -193,23 +195,36 @@ private fun ProfileCard(row: ProfileRow, busy: Boolean, batch: BatchSelection, s
             "cancelled" -> R.string.mobile_batch_cancelled
             else -> null
         }
-        if (resultLabel != null && !busy) Caption(tr(resultLabel),
-            if (row.outcome == "failed") palette.error else palette.onSurfaceVariant)
-        if (row.total > 0) {
-            Meter(row.used.toFloat() / row.total, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(5.dp))
-            Caption(bytesLabel(row.used) + " / " + bytesLabel(row.total))
-        }
-        if (row.expires > 0) Caption(tr(R.string.mobile_expires, date.format(Date(row.expires * 1000))))
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            val title = row.count?.let { tr(R.string.mobile_count, it) } ?: tr(if (row.remote) R.string.remote else R.string.mobile_local)
-            Column(Modifier.weight(1f)) {
-                Caption(title + if (row.updated > 0) "  ·  " + date.format(Date(row.updated * 1000)) else "")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CardContentGap)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Glyph(if (row.remote) R.drawable.ic_rss else R.drawable.ic_code, size = 19.dp, tint = palette.primary)
+                    Text(row.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (resultLabel != null && !busy) Caption(tr(resultLabel),
+                    if (row.outcome == "failed") palette.error else palette.onSurfaceVariant)
+                if (row.total > 0) Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(bytesLabel(row.used), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Caption("/ " + bytesLabel(row.total))
+                }
             }
-            if (row.active) Surface(shape = CircleShape, color = palette.primaryContainer) {
-                Text(tr(R.string.active_profile), Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    color = palette.onPrimaryContainer, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-            } else if (!batch.choosing) LiteTool(select, enabled = !busy, tone = Tone.Accent) { Text(tr(R.string.mobile_select)) }
+            if (batch.choosing) LiteSwitch(selected)
+            else IconTool(R.drawable.ic_more, tr(R.string.mobile_menu), !busy, onClick = edit)
+        }
+        if (row.missing > 0) Caption(tr(R.string.profile_missing_count, row.missing), palette.error)
+        if (row.total > 0) Meter(row.used.toFloat() / row.total, Modifier.fillMaxWidth())
+        if (row.expires > 0) Caption(tr(R.string.mobile_expires, date.format(Date(row.expires * 1000))))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val source = tr(if (row.remote) R.string.remote else R.string.mobile_local)
+            val title = row.count?.let { source + " · " + quantityText(R.plurals.mobile_count, it) } ?: source
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CardContentGap)) {
+                Caption(title)
+                if (row.updated > 0) Caption(date.format(Date(row.updated * 1000)))
+            }
+            if (row.active) ValueTag(tr(R.string.active_profile), TagTone.Positive)
+            else if (!batch.choosing) LiteTool(select, enabled = !busy, tone = Tone.Plain) { Text(tr(R.string.mobile_select)) }
         }
     }
 }
@@ -251,8 +266,10 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
 
 @Composable
 private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> Unit) {
+    var panel by remember(row.id) { mutableStateOf<ProfilePanel?>(null) }
     var interval by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
+    var enhance by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var copy by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
@@ -266,10 +283,17 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             if (result != null) link = result.text("link") else reveal = false
         } else reveal = false
     }
+    fun show(target: ProfilePanel) {
+        reveal = false
+        link = ""
+        panel = target
+    }
     fun run(op: String, vararg fields: Pair<String, String>) {
         client.send(op, "id" to row.id, *fields, onAccepted = close)
     }
     when {
+        panel != null -> ProfileEditor(client, row.id, row.name, requireNotNull(panel), close)
+        enhance -> EnhanceSheet(client, row.id, row.name, close)
         history -> ProfileHistory(client, row.id, row.name, close)
         copy -> CopyProfile(client, row.id, row.name, null, close)
         interval -> EditInterval(client, row.id, row.interval, close)
@@ -295,30 +319,40 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
         }
         else -> LiteSheet(row.name, close, secure = reveal) {
             if (row.remote) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Glyph(R.drawable.ic_link_01, size = 19.dp, tint = palette.onSurfaceVariant)
                     Column(Modifier.weight(1f)) {
                         Caption(tr(R.string.remote))
                         if (reveal && link.isNotEmpty()) SelectionContainer { Text(link, fontSize = 14.sp) }
                         else Text("************", color = palette.onSurfaceVariant)
                     }
+                    IconTool(R.drawable.ic_qr_code, tr(R.string.profile_qr)) { show(ProfilePanel.Qr) }
                     IconTool(if (reveal) R.drawable.ic_eye_off else R.drawable.ic_eye,
                         tr(if (reveal) R.string.mobile_hide_link else R.string.show_link)) { reveal = !reveal }
                 }
                 SettingDivider()
-                SettingRow(tr(R.string.update), icon = R.drawable.ic_refresh, open = { run("update") }) {}
-                SettingDivider()
-                SettingRow(tr(R.string.mobile_interval), open = { interval = true }) {
-                    Caption(if (row.interval > 0) tr(R.string.mobile_interval_every, row.interval) else tr(R.string.mobile_manual))
-                }
+                SheetAction(R.drawable.ic_refresh, tr(R.string.update)) { run("update") }
+                SheetAction(R.drawable.ic_clock, tr(R.string.mobile_interval),
+                    detail = if (row.interval > 0) tr(R.string.mobile_interval_every, row.interval) else tr(R.string.mobile_manual),
+                    drillIn = true) { interval = true }
                 SettingDivider()
             }
-            SettingRow(tr(R.string.history), icon = R.drawable.ic_backup, open = { history = true }) {}
+            if (row.missing > 0) SheetAction(R.drawable.ic_list, tr(R.string.profile_missing),
+                detail = row.missing.toString(), drillIn = true) { show(ProfilePanel.Missing) }
+            SheetAction(R.drawable.ic_sliders_horizontal, tr(R.string.profile_options), drillIn = true) {
+                show(ProfilePanel.Options)
+            }
+            SheetAction(R.drawable.ic_code, tr(R.string.profile_patch), drillIn = true) { show(ProfilePanel.Patch) }
+            if (client.state.count > 1) SheetAction(R.drawable.ic_list, tr(R.string.profile_order), drillIn = true) {
+                show(ProfilePanel.Order)
+            }
+            if (!row.enhanced) SheetAction(R.drawable.ic_code, tr(R.string.enhance_profile), drillIn = true) { enhance = true }
+            SheetAction(R.drawable.ic_backup, tr(R.string.history), drillIn = true) { history = true }
+            SheetAction(R.drawable.ic_copy, tr(R.string.mobile_copy_profile), drillIn = true) { copy = true }
+            SheetAction(R.drawable.ic_pencil, tr(R.string.rename_profile), drillIn = true) { rename = true }
             SettingDivider()
-            SettingRow(tr(R.string.mobile_copy_profile), open = { copy = true }) {}
-            SettingDivider()
-            SettingRow(tr(R.string.rename_profile), icon = R.drawable.ic_sliders_horizontal, open = { rename = true }) {}
-            SettingDivider()
-            SettingRow(tr(R.string.remove), icon = R.drawable.ic_delete_02, open = { remove = true }) {}
+            SheetAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true) { remove = true }
         }
     }
 }

@@ -19,4 +19,5 @@ tempfile.workspace = true
 brotli-decompressor = "6.4.2"
 
 [dev-dependencies]
+tempfile.workspace = true
 brotli-decompressor = "6.4.2"

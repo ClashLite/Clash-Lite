@@ -17,6 +17,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.*
 import app.clashlite.R
 
+internal val SettingHeight = 54.dp
+internal val SettingInsets = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+
 // 按实际字体排布完整标签。优先一行，空间不足时均分两行，大字号回退到下拉选择。
 internal fun tabColumns(available: Int, cell: Int, count: Int): Int = when {
     available >= count * cell -> count
@@ -56,15 +59,29 @@ internal fun SettingRow(
     val interaction = if (open == null) Modifier else Modifier.optionHover().clickable(role = Role.Button, onClick = open)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val limit = maxWidth * .54f
-        Row(Modifier.fillMaxWidth().then(interaction).heightIn(min = 54.dp).padding(vertical = 3.dp),
+        Row(Modifier.fillMaxWidth().then(interaction).heightIn(min = SettingHeight).padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+                Text(title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
                 if (!detail.isNullOrBlank()) Caption(detail)
             }
             Box(Modifier.widthIn(max = limit), contentAlignment = Alignment.CenterEnd) { trailing() }
         }
+    }
+}
+
+@Composable
+internal fun SheetAction(icon: Int, label: String, detail: String? = null,
+    danger: Boolean = false, drillIn: Boolean = false, click: () -> Unit) {
+    val ink = if (danger) palette.error else palette.onSurface
+    Row(Modifier.fillMaxWidth().optionHover().clickable(role = Role.Button, onClick = click)
+        .heightIn(min = 50.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Glyph(icon, size = 19.dp, tint = if (danger) ink else palette.onSurfaceVariant)
+        Text(label, Modifier.weight(1f), fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = ink)
+        if (detail != null) Caption(detail)
+        if (drillIn) Glyph(R.drawable.ic_arrow_right_01, size = 15.dp, tint = palette.onSurfaceVariant)
     }
 }
 
@@ -81,20 +98,18 @@ internal fun SettingAction(
 @Composable
 internal fun SettingSelect(
     title: String, labels: List<String>, selected: Int, enabled: Boolean = true,
-    detail: String? = null, marks: List<Pair<Int,Boolean>>? = null, choose: (Int) -> Unit
+    detail: String? = null, marks: List<Pair<Int, Boolean>?>? = null, choose: (Int) -> Unit
 ) {
     var open by remember(enabled) { mutableStateOf(false) }
     SettingRow(title, detail) {
-        LiteTool({ open = true }, enabled = enabled) {
-            marks?.getOrNull(selected)?.let { (id, monochrome) ->
-                if (monochrome) Glyph(id, size = 16.dp) else Image(painterResource(id), null, Modifier.size(16.dp))
-            }
-            Text(labels[selected], Modifier.weight(1f, fill = false))
-            Glyph(R.drawable.ic_arrow_down_01, size = 14.dp)
-        }
+        SelectTrigger(labels.getOrNull(selected) ?: "—", open, enabled = enabled && labels.isNotEmpty(),
+            mark = marks?.getOrNull(selected)) { open = true }
         LitePopupMenu(open, { open = false }) {
             labels.forEachIndexed { index, label ->
-                LiteMenuOption(label, index == selected) { open = false; if (index != selected) choose(index) }
+                LiteMenuOption(label, index == selected, mark = marks?.getOrNull(index)) {
+                    open = false
+                    if (index != selected) choose(index)
+                }
             }
         }
     }

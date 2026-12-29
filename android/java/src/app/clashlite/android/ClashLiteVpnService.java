@@ -19,12 +19,10 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Foreground Android {@link VpnService} hosting the TUN interface and
- * forwarding TCP/UDP/DNS traffic to Concord's local mixed port via
- * {@code hev-socks5-tunnel}.
- *
- * <p>Runs in the same process as NSH's {@code AppActivity} so swiping away
- * the UI keeps the Rust service thread, Concord subprocess, and tunnel alive.</p>
+ * Foreground Android {@link VpnService} hosting the system TUN interface.
+ * The Compose build lives with the Rust service and embedded Concord in
+ * the dedicated VPN process. Removing the UI task leaves the tunnel running.
+ * The legacy bridge can forward to a separate core through hev-socks5-tunnel.
  */
 public final class ClashLiteVpnService extends VpnService {
     public static final String ACTION_START = "app.clashlite.android.action.START";
@@ -53,7 +51,7 @@ public final class ClashLiteVpnService extends VpnService {
     private Concord tunnelCore;
     private PowerManager.WakeLock wakeLock;
     private String lastTitle = "Clash Lite";
-    private String lastSubtitle = "Connected";
+    private String lastSubtitle = "";
 
     public static boolean isRunning() {
         return running;
@@ -108,12 +106,7 @@ public final class ClashLiteVpnService extends VpnService {
             if (subtitle != null) {
                 lastSubtitle = subtitle;
             }
-            if (running) {
-                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                if (nm != null) {
-                    nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
-                }
-            }
+            if (running) postStatus();
             return START_STICKY;
         }
         if (ACTION_START.equals(action)) {
@@ -162,7 +155,9 @@ public final class ClashLiteVpnService extends VpnService {
         try {
             // startForegroundService requires promotion even if validation fails
             // (for example when every allowed application has been removed).
-            startForegroundCompat(buildNotification(lastTitle, "Connecting..."));
+            lastTitle = "Clash Lite";
+            lastSubtitle = VpnNotice.chinese(this) ? "已连接" : "Connected";
+            startForegroundCompat(buildNotification(lastTitle, VpnNotice.chinese(this) ? "正在连接…" : "Connecting…"));
             if (port <= 0 || port > 65535) {
                 NativeBridge.notifyVpnStarted(generation, false, "invalid port");
                 stopSelf();
@@ -242,11 +237,8 @@ public final class ClashLiteVpnService extends VpnService {
                 releaseWakeLock();
                 running = true;
                 refreshTileState();
-                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                if (nm != null) {
-                    nm.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
-                }
                 NativeBridge.notifyVpnStarted(generation, true, "");
+                postStatus();
             });
             Runnable failed = () -> main.post(() -> {
                 if (vpnInterface != newIface) return;
@@ -273,20 +265,14 @@ public final class ClashLiteVpnService extends VpnService {
     // An empty allowlist means all apps to Android. Never establish it.
     static boolean configureApps(String self, boolean enabled, boolean whitelist, String[] packages,
             AppRule allow, AppRule deny) throws android.content.pm.PackageManager.NameNotFoundException {
-        boolean include = enabled && whitelist;
-        if (!include) deny.add(self);
-        if (!enabled || packages == null) return !include;
-        boolean matched = false;
-        for (String pkg : new java.util.LinkedHashSet<>(java.util.Arrays.asList(packages))) {
-            if (pkg == null || pkg.isEmpty() || self.equals(pkg)) continue;
+        return VpnPackageScope.apply(self, enabled, whitelist, packages, (pkg, include) -> {
             try {
                 (include ? allow : deny).add(pkg);
-                matched = true;
+                return true;
             } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
-                // Removed since selection. Other failures must abort VPN setup.
+                return false;
             }
-        }
-        return !include || matched;
+        });
     }
 
     private String writeTun2SocksConfig(int port, int mtu) throws Exception {
@@ -404,6 +390,18 @@ public final class ClashLiteVpnService extends VpnService {
         }
     }
 
+    private void postStatus() {
+        // Promotion to a foreground service is mandatory even when the user
+        // denied notifications. Subsequent status updates are optional.
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (!VpnNotice.canNotify(manager, CHANNEL_ID)) return;
+        try {
+            manager.notify(NOTIFICATION_ID, buildNotification(lastTitle, lastSubtitle));
+        } catch (RuntimeException ignored) {
+            // The channel or POST_NOTIFICATIONS permission changed mid-update.
+        }
+    }
+
     private Notification buildNotification(String title, String subtitle) {
         int immutable = PendingIntent.FLAG_IMMUTABLE;
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
@@ -414,19 +412,14 @@ public final class ClashLiteVpnService extends VpnService {
         PendingIntent stopIntent = PendingIntent.getService(
                 this, 1, stop, PendingIntent.FLAG_UPDATE_CURRENT | immutable);
 
-        boolean chinese = java.util.Locale.getDefault().getLanguage().equals("zh");
+        boolean chinese = VpnNotice.chinese(this);
         PendingIntent nodes = PendingIntent.getActivity(this, 3, new Intent(this, NodePickerActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | immutable);
         Notification.Action nodesAction = new Notification.Action.Builder(
                 (android.graphics.drawable.Icon) null, chinese ? "切换节点" : "Switch node", nodes).build();
         Notification.Action stopAction = new Notification.Action.Builder(
                 (android.graphics.drawable.Icon) null, chinese ? "断开" : "Disconnect", stopIntent).build();
-        int smallIcon = getResources().getIdentifier("ic_qs_tile", "drawable", getPackageName());
-        if (smallIcon == 0) {
-            smallIcon = getApplicationInfo().icon != 0
-                    ? getApplicationInfo().icon
-                    : android.R.drawable.stat_sys_warning;
-        }
+        int smallIcon = VpnNotice.icon(this);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(subtitle)

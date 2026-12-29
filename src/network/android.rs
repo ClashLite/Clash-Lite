@@ -208,8 +208,8 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
     }
     let port = mixed_port(core).ok_or(crate::i18n::t().network.not_running)?;
     let saved = android::data_dir()
-        .map(android::load_vpn_settings)
-        .unwrap_or_default();
+        .and_then(|dir| android::read_vpn_settings(dir).ok())
+        .ok_or(crate::i18n::t().settings.android_vpn.scope_invalid)?;
     if saved.per_app_enable && saved.per_app_whitelist && saved.per_app_packages.is_empty() {
         return Err(crate::i18n::t().settings.android_vpn.empty_allowlist);
     }

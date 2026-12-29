@@ -1,0 +1,260 @@
+//! Foreground reachability tests. Clients can select only the shared built-in
+//! targets. Never retry a proxy request directly if the tunnel disappears.
+use super::{Message, Phase, Result, Status, projected_page, send};
+use clashlite::{
+    ipinfo::Route,
+    probes::{self, MEDIA, SITES},
+    proxy::{Group, Snapshot},
+    session,
+};
+use serde_json::{Value, json};
+use std::sync::{
+    Arc, LazyLock, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+const COUNT: usize = SITES.len() + MEDIA.len();
+#[derive(Default)]
+struct Run {
+    key: Option<String>,
+    cancel: Arc<AtomicBool>,
+    pending: [bool; COUNT],
+    rows: [Value; COUNT],
+    workers: usize,
+}
+
+impl Run {
+    fn reset(&mut self, key: Option<String>) {
+        self.cancel.store(true, Ordering::Release);
+        *self = Self {
+            key,
+            workers: self.workers,
+            ..Self::default()
+        };
+    }
+    fn sync(&mut self, key: Option<String>) {
+        if self.key != key {
+            self.reset(key);
+        }
+    }
+    fn begin(&mut self, indices: &[usize]) -> Result<Arc<AtomicBool>> {
+        if self.key.is_none() {
+            return Err("offline");
+        }
+        if indices.is_empty() || indices.len() > SITES.len() {
+            return Err("invalid");
+        }
+        if self.workers != 0 {
+            return Err("busy");
+        }
+        let mut pending = [false; COUNT];
+        for &idx in indices {
+            if idx >= COUNT || pending[idx] {
+                return Err("invalid");
+            }
+            pending[idx] = true;
+        }
+        self.pending = pending;
+        for &i in indices {
+            self.rows[i] = Value::Null;
+        }
+        self.workers = indices.len().min(4);
+        Ok(self.cancel.clone())
+    }
+    fn complete(&mut self, token: &Arc<AtomicBool>, idx: usize, result: Value) {
+        if !Arc::ptr_eq(&self.cancel, token) || token.load(Ordering::Acquire) {
+            return;
+        }
+        self.pending[idx] = false;
+        self.rows[idx] = result;
+    }
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.cancel = Arc::default();
+        self.pending.fill(false);
+    }
+    fn view(&self, route: Option<Route>, media: bool) -> Value {
+        let rows:Vec<_>=SITES.iter().chain(MEDIA.iter()).enumerate().map(|(index,(name,_))|
+            json!({"index":index,"name":name,"busy":self.pending[index],"media":index>=SITES.len(),"result":self.rows[index]})).collect();
+        json!({"rows":rows,"busy":self.workers>0,"available":route.is_some(),"proxy":matches!(route,Some(Route::Proxy(_))),"media":media})
+    }
+}
+
+static CHECKS: LazyLock<Mutex<Run>> = LazyLock::new(Mutex::default);
+fn current(s: &Status, network: u64) -> (Option<String>, Option<Route>, Option<Route>) {
+    let route = Route::current(s).filter(|_| !s.tun_authorizing && network != 0);
+    let media = route
+        .and(s.http_port)
+        .filter(|port| *port > 0 && s.phase == Phase::Running)
+        .map(Route::Proxy);
+    let key = route
+        .and_then(|_| crate::exit::route_key(s, network))
+        .map(|v| {
+            let exit = session::groups()
+                .as_deref()
+                .and_then(|snap| super::selected_exit(snap, s.mode));
+            format!("{v}|{media:?}|{:?}|{exit:?}|{}", s.mode, s.started_at)
+        });
+    (key, route, media)
+}
+
+pub(super) fn status(s: &Status, network: u64) -> Value {
+    let (key, route, media) = current(s, network);
+    let mut run = CHECKS.lock().expect("checks");
+    run.sync(key);
+    run.view(route, media.is_some())
+}
+
+pub(super) fn start(s: &Status, network: u64, indices: Vec<usize>) -> Result<Value> {
+    let (key, route, media) = current(s, network);
+    let route = route.ok_or("offline")?;
+    if indices.iter().any(|&i| i >= SITES.len()) && media.is_none() {
+        return Err("offline");
+    }
+    let mut run = CHECKS.lock().expect("checks");
+    run.sync(key);
+    let token = run.begin(&indices)?;
+    let workers = run.workers;
+    for index in 0..workers {
+        let token = token.clone();
+        let ids = indices.clone();
+        std::thread::spawn(move || {
+            for &id in ids.iter().skip(index).step_by(workers) {
+                if token.load(Ordering::Acquire) {
+                    break;
+                }
+                let (host, transport, follow) = if id < SITES.len() {
+                    (SITES[id].1, route, None)
+                } else {
+                    let host = MEDIA[id - SITES.len()].1;
+                    (host, media.expect("checked proxy"), Some(host))
+                };
+                let sample =
+                    probes::request(&format!("https://{host}/"), transport, follow, &token);
+                let result = match sample {
+                    Ok((m, locale)) => {
+                        let label = if follow.is_none() {
+                            None
+                        } else if let Some(region) = locale
+                            && (200..300).contains(&m.code)
+                        {
+                            Some(clashlite::i18n::t().probes.reachable_region(region))
+                        } else {
+                            Some(probes::media_status(m.code).to_owned())
+                        };
+                        json!({"code":m.code,"ms":m.ms,"label":label})
+                    }
+                    Err(message) => json!({"error":message}),
+                };
+                CHECKS.lock().expect("checks").complete(&token, id, result);
+            }
+            let mut run = CHECKS.lock().expect("checks");
+            run.workers = run.workers.saturating_sub(1);
+        });
+    }
+    Ok(run.view(Some(route), media.is_some()))
+}
+
+pub(super) fn cancel() {
+    CHECKS.lock().expect("checks").stop();
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn release() {
+    CHECKS.lock().expect("checks").reset(None);
+}
+
+fn shown_group<'a>(s: &Status, snapshot: Option<&'a Snapshot>, name: &str) -> Option<&'a Group> {
+    if s.mode == clashlite::proxy::ProxyMode::Direct {
+        return None;
+    }
+    snapshot?
+        .groups
+        .iter()
+        .find(|g| g.name == name && g.shown(s.mode) && !g.members.is_empty())
+}
+// Bind the confirmation to the displayed group, including same-size profile changes.
+// This in-memory identifier is not a security token and is never persisted.
+fn selection_key(s: &Status, g: &Group) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    (
+        s.started_at,
+        &s.yaml,
+        &g.name,
+        &g.kind,
+        &g.members,
+        &g.now,
+        g.fixed,
+    )
+        .hash(&mut hash);
+    hash.finish().to_string()
+}
+pub(super) fn bandwidth(s: &Status, name: &str, offset: usize) -> Value {
+    let snapshot = session::groups();
+    let group = shown_group(s, snapshot.as_deref(), name);
+    let report = &s.bandwidth;
+    let matched = report.group == name;
+    let mut rows = if matched {
+        report.rates.iter().collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    rows.sort_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
+    let mut data = projected_page(
+        rows.into_iter(),
+        offset,
+        |(n, v)| json!({"node":n,"rate":v,"label":clashlite::bandwidth::speed(*v)}),
+    );
+    let count = group.map(|g| g.members.len()).unwrap_or(0);
+    data["estimate"] = (count as u64 * clashlite::bandwidth::SIZE).into();
+    data["members"] = count.into();
+    data["key"] = group.map(|g| selection_key(s, g)).into();
+    data["selectable"] = group.is_some_and(Group::selectable).into();
+    data["running"] = report.running.into();
+    data["message"] = if matched || report.running {
+        report.message.clone().into()
+    } else {
+        Value::Null
+    };
+    data
+}
+
+fn valid(
+    s: &Status,
+    snapshot: Option<&Snapshot>,
+    name: &str,
+    auto: bool,
+    confirmed: bool,
+    key: &str,
+) -> Result<()> {
+    if !confirmed {
+        return Err("invalid");
+    }
+    if s.phase != Phase::Running || s.tun_authorizing {
+        return Err("offline");
+    }
+    if s.testing() || s.library.busy || CHECKS.lock().expect("checks").workers > 0 {
+        return Err("busy");
+    }
+    let g = shown_group(s, snapshot, name).ok_or("stale")?;
+    if !g.selectable() && auto {
+        return Err("invalid");
+    }
+    if selection_key(s, g) != key {
+        return Err("stale");
+    }
+    Ok(())
+}
+pub(super) fn begin_bandwidth(
+    s: &Status,
+    name: String,
+    auto: bool,
+    confirmed: bool,
+    key: &str,
+) -> Result<Value> {
+    valid(s, session::groups().as_deref(), &name, auto, confirmed, key)?;
+    Ok(send(Message::Bandwidth(Some((name, auto)))))
+}
+#[cfg(test)]
+mod tests;

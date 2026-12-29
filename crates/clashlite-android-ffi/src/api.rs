@@ -14,24 +14,107 @@ type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: usize = 64 * 1024;
 const PAGE_SIZE: usize = 48;
 
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod archives;
+pub(crate) mod checks;
+#[cfg(any(target_os = "android", test))]
+mod cloud;
+mod enhance;
+mod geodata;
+#[cfg(any(target_os = "android", test))]
+mod migration;
+mod network_settings;
+mod overlays;
+mod policies;
+mod profile_options;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod scope;
+pub(super) mod timeline;
+mod upgrade;
+mod usage;
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Call {
-    Status {},
-    StartExit {},
+    Status {
+        #[serde(default)]
+        traffic: bool,
+        cached_day: Option<i64>,
+    },
+    CachedExit {
+        network: u64,
+        chinese: bool,
+    },
+    StartExit {
+        #[serde(default)]
+        network: u64,
+        #[serde(default)]
+        refresh: bool,
+    },
     ExitResult {
         token: u64,
+        #[serde(default)]
+        network: u64,
         chinese: bool,
         reveal: bool,
     },
     ClearExit {},
     Logs {
-        core: bool,
-        level: Option<String>,
-        search: String,
+        query: timeline::Query,
+        frame: Option<u64>,
         offset: usize,
     },
+    LogReport {
+        query: timeline::Query,
+        frame: u64,
+    },
+    LogLine {
+        query: timeline::Query,
+        frame: u64,
+        index: usize,
+    },
+    ClearLogs {
+        confirmed: bool,
+    },
     Diagnostic {},
+    #[cfg(target_os = "android")]
+    Migration {
+        command: migration::Command,
+    },
+    #[cfg(target_os = "android")]
+    MigrationFile {
+        file: String,
+    },
+    #[cfg(target_os = "android")]
+    Cloud {
+        command: Box<cloud::Command>,
+    },
+    #[cfg(target_os = "android")]
+    BackupDownload {
+        revision: u64,
+        name: String,
+    },
+    #[cfg(target_os = "android")]
+    BackupProgress {
+        token: u64,
+    },
+    #[cfg(target_os = "android")]
+    BackupExport {
+        links: bool,
+    },
+    #[cfg(target_os = "android")]
+    BackupPreview {
+        file: String,
+    },
+    #[cfg(target_os = "android")]
+    BackupRestore {
+        token: u64,
+        confirmed: bool,
+    },
+    #[cfg(target_os = "android")]
+    BackupDrop {
+        token: u64,
+    },
     StopCore {},
     Port {
         value: Option<std::num::NonZeroU16>,
@@ -43,7 +126,32 @@ enum Call {
     GeoInterval {
         days: u8,
     },
+    Geodata {
+        command: geodata::Command,
+    },
+    AppUpdate {
+        command: upgrade::Command,
+    },
     ProbeOptions {},
+    Checks {
+        network: u64,
+    },
+    RunChecks {
+        network: u64,
+        indices: Vec<usize>,
+    },
+    CancelChecks {},
+    Bandwidth {
+        group: String,
+        offset: usize,
+    },
+    RunBandwidth {
+        group: String,
+        auto: bool,
+        confirmed: bool,
+        key: String,
+    },
+    CancelBandwidth {},
     Probe {
         target: clashlite::proxy::ProbeTarget,
         timeout: u16,
@@ -66,10 +174,13 @@ enum Call {
         id: String,
     },
     Dns {},
-    SaveDns {
-        custom: bool,
-        nameserver: String,
-        fallback: String,
+    SaveDns(network_settings::Draft),
+    FlushDns {},
+    Sniffer {
+        enabled: bool,
+    },
+    PortFallback {
+        enabled: bool,
     },
     Ipv6 {
         enabled: bool,
@@ -89,6 +200,9 @@ enum Call {
         kind: clashlite::proxy::ProviderKind,
         name: String,
     },
+    NodeGroups {
+        offset: usize,
+    },
     Nodes {
         group: String,
         #[serde(default)]
@@ -97,6 +211,10 @@ enum Call {
         hide: bool,
         #[serde(default)]
         pinned: bool,
+        #[serde(default)]
+        favorites_only: bool,
+        #[serde(default)]
+        country: Option<String>,
         search: String,
         offset: usize,
     },
@@ -105,6 +223,10 @@ enum Call {
     },
     Import {
         text: String,
+    },
+    ProfileOptions {
+        id: String,
+        command: profile_options::Command,
     },
     ProfileHistory {
         id: String,
@@ -161,6 +283,16 @@ enum Call {
         group: String,
         node: String,
     },
+    Unpin {
+        id: String,
+        group: String,
+    },
+    Favorite {
+        id: String,
+        group: String,
+        node: String,
+        enabled: bool,
+    },
     Delay {
         group: String,
     },
@@ -173,6 +305,44 @@ enum Call {
     },
     Rules {
         id: String,
+    },
+    ProfileRules {
+        id: String,
+        search: String,
+        category: usize,
+        changed: bool,
+        offset: usize,
+    },
+    Retarget {
+        id: String,
+        revision: u64,
+        version: u64,
+        slot: usize,
+        target: Option<String>,
+    },
+    #[cfg(target_os = "android")]
+    SiteCorrection {
+        id: String,
+        host: String,
+    },
+    #[cfg(target_os = "android")]
+    ConvertSite {
+        id: String,
+        host: String,
+        package: String,
+        expected: String,
+    },
+    RefreshSmart {
+        id: String,
+    },
+    Enhance {
+        profile: Option<String>,
+        revision: Option<u64>,
+        command: Box<enhance::Command>,
+    },
+    Overlay {
+        id: String,
+        command: Box<overlays::Command>,
     },
     Targets {
         id: String,
@@ -216,14 +386,34 @@ enum Call {
         offset: usize,
     },
     #[cfg(target_os = "android")]
-    Vpn {},
+    Vpn {
+        #[serde(default)]
+        summary: bool,
+        #[serde(default)]
+        offset: usize,
+    },
     #[cfg(target_os = "android")]
-    SaveVpn {
+    BootReminder {
         enabled: bool,
-        include: bool,
-        packages: Vec<String>,
+    },
+    #[cfg(target_os = "android")]
+    Mtu {
         mtu: u16,
     },
+    #[cfg(target_os = "android")]
+    SaveVpn {
+        chunk: scope::Chunk,
+    },
+}
+
+// 相机和系统文档统一生成草稿，只有用户确认后才调用 Import。
+#[cfg(any(target_os = "android", test))]
+pub(super) fn qr_draft(payload: clashlite::qr::Payload) -> Result<String> {
+    match payload.into_operation().map_err(|_| "invalid")? {
+        Operation::Import(clashlite::subscriptions::Source::Remote(url)) => Ok(url),
+        Operation::Paste(links) => Ok(links),
+        _ => Err("invalid"),
+    }
 }
 
 pub(super) fn card<'a>(status: &'a Status, id: &str) -> Result<&'a Card> {
@@ -339,41 +529,93 @@ fn put_notice(summary: &mut Value, event: Option<(session::ToastLevel, String)>)
 
 fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
     let active = s.library.cards.iter().find(|p| p.active);
-    let group = groups.and_then(|snapshot| primary(snapshot, s.mode));
+    // 测速页沿用节点列表的首个可见分组。出口仍按真实路由解析，不能切换代理。
+    let group = groups
+        .filter(|_| s.mode != ProxyMode::Direct)
+        .and_then(|snapshot| snapshot.groups.iter().find(|g| g.shown(s.mode)));
     let node = groups.and_then(|snapshot| selected_exit(snapshot, s.mode));
-    let region = node.as_deref().and_then(|name| {
-        let kind = groups
-            .and_then(|snap| snap.nodes.get(name))
-            .map(|n| n.kind.as_str());
-        clashlite::regions::node_region(name, kind)
-    });
+    // The selected group may refer to another selector. Report the final exit.
+    let detail = node.as_ref().and_then(|name| groups?.nodes.get(name));
+    let kind = detail.map(|n| n.kind.as_str());
+    let region = node
+        .as_deref()
+        .and_then(|name| clashlite::regions::node_region(name, kind));
     json!({
         "phase":s.phase, "connected":s.network.tun(), "authorizing":s.tun_authorizing,
         "can_stop_core":can_stop_local_core(s), "can_start_core":commands::can_start(s),
         "busy":s.library.busy, "mode":s.mode, "rate":s.rate,
         "group":group.map(|g| &g.name), "node":node, "region":region, "started":s.proxy_started_at,
-        "today":s.traffic.today, "month":s.traffic.month,
-        "days":s.traffic.days.iter().rev().take(30).map(|(_,up,down)| up.saturating_add(*down)).collect::<Vec<_>>(),
+        "node_kind":kind, "node_delay":detail.and_then(|n| n.delay), "node_udp":detail.is_some_and(|n| n.udp),
         "active":active.map(|c|c.id.to_string()), "profile":active.map(|c|&c.name),
-        "count":s.library.cards.len(), "testing":s.delay_group.is_some()||s.delay_node.is_some(),
+        "count":s.library.cards.len(), "favorite_count":s.favorites.len(),
+        "testing":s.delay_group.is_some()||s.delay_node.is_some(), "bandwidth":s.bandwidth.running,
         "error":s.network_error.as_ref().or(s.error.as_ref()),
         "port":s.http_port, "version":s.version,"ipv6":s.prefs.ipv6,
         "port_locked":s.mobile_port_locked(), "saved_port":s.prefs.mixed_port,
         "save_failed":s.save_failed, "vault":vault_enabled(s),
-        "custom_dns": s.dns.custom, "testing_node":s.delay_node,
+        "network_editable":network_settings::ready(s).is_ok(), "custom_dns": s.dns.custom, "sniffer":s.prefs.sniffer, "port_fallback":s.prefs.fallback, "testing_node":s.delay_node,
         "geo_days":s.prefs.geo_days, "probe":s.prefs.probe_target, "timeout":s.prefs.probe_timeout_ms,
     })
 }
 
-fn nodes(
+fn can_unpin(snapshot: &clashlite::proxy::Snapshot, group: &str) -> bool {
+    snapshot.groups.iter().any(|g| {
+        g.shown(snapshot.mode)
+            && g.name == group
+            && g.fixed
+            && matches!(g.kind.as_str(), "URLTest" | "Fallback")
+    })
+}
+
+fn has_member(snapshot: &clashlite::proxy::Snapshot, group: &str, node: &str) -> bool {
+    !placeholder(snapshot, node)
+        && snapshot.groups.iter().any(|g| {
+            g.shown(snapshot.mode) && g.name == group && g.members.iter().any(|n| n == node)
+        })
+}
+
+#[derive(Default)]
+struct NodeFilters<'a> {
+    sort: bool,
+    hide: bool,
+    pinned: bool,
+    favorites: Option<&'a std::collections::BTreeSet<String>>,
+    favorites_only: bool,
+    country: Option<&'a str>,
+}
+
+fn group_label(group: &clashlite::proxy::Group) -> Value {
+    json!({"name":group.name,"kind":group.kind})
+}
+
+// Bound UTF-8 and escaped JSON, not just the number of entries. Long labels
+// must not turn a valid subscription into a failed Binder reply.
+fn node_slice(items: impl Iterator<Item = Value>, budget: usize) -> Vec<Value> {
+    let mut used = 0;
+    items
+        .take(PAGE_SIZE)
+        .take_while(|item| {
+            used += item.to_string().len() + 1;
+            used <= budget
+        })
+        .collect()
+}
+
+fn node_page(
     snapshot: &clashlite::proxy::Snapshot,
     group: &str,
     search: &str,
     offset: usize,
-    sort: bool,
-    hide: bool,
-    pinned: bool,
+    filters: NodeFilters<'_>,
 ) -> Result<Value> {
+    let NodeFilters {
+        sort,
+        hide,
+        pinned,
+        favorites,
+        favorites_only,
+        country,
+    } = filters;
     let groups = snapshot
         .groups
         .iter()
@@ -381,21 +623,46 @@ fn nodes(
         .collect::<Vec<_>>();
     let current = groups
         .iter()
-        .find(|g| g.name == group)
+        .find(|g| !group.is_empty() && g.name == group)
         .or_else(|| groups.first());
     let Some(current) = current else {
         return Ok(json!({"groups":[],"count":0,"rows":[]}));
     };
     let empty = current.members.iter().all(|n| placeholder(snapshot, n));
     let query = search.trim().to_lowercase();
+    let region = (!query.is_empty())
+        .then(|| clashlite::regions::query_region(&query))
+        .flatten();
     let delay = |name: &String| snapshot.nodes.get(name).and_then(|node| node.delay);
+    let favorite = |name: &str| favorites.is_some_and(|names| names.contains(name));
+    // Return the available regions only on the first page, independent of active filters.
+    let mut countries = std::collections::BTreeSet::new();
+    let collect = !pinned && offset == 0;
+    // A repeated name is the same selector target and would duplicate a Compose key.
+    let mut seen = std::collections::HashSet::new();
     let mut names: Vec<_> = current
         .members
         .iter()
         .filter(|name| {
-            !placeholder(snapshot, name)
-                && (!hide || delay(name) != Some(0))
-                && (query.is_empty() || name.to_lowercase().contains(&query))
+            if placeholder(snapshot, name) || !seen.insert(name.as_str()) {
+                return false;
+            }
+            let kind = snapshot.nodes.get(*name).map(|v| v.kind.as_str());
+            let code = if collect || country.is_some() || region.is_some() {
+                clashlite::regions::node_region_cow(name, kind)
+            } else {
+                None
+            };
+            if collect && let Some(code) = &code {
+                countries.insert(code.clone());
+            }
+            (!hide || delay(name) != Some(0))
+                && (!favorites_only || favorite(name))
+                && (country.is_none() || code.as_deref() == country)
+                && (query.is_empty()
+                    || name.to_lowercase().contains(&query)
+                    || kind.is_some_and(|s| s.to_lowercase().contains(&query))
+                    || region.is_some_and(|c| code.as_deref() == Some(c)))
         })
         .collect();
     if sort {
@@ -406,25 +673,31 @@ fn nodes(
         names[..=pos].rotate_right(1);
     }
     let count = names.len();
-    let rows = names
+    let labels = if offset == 0 {
+        node_slice(groups.iter().copied().map(group_label), LIMIT / 4)
+    } else {
+        Vec::new()
+    };
+    let mut result = json!({"group":current.name,"empty":empty,"exit":group_exit(snapshot, current),
+        "fixed":current.fixed,"fixed_target":snapshot.fixed_targets.get(&current.name),"countries":countries,
+        "current":(!placeholder(snapshot, &current.now)).then_some(&current.now),"selectable":current.selectable() && !empty,
+        "group_count":groups.len(), "groups":labels,"count":count});
+    let budget = LIMIT.saturating_sub(result.to_string().len() + 256);
+    let candidates = names
         .into_iter()
         .skip(offset)
-        .take(PAGE_SIZE)
         .map(|name| {
             let node = snapshot.nodes.get(name);
-            json!({"name":name,"delay":node.and_then(|v|v.delay),
-            "kind":node.map(|v| &v.kind), "selected":current.now==*name,
+            json!({"name":name,"delay":node.and_then(|v|v.delay), "favorite":favorite(name),
+            "kind":node.map(|v| &v.kind), "selected":current.now==*name, "udp":node.is_some_and(|v|v.udp),
             "region":clashlite::regions::node_region(name,node.map(|v|v.kind.as_str()))})
-        })
-        .collect::<Vec<_>>();
-    // A selector can point at another group. Keep its choice for selection
-    // acknowledgements, and show the same resolved exit as the overview.
-    Ok(
-        json!({"group":current.name,"empty":empty,"exit":group_exit(snapshot, current),
-        "current":(!placeholder(snapshot, &current.now)).then_some(&current.now),"selectable":current.selectable() && !empty,
-        "groups":groups.iter().map(|g|json!({"name":g.name,"kind":g.kind})).collect::<Vec<_>>(),
-        "count":count,"rows":rows}),
-    )
+        });
+    let rows = node_slice(candidates, budget);
+    if offset < count && rows.is_empty() {
+        return Err("too_large");
+    }
+    result["rows"] = rows.into();
+    Ok(result)
 }
 
 // Only encode the requested slice. A large subscription may have thousands of
@@ -517,7 +790,7 @@ fn picked_file(file: &str) -> Result<std::path::PathBuf> {
 }
 
 fn dispatch(call: Call) -> Result<Value> {
-    let s = session::status();
+    let (s, library_version) = session::library_view();
     let subscription = |op| {
         if s.library.busy {
             return Err("busy");
@@ -531,59 +804,63 @@ fn dispatch(call: Call) -> Result<Value> {
         Ok(send(Message::Proxy(op)))
     };
     match call {
-        Call::StartExit {} => super::exit::start(&s),
+        Call::CachedExit { network, chinese } => Ok(super::exit::cached(&s, network, chinese)),
+        Call::StartExit { network, refresh } => super::exit::start(&s, network, refresh),
         Call::ExitResult {
             token,
+            network,
             chinese,
             reveal,
-        } => Ok(super::exit::read(&s, token, chinese, reveal)),
+        } => Ok(super::exit::read(&s, network, token, chinese, reveal)),
         Call::ClearExit {} => {
             super::exit::clear();
             Ok(json!({}))
         }
-        Call::Status {} => {
-            let mut summary = overview(&s, session::groups().as_deref());
-            summary["rev"] = session::groups_rev().into();
+        Call::Status {
+            traffic,
+            cached_day,
+        } => {
+            let (groups, revision) = session::groups_view();
+            let mut summary = overview(&s, groups.as_deref());
+            summary["geo"] = geodata::state(&s.geo);
+            if traffic {
+                let day = clashlite::traffic::today();
+                if let Some(daily) = usage::details(&s.traffic, day, cached_day) {
+                    summary["traffic"] = daily;
+                } else if s.traffic.is_computed() {
+                    session::send(Message::RefreshTraffic);
+                }
+            }
+            if clashlite::IS_RELEASE {
+                summary["upgrade"] = upgrade::state(&s);
+            }
+            summary["rev"] = revision.into();
             summary["providers_rev"] = session::providers_rev().into();
             summary["rules_rev"] = session::rules_rev().into();
-            summary["results"] = session::library_results().into();
+            summary["results"] = library_version.into();
+            summary["last_ok"] =
+                json!(!s.save_failed && s.library.result.as_ref().is_some_and(|r| r.is_ok()));
             put_notice(&mut summary, session::take_toast_event());
             Ok(summary)
         }
         Call::Logs {
-            core,
-            level,
-            search,
+            query,
+            frame,
             offset,
-        } => {
-            use clashlite::logs::matching_rows;
-            let query = search.trim().to_lowercase();
-            let level = level.as_deref();
-            if level.is_some_and(|l| !matches!(l, "WARN" | "INFO" | "DEBUG" | "ERROR")) {
+        } => timeline::page(query, frame, offset),
+        Call::LogReport { query, frame } => timeline::report(&s, query, frame),
+        Call::LogLine {
+            query,
+            frame,
+            index,
+        } => timeline::line(query, frame, index),
+        Call::ClearLogs { confirmed } => {
+            if !confirmed {
                 return Err("invalid");
             }
-            let row = |(ts, level, msg): (u64, &str, &str)| json!({"time":ts,"level":level,"message":msg.chars().take(600).collect::<String>()});
-            if core {
-                let logs = session::core_logs();
-                let entries = logs
-                    .iter()
-                    .map(|e| (e.time, e.level.badge(), e.text.as_str()));
-                Ok(projected_page(
-                    matching_rows(entries, level, &query),
-                    offset,
-                    row,
-                ))
-            } else {
-                let events = session::events();
-                let entries = events
-                    .iter()
-                    .map(|(ts, lvl, msg)| (*ts, lvl.as_str(), msg.as_str()));
-                Ok(projected_page(
-                    matching_rows(entries, level, &query),
-                    offset,
-                    row,
-                ))
-            }
+            session::clear();
+            timeline::release();
+            Ok(json!({"cleared":true}))
         }
         Call::Port { value } => {
             if s.mobile_port_locked() || s.library.busy {
@@ -616,7 +893,11 @@ fn dispatch(call: Call) -> Result<Value> {
                 key,
             ))))
         }
+        Call::Geodata { command } => Ok(send(geodata::change(&s.geo, command)?)),
         Call::GeoInterval { days } => {
+            if s.geo.busy {
+                return Err("busy");
+            }
             if !matches!(days, 0 | 1 | 7 | 30) {
                 return Err("invalid");
             }
@@ -624,6 +905,26 @@ fn dispatch(call: Call) -> Result<Value> {
                 days,
             ))))
         }
+        Call::Checks { network } => Ok(checks::status(&s, network)),
+        Call::RunChecks { network, indices } => {
+            if s.bandwidth.running {
+                return Err("busy");
+            }
+            checks::start(&s, network, indices)
+        }
+        Call::CancelChecks {} => {
+            checks::cancel();
+            Ok(json!({}))
+        }
+        Call::Bandwidth { group, offset } => Ok(checks::bandwidth(&s, &group, offset)),
+        Call::RunBandwidth {
+            group,
+            auto,
+            confirmed,
+            key,
+        } => checks::begin_bandwidth(&s, group, auto, confirmed, &key),
+        Call::CancelBandwidth {} => Ok(send(Message::Bandwidth(None))),
+        Call::AppUpdate { command } => upgrade::handle(&s, command),
         Call::ProbeOptions {} => Ok(json!({
             "targets":clashlite::proxy::ProbeTarget::ALL.map(|t|(t,t.label())),
             "timeouts":clashlite::proxy::PROBE_TIMEOUTS,
@@ -635,6 +936,41 @@ fn dispatch(call: Call) -> Result<Value> {
             Ok(send(Message::Set(clashlite::preferences::Change::Probe(
                 target, timeout,
             ))))
+        }
+        #[cfg(target_os = "android")]
+        Call::Migration { command } => migration::execute(command, &s),
+        #[cfg(target_os = "android")]
+        Call::MigrationFile { file } => {
+            let path = picked_file(&file)?;
+            let result = migration::scan(&s, &path);
+            clashlite::platform::android::discard_picked_document(&path);
+            result
+        }
+        #[cfg(target_os = "android")]
+        Call::Cloud { command } => cloud::execute(*command, &s),
+        #[cfg(target_os = "android")]
+        Call::BackupDownload { revision, name } => {
+            archives::download(&s, library_version, revision, name)
+        }
+        #[cfg(target_os = "android")]
+        Call::BackupProgress { token } => archives::progress(token),
+        #[cfg(target_os = "android")]
+        Call::BackupExport { links } => archives::export(&s, links),
+        #[cfg(target_os = "android")]
+        Call::BackupPreview { file } => {
+            let path = picked_file(&file)?;
+            let result = archives::preview(&s, library_version, &path);
+            clashlite::platform::android::discard_picked_document(&path);
+            result
+        }
+        #[cfg(target_os = "android")]
+        Call::BackupRestore { token, confirmed } => {
+            archives::restore(&s, library_version, token, confirmed)
+        }
+        #[cfg(target_os = "android")]
+        Call::BackupDrop { token } => {
+            archives::cancel(token);
+            Ok(json!({}))
         }
         Call::Diagnostic {} => {
             // Use the same category-only export as the shared core. No raw log or URL.
@@ -719,29 +1055,19 @@ fn dispatch(call: Call) -> Result<Value> {
             session::send(Message::CloseConnections(None));
             Ok(send(Message::Connections(0)))
         }
-        Call::Dns {} => Ok(json!({
-            "custom":s.dns.custom, "ipv6":s.prefs.ipv6,
-            "nameserver":clashlite::dns::format_servers(&s.dns.nameserver),
-            "fallback":clashlite::dns::format_servers(&s.dns.fallback)
-        })),
-        Call::SaveDns {
-            custom,
-            nameserver,
-            fallback,
-        } => {
-            let mut dns = s.dns.clone();
-            dns.custom = custom;
-            if custom {
-                dns.nameserver =
-                    clashlite::dns::parse_servers(&nameserver).map_err(|_| "invalid")?;
-                dns.fallback = clashlite::dns::parse_servers(&fallback).map_err(|_| "invalid")?;
-                dns.validate().map_err(|_| "invalid")?;
-            }
-            Ok(send(Message::Dns(dns)))
+        Call::Dns {} => Ok(network_settings::form(&s)),
+        Call::SaveDns(draft) => network_settings::save(&s, draft).map(send),
+        Call::FlushDns {} => network_settings::flush(&s).map(send),
+        Call::Sniffer { enabled } => {
+            network_settings::change(&s, clashlite::preferences::Change::Sniffer(enabled)).map(send)
         }
-        Call::Ipv6 { enabled } => Ok(send(Message::Set(clashlite::preferences::Change::Ipv6(
-            enabled,
-        )))),
+        Call::PortFallback { enabled } => {
+            network_settings::change(&s, clashlite::preferences::Change::Fallback(enabled))
+                .map(send)
+        }
+        Call::Ipv6 { enabled } => {
+            network_settings::change(&s, clashlite::preferences::Change::Ipv6(enabled)).map(send)
+        }
         Call::Profiles { offset } => {
             let batch = s.library.updates.as_ref();
             let mut page = projected_page(s.library.cards.iter(), offset, |c| {
@@ -791,31 +1117,76 @@ fn dispatch(call: Call) -> Result<Value> {
             session::update_provider(kind, name);
             Ok(json!({}))
         }
+        Call::NodeGroups { offset } => {
+            let (groups, revision) = session::groups_view();
+            let rows = groups.as_ref().map_or_else(Vec::new, |snapshot| {
+                node_slice(
+                    snapshot
+                        .groups
+                        .iter()
+                        .filter(|g| g.shown(snapshot.mode))
+                        .skip(offset)
+                        .map(group_label),
+                    LIMIT - 256,
+                )
+            });
+            Ok(json!({"revision":revision, "rows":rows}))
+        }
         Call::Nodes {
             group,
             sort,
             hide,
             pinned,
+            favorites_only,
+            country,
             search,
             offset,
         } => {
-            let Some(snapshot) = session::groups() else {
-                return Ok(json!({"rows":[],"groups":[],"count":0}));
+            let (snapshot, revision) = session::groups_view();
+            let Some(snapshot) = snapshot else {
+                return Ok(json!({"rows":[],"groups":[],"count":0,"revision":revision}));
             };
-            nodes(&snapshot, &group, &search, offset, sort, hide, pinned)
+            let mut result = node_page(
+                &snapshot,
+                &group,
+                &search,
+                offset,
+                NodeFilters {
+                    sort,
+                    hide,
+                    pinned,
+                    favorites: Some(&s.favorites),
+                    favorites_only,
+                    country: country.as_deref(),
+                },
+            )?;
+            result["revision"] = revision.into();
+            if let Some(name) = result["group"].as_str() {
+                let editable = s
+                    .library
+                    .cards
+                    .iter()
+                    .find(|c| c.active)
+                    .is_some_and(|p| p.routes.groups.iter().any(|g| g.name == name));
+                result["editable"] = editable.into();
+            }
+            Ok(result)
         }
         Call::Open { page } => {
-            if page != Page::Home {
-                super::exit::clear();
+            if page != Page::Logs {
+                timeline::release();
             }
             session::set_page(page);
+            if page == Page::Rules && s.library.cards.iter().any(|p| p.active) {
+                // Rules are read from the current subscription, even before VPN startup.
+                session::send(Message::ReadRules);
+            }
             if s.phase == Phase::Running {
                 match page {
                     Page::Home | Page::Proxy | Page::Test => {
                         session::send(Message::Proxy(Request::Refresh))
                     }
                     Page::Links => session::send(Message::Connections(0)),
-                    Page::Rules => session::send(Message::ReadRules),
                     _ => {}
                 }
             }
@@ -838,6 +1209,9 @@ fn dispatch(call: Call) -> Result<Value> {
             let id = card(&s, &id)?.id;
             let link = super::profiles::query(|tx| Message::ReadLink(id, tx))?.ok_or("profile")?;
             Ok(json!({"link":link}))
+        }
+        Call::ProfileOptions { id, command } => {
+            profile_options::handle(&s, library_version, &id, command)
         }
         Call::ProfileHistory { id } => {
             let id = card(&s, &id)?.id;
@@ -889,15 +1263,11 @@ fn dispatch(call: Call) -> Result<Value> {
             subscription(Operation::UpdateMany(super::profiles::ids(&s, ids, true)?))
         }
         Call::Merge { name, ids } => {
-            if ids.len() < 2
-                || name.trim().is_empty()
-                || name.len() > 256
-                || name.chars().any(char::is_control)
-            {
+            if ids.len() < 2 {
                 return Err("invalid");
             }
             subscription(Operation::Merge {
-                name: name.trim().to_owned(),
+                name: super::profiles::copy_name(&name)?,
                 ids: super::profiles::ids(&s, ids, false)?,
             })
         }
@@ -927,16 +1297,125 @@ fn dispatch(call: Call) -> Result<Value> {
                 proxy(Request::Refresh)
             }
         }
-        Call::Select { group, node } => proxy(Request::Select(group, node)),
+        Call::Select { group, node } => {
+            let snapshot = session::groups().ok_or("offline")?;
+            if !has_member(&snapshot, &group, &node)
+                || !snapshot
+                    .groups
+                    .iter()
+                    .any(|g| g.name == group && g.selectable())
+            {
+                return Err("invalid");
+            }
+            proxy(Request::Select(group, node))
+        }
+        Call::Unpin { id, group } => {
+            require_active(&s, &id)?;
+            if s.library.busy || !can_unpin(session::groups().as_deref().ok_or("offline")?, &group)
+            {
+                return Err("busy");
+            }
+            proxy(Request::Unpin(group))
+        }
+        Call::Favorite {
+            id,
+            group,
+            node,
+            enabled,
+        } => {
+            require_active(&s, &id)?;
+            let snapshot = session::groups().ok_or("offline")?;
+            if s.library.busy || !has_member(&snapshot, &group, &node) {
+                return Err("busy");
+            }
+            if s.favorites.contains(&node) == enabled {
+                return Ok(json!({}));
+            }
+            proxy(Request::ToggleFavorite(node))
+        }
+        Call::Delay { .. } | Call::DelayNode { .. } if s.bandwidth.running => Err("busy"),
         Call::Delay { group } => proxy(Request::Delay(group)),
         Call::DelayNode { node } => proxy(Request::NodeDelay(node)),
         Call::CancelDelay {} => proxy(Request::CancelDelay),
         Call::Mode { mode } => proxy(Request::Mode(mode)),
+        Call::Enhance {
+            profile,
+            revision,
+            command,
+        } => enhance::handle(&s, profile.as_deref(), revision, *command),
+        Call::Overlay { id, command } => overlays::handle(&s, &id, library_version, *command),
         Call::Rules { id } => {
             let routes = &card(&s, &id)?.routes;
             let mut page = target_page(routes, &session::route_targets(), "", 0);
             page["smart"] = json!(routes.smart.as_ref().map(|a| &a.settings));
+            page["checked"] = json!(routes.smart.as_ref().map(|a| a.checked));
             Ok(page)
+        }
+        Call::ProfileRules {
+            id,
+            search,
+            category,
+            changed,
+            offset,
+        } => {
+            let profile = policies::active(&s, &id)?;
+            let (rules, revision) = session::rules_view();
+            let mut page = policies::page(
+                &profile.routes,
+                &rules.items,
+                &search,
+                category,
+                changed,
+                offset,
+            )?;
+            page["revision"] = revision.into();
+            page["version"] = library_version.into();
+            Ok(page)
+        }
+        Call::Retarget {
+            id,
+            slot,
+            version,
+            revision,
+            target,
+        } => {
+            let profile = policies::active(&s, &id)?;
+            let (rules, current) = session::rules_view();
+            if library_version != version || current != revision {
+                return Err("stale");
+            }
+            subscription(policies::retarget(profile, &rules.items, slot, target)?)
+        }
+        #[cfg(target_os = "android")]
+        Call::SiteCorrection { id, host } => {
+            let profile = policies::active(&s, &id)?;
+            catalog::correction(&profile.routes, &host)
+        }
+        #[cfg(target_os = "android")]
+        Call::ConvertSite {
+            id,
+            host,
+            package,
+            expected,
+        } => {
+            let profile = policies::active(&s, &id)?;
+            let suggestion = catalog::correction(&profile.routes, &host)?;
+            if suggestion["package"] != package || suggestion["target"] != expected {
+                return Err("stale");
+            }
+            subscription(Operation::ConvertSiteToApp {
+                id: profile.id,
+                host,
+                package,
+                expected_target: expected,
+            })
+        }
+        Call::RefreshSmart { id } => {
+            let profile = policies::active(&s, &id)?;
+            if profile.routes.smart.is_none() {
+                return Err("stale");
+            }
+            subscription(Operation::RefreshSmart(profile.id))
         }
         Call::Targets { id, offset, search } => {
             let routes = &card(&s, &id)?.routes;
@@ -1022,12 +1501,7 @@ fn dispatch(call: Call) -> Result<Value> {
             let path = picked_file(&file)?;
             // Return only a checked draft. Decoding must not fetch or store a subscription.
             let payload = clashlite::qr::decode_staged(&path).map_err(|_| "qr")?;
-            let text = match payload.into_operation().map_err(|_| "invalid")? {
-                Operation::Import(clashlite::subscriptions::Source::Remote(url)) => url,
-                Operation::Paste(links) => links,
-                _ => return Err("invalid"),
-            };
-            Ok(json!({"text":text}))
+            Ok(json!({"text":qr_draft(payload)?}))
         }
         #[cfg(target_os = "android")]
         Call::AppStatus { package } => {
@@ -1047,49 +1521,41 @@ fn dispatch(call: Call) -> Result<Value> {
             selected,
         } => catalog::page(&search, system, refresh, offset, selected),
         #[cfg(target_os = "android")]
-        Call::Vpn {} => {
+        Call::Vpn { summary, offset } => scope::load(summary, offset),
+        #[cfg(target_os = "android")]
+        Call::BootReminder { enabled } => {
             use clashlite::platform::android;
-            let config = android::load_vpn_settings(android::data_dir().ok_or("storage")?);
-            Ok(
-                json!({"enabled":config.per_app_enable,"include":config.per_app_whitelist,
-                "packages":config.per_app_packages,"mtu":config.mtu}),
-            )
+            let dir = android::data_dir().ok_or("storage")?;
+            let mut config = android::read_vpn_settings(dir)?;
+            let previous = config.auto_connect_boot;
+            if enabled && !android::can_post_boot_reminder() {
+                return Err("notification");
+            }
+            android::set_auto_connect_on_boot(enabled).map_err(|_| "storage")?;
+            config.auto_connect_boot = enabled;
+            if android::save_vpn_settings(dir, &config).is_err() {
+                let _ = android::set_auto_connect_on_boot(previous);
+                return Err("storage");
+            }
+            Ok(json!({"accepted":true}))
         }
         #[cfg(target_os = "android")]
-        Call::SaveVpn {
-            enabled,
-            include,
-            packages,
-            mtu,
-        } => {
+        Call::Mtu { mtu } => {
             use clashlite::platform::android;
             if s.network.tun() || s.tun_authorizing {
                 return Err("busy");
             }
-            if enabled && include && packages.is_empty() {
-                return Err("empty_allowlist");
-            }
-            if !(1280..=9000).contains(&mtu)
-                || packages.len() > 1024
-                || packages.iter().any(|name| {
-                    name.is_empty()
-                        || name.len() > 255
-                        || !name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
-                })
-            {
+            if !(1280..=9000).contains(&mtu) {
                 return Err("invalid");
             }
             let dir = android::data_dir().ok_or("storage")?;
-            let mut config = android::load_vpn_settings(dir);
-            config.per_app_enable = enabled;
-            config.per_app_whitelist = include;
-            config.per_app_packages = packages;
+            let mut config = android::read_vpn_settings(dir)?;
             config.mtu = mtu;
             android::save_vpn_settings(dir, &config).map_err(|_| "storage")?;
             Ok(json!({"accepted":true}))
         }
+        #[cfg(target_os = "android")]
+        Call::SaveVpn { chunk } => scope::save(&s, chunk),
     }
 }
 
@@ -1103,6 +1569,46 @@ pub(crate) mod catalog {
 
     pub fn clear() {
         *APPS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Look up only the explicitly opened website. Never convert by display name,
+    /// fuzzy package prefix or the UID of a second app.
+    pub(super) fn correction(routes: &clashlite::routing::Routes, host: &str) -> Result<Value> {
+        if !routes.sites.contains_key(host) {
+            return Err("stale");
+        }
+        let cached = APPS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|apps| {
+                apps.iter()
+                    .filter(|app| app.package.eq_ignore_ascii_case(host))
+                    .map(|app| app.package.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let exact = if cached.is_empty() {
+            vec![host.to_owned()]
+        } else {
+            cached
+        };
+        let Some(candidate) = routes.site_correction(host, exact.iter().map(String::as_str)) else {
+            return Ok(json!({}));
+        };
+        let Some((app, android::PackageIdentity::Unique)) =
+            android::lookup_installed_app(&candidate.package)
+        else {
+            return Ok(json!({}));
+        };
+        let bypass = match warning(&app.package)? {
+            None => false,
+            Some(clashlite::routing::AppWarning::Bypass) => true,
+            _ => return Ok(json!({})),
+        };
+        Ok(
+            json!({"package":app.package,"label":app.label,"target":candidate.target,"bypass":bypass}),
+        )
     }
 
     pub(super) fn warning(package: &str) -> Result<Option<clashlite::routing::AppWarning>> {
@@ -1183,6 +1689,136 @@ pub fn exchange(raw: &str) -> String {
 mod tests {
     use super::*;
     use clashlite::proxy::{Group, Snapshot};
+
+    fn nodes(
+        s: &Snapshot,
+        group: &str,
+        search: &str,
+        offset: usize,
+        sort: bool,
+        hide: bool,
+        pinned: bool,
+    ) -> Result<Value> {
+        node_page(
+            s,
+            group,
+            search,
+            offset,
+            NodeFilters {
+                sort,
+                hide,
+                pinned,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn mobile_node_choices_follow_the_shared_group_and_keep_profile_favorites() {
+        let mut snapshot = Snapshot::default();
+        let names = ["香港 Alpha", "香港 Beta", "日本 Gamma"];
+        for name in names {
+            snapshot.nodes.insert(
+                name.into(),
+                clashlite::proxy::Node {
+                    kind: "HTTP".into(),
+                    delay: Some(35),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut status = Status::default();
+        status
+            .favorites
+            .extend([names[1].to_string(), names[2].to_string()]);
+        for (kind, fixed, manual, reset) in [
+            ("URLTest", true, true, true),
+            ("URLTest", false, true, false),
+            ("Fallback", true, true, true),
+            ("Selector", false, true, false),
+            ("LoadBalance", false, false, false),
+        ] {
+            snapshot.groups = vec![Group {
+                kind: kind.into(),
+                name: "Pick".into(),
+                now: names[0].into(),
+                fixed,
+                members: names.into_iter().map(String::from).collect(),
+            }];
+            let view = node_page(
+                &snapshot,
+                "Pick",
+                "",
+                0,
+                NodeFilters {
+                    favorites: Some(&status.favorites),
+                    favorites_only: true,
+                    country: Some("HK"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(view["fixed"], fixed);
+            assert_eq!(view["selectable"], manual);
+            assert_eq!(view["current"], names[0]);
+            assert_eq!(view["count"], 1);
+            assert_eq!(view["rows"][0]["name"], names[1]);
+            assert_eq!(view["rows"][0]["favorite"], true);
+            assert_eq!(view["countries"], json!(["HK", "JP"]));
+            assert_eq!(can_unpin(&snapshot, "Pick"), reset);
+            assert!(!can_unpin(&snapshot, "stale"));
+            assert!(has_member(&snapshot, "Pick", names[1]));
+            assert!(!has_member(&snapshot, "Pick", "Not in profile"));
+        }
+    }
+
+    #[test]
+    fn unknown_region_is_distinct_from_unfiltered_and_from_a_group() {
+        let mut snapshot = Snapshot::default();
+        snapshot.groups.push(Group {
+            name: "P".into(),
+            members: vec!["AppExit".into(), "香港 1".into(), "DIRECT".into()],
+            ..Default::default()
+        });
+        for (name, kind) in [
+            ("AppExit", "HTTP"),
+            ("香港 1", "HTTP"),
+            ("DIRECT", "Direct"),
+        ] {
+            snapshot.nodes.insert(
+                name.into(),
+                clashlite::proxy::Node {
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let all = node_page(&snapshot, "", "", 0, NodeFilters::default()).unwrap();
+        assert_eq!(all["count"], 3);
+        let other = node_page(
+            &snapshot,
+            "",
+            "",
+            0,
+            NodeFilters {
+                country: Some(""),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(other["count"], 1);
+        assert_eq!(other["rows"][0]["name"], "AppExit");
+    }
+
+    #[test]
+    fn background_status_omits_traffic_days() {
+        let s = Status::default();
+        let view = overview(&s, None);
+        for field in ["today", "month", "days", "traffic"] {
+            assert!(view.get(field).is_none(), "unexpected {field}");
+        }
+        assert!(view.get("rate").is_some());
+    }
 
     #[test]
     fn status_preserves_notice_and_level_together() {
@@ -1375,6 +2011,49 @@ mod tests {
     }
 
     #[test]
+    fn qr_scans_and_files_share_a_validated_draft() {
+        use clashlite::qr::Payload;
+        let url = "https://example.invalid/qa.yaml";
+        assert_eq!(qr_draft(Payload::Remote(url.into())).as_deref(), Ok(url));
+        assert!(qr_draft(Payload::Remote("file:///invalid".into())).is_err());
+    }
+
+    #[test]
+    fn default_tab_is_first_visible_group_without_changing_the_route() {
+        use clashlite::proxy::{Group, Snapshot};
+        let mut snapshot = Snapshot::default();
+        for (name, kind, now) in [
+            ("GLOBAL", "Selector", "Manual"),
+            ("Balance", "LoadBalance", "A"),
+            ("Manual", "Selector", "B"),
+            ("Auto", "URLTest", "C"),
+        ] {
+            snapshot.groups.push(Group {
+                name: name.into(),
+                kind: kind.into(),
+                now: now.into(),
+                members: vec![now.into()],
+                ..Default::default()
+            });
+        }
+        for pinned in [false, true] {
+            for tab in ["", "removed"] {
+                let view = nodes(&snapshot, tab, "", 0, false, false, pinned).unwrap();
+                assert_eq!(view["group"], "Balance");
+                assert_eq!(view["groups"][0]["name"], view["group"]);
+            }
+        }
+        let summary = overview(&Status::default(), Some(&snapshot));
+        assert_eq!(summary["group"], "Balance");
+        assert_eq!(summary["node"], "B");
+        let manual = nodes(&snapshot, "Manual", "", 0, false, false, false).unwrap();
+        assert_eq!(manual["current"], "B");
+        snapshot.mode = ProxyMode::Global;
+        let global = nodes(&snapshot, "", "", 0, false, false, false).unwrap();
+        assert_eq!(global["group"], "GLOBAL");
+    }
+
+    #[test]
     fn nodes_keep_selected_group_and_resolve_its_exit_for_display() {
         use clashlite::proxy::{Group, Snapshot};
         let mut snapshot = Snapshot {
@@ -1395,6 +2074,29 @@ mod tests {
         assert_eq!(first["current"], "Proxy");
         assert_eq!(first["rows"][0]["selected"], true);
         assert_eq!(first["exit"], "AppExit");
+        snapshot.nodes.insert(
+            "AppExit".into(),
+            clashlite::proxy::Node {
+                kind: "Shadowsocks".into(),
+                delay: Some(24),
+                udp: true,
+            },
+        );
+        let mut status = Status {
+            mode: ProxyMode::Global,
+            ..Default::default()
+        };
+        let home = overview(&status, Some(&snapshot));
+        assert_eq!(home["node"], "AppExit");
+        assert_eq!(home["node_kind"], "Shadowsocks");
+        assert_eq!(home["node_delay"], 24);
+        assert_eq!(home["node_udp"], true);
+        status.mode = ProxyMode::Direct;
+        let direct = overview(&status, Some(&snapshot));
+        assert!(direct["node"].is_null());
+        assert!(direct["node_kind"].is_null());
+        assert!(direct["node_delay"].is_null());
+        assert_eq!(direct["node_udp"], false);
         snapshot.groups[1].now = "WebExit".into();
         assert_eq!(page(&snapshot)["exit"], "WebExit");
         snapshot.groups[1].now = "GLOBAL".into();
@@ -1424,6 +2126,84 @@ mod tests {
         let second = provider_page(&sources, PAGE_SIZE);
         assert_eq!(second["rows"][2]["kind"], "Rule");
         assert_eq!(second["rows"][2]["name"], "50");
+    }
+
+    #[test]
+    fn quick_pick_matches_regions_protocols_and_specific_servers() {
+        let mut s = Snapshot::default();
+        let mut group = Group {
+            name: "QA".into(),
+            kind: "Selector".into(),
+            now: "Tokyo 01".into(),
+            ..Default::default()
+        };
+        for (name, kind) in [
+            ("Tokyo 01", "Shadowsocks"),
+            ("JP 02", "Vless"),
+            ("HK 01", "Vless"),
+        ] {
+            group.members.push(name.into());
+            s.nodes.insert(
+                name.into(),
+                clashlite::proxy::Node {
+                    kind: kind.into(),
+                    delay: Some(24),
+                    udp: true,
+                },
+            );
+        }
+        s.groups.push(group);
+        let search = |query| nodes(&s, "QA", query, 0, false, false, true).unwrap();
+        let page = search("日本");
+        assert_eq!(page["count"], 2);
+        assert_eq!(page["rows"][0]["name"], "Tokyo 01");
+        assert_eq!(page["rows"][0]["udp"], true);
+        assert_eq!(search("JP 02")["count"], 1);
+        assert_eq!(search("vLeSs")["count"], 2);
+        assert_eq!(search("unknown")["count"], 0);
+    }
+
+    #[test]
+    fn mobile_pages_bound_long_labels_and_deduplicate_repeated_members() {
+        let labels = (0..120)
+            .map(|index| format!("JP {index} {}", "东京".repeat(263)))
+            .collect::<Vec<_>>();
+        let mut members = labels.clone();
+        members.insert(0, labels[70].clone());
+        let snapshot = Snapshot {
+            groups: (0..220)
+                .map(|i| Group {
+                    name: format!("地区 {i} {}", "分组".repeat(60)),
+                    kind: "Selector".into(),
+                    now: labels[70].clone(),
+                    members: if i == 0 { members.clone() } else { vec![] },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut found = std::collections::BTreeSet::new();
+        while found.len() < labels.len() {
+            let i = found.len();
+            let view = nodes(&snapshot, "", "", i, false, false, false).unwrap();
+            assert!(
+                view.to_string().len() + 128 < LIMIT,
+                "reply = {} bytes",
+                view.to_string().len()
+            );
+            assert_eq!(view["count"], 120);
+            if i == 0 {
+                assert_eq!(view["group_count"], 220);
+                assert!(!view["groups"].as_array().unwrap().is_empty());
+            } else {
+                assert_eq!(view["groups"], json!([]));
+            }
+            for item in view["rows"].as_array().unwrap() {
+                assert!(found.insert(item["name"].as_str().unwrap().to_owned()));
+            }
+            assert!(found.len() > i);
+        }
+        assert_eq!(found, labels.into_iter().collect());
     }
 
     #[test]

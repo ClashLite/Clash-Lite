@@ -10,4 +10,5 @@ final class RustRuntime {
     }
     static native boolean start(Context application, boolean chinese);
     static native String exchange(String request);
+    static native String scanQr(byte[] luma, int side);
 }

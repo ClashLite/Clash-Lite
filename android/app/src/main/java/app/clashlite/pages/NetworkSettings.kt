@@ -9,8 +9,10 @@ import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
+import app.clashlite.android.Overview
 import app.clashlite.android.ServiceClient
 import app.clashlite.ui.*
+import org.json.JSONObject
 
 @Composable
 internal fun SystemControls(client: ServiceClient) {
@@ -20,8 +22,7 @@ internal fun SystemControls(client: ServiceClient) {
             client.problem(context.getString(R.string.vpn_settings_missing))
         }
     }
-    Panel {
-        SectionTitle(R.drawable.ic_power, "Android · VPN")
+    SectionPanel(R.drawable.ic_power, "Android · VPN", action = { VpnStateTag(client.state) }) {
         SettingRow(tr(R.string.vpn_settings), open = { open(Intent(Settings.ACTION_VPN_SETTINGS)) }) {
             Glyph(R.drawable.ic_arrow_up_right, size = 17.dp, tint = palette.onSurfaceVariant)
         }
@@ -32,11 +33,31 @@ internal fun SystemControls(client: ServiceClient) {
         }) {
             Glyph(R.drawable.ic_arrow_up_right, size = 17.dp, tint = palette.onSurfaceVariant)
         }
+        SettingDivider()
+        TileControl(client)
     }
 }
 
 @Composable
-internal fun Reports(client: ServiceClient, report: () -> Unit) {
+internal fun MtuControl(client: ServiceClient, policy: MutableState<JSONObject?>) {
+    val state = client.state
+    val title = tr(R.string.mobile_mtu)
+    val value = policy.value?.optInt("mtu")?.takeIf { it in 1280..9000 }
+    val saved = tr(R.string.mobile_saved)
+    if (value == null || state.scopeLocked) {
+        SettingRow(title, if (value != null) tr(R.string.mobile_mtu_lock) else null) {
+            ValueTag(value?.toString() ?: "—", if (value == null) TagTone.Muted else TagTone.Accent)
+        }
+    } else NumericSetting(title, value, 1280..9000, enabled = client.ready && !state.busy) {
+        client.send("mtu", "mtu" to it) {
+            policy.value = policy.value?.let { previous -> JSONObject(previous.toString()).put("mtu", it) }
+            client.success(saved)
+        }
+    }
+}
+
+@Composable
+internal fun Reports(client: ServiceClient, report: () -> Unit, archive: () -> Unit, migration: () -> Unit) {
     val state = client.state
     var confirm by remember { mutableStateOf(false) }
     val saved = tr(R.string.mobile_saved)
@@ -45,11 +66,18 @@ internal fun Reports(client: ServiceClient, report: () -> Unit) {
         if (previous != state.vault && !state.saveFailed) client.success(saved)
         previous = state.vault
     }
-    Panel {
-        SectionTitle(R.drawable.ic_shield, tr(R.string.mobile_secure_storage))
+    SectionPanel(R.drawable.ic_shield, tr(R.string.mobile_secure_storage)) {
         Toggle(tr(R.string.mobile_secret_title), state.vault, tr(R.string.mobile_secret_note),
             enabled = !state.busy && client.ready) {
             if (it) client.send("vault", "enabled" to true) else confirm = true
+        }
+        SettingDivider()
+        SettingRow(tr(R.string.archive_title), icon = R.drawable.ic_backup, open = archive) {
+            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+        }
+        SettingDivider()
+        SettingRow(tr(R.string.migration_title), icon = R.drawable.ic_profile_card, open = migration) {
+            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
         }
         SettingDivider()
         SettingAction(tr(R.string.log_diagnostic_export), tr(R.string.mobile_output), click = report)
@@ -81,8 +109,10 @@ internal fun PortControl(client: ServiceClient) {
     }
     SettingRow(title, if (locked) tr(R.string.mobile_port_lock) else null) {
         if (locked) {
-            Caption(if (state.phase == "running") state.port.takeIf { it > 0 }?.toString()
-                ?: tr(R.string.mobile_missing_port) else configured.ifEmpty { inherited })
+            val port = if (state.phase == "running") state.port.takeIf { it > 0 }?.toString()
+                else configured.takeIf { it.isNotEmpty() }
+            ValueTag(port ?: if (state.phase == "running") tr(R.string.mobile_missing_port) else inherited,
+                if (port == null) TagTone.Muted else TagTone.Accent)
         } else LiteTool({ editing = true }) {
             Text(configured.ifEmpty { inherited })
             Glyph(R.drawable.ic_arrow_right_01, size = 15.dp)
@@ -109,28 +139,39 @@ internal fun PortControl(client: ServiceClient) {
 }
 
 @Composable
+internal fun CoreStateTag(state: Overview) {
+    when (state.phase) {
+        "running" -> ValueTag(tr(R.string.mobile_ready_core), TagTone.Positive)
+        "idle" -> ValueTag(tr(R.string.mobile_idle), TagTone.Muted)
+        else -> ValueTag(tr(R.string.mobile_core_transition), TagTone.Pending)
+    }
+}
+
+@Composable
+internal fun VpnStateTag(state: Overview) {
+    when {
+        state.authorizing -> ValueTag(tr(R.string.mobile_connecting), TagTone.Pending)
+        state.connected -> ValueTag(tr(R.string.connected), TagTone.Positive)
+        else -> ValueTag(tr(R.string.off), TagTone.Muted)
+    }
+}
+
+@Composable
 internal fun EngineControls(client: ServiceClient) {
     val state = client.state
     val running = state.phase == "running"
-    Panel {
-        SectionTitle(R.drawable.ic_server_stack_01, tr(R.string.mobile_engine))
-        SettingRow(tr(R.string.mobile_core_state), tr(when {
-            running -> R.string.mobile_ready_core
-            state.phase == "idle" -> R.string.mobile_idle
-            else -> R.string.mobile_core_transition
-        })) {
-            if (state.canStartCore || state.canStopCore) {
+    SectionPanel(R.drawable.ic_server_stack_01, tr(R.string.mobile_engine), action = { CoreStateTag(state) }) {
+        if (state.canStartCore || state.canStopCore) {
+            SettingRow(tr(R.string.mobile_core_control)) {
                 LiteTool({ client.send(if (running) "stop_core" else "refresh") }, enabled = client.ready) {
                     Text(tr(if (running) R.string.mobile_core_stop else R.string.mobile_startcore))
                 }
-            } else if (state.connected) Caption(tr(R.string.mobile_ready), palette.primary)
+            }
+            SettingDivider()
+        } else if (state.connected) {
+            SettingRow(tr(R.string.vpn)) { VpnStateTag(state) }
+            SettingDivider()
         }
-        SettingDivider()
-        val intervals = listOf(0, 1, 7, 30)
-        ChoiceMenu(tr(R.string.mobile_geo), intervals.map {
-            if (it == 0) tr(R.string.mobile_manual) else tr(R.string.mobile_days, it)
-        }, intervals.indexOf(state.geoDays)) {
-            client.send("geo_interval", "days" to intervals[it])
-        }
+        GeoControls(client)
     }
 }

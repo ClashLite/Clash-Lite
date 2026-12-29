@@ -123,36 +123,14 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
             i.target.set(String::new());
         }))
 }
-struct SiteCorrection {
-    host: String,
-    package: String,
-    target: String,
-}
+use clashlite::routing::SiteCorrection;
 
-/// A site that happens to be a package still requires explicit confirmation.
-/// Capture its old target so a stale editor cannot overwrite a newer decision.
 fn site_correction(
     routes: &clashlite::routing::Routes,
     catalog: &[apps::Application],
     host: &str,
 ) -> Option<SiteCorrection> {
-    let target = routes.sites.get(host)?;
-    if routes
-        .apps
-        .keys()
-        .any(|name| name.eq_ignore_ascii_case(host))
-    {
-        return None;
-    }
-    let mut matches = catalog
-        .iter()
-        .filter(|app| app.exe.eq_ignore_ascii_case(host));
-    let package = &matches.next()?.exe;
-    matches.next().is_none().then(|| SiteCorrection {
-        host: host.to_owned(),
-        package: package.clone(),
-        target: target.clone(),
-    })
+    routes.site_correction(host, catalog.iter().map(|app| app.exe.as_str()))
 }
 
 fn correction_prompt(

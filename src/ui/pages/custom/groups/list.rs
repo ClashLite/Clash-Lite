@@ -89,12 +89,12 @@ pub(super) fn list_view(
                                                 l.groups.iter().position(|gr| gr.name == del_name)
                                         {
                                             let removed = l.groups.remove(pos);
-                                            l.rules.retain(|r| r.target != removed.name);
-                                            for other in &mut l.groups {
-                                                other.members.retain(|m| *m != removed.name);
-                                            }
-                                            l.groups.retain(|gr| !gr.members.is_empty());
-                                            l.chains.retain(|ch| !ch.hops.contains(&removed.name));
+                                            clashlite::routing::editor::remove_references(
+                                                &mut l.rules,
+                                                &mut l.groups,
+                                                &mut l.chains,
+                                                &removed.name,
+                                            );
                                             l.save();
                                             i.notify_success(t().common.remove);
                                         }

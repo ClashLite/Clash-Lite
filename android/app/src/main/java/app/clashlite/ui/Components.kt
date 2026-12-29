@@ -19,9 +19,13 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -33,15 +37,30 @@ import app.clashlite.android.NoticeKind
 
 val palette @Composable get() = MaterialTheme.colorScheme
 val panelShape = RoundedCornerShape(22.dp)
+private val porcelain = Color(0xff1689fa)
 private val day = lightColorScheme(
-    background = Color(0xfff2f5fa), surface = Color.White,
-    onSurface = Color(0xff162239), onSurfaceVariant = Color(0xff596983),
-    primary = Color(0xff2f63d0), onPrimary = Color.White, primaryContainer = Color(0xffe6efff),
-    secondary = Color(0xff06769c), tertiary = Color(0xff117958),
-    outlineVariant = Color(0xffe4eaf3), outline = Color(0xffb7c3d6),
-    surfaceContainerLow = Color(0xfff1f4f9), surfaceContainer = Color(0xffe9eef6),
-    error = Color(0xffb63746), onPrimaryContainer = Color(0xff194da8)
+    background = Color(0xfff5f7fa), surface = Color.White,
+    onBackground = Color(0xff0f172a), onSurface = Color(0xff0f172a), onSurfaceVariant = Color(0xff5d6c82),
+    primary = porcelain, onPrimary = Color.White, primaryContainer = Color(0xffe8f3ff),
+    onPrimaryContainer = Color(0xff1269c7), secondary = Color(0xff32bdff), tertiary = Color(0xff11956c),
+    outlineVariant = Color(0x110f172a), outline = Color(0x300f172a),
+    surfaceContainerLow = Color(0xffedf1f6), surfaceContainer = Color(0xffe3e9f2),
+    error = Color(0xffd83f48), scrim = Color(0xff0f172a)
 )
+
+internal val ColorScheme.strongTint: Color
+    get() = if (isDark) primaryContainer else lerp(surface, primary, .16f)
+internal val ColorScheme.gradientTop: Color
+    get() = if (!isDark && primary == porcelain) Color(0xff32bdff) else lerp(primary, Color.White, .17f)
+internal val ColorScheme.gradientEnd: Color
+    get() = if (!isDark && primary == porcelain) Color(0xff1953e5) else lerp(primary, Color.Black, .13f)
+internal val ColorScheme.amber: Color
+    get() = if (isDark) Color(0xffffc166) else Color(0xffc97a06)
+internal val ColorScheme.idlePower: Color
+    get() = if (isDark) surfaceContainer else Color(0xffe7edf5)
+internal val ColorScheme.idleInk: Color
+    get() = if (isDark) onSurfaceVariant else Color(0xff64748b)
+
 private val night = darkColorScheme(
     background = Color(0xff0c121e), surface = Color(0xff172131),
     onSurface = Color(0xffedf3ff), onSurfaceVariant = Color(0xffacbbd2),
@@ -60,48 +79,59 @@ internal fun ColorScheme.latencyColor(ms: Int): Color = when {
     ms == 0 -> error
     ms < 100 -> tertiary
     ms < 300 -> primary
-    ms <= 500 -> if (isDark) Color(0xffffc166) else Color(0xff985000)
+    ms <= 500 -> amber
     else -> error
 }
 
 internal fun ColorScheme.panelBorder(highlighted: Boolean = false): BorderStroke? =
-    if (highlighted) BorderStroke(1.5.dp, primary.copy(if (isDark) .48f else .28f)) else null
+    if (highlighted) BorderStroke(1.5.dp, primary.copy(if (isDark) .48f else .16f)) else null
 
-internal fun ColorScheme.panelElevation(): Dp = 0.dp
+// 同一层级使用同一组阴影。暗色卡片依靠表面色区分，避免出现黑边。
+@Composable
+internal fun Modifier.panelShadow(shape: Shape = panelShape, floating: Boolean = false): Modifier {
+    if (palette.isDark) return this
+    val tint = palette.onSurface
+    return shadow(if (floating) 12.dp else 5.dp, shape, clip = false,
+        ambientColor = tint.copy(if (floating) .55f else .19f),
+        spotColor = tint.copy(if (floating) .35f else .12f))
+}
 
 internal fun liteColors(dark: Boolean, accent: Int): ColorScheme {
     val base = if (dark) night else day
     if (accent == 0) return base
-    val limit = if (dark) Color.White else Color.Black
     // Preserve the chosen swatch. Only adjust the ink drawn on tinted surfaces.
     val primary = Color(accent).copy(alpha = 1f)
     val background = lerp(base.surface, primary, if (dark) .21f else .10f)
-    var ink = primary
-    repeat(20) {
-        val a = background.luminance() + .05f
-        val b = ink.luminance() + .05f
-        if (maxOf(a, b) / minOf(a, b) < 4.5f) ink = lerp(ink, limit, .12f)
-    }
+    val ink = readableInk(primary, background)
     return base.copy(primary = primary,
         onPrimary = if (primary.luminance() > .179f) Color.Black else Color.White,
         primaryContainer = background, onPrimaryContainer = ink)
 }
 
 @Composable
-fun LiteTheme(dark: Boolean, accent: Int = 0, content: @Composable () -> Unit) {
+internal fun LiteTheme(
+    dark: Boolean, accent: Int = 0, components: ComponentStyle? = null, content: @Composable () -> Unit
+) {
     val colors = remember(dark,accent) { liteColors(dark, accent) }
     MaterialTheme(colorScheme = colors,
         shapes = Shapes(small = controlShape, medium = RoundedCornerShape(16.dp), large = panelShape,
             extraLarge = RoundedCornerShape(26.dp))) {
-        CompositionLocalProvider(LocalContentColor provides palette.onSurface, content = content)
+        CompositionLocalProvider(
+            LocalContentColor provides palette.onSurface,
+            LocalComponentStyle provides components,
+            content = content
+        )
     }
 }
+
+internal val CardContentGap = 6.dp
 
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(18.dp),
+    contentSpacing: Dp = 0.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val c = palette
@@ -110,22 +140,24 @@ fun Panel(
         Modifier.drawBehind {
             drawRect(
                 Brush.linearGradient(
-                    listOf(c.primary.copy(if (dark) .13f else .07f), Color.Transparent),
+                    listOf(c.primary.copy(if (dark) .13f else .10f), Color.Transparent),
                     start = Offset(size.width, 0f),
                     end = Offset(size.width * .25f, size.height)
                 )
             )
         }
-    } else Modifier
+    } else {
+        Modifier
+    }
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().panelShadow(),
         shape = panelShape,
         color = c.surface,
         border = c.panelBorder(highlighted),
-        shadowElevation = c.panelElevation(),
         tonalElevation = 0.dp
     ) {
-        Column(wash.padding(contentPadding), content = content)
+        Column(wash.padding(contentPadding), verticalArrangement = Arrangement.spacedBy(contentSpacing), content = content)
     }
 }
 
@@ -140,11 +172,10 @@ fun ClickablePanel(
     val c = palette
     Surface(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().panelShadow(),
         shape = panelShape,
         color = c.surface,
         border = c.panelBorder(highlighted),
-        shadowElevation = c.panelElevation(),
         tonalElevation = 0.dp
     ) {
         Column(Modifier.padding(contentPadding), content = content)
@@ -164,12 +195,13 @@ fun EmptyHint(message: String, modifier: Modifier = Modifier, action: (@Composab
 
 @Composable
 fun Caption(value: String, color: Color = palette.onSurfaceVariant) {
-    Text(value, fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.1.sp, color = color)
+    Text(value, fontSize = 12.5.sp, lineHeight = 18.sp, letterSpacing = 0.sp, color = color)
 }
 
 @Composable
 fun Glyph(id: Int, label: String? = null, size: Dp = 22.dp, tint: Color = LocalContentColor.current) {
-    Icon(painterResource(id), label, Modifier.size(size), tint)
+    val painter = componentIcon(id) { painterResource(id) }
+    Icon(painter, label, Modifier.size(size), tint)
 }
 
 @Composable
@@ -178,16 +210,16 @@ fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResourc
         securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
             else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
         NoticeOverlay(modal = true)
-        Surface(Modifier.padding(horizontal = 20.dp, vertical = 16.dp).widthIn(max = 460.dp)
+        Surface(Modifier.padding(horizontal = 20.dp, vertical = 16.dp).widthIn(max = 440.dp)
             .fillMaxWidth().semantics { paneTitle = title }, shape = MaterialTheme.shapes.extraLarge,
             color = palette.surface, border = null,
-            shadowElevation = 0.dp, tonalElevation = 0.dp) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
-                .padding(top = 14.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            shadowElevation = if (palette.isDark) 0.dp else 12.dp, tonalElevation = 0.dp) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)
+                .padding(top = 14.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold,
                         fontSize = 18.sp, lineHeight = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconTool(R.drawable.ic_cancel_01, dismiss, onClick = close)
+                    IconTool(R.drawable.ic_cancel_01, dismiss, compact = true, onClick = close)
                 }
                 body()
             }
@@ -198,30 +230,29 @@ fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResourc
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiteSheet(title: String, close: () -> Unit, leading: (@Composable () -> Unit)? = null, secure: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
-    ModalBottomSheet(onDismissRequest = close, containerColor = palette.surface,
-        contentColor = palette.onSurface, dragHandle = null,
+    val size = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val maxHeight = with(androidx.compose.ui.platform.LocalDensity.current) { size.height.toDp() * .82f }
+    ModalBottomSheet(onDismissRequest = close, containerColor = Color.Transparent,
+        contentColor = palette.onSurface, dragHandle = null, sheetMaxWidth = 460.dp,
+        scrimColor = palette.scrim.copy(if (palette.isDark) .56f else .30f),
         properties = ModalBottomSheetProperties(securePolicy = if (secure)
             androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)) {
+        shape = androidx.compose.ui.graphics.RectangleShape) {
         NoticeOverlay(modal = true)
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
-            .padding(top = 10.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Spacer(Modifier.align(Alignment.CenterHorizontally).size(34.dp, 4.dp)
-                .background(palette.onSurfaceVariant.copy(.25f), CircleShape))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 18.sp,
-                    lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                IconTool(R.drawable.ic_cancel_01, stringResource(R.string.done), onClick = close)
-            }
-            body()
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (leading != null) {
-                    leading()
-                    Spacer(Modifier.weight(1f))
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp)
+            .heightIn(max = maxHeight.takeIf { it > 0.dp } ?: Dp.Infinity),
+            color = palette.surface, contentColor = palette.onSurface, shape = MaterialTheme.shapes.extraLarge) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                SheetGrip(Modifier.align(Alignment.CenterHorizontally), opacity = .25f)
+                Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 17.sp,
+                        lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    leading?.invoke()
+                    IconTool(R.drawable.ic_cancel_01, stringResource(R.string.done), compact = true, onClick = close)
                 }
-                LiteAction(close) { Text(stringResource(R.string.done)) }
+                SettingDivider()
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()), content = body)
             }
         }
     }
@@ -243,8 +274,8 @@ fun LitePopupMenu(
         expanded = expanded,
         onDismissRequest = close,
         modifier = modifier.widthIn(min = 176.dp, max = 300.dp).heightIn(max = 380.dp),
-        shape = RoundedCornerShape(20.dp),
-        shadowElevation = if (palette.isDark) 0.dp else 8.dp,
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = if (palette.isDark) 0.dp else 6.dp,
         tonalElevation = 0.dp,
         containerColor = palette.surface,
         content = content
@@ -255,33 +286,44 @@ fun LitePopupMenu(
 fun LiteMenuOption(
     label: String,
     selected: Boolean,
+    mark: Pair<Int, Boolean>? = null,
+    editSelected: String? = null,
     onClick: () -> Unit
 ) {
     val itemShape = RoundedCornerShape(12.dp)
+    val ink = if (selected) palette.onPrimaryContainer else palette.onSurface
+    // Android omits ACTION_CLICK on a checked radio button. Some menus also
+    // let the user open the editor for the currently selected item.
+    val action = if (selected && editSelected != null)
+        Modifier.clickable(role = Role.Button, onClickLabel = editSelected, onClick = onClick)
+    else Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick)
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 7.dp).clip(itemShape)
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(itemShape)
             .background(if (selected) palette.primaryContainer else Color.Transparent)
             .optionHover()
-            .selectable(selected, role = Role.RadioButton, onClick = onClick)
-            .heightIn(min = 46.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            .then(action)
+            .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (mark != null) SelectMark(mark, ink)
         Text(
             label,
             Modifier.weight(1f),
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = if (selected) palette.onPrimaryContainer else palette.onSurface
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = ink
         )
-        if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = palette.onPrimaryContainer)
+        if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = ink)
     }
 }
 
 @Composable
 fun ChoiceMenu(title: String, options: List<String>, selected: Int, searchable: Boolean, choose: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    ChoiceAnchor(title, options.getOrNull(selected) ?: "—", open, { open = true }) {
+    var width by remember { mutableIntStateOf(0) }
+    val trigger = if (title.isBlank()) Modifier.onSizeChanged { width = it.width } else Modifier
+    ChoiceAnchor(title, options.getOrNull(selected) ?: "—", open, { open = true }, trigger) {
         if (open && (searchable || options.size > 32)) {
             LiteDialog(title, { open = false }, stringResource(R.string.cancel), secure = true) {
                 var query by remember { mutableStateOf("") }
@@ -298,7 +340,8 @@ fun ChoiceMenu(title: String, options: List<String>, selected: Int, searchable: 
                     }
                 }
             }
-        } else LitePopupMenu(open, { open = false }) {
+        } else LitePopupMenu(open, { open = false }, if (width > 0 && title.isBlank())
+            Modifier.width(with(LocalDensity.current) { width.toDp() }) else Modifier) {
             options.forEachIndexed { i, option ->
                 LiteMenuOption(option, i == selected) { open = false; choose(i) }
             }
@@ -309,26 +352,17 @@ fun ChoiceMenu(title: String, options: List<String>, selected: Int, searchable: 
 @Composable
 internal fun ChoiceAnchor(
     title: String, label: String, open: Boolean, show: () -> Unit,
+    modifier: Modifier = Modifier,
     menu: @Composable () -> Unit
 ) {
-    val angle by animateFloatAsState(if (open) 180f else 0f, label = "menu")
-    val (fill, ink) = palette.controlColors(if (open) Tone.Accent else Tone.Secondary, true)
-    Row(Modifier.fillMaxWidth().optionHover().clickable(role = Role.Button, onClick = show)
-        .heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (title.isNotEmpty()) Text(title, Modifier.weight(1f), fontSize = 15.sp)
-        Box(Modifier.fillMaxWidth(if (title.isEmpty()) 1f else .58f), contentAlignment = Alignment.CenterEnd) {
-            Row(Modifier.then(if (title.isEmpty()) Modifier.fillMaxWidth().heightIn(min = 48.dp) else Modifier)
-                .background(fill, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text(label, Modifier.weight(1f, fill = title.isEmpty()), fontSize = 14.sp, lineHeight = 20.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = ink, fontWeight = FontWeight.Medium)
-                Box(Modifier.graphicsLayer { rotationZ = angle }) {
-                    Glyph(R.drawable.ic_arrow_down_01, size = 15.dp, tint = ink)
-                }
-            }
+    if (title.isBlank()) {
+        Box(Modifier.fillMaxWidth().heightIn(min = SettingHeight), contentAlignment = Alignment.CenterStart) {
+            SelectTrigger(label, open, modifier = modifier.fillMaxWidth(), fill = true, onClick = show)
             menu()
         }
+    } else SettingRow(title, open = show) {
+        SelectTrigger(label, open, modifier = modifier, onClick = show)
+        menu()
     }
 }
 
@@ -352,25 +386,39 @@ fun DialogFooter(
     }
 }
 
-internal data class NoticeColors(val background: Color, val text: Color, val outline: Color? = null)
+internal data class NoticeColors(val background: Color, val text: Color, val badge: Color)
 
-// The pair stays independent of the user's accent and the current theme.
-internal fun noticeColors(kind: NoticeKind) = when (kind) {
-    NoticeKind.Normal -> NoticeColors(Color.Black, Color.White)
-    NoticeKind.Success -> NoticeColors(Color(0xffd1fae5), Color(0xff065f46), Color(0xffa7f3d0))
-    NoticeKind.Failure -> NoticeColors(Color(0xffc62d40), Color.White)
+// 语义色独立于自定义强调色，底色和文字一起随界面明暗切换。
+internal fun noticeColors(kind: NoticeKind, dark: Boolean): NoticeColors = if (dark) when (kind) {
+    NoticeKind.Normal -> NoticeColors(Color(0xff233147), Color(0xffedf4ff), Color(0xff2878cb))
+    NoticeKind.Success -> NoticeColors(Color(0xff173731), Color(0xffc2f3dc), Color(0xff148466))
+    NoticeKind.Failure -> NoticeColors(Color(0xff422632), Color(0xffffdbe1), Color(0xffcc3e58))
+} else when (kind) {
+    NoticeKind.Normal -> NoticeColors(Color.White, Color(0xff1e293b), Color(0xff1671cf))
+    NoticeKind.Success -> NoticeColors(Color(0xffe7f8f0), Color(0xff126449), Color(0xff0a8061))
+    NoticeKind.Failure -> NoticeColors(Color(0xffffeff1), Color(0xffa72540), Color(0xffc53050))
 }
 
 @Composable
 internal fun Capsule(notice: Notice, modifier: Modifier) {
-    val colors = noticeColors(notice.kind)
-    Surface(modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape,
+    val colors = noticeColors(notice.kind, palette.isDark)
+    val shape = RoundedCornerShape(21.dp)
+    Surface(modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = shape,
         color = colors.background, contentColor = colors.text,
-        border = colors.outline?.let { BorderStroke(1.dp, it) },
-        shadowElevation = if (notice.kind == NoticeKind.Success) 4.dp else 8.dp) {
-        Text(notice.message, Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
-            fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-            style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
+        border = BorderStroke(1.dp, colors.badge.copy(.14f)), shadowElevation = 5.dp) {
+        Row(Modifier.heightIn(min = 42.dp).padding(start = 9.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Box(Modifier.size(24.dp).background(colors.badge, CircleShape), contentAlignment = Alignment.Center) {
+                when (notice.kind) {
+                    NoticeKind.Success -> Glyph(R.drawable.ic_tick_02, size = 15.dp, tint = Color.White)
+                    NoticeKind.Failure -> Glyph(R.drawable.ic_cancel_01, size = 15.dp, tint = Color.White)
+                    NoticeKind.Normal -> Text("i", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 16.sp)
+                }
+            }
+            Text(notice.message, Modifier.weight(1f, fill = false), fontSize = 13.5.sp,
+                lineHeight = 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
+        }
     }
 }
 
@@ -388,7 +436,7 @@ internal fun ToolDialog(title: String,close: () -> Unit, secure: Boolean = false
             Column(Modifier.padding(horizontal = 16.dp,vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f).semantics { heading() },fontSize = 19.sp,fontWeight = FontWeight.SemiBold)
-                    IconTool(R.drawable.ic_cancel_01,stringResource(R.string.done),onClick = close)
+                    IconTool(R.drawable.ic_cancel_01,stringResource(R.string.done),compact = true, onClick = close)
                 }
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),content = content)
@@ -399,17 +447,24 @@ internal fun ToolDialog(title: String,close: () -> Unit, secure: Boolean = false
 
 @Composable
 internal fun SettingDivider() {
-    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.outlineVariant.copy(if (palette.isDark) .85f else .75f))
+    HorizontalDivider(thickness = 1.dp, color = palette.outlineVariant)
 }
 
 @Composable
 internal fun PageHeader(page: Page, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.cat), null,
-            Modifier.size(36.dp).clip(CircleShape).border(1.dp, palette.primary.copy(.20f), CircleShape))
-        Spacer(Modifier.width(10.dp))
-        Text(if (page == Page.Home) "ClashLite" else stringResource(page.title),
-            fontWeight = FontWeight.Bold, fontSize = 22.sp, letterSpacing = (-0.3).sp, modifier = Modifier.weight(1f))
+    PageHeader(page.title, actions)
+}
+
+@Composable
+internal fun PageHeader(title: Int, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(stringResource(title), fontWeight = FontWeight.SemiBold,
+            fontSize = 21.sp, lineHeight = 27.sp, letterSpacing = (-.4).sp,
+            modifier = Modifier.weight(1f).semantics { heading() },
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
         actions()
     }
 }

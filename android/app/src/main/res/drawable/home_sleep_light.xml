@@ -1,4 +1,4 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="244dp" android:height="106dp" android:viewportWidth="244" android:viewportHeight="106">
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="178dp" android:height="77.33dp" android:viewportWidth="244" android:viewportHeight="106">
   <path android:pathData="M60.0 87.0a85.0 4.0 0 1 0 170.0 0a85.0 4.0 0 1 0 -170.0 0Z" android:fillColor="#dce6f3" />
   <path android:pathData="M232 85H101M86 85H20" android:strokeColor="#e3e6eb" android:strokeWidth="1.2" android:strokeLineCap="round" android:strokeLineJoin="round" />
   <path android:pathData="M136 77C139 35 173 26 197 43C213 54 217 78 198 82H135Z" android:fillColor="#f7faff" android:strokeColor="#6783a6" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" />
@@ -13,7 +13,7 @@
   <path android:pathData="M100 81l-1 3m6-3-1 3m41-3-1 3m6-3-1 3" android:strokeColor="#6783a6" android:strokeWidth="1.25" android:strokeLineCap="round" android:strokeLineJoin="round" />
   <path android:pathData="M98 84H56C27 84 29 59 44 61C57 63 51 81 32 81H17" android:strokeColor="#849cba" android:strokeWidth="2.5" android:strokeLineCap="round" android:strokeLineJoin="round" />
   <group android:translateX="20" android:translateY="76" android:rotation="-12">
-    <path android:pathData="M-10.0 0.0H-1.0Q1.0 0.0 1.0 2.0V7.0Q1.0 9.0 -1.0 9.0H-10.0Q-12.0 9.0 -12.0 7.0V2.0Q-12.0 0.0 -10.0 0.0Z" android:fillColor="#6783a6" />
+    <path android:pathData="M-10 0H-1a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H-10a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2Z" android:fillColor="#6783a6" />
     <path android:pathData="M-13 2h-4m4 5h-4" android:strokeColor="#849cba" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" />
   </group>
   <path android:pathData="M81 45h6l-6 7h6m-17-23h8l-8 9h8" android:strokeColor="#849cba" android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeLineJoin="round" />

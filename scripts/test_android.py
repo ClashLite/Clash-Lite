@@ -6,6 +6,7 @@ from unittest import mock
 import tempfile
 import unittest
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -13,10 +14,203 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import android
+import android_abi
 import android_compose
 
 
+class AndroidAbiTests(unittest.TestCase):
+    def test_versioned_imports_are_matched_by_default_exports_only(self):
+        data = """
+          1: 00000000 0 FUNC GLOBAL DEFAULT UND normal@LIBC
+          2: 00000000 0 FUNC WEAK DEFAULT UND optional
+          3: 00000000 0 FUNC GLOBAL DEFAULT 11 normal@@LIBC
+          4: 00000000 0 FUNC WEAK DEFAULT 11 other@LIBC_N
+          5: 00000000 0 FUNC GLOBAL HIDDEN 11 secret
+        """
+        self.assertEqual(android_abi.symbols(data),
+                         ({"normal@LIBC"}, {"optional"}, {"normal@LIBC", "normal", "other@LIBC_N"}))
+        for empty in ("", "Num: Value Size Type Bind Vis Ndx Name\n", "0: 0 0 FUNC LOCAL DEFAULT UND"):
+            with self.assertRaises(SystemExit):
+                android_abi.symbols(empty)
+        self.assertEqual(android_abi.api_note("NT_ANDROID_TYPE_IDENT\n description data: 1d 00 00 00 32 "), 29)
+        self.assertIsNone(android_abi.api_note("description data: 1a 00 00 00 32"))
+
+    def test_inventory_sums_actual_bytes_and_rejects_incomplete_or_mixed_libraries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            apk = Path(temp) / "fixture.apk"
+            def fixture(names):
+                with zipfile.ZipFile(apk, "w") as bundle:
+                    for name in names:
+                        bundle.writestr(f"lib/{android_compose.ABI}/{name}", b"abc")
+                    for name in ("assets/geo/Country.mmdb", "META-INF/CERT.RSA", "classes.dex", "resources.arsc"):
+                        bundle.writestr(name, b"1234")
+                with zipfile.ZipFile(apk) as bundle:
+                    return android_abi.inventory(bundle, apk.stat().st_size)
+            runtime = android_compose.RUNTIME
+            sizes, libs = fixture(runtime)
+            self.assertEqual(set(libs), set(runtime))
+            self.assertEqual(sizes["geo"], 4)
+            self.assertEqual(sizes["v1_signing_entries"], 4)
+            self.assertEqual(sizes["signing_block"], 0)
+            self.assertEqual(sum(sizes.values()), apk.stat().st_size)
+            for bad in ((), runtime[1:], (*runtime, "libnsh.so"), (*runtime, "../x86/libsample.so")):
+                with self.assertRaises(SystemExit):
+                    fixture(bad)
+
+    def test_actual_api_rows_ignore_optional_but_report_missing_required_dependencies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            apk = base / "fixture.apk"
+            with zipfile.ZipFile(apk, "w") as bundle:
+                for name in android_compose.RUNTIME:
+                    bundle.writestr(f"lib/{android_compose.ABI}/{name}", b"123")
+            header = ("Machine: AArch64\n  LOAD 0 0 0 1 1 R E 0x4000\n"
+                      "  1 (NEEDED) Shared library: [libc.so]\n")
+            elf = base / "bin/llvm-readelf"
+            runtime = "\n".join("1: 0 0 FUNC GLOBAL DEFAULT 12 " + n for n in android_compose.JNI_SYMBOLS)
+            runtime += "\n2: 0 0 FUNC GLOBAL DEFAULT UND sample@LIBC\n3: 0 0 FUNC WEAK DEFAULT UND extra\n"
+            for level in android_abi.LEVELS:
+                directory = base / "sysroot/usr/lib/aarch64-linux-android" / str(level)
+                directory.mkdir(parents=True)
+                (directory / "libc.so").touch()
+
+            def reader(_, path, *args):
+                if "-h" in args:
+                    return header
+                if path.name == "libc.so":
+                    export = "other" if path.parent.name == "26" else "sample"
+                    return f"1: 0 0 FUNC GLOBAL DEFAULT 8 {export}@@LIBC"
+                return runtime
+
+            with mock.patch.object(android_abi, "read", side_effect=reader):
+                report = android_abi.inspect(apk, elf)
+                self.assertEqual(report["unresolved_required_total"], len(android_compose.RUNTIME))
+                by_api = report["libraries"][android_compose.LIB]["api"]
+                self.assertEqual(by_api["26"]["missing_required"], ["sample@LIBC"])
+                self.assertFalse(by_api["27"]["missing_required"])
+                self.assertEqual(by_api["29"]["missing_optional"], ["extra"])
+                (directory / "libc.so").unlink()
+                with self.assertRaisesRegex(SystemExit, "Missing NDK"):
+                    android_abi.inspect(apk, elf)
+
+
 class AndroidHelperTests(unittest.TestCase):
+    def test_compose_archive_isolation_never_uses_shared_code_for_an_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            self.assertEqual(android_compose.engine_archive(stage, stage, None, 8),
+                             android_compose.CONCORD_AAR)
+            with self.assertRaises(SystemExit):
+                android_compose.engine_archive(stage, stage, stage / "wrong", 8)
+            with self.assertRaises(FileNotFoundError):
+                android_compose.engine_archive(stage, stage, stage / "missing.so", None)
+            library = stage / "fixture.so"
+            library.touch()
+            with mock.patch.object(android_compose.android_compact, "link") as link, \
+                    mock.patch.object(android_compose, "package_runtime") as package:
+                out = android_compose.engine_archive(stage, stage, library, None)
+            self.assertEqual(out, stage / "shared.aar")
+            link.assert_called_once_with(library.resolve(), stage / "linked", android_compose.ABI, stage)
+            package.assert_called_once_with(stage / "linked/concord", android_compose.ABI, stage, out_aar=out)
+
+    def test_compose_geo_requires_a_matching_nonempty_lock_before_packing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "assets/geo/sample.dat"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"fixture")
+            out = root / "compact.aar"
+            with mock.patch.object(android_compose, "ROOT", root), \
+                    mock.patch.object(android_compose, "_read_geodata_lock") as lock, \
+                    mock.patch.object(android_compose, "package_geodata_aar") as pack:
+                for entries in ([], [("sample.dat", "bad")], [("missing", "bad")]):
+                    lock.return_value = entries
+                    with self.assertRaises(SystemExit):
+                        android_compose.compact_geo(out)
+                    pack.assert_not_called()
+                lock.return_value = [("sample.dat", android.sha256_file(path))]
+                android_compose.compact_geo(out)
+                pack.assert_called_once_with(path.parent, out, ["sample.dat"], compact=True)
+
+    def test_android_app_transfer_and_language_policy(self):
+        ns = "{http://schemas.android.com/apk/res/android}"
+        source = android.ROOT / "android/app/src/main"
+        app = ET.parse(source / "AndroidManifest.xml").find("application")
+        self.assertEqual(app.get(ns + "allowBackup"), "false")
+        self.assertEqual(app.get(ns + "fullBackupContent"), "false")
+        self.assertEqual(app.get(ns + "dataExtractionRules"), "@xml/data_extraction_rules")
+        rules = ET.parse(source / "res/xml/data_extraction_rules.xml").getroot()
+        domains = {"root", "file", "database", "sharedpref", "external",
+                   "device_root", "device_file", "device_database", "device_sharedpref"}
+        for section in ("cloud-backup", "device-transfer"):
+            exclusions = rules.find(section)
+            self.assertIsNotNone(exclusions)
+            self.assertEqual({(item.tag, item.get("domain"), item.get("path")) for item in exclusions},
+                             {("exclude", domain, ".") for domain in domains})
+        build = (android.ROOT / "android/app/build.gradle.kts").read_text(encoding="utf8")
+        self.assertIn("bundle.language.enableSplit = false", build)
+
+    def test_android_battery_settings_require_no_privileged_request(self):
+        special = "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+        for path in ("nsh.json", "android/app/src/main/AndroidManifest.xml",
+                     "android/java/src/app/clashlite/android/AndroidBridge.java"):
+            with self.subTest(path=path):
+                self.assertFalse(special in (android.ROOT / path).read_text(encoding="utf8"))
+
+    def test_compose_control_plane_is_private_except_for_the_system_tile(self):
+        ns = "{http://schemas.android.com/apk/res/android}"
+        app = ET.parse(android.ROOT / "android/app/src/main/AndroidManifest.xml").find("application")
+        components = {node.get(ns + "name"): node for node in app if node.tag in
+                      {"service", "receiver", "activity", "provider"}}
+        exported = {name for name, node in components.items() if node.get(ns + "exported") != "false"}
+        self.assertEqual(exported, {".MainActivity", ".android.ClashLiteTileService"})
+        for name in ("CoreService", "ClashLiteVpnService", "ClashLiteTileService",
+                     "BootCompletedReceiver", "VpnPermissionActivity"):
+            self.assertEqual(components[".android." + name].get(ns + "process"), ":vpn", name)
+        for name in ("TileEntryActivity", "NodePickerActivity"):
+            entry = components[".android." + name]
+            self.assertIsNone(entry.find("intent-filter"))
+            self.assertEqual(entry.get(ns + "excludeFromRecents"), "true")
+        tile = components[".android.ClashLiteTileService"]
+        self.assertEqual(tile.get(ns + "permission"), "android.permission.BIND_QUICK_SETTINGS_TILE")
+        self.assertEqual(tile.find("intent-filter/action").get(ns + "name"),
+                         "android.service.quicksettings.action.QS_TILE")
+        vpn = components[".android.ClashLiteVpnService"]
+        self.assertEqual(vpn.get(ns + "permission"), "android.permission.BIND_VPN_SERVICE")
+
+    def test_compose_api_26_uses_matching_dev_compilers_and_disallows_upgrades(self):
+        tools = Path("bin")
+        for api, code in ((26, None), (29, None), (29, 8)):
+            opts = android_compose.engine_toolchain(tools, api, code)
+            cc = opts["CC_aarch64_linux_android"]
+            self.assertIn(f"android{api}-clang", cc)
+            self.assertIn(f"android{api}-clang++", opts["CXX_aarch64_linux_android"])
+            self.assertEqual(cc, opts["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"])
+        for api, code in ((26, 8), (0, None), (25, None), (30, 8)):
+            with self.assertRaises(SystemExit):
+                android_compose.engine_toolchain(tools, api, code)
+
+    def test_compose_only_an_explicit_upgrade_enables_release_checks(self):
+        inherited = {"CLASHLITE_OFFICIAL_RELEASE": "1"}
+        for source in ({}, inherited):
+            self.assertEqual(android_compose.engine_environment(source, None)["CLASHLITE_OFFICIAL_RELEASE"], "0")
+        self.assertEqual(inherited["CLASHLITE_OFFICIAL_RELEASE"], "1")
+        for bad_code in (0, android.LAST_RELEASE_CODE, 2_100_000_001):
+            with self.assertRaises(SystemExit):
+                android_compose.engine_environment({}, bad_code)
+        self.assertEqual(android_compose.engine_environment({}, android.LAST_RELEASE_CODE + 1)["CLASHLITE_OFFICIAL_RELEASE"], "1")
+
+    def test_compose_upgrade_provider_is_private_and_absent_from_the_dev_manifest(self):
+        root = android.ROOT / "android/app/src"
+        dev = (root / "main/AndroidManifest.xml").read_text(encoding="utf-8")
+        self.assertNotIn("REQUEST_INSTALL_PACKAGES", dev)
+        self.assertNotIn("UpdateProvider", dev)
+        release = (root / "upgrade/AndroidManifest.xml").read_text(encoding="utf-8")
+        self.assertIn("android.permission.REQUEST_INSTALL_PACKAGES", release)
+        self.assertIn('android:authorities="${applicationId}.updates"', release)
+        self.assertIn('android:exported="false"', release)
+        self.assertIn('android:grantUriPermissions="true"', release)
+
     def test_compose_load_segments_require_16k_even_for_a_single_library(self):
         segment = "  LOAD   0x00 0x00 0x00 0x120 0x240 R E 0x4000"
         android_compose.check_alignment(segment, "sample")

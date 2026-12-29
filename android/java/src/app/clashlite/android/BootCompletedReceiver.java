@@ -11,10 +11,8 @@ import android.content.SharedPreferences;
 import android.net.VpnService;
 
 /**
- * Handles device boot completion. Because Android 10+ restricts starting UI
- * activities from background receivers and Clash Lite's Concord core runs in
- * the main process, this receiver posts a quick-resume notification when
- * auto-connect on boot is enabled so traffic is never black-holed.
+ * Reminds opted-in users to reconnect from the app. Receiving the boot
+ * broadcast does not start the Rust runtime, a VPN, or the UI.
  */
 public final class BootCompletedReceiver extends BroadcastReceiver {
     static final String PREFS_NAME = "clashlite_vpn";
@@ -35,26 +33,18 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
         try {
             Context app = context.getApplicationContext();
             SharedPreferences prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            if (!prefs.getBoolean(KEY_AUTO_CONNECT_BOOT, false)) {
-                return;
+            boolean optedIn = prefs.getBoolean(KEY_AUTO_CONNECT_BOOT, false);
+            if (optedIn && NoticePolicy.mayRemind(optedIn, VpnService.prepare(app) == null,
+                    ClashLiteVpnService.isRunning(), canNotify(app))) {
+                postResumeNotification(app);
             }
-            if (VpnService.prepare(app) != null) {
-                return;
-            }
-            if (ClashLiteVpnService.isRunning() || !canNotify(app)) {
-                return;
-            }
-            postResumeNotification(app);
         } catch (Throwable ignored) {
             // Never crash during boot broadcast delivery.
         }
     }
 
     static boolean canNotify(Context context) {
-        NotificationManager nm = context.getSystemService(NotificationManager.class);
-        if (nm == null || !nm.areNotificationsEnabled()) return false;
-        NotificationChannel channel = nm.getNotificationChannel(CHANNEL_ID);
-        return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+        return VpnNotice.canNotify(context.getSystemService(NotificationManager.class), CHANNEL_ID);
     }
 
     private static void postResumeNotification(Context context) {
@@ -64,7 +54,7 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
             return;
         }
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "Clash Lite Startup", NotificationManager.IMPORTANCE_LOW);
+                CHANNEL_ID, VpnNotice.chinese(context) ? "Clash Lite 开机提醒" : "Clash Lite Startup", NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         nm.createNotificationChannel(channel);
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
@@ -77,15 +67,10 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
                 2,
                 launch,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        int smallIcon = context.getResources().getIdentifier("ic_qs_tile", "drawable", context.getPackageName());
-        if (smallIcon == 0) {
-            smallIcon = context.getApplicationInfo().icon != 0
-                    ? context.getApplicationInfo().icon
-                    : android.R.drawable.stat_sys_warning;
-        }
+        int smallIcon = VpnNotice.icon(context);
         Notification n = new Notification.Builder(context, CHANNEL_ID)
                 .setContentTitle("Clash Lite")
-                .setContentText("zh".equals(java.util.Locale.getDefault().getLanguage())
+                .setContentText(VpnNotice.chinese(context)
                         ? "打开应用以恢复 VPN 连接" : "Open the app to reconnect your VPN")
                 .setSmallIcon(smallIcon)
                 .setAutoCancel(true)

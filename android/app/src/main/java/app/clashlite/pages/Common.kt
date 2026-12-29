@@ -23,38 +23,45 @@ import app.clashlite.ui.*
 
 @Composable
 fun Feed(bottom: Dp, body: LazyListScope.() -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = bottom),
-        verticalArrangement = Arrangement.spacedBy(12.dp), content = body)
+    LazyColumn(contentPadding = PaddingValues(top = 2.dp, bottom = bottom),
+        verticalArrangement = Arrangement.spacedBy(14.dp), content = body)
 }
 
 @Composable
-fun Heading(text: String, action: String? = null, click: () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, letterSpacing = (-0.1).sp)
-        if (action != null) LiteTool(click, tone = Tone.Accent) { Text(action) }
+internal fun SectionPanel(
+    icon: Int, title: String, action: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Panel(contentPadding = SettingInsets) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Glyph(icon, size = 18.dp, tint = palette.onSurfaceVariant)
+            Text(title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = (-0.1).sp)
+            action?.invoke()
+        }
+        SettingDivider()
+        content()
     }
 }
 
 @Composable
-fun SectionTitle(icon: Int, text: String, action: String? = null, click: () -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Glyph(icon, size = 18.dp, tint = palette.onSurfaceVariant)
-        Text(text, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, letterSpacing = (-0.1).sp)
-        if (action != null) LiteTool(click, tone = Tone.Accent) { Text(action) }
-    }
-}
-
-@Composable
-fun Toggle(label: String, checked: Boolean, subtitle: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+fun Toggle(
+    label: String, checked: Boolean, subtitle: String? = null, enabled: Boolean = true,
+    icon: Int? = null, onChange: (Boolean) -> Unit
+) {
     val interaction = if (enabled) Modifier.optionHover() else Modifier.graphicsLayer { alpha = .55f }
     Row(Modifier.fillMaxWidth().then(interaction).toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-        .heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = SettingHeight), verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            Glyph(icon, size = 17.dp, tint = if (checked) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            Spacer(Modifier.width(8.dp))
+        }
         Column(Modifier.weight(1f).padding(end = 12.dp, top = 6.dp, bottom = 6.dp)) {
-            Text(label, fontSize = 15.sp)
+            Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) Caption(subtitle)
         }
         LiteSwitch(checked)
@@ -81,3 +88,7 @@ fun Entry(value: String, titleId: Int, error: Boolean = false, update: (String) 
         if (it.length <= 255) update(it)
     }
 }
+
+@Composable
+internal fun quantityText(@androidx.annotation.PluralsRes id: Int, count: Int): String =
+    androidx.compose.ui.res.pluralStringResource(id, count, count)

@@ -444,7 +444,7 @@ impl Client {
             }
             return Err(Self::map_status(st).unwrap_or_else(|| "webdav_status".into()));
         }
-        match self.download(name) {
+        match self.download_bounded(name, bytes.len() as u64) {
             Ok(got) if got == bytes => Ok(()),
             _ => {
                 let _ = self.http("DELETE", &self.file_url(name), &[], None, 0);
@@ -454,8 +454,12 @@ impl Client {
     }
 
     pub(crate) fn download(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.download_bounded(name, MAX_BUNDLE_BYTES)
+    }
+
+    pub(crate) fn download_bounded(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
         let (_, hash) = parse_backup_name(name).ok_or("webdav_invalid_name")?;
-        let (st, _, body) = self.http("GET", &self.file_url(name), &[], None, MAX_BUNDLE_BYTES)?;
+        let (st, _, body) = self.http("GET", &self.file_url(name), &[], None, limit)?;
         self.fail_on_status(st)?;
         if st != 200 {
             return Err("webdav_status".into());

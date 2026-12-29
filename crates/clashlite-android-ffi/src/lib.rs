@@ -12,7 +12,7 @@ use clashlite::{delay_cache, network, platform, service, session};
 #[cfg(target_os = "android")]
 use jni::{
     JNIEnv,
-    objects::{JClass, JObject, JString},
+    objects::{JByteArray, JClass, JObject, JString},
     sys::jboolean,
 };
 #[cfg(target_os = "android")]
@@ -26,14 +26,17 @@ pub fn ensure_service_started() -> Result<(), String> {
 }
 
 #[cfg(target_os = "android")]
+static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
+
+#[cfg(target_os = "android")]
 fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), String> {
-    static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     STARTED
         .get_or_init(|| {
             platform::android::init_bridge()?;
             let paths = platform::android::paths()?;
             std::fs::create_dir_all(&paths.data_dir).map_err(|_| "storage".to_owned())?;
             platform::android::set_data_dir(&paths.data_dir);
+            clashlite::backup::mobile::cleanup(&paths.data_dir);
             clashlite::features::enhance::install_android_worker(&paths.native_lib_dir);
             let vpn_cfg = platform::android::load_vpn_settings(&paths.data_dir);
             let _ = platform::android::set_auto_connect_on_boot(vpn_cfg.auto_connect_boot);
@@ -122,6 +125,29 @@ pub extern "system" fn Java_app_clashlite_android_RustRuntime_exchange(
         .unwrap_or(std::ptr::null_mut())
 }
 
+// 仅接受 UI 裁剪后的灰度正方形，单帧不超过 196 KiB。空串表示继续扫描。
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_clashlite_android_RustRuntime_scanQr(
+    env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    input: JByteArray<'_>,
+    side: jni::sys::jint,
+) -> jni::sys::jstring {
+    if !(96..=448).contains(&side) || env.get_array_length(&input).ok() != Some(side * side) {
+        return std::ptr::null_mut();
+    }
+    let Ok(pixels) = env.convert_byte_array(&input) else {
+        return std::ptr::null_mut();
+    };
+    let text = clashlite::qr::decode_luma(side as usize, side as usize, &pixels)
+        .and_then(api::qr_draft)
+        .unwrap_or_default();
+    env.new_string(text)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 /// Only the Android asset extractor calls this, before validating the raw digest.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -205,6 +231,10 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeConnectVpn(
     _cls: JClass<'_>,
     reconnect: jboolean,
 ) -> jboolean {
+    // The library can be mapped before the session and command queue exist.
+    if !matches!(STARTED.get(), Some(Ok(()))) {
+        return 0;
+    }
     let status = session::status();
     let active = status.network.tun();
     if !clashlite::commands::can_toggle(&status, "tun", active) {
@@ -223,6 +253,9 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeToggleVpnFr
     _env: JNIEnv<'_>,
     _cls: JClass<'_>,
 ) {
+    if !matches!(STARTED.get(), Some(Ok(()))) {
+        return;
+    }
     let status = session::status();
     if let Some(msg) = clashlite::commands::command("tun", &status) {
         session::send(msg);
@@ -254,9 +287,17 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeUiState(
 ) {
     if visible == 0 {
         api::catalog::clear();
-        exit::clear();
     }
     session::set_mobile_visibility(visible != 0);
+    if visible == 0 {
+        api::timeline::release();
+        api::archives::release();
+        api::scope::release();
+        api::checks::release();
+        if session::status().bandwidth.running {
+            session::send(clashlite::service::Message::Bandwidth(None));
+        }
+    }
     if nodes != 0 {
         session::show_page(clashlite::preferences::Page::Proxy);
     } else if visible != 0 {

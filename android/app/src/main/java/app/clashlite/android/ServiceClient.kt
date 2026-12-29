@@ -26,13 +26,17 @@ internal data class Overview(
     val rulesRevision: Long = 0, val probe: String = "", val timeout: Int = 0, val geoDays: Int = 0,
     val savedPort: Int = 0, val portLocked: Boolean = true, val vault: Boolean = false,
     val canStartCore: Boolean = false, val canStopCore: Boolean = false, val saveFailed: Boolean = false,
-    val providersRevision: Long = 0, val region: String = "", val started: Long = 0
+    val providersRevision: Long = 0, val region: String = "", val started: Long = 0,
+    val nodeKind: String = "", val nodeDelay: Int = -1, val nodeUdp: Boolean = false,
+    val favoriteCount: Int = 0, val lastOk: Boolean = false, val bandwidth: Boolean = false,
+    val geo: GeoStatus = GeoStatus(),
+    val sniffer: Boolean = false, val portFallback: Boolean = true, val networkEditable: Boolean = false
 ) {
     // Connecting is the initial Rust session, before the first library snapshot.
     val available get() = phase == "idle" || phase == "starting" || phase == "running"
     val sampleInterval get() = when {
         !available -> 200L
-        authorizing || busy || testing || phase == "starting" -> 300L
+        authorizing || busy || testing || bandwidth || phase == "starting" -> 300L
         else -> 1000L
     }
 
@@ -41,15 +45,18 @@ internal data class Overview(
 }
 
 internal data class Flow(val up: Long, val down: Long, val second: Long)
-internal data class Speed(val down: Long, val up: Long, val today: Long, val month: Long,
-    val days: List<Long> = List(30) { 0L })
+internal data class Speed(val down: Long, val up: Long)
 
 /** Only a live foreground Activity holds this client. The VPN keeps running after unbind. */
 @Stable
-internal class ServiceClient(private val context: Context, private val scope: CoroutineScope) : ServiceConnection {
+internal class ServiceClient(private val context: Context, private val scope: CoroutineScope) {
     var state by mutableStateOf(Overview())
         private set
-    var speed by mutableStateOf(Speed(0, 0, 0, 0))
+    var speed by mutableStateOf(Speed(0, 0))
+        private set
+    var usage by mutableStateOf<UsageReport?>(null)
+        private set
+    var upgrade by mutableStateOf<ClientUpdate?>(null)
         private set
     val flows = mutableStateListOf<Flow>()
     var failure by mutableStateOf(false)
@@ -60,9 +67,10 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         private set
     val notices = mutableStateOf<Notice?>(null)
 
-    private var registered = false
+    private var binding: ServiceConnection? = null
     private var port: RuntimePort? = null
     private var sampling: Job? = null
+    private var wantsUsage = false
     private val serial = Mutex()
 
     fun say(message: String, kind: NoticeKind = NoticeKind.Normal) {
@@ -73,18 +81,43 @@ internal class ServiceClient(private val context: Context, private val scope: Co
     fun problem(message: String) = say(message, NoticeKind.Failure)
 
     fun bind() {
-        if (registered) return
+        if (binding != null) return
         failure = false
-        registered = try {
-            context.bindService(Intent(context, CoreService::class.java), this, Context.BIND_AUTO_CREATE)
+        // A delayed callback for a dead Binder must not cancel or restart a
+        // newer binding after ON_STOP. Each bind has its own connection object.
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                if (binding === this) attached(service)
+            }
+            override fun onServiceDisconnected(name: ComponentName) {
+                if (binding !== this) return
+                detached()
+                failure = true
+            }
+            override fun onBindingDied(name: ComponentName) {
+                if (binding === this) retry()
+            }
+            override fun onNullBinding(name: ComponentName) {
+                if (binding !== this) return
+                close()
+                failure = true
+            }
+        }
+        binding = connection
+        val ok = try {
+            context.bindService(Intent(context, CoreService::class.java), connection, Context.BIND_AUTO_CREATE)
         } catch (_: SecurityException) { false }
-        failure = !registered
+        if (!ok) {
+            close()
+            failure = true
+        }
     }
 
     fun close() {
-        if (registered) context.unbindService(this)
-        registered = false
+        val old = binding ?: return
+        binding = null
         detached()
+        try { context.unbindService(old) } catch (_: IllegalArgumentException) { }
     }
 
     fun retry() {
@@ -94,13 +127,15 @@ internal class ServiceClient(private val context: Context, private val scope: Co
 
     private fun detached() {
         sampling?.cancel()
+        sampling = null
         port = null
+        usage = null
+        upgrade = null
         ready = false
         generation++
     }
 
-    override fun onServiceConnected(name: ComponentName, service: IBinder) {
-        if (!registered) return
+    private fun attached(service: IBinder) {
         detached()
         port = RuntimePort.Stub.asInterface(service)
         failure = false
@@ -111,20 +146,21 @@ internal class ServiceClient(private val context: Context, private val scope: Co
                     failure = true
                     break
                 }
-                delay(state.sampleInterval)
+                delay(if (upgrade?.busy == true) minOf(400L, state.sampleInterval) else state.sampleInterval)
             }
         }
     }
 
-    override fun onServiceDisconnected(name: ComponentName) {
-        detached()
-        failure = true
-    }
-
-    override fun onBindingDied(name: ComponentName) = retry()
-    override fun onNullBinding(name: ComponentName) {
-        close()
-        failure = true
+    // 空串表示尚未识别，空值表示连接不可用。相机帧不写入文件、日志或状态快照。
+    suspend fun scanQr(frame: QrFrame): String? {
+        val active = port ?: return null
+        val epoch = generation
+        val result = try {
+            withContext(Dispatchers.IO) { active.scanQr(frame.pixels, frame.side) }
+        } catch (_: android.os.RemoteException) {
+            null
+        }
+        return result.takeIf { epoch == generation }
     }
 
     /** No disk, JSON decoding or synchronous Binder call on the main thread. */
@@ -152,28 +188,60 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         if (code.isEmpty()) return answer
         if (code == "runtime") failure = true
         else if (code != "empty") problem(context.getString(when (code) {
+            "dns_invalid" -> R.string.dns_invalid
+            "dns_stale" -> R.string.dns_stale
             "busy" -> R.string.mobile_busy
             "offline" -> R.string.mobile_offline
             "too_large" -> R.string.mobile_large
             "storage" -> R.string.mobile_storage
             "qr" -> R.string.mobile_qr_invalid
+            "notification" -> R.string.mobile_boot_blocked
             "empty_allowlist" -> R.string.mobile_empty_allowlist
+            "scope_invalid" -> R.string.mobile_scope_damaged
+            "scope_changed" -> R.string.mobile_scope_changed
             "invalid_domain" -> R.string.mobile_invalid_domain
             "missing_app" -> R.string.mobile_missing_app
             "shared_uid" -> R.string.mobile_owner_required
             "no_target" -> R.string.mobile_no_rule_target
+            "stale", "profile" -> R.string.overlay_changed
+            "overlay_used" -> R.string.overlay_used
+            "overlay_set" -> R.string.overlay_set_error
+            "log_expired" -> R.string.log_stale
+            "enhance_invalid" -> R.string.enhance_bad
+            "enhance_trust" -> R.string.enhance_trust_needed
+            "archive_expired" -> R.string.archive_expired
+            "archive_running" -> R.string.archive_running
+            "migration_duplicate" -> R.string.migration_duplicate
+            "update_invalid" -> R.string.upgrade_invalid
+            "geo_source" -> R.string.geo_source_error
+            "profile_name" -> R.string.profile_bad_name
+            "profile_link" -> R.string.profile_bad_link
+            "profile_agent" -> R.string.profile_bad_agent
+            "profile_timeout" -> R.string.profile_timeout_error
+            "profile_transform" -> R.string.profile_bad_rename
+            "profile_patch" -> R.string.profile_patch_invalid
+            "profile_qr" -> R.string.profile_qr_error
             else -> R.string.invalid
         }))
         return null
     }
 
+    // 复用前台状态采样。关闭详情即丢弃日期缓存，不创建第二个定时任务。
+    fun showUsage(visible: Boolean) {
+        if (wantsUsage == visible) return
+        wantsUsage = visible
+        if (!visible) usage = null
+        else if (ready) scope.launch { sample() }
+    }
+
     private suspend fun sample(): Boolean {
-        val obj = request("status") ?: return false
+        val history = wantsUsage
+        val obj = (if (history) request("status", "traffic" to true, "cached_day" to usage?.today?.day)
+            else request("status")) ?: return false
+        if (history && wantsUsage) usage = UsageReport.read(obj.optJSONObject("traffic"), usage)
+        upgrade = obj.optJSONObject("upgrade")?.takeIf { officialBuild }?.let(ClientUpdate::read)
         val rate = obj.optJSONObject("rate")
-        fun total(key: String) = obj.array(key).run { optLong(0) + optLong(1) }
-        val days = obj.array("days")
-        speed = Speed(rate?.optLong("down") ?: 0, rate?.optLong("up") ?: 0, total("today"), total("month"),
-            List(30) { days.optLong(it) })
+        speed = Speed(rate?.optLong("down") ?: 0, rate?.optLong("up") ?: 0)
         if (!obj.optBoolean("connected")) {
             if (flows.isNotEmpty()) flows.clear()
         } else if (rate != null) {
@@ -193,7 +261,12 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             savedPort = obj.optInt("saved_port"), portLocked = obj.optBoolean("port_locked", true),
             vault = obj.optBoolean("vault"), canStartCore = obj.optBoolean("can_start_core"),
             canStopCore = obj.optBoolean("can_stop_core"), saveFailed = obj.optBoolean("save_failed"),
-            providersRevision = obj.optLong("providers_rev"), region = obj.text("region"), started = obj.optLong("started"))
+            providersRevision = obj.optLong("providers_rev"), region = obj.text("region"), started = obj.optLong("started"),
+            nodeKind = obj.text("node_kind"), nodeDelay = obj.optInt("node_delay", -1), nodeUdp = obj.optBoolean("node_udp"),
+            favoriteCount = obj.optInt("favorite_count"), lastOk = obj.optBoolean("last_ok"),
+            bandwidth = obj.optBoolean("bandwidth"), geo = GeoStatus.read(obj.optJSONObject("geo")),
+            sniffer = obj.optBoolean("sniffer"), portFallback = obj.optBoolean("port_fallback", true),
+            networkEditable = obj.optBoolean("network_editable"))
         statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
             ?.let { notices.value = it }
         ready = state.available

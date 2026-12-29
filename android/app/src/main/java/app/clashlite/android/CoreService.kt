@@ -13,6 +13,16 @@ class CoreService : Service() {
     private var language: Boolean? = null
 
     private val port = object : RuntimePort.Stub() {
+        override fun scanQr(luma: ByteArray?, side: Int): String? {
+            if (Binder.getCallingUid() != Process.myUid() || !bound || !online.get() ||
+                side !in 96..448 || luma == null || luma.size != side * side) return null
+            return try {
+                RustRuntime.scanQr(luma, side)
+            } catch (_: LinkageError) {
+                null
+            }
+        }
+
         @Synchronized
         override fun exchange(request: String, chinese: Boolean): String {
             if (Binder.getCallingUid() != Process.myUid() || !bound || request.length > 65536) {
@@ -23,6 +33,7 @@ class CoreService : Service() {
             return try {
                 if (language != chinese) {
                     if (!RustRuntime.start(applicationContext, chinese)) return """{"failure":"runtime"}"""
+                    VpnNotice.bindLanguage(chinese)
                     language = chinese
                     online.set(true)
                     NativeBridge.uiState(bound, false)

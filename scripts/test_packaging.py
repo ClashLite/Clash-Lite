@@ -21,6 +21,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import android_compose
 import installer
 import misans_subset
 import package
@@ -137,6 +138,15 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
 
 
 class PackageVerificationTests(unittest.TestCase):
+    def test_android_runtime_exports_include_the_camera_decoder(self):
+        decoder = "Java_app_clashlite_android_RustRuntime_scanQr"
+        exports = [f"FUNC GLOBAL DEFAULT 5 {name}" for name in android_compose.JNI_SYMBOLS]
+        android_compose.check_runtime_symbols("\n".join(exports))
+        old = "\n".join(line for line in exports if not line.endswith(decoder))
+        for symbols in (old, old + f"\nFUNC GLOBAL DEFAULT UND {decoder}", ""):
+            with self.subTest(empty=not symbols), self.assertRaisesRegex(SystemExit, decoder if symbols else "Missing"):
+                android_compose.check_runtime_symbols(symbols)
+
     def fixture_font(self, folder):
         # CI runs these offline tests before downloading the release font.
         path = folder / "MiSansVF.ttf"

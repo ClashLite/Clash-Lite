@@ -18,7 +18,8 @@ use crate::ui::flags::flag_badge_sized;
 use crate::ui::motion::{EASE_OUT_EXPO, MOTION_EXPAND};
 use crate::ui::regions::{country_meta, node_region, region_short_label, without_flag};
 use crate::ui::{Inputs, session, t};
-use clashlite::routing::{GROUP_KINDS, Group, TEST_URL, valid_field};
+use clashlite::routing::editor::{Definitions, GroupField as ErrorField, GroupValidationError};
+use clashlite::routing::{GROUP_KINDS, Group, TEST_URL};
 use nsh_base::button;
 use nsh_core::animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec};
 use nsh_core::canvas::{CanvasOp, Drawing, FillRule, LineCap, LineJoin, Num, Paint, PathOp};
@@ -150,14 +151,6 @@ pub(in crate::ui) struct GroupModalState {
     // One-shot empty state illustration progress
     art_progress: Signal<f32>,
     art_gen: Signal<u64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ErrorField {
-    Name,
-    Members,
-    Url,
-    Interval,
 }
 
 impl GroupModalState {
@@ -747,107 +740,6 @@ pub(super) fn drag_sibling_offset(idx: usize, drag: DragState) -> f32 {
     }
 }
 
-/// Checks whether saving `new_name` with `new_members` creates a cycle across groups or chains.
-pub(super) fn would_create_group_cycle<'a>(
-    new_name: &'a str,
-    old_name: Option<&'a str>,
-    new_members: &'a [String],
-    lists: &'a Lists,
-    snapshot: &'a clashlite::proxy::Snapshot,
-    editing_idx: Option<usize>,
-) -> bool {
-    let mut edges: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
-    let rewrite = |n: &'a str| -> &'a str { if old_name == Some(n) { new_name } else { n } };
-    for g in &snapshot.groups {
-        if lists.groups.iter().any(|lg| lg.name == g.name) {
-            continue;
-        }
-        edges
-            .entry(g.name.as_str())
-            .or_default()
-            .extend(g.members.iter().map(|m| rewrite(m.as_str())));
-    }
-    for (idx, g) in lists.groups.iter().enumerate() {
-        if Some(idx) == editing_idx {
-            continue;
-        }
-        edges
-            .entry(g.name.as_str())
-            .or_default()
-            .extend(g.members.iter().map(|m| rewrite(m.as_str())));
-    }
-    for ch in &lists.chains {
-        edges
-            .entry(ch.name.as_str())
-            .or_default()
-            .extend(ch.hops.iter().map(|h| rewrite(h.as_str())));
-    }
-    edges
-        .entry(new_name)
-        .or_default()
-        .extend(new_members.iter().map(|m| m.trim()));
-
-    let mut state: HashMap<&str, u8> = HashMap::new();
-    fn dfs<'a>(
-        node: &'a str,
-        edges: &HashMap<&'a str, Vec<&'a str>>,
-        state: &mut HashMap<&'a str, u8>,
-    ) -> bool {
-        match state.get(node).copied().unwrap_or(0) {
-            1 => return true,
-            2 => return false,
-            _ => {}
-        }
-        state.insert(node, 1);
-        if let Some(nexts) = edges.get(node) {
-            for &next in nexts {
-                if dfs(next, edges, state) {
-                    return true;
-                }
-            }
-        }
-        state.insert(node, 2);
-        false
-    }
-    dfs(new_name, &edges, &mut state)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum GroupValidationError {
-    NameEmpty,
-    NameInvalid,
-    NameConflict,
-    MembersEmpty,
-    SelfReference,
-    Cycle,
-    UrlInvalid,
-    IntervalInvalid,
-}
-
-impl GroupValidationError {
-    pub(super) fn field(&self) -> ErrorField {
-        match self {
-            Self::NameEmpty | Self::NameInvalid | Self::NameConflict => ErrorField::Name,
-            Self::MembersEmpty | Self::SelfReference | Self::Cycle => ErrorField::Members,
-            Self::UrlInvalid => ErrorField::Url,
-            Self::IntervalInvalid => ErrorField::Interval,
-        }
-    }
-
-    pub(super) fn message(&self) -> &'static str {
-        let ct = &t().custom;
-        match self {
-            Self::NameEmpty => ct.group_name_empty,
-            Self::NameInvalid => ct.group_name_invalid,
-            Self::NameConflict => ct.group_name_conflict,
-            Self::MembersEmpty => ct.group_members_empty,
-            Self::SelfReference | Self::Cycle => ct.group_cycle_error,
-            Self::UrlInvalid => ct.group_url_invalid,
-            Self::IntervalInvalid => ct.group_interval_invalid,
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_group_draft(
     raw_name: &str,
@@ -859,84 +751,19 @@ pub(super) fn validate_group_draft(
     editing: Option<usize>,
     snapshot: &clashlite::proxy::Snapshot,
 ) -> Result<Group, GroupValidationError> {
-    let name = raw_name.trim();
-    if name.is_empty() {
-        return Err(GroupValidationError::NameEmpty);
-    }
-    if !valid_field(name) || matches!(name, "DIRECT" | "REJECT" | "GLOBAL") {
-        return Err(GroupValidationError::NameInvalid);
-    }
-    let old_name = editing
-        .and_then(|idx| lists.groups.get(idx))
-        .map(|g| g.name.as_str());
-    let conflicts_custom = lists
-        .groups
-        .iter()
-        .enumerate()
-        .any(|(idx, g)| Some(idx) != editing && g.name == name);
-    let conflicts_chain = lists.chains.iter().any(|ch| ch.name == name);
-    let conflicts_snapshot = old_name != Some(name)
-        && (snapshot.nodes.contains_key(name)
-            || snapshot
-                .groups
-                .iter()
-                .any(|g| g.name == name && !lists.groups.iter().any(|lg| lg.name == g.name)));
-    if conflicts_custom || conflicts_chain || conflicts_snapshot {
-        return Err(GroupValidationError::NameConflict);
-    }
-
-    let members: Vec<String> = raw_members
-        .iter()
-        .map(|m| m.trim())
-        .filter(|m| !m.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if members.is_empty() {
-        return Err(GroupValidationError::MembersEmpty);
-    }
-    if members
-        .iter()
-        .any(|m| m == name || old_name == Some(m.as_str()))
-    {
-        return Err(GroupValidationError::SelfReference);
-    }
-    if would_create_group_cycle(name, old_name, &members, lists, snapshot, editing) {
-        return Err(GroupValidationError::Cycle);
-    }
-
-    let url = raw_url.trim();
-    let interval = if kind != "select" {
-        if !url.is_empty()
-            && url::Url::parse(url)
-                .ok()
-                .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
-                .is_none()
-        {
-            return Err(GroupValidationError::UrlInvalid);
-        }
-        let parsed: u32 = raw_interval
-            .trim()
-            .parse()
-            .map_err(|_| GroupValidationError::IntervalInvalid)?;
-        if !(30..=86400).contains(&parsed) {
-            return Err(GroupValidationError::IntervalInvalid);
-        }
-        parsed
-    } else {
-        raw_interval.trim().parse().unwrap_or(300).clamp(30, 86400)
-    };
-
-    Ok(Group {
-        name: name.to_owned(),
-        kind: if GROUP_KINDS.contains(&kind) {
-            kind.to_owned()
-        } else {
-            GROUP_KINDS[0].to_owned()
+    clashlite::routing::editor::validate_group_draft(
+        raw_name,
+        kind,
+        raw_members,
+        raw_url,
+        raw_interval,
+        &Definitions {
+            groups: &lists.groups,
+            chains: &lists.chains,
         },
-        members,
-        url: url.to_owned(),
-        interval,
-    })
+        editing,
+        snapshot,
+    )
 }
 
 // ---------------------------------------------------------------------------

@@ -26,14 +26,37 @@ impl Payload {
     }
 }
 
-/// Encodes `data` into a self-contained square SVG string with a quiet zone.
-/// Render via `canvas(nsh_core::svg::drawing(&svg))` so credential QR codes are never cached.
-pub fn encode_svg(data: &str) -> Result<String, &'static str> {
+fn encode(data: &str) -> Result<QrCode, &'static str> {
     let trimmed = data.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_QR_PAYLOAD {
         return Err(t().files.qr_encode_failed);
     }
-    let code = QrCode::new(trimmed.as_bytes()).map_err(|_| t().files.qr_encode_failed)?;
+    QrCode::new(trimmed.as_bytes()).map_err(|_| t().files.qr_encode_failed)
+}
+
+/// An ephemeral grid for the Android canvas. The renderer adds the quiet zone.
+/// Keep the exact payload and QR version used by the desktop encoder.
+pub fn encode_grid(data: &str) -> Result<Vec<String>, &'static str> {
+    let code = encode(data)?;
+    Ok((0..code.width())
+        .map(|y| {
+            (0..code.width())
+                .map(|x| {
+                    if code[(x, y)] == Color::Dark {
+                        '#'
+                    } else {
+                        '.'
+                    }
+                })
+                .collect()
+        })
+        .collect())
+}
+
+/// Encodes `data` into a self-contained square SVG string with a quiet zone.
+/// Render via `canvas(nsh_core::svg::drawing(&svg))` so credential QR codes are never cached.
+pub fn encode_svg(data: &str) -> Result<String, &'static str> {
+    let code = encode(data)?;
     let width = code.width();
     let quiet = 2usize;
     let total = width + quiet * 2;
@@ -80,13 +103,21 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Payload, &'static str> {
     }
     let img = image.into_luma8();
     let (w, h) = img.dimensions();
-    if w == 0 || h == 0 {
+    decode_luma(w as usize, h as usize, img.as_raw())
+}
+
+/// Decode a tightly packed luminance plane without staging a photo or encoding a PNG.
+#[optimize(speed)]
+pub fn decode_luma(w: usize, h: usize, pixels: &[u8]) -> Result<Payload, &'static str> {
+    if w == 0
+        || h == 0
+        || w.max(h) > 8192
+        || pixels.len() > 16_000_000
+        || w.checked_mul(h) != Some(pixels.len())
+    {
         return Err(t().files.qr_invalid_image);
     }
-    let mut prepared =
-        rqrr::PreparedImage::prepare_from_greyscale(w as usize, h as usize, |x, y| {
-            img.get_pixel(x as u32, y as u32).0[0]
-        });
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| pixels[y * w + x]);
     let grids = prepared.detect_grids();
     for grid in grids {
         if let Ok((_, content)) = grid.decode() {
@@ -223,9 +254,35 @@ mod tests {
     }
 
     #[test]
+    fn camera_luma_accepts_rotated_qr_and_rejects_invalid_frames() {
+        let url = "https://example.invalid/camera";
+        let mut gray = image::load_from_memory(&synthetic_qr_png(url))
+            .unwrap()
+            .into_luma8();
+        for _ in 0..4 {
+            let side = gray.width() as usize;
+            assert_eq!(
+                decode_luma(side, side, gray.as_raw()),
+                Ok(Payload::Remote(url.into()))
+            );
+            gray = image::imageops::rotate90(&gray);
+        }
+        assert!(decode_luma(0, 0, &[]).is_err());
+        assert!(decode_luma(192, 192, &[0; 191]).is_err());
+        assert!(decode_luma(usize::MAX, 2, &[0, 0]).is_err());
+        assert!(decode_luma(256, 256, &vec![255; 256 * 256]).is_err());
+    }
+
+    #[test]
     fn android_share_grid_encodes_only_the_synthetic_subscription() {
         let value = "http://127.0.0.1:19280/select-a.yaml";
         let grid = include_str!("../android/tests/select-a.qr");
+        assert_eq!(
+            encode_grid(value).unwrap(),
+            grid.lines().collect::<Vec<_>>()
+        );
+        assert!(encode_grid(" ").is_err());
+        assert!(encode_grid(&"x".repeat(MAX_QR_PAYLOAD + 1)).is_err());
         let code = QrCode::new(value.as_bytes()).unwrap();
         assert_eq!(grid.lines().count(), code.width());
         for (y, row) in grid.lines().enumerate() {

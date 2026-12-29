@@ -4,7 +4,7 @@
     <string name="library_remove_inactive">The active profile will stay in use.</string>
     <string name="network_ip">Current network IP</string>
     <string name="query_ip">Check IP</string>
-    <string name="ip_source">Queries api.ipquery.io using your current network.</string>
+    <string name="ip_source">Queries api.ipquery.io on the current network. Results are encrypted on this device and reused for up to 15 minutes.</string>
     <string name="traffic_week">Last 7 days</string>
     <string name="empty_week">No usage recorded yet</string>
 </resources>

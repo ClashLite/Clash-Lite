@@ -37,6 +37,10 @@ pub struct Settings {
     pub fallback: Vec<String>,
     pub policy: Vec<(String, Vec<String>)>,
     pub fake_ip: bool,
+    /// A saved choice takes priority over platform defaults for otherwise
+    /// unspecified DNS mappings. Old documents omitted this field.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_mode: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fake_ip_filter: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +51,41 @@ pub struct Settings {
 pub const FAKE_IP_SUPPORTED: bool = true;
 
 impl Settings {
+    /// Common text editor used by the desktop form and Android IPC. An absent
+    /// optional field belongs to an older client and must not erase stored rules.
+    pub fn edited(
+        &self,
+        nameserver: &str,
+        fallback: &str,
+        policy: Option<&str>,
+        filter: Option<&str>,
+    ) -> Result<Self> {
+        let mut next = self.clone();
+        next.nameserver = parse_servers(nameserver)?;
+        next.fallback = parse_servers(fallback)?;
+        if let Some(value) = policy {
+            next.policy = parse_policy(value)?;
+        }
+        if let Some(value) = filter {
+            next.fake_ip_filter = parse_filter(value)?;
+        }
+        next.validate()?;
+        Ok(next)
+    }
+
+    /// TUN supplies Fake-IP automatically for historical mobile profiles. An
+    /// explicit redir-host selection, including an advanced one, opts out.
+    pub fn android_fake_ip(&self) -> bool {
+        self.fake_ip || (!self.explicit_mode && !self.advanced_redir_host())
+    }
+
+    fn advanced_redir_host(&self) -> bool {
+        self.advanced
+            .as_ref()
+            .and_then(|s| s["dns"]["enhanced_mode"].as_str())
+            == Some("redir-host")
+    }
+
     /// The part of the settings that reaches the core configuration.
     pub fn effective(&self) -> Option<Self> {
         self.custom.then(|| Self {
@@ -271,6 +310,7 @@ impl Settings {
             fake_ip: dns["enhanced_mode"] == "fake-ip",
             fake_ip_filter,
             advanced: Some(settings),
+            explicit_mode: false,
         };
         value.validate().ok()?;
         Some(value)
@@ -364,13 +404,7 @@ impl Settings {
             } else {
                 list(&self.fake_ip_filter)
             };
-        } else if !self.fake_ip
-            && self
-                .advanced
-                .as_ref()
-                .and_then(|s| s["dns"]["enhanced_mode"].as_str())
-                == Some("redir-host")
-        {
+        } else if !self.fake_ip && (self.explicit_mode || self.advanced_redir_host()) {
             dns["enhanced-mode"] = "redir-host".into();
         }
         #[cfg(not(target_os = "android"))]
@@ -460,7 +494,7 @@ mod tests {
             policy: vec![("+.corp.test".into(), vec!["192.0.2.5".into()])],
             fake_ip: true,
             fake_ip_filter: Vec::new(),
-            advanced: None,
+            ..Default::default()
         };
         s.validate().unwrap();
         s.apply(&mut v);

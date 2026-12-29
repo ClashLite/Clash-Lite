@@ -210,7 +210,7 @@ def verify_concord_binary(path: Path, abi: str, ndk: Path) -> str:
     return sha256_file(path)
 
 
-def package_runtime(binary: Path, abi: str, ndk: Path) -> None:
+def package_runtime(binary: Path, abi: str, ndk: Path, *, out_aar: Path = CONCORD_AAR) -> None:
     """Link the JNI host against the sibling Android build, never the CLI."""
     mobile = binary.with_name("libconcord.so")
     if not mobile.is_file():
@@ -231,7 +231,7 @@ def package_runtime(binary: Path, abi: str, ndk: Path) -> None:
             "-Wall", "-Wextra", "-Werror", "-Wl,-z,max-page-size=16384", "-Wl,-z,defs",
             str(ROOT / "android/native/enhance.c"), "-ldl", "-o", str(launcher),
         ])
-        package_concord_aar(binary, abi, CONCORD_AAR, runtime, bridge, launcher)
+        package_concord_aar(binary, abi, out_aar, runtime, bridge, launcher)
 
 
 def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, bridge: Path, launcher: Path) -> None:
@@ -575,7 +575,6 @@ def inspect_apk(
         "android.permission.BIND_VPN_SERVICE",
         "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
         "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "android.permission.QUERY_ALL_PACKAGES",
         "com.android.permission.GET_INSTALLED_APPS",
         f"{package}.permission.AUTOMATION",

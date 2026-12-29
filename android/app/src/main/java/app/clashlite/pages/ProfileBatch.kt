@@ -42,7 +42,7 @@ internal fun BatchBar(client: ServiceClient, batch: BatchSelection, canUpdate: B
     if (batch.choosing) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr(R.string.mobile_selection, batch.ids.size), Modifier.weight(1f),
+            Text(quantityText(R.plurals.mobile_selection, batch.ids.size), Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             LiteTool({
                 client.send("update_many", "ids" to JSONArray(batch.ids)) { batch.reset() }

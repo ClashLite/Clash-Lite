@@ -27,6 +27,40 @@ python scripts/android.py build --abi arm64-v8a --out .local/shared-apk
 
 分别复测首次启动、旧数据目录重启、离线 Geo、订阅校验、脚本扩展、普通 VPN、按应用分流和双栈 DNS。通过前保留默认构建路径。实验和常规构建共用 AAR 目录，切换前重新运行 prepare，避免串包。
 
+### Compose 体积对照
+
+先按上文第一条 `android_compact.py` 命令生成共享库，保留日常 Dev 原有的双库 AAR。Gradle 测量构建使用独立包名 `app.clashlite.android` 和调试证书，启用 R8 与资源压缩。它不能与正式版升级参数共用，不参与发布。两个变体输出文件同名，须立即另存。
+
+```powershell
+$apk = 'android/app/build/outputs/apk/measure/app-measure.apk'
+foreach ($mode in 'twin', 'shared') {
+    $params = @('-PclashLiteMeasureDev=true')
+    if ($mode -eq 'shared') { $params += '-PclashLiteSharedCore=.local/shared/libconcord.so' }
+    & .\android\gradlew.bat -p android @params :app:assembleMeasure
+    if ($LASTEXITCODE) { throw "Gradle failed ($mode)" }
+    $saved = ".local/shared/$mode.apk"
+    Copy-Item -LiteralPath $apk -Destination $saved
+    python -B scripts/android_audit.py --compose $saved
+    if ($LASTEXITCODE) { throw "Audit failed ($mode)" }
+}
+```
+
+对照样本使用 ARM64、minSdk 29、targetSdk 36、Concord v0.1.1+3。以下单位为 APK 内实际占用字节，含 ZIP 与签名开销。
+
+| 构成 | 双库 Dev | 共享库与压缩 Geo Dev |
+| --- | ---: | ---: |
+| 原生库 | 36,709,751 | 20,568,525 |
+| Geo | 5,139,276 | 3,354,491 |
+| DEX | 2,777,348 | 2,777,348 |
+| res 与资源表 | 187,132 | 187,132 |
+| 签名块 | 8,192 | 8,192 |
+| 其余资源、元信息及 ZIP | 76,848 | 76,847 |
+| 合计 | 44,898,547 | 26,972,535 |
+
+两包相差 17,926,012 字节。逐项解压后仅 CLI、移动内核、含摘要的 Rust 桥及两份 Geo 不同。DEX、界面资源、Baseline Profile 和元数据匹配。两份 CLB1 均通过 Rust 原始数据比对。APK SHA-256 依次为 `3a6866bc2561a1e005c062c7ba4af573aa6dd6f5d086ac832aec41903d1a056a`、`e89286a8c54e5d0db75244b9b94b4f9f40b3f39d2312b45594921a68910680c9`。
+
+共享库在此路径仅供 Dev 对照。切回日常构建时移除测量参数并重新执行 `:app:assembleDebug`。首次加载、CLI 配置校验、JNI 启停、迁移、应用分流与重连均需在真机复核。正式版体积另计。
+
 ### Dev 二次压缩
 
 使用 Android SDK Build Tools 自带的 Zopfli 重压缩。命令只用于标准 Android 调试密钥签名的独立 Dev 包。保留原包，不可将二次压缩的未签名文件作为安装包。正式版若采用这一工序，应在最终签名前完成。

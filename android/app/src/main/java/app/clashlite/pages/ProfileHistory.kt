@@ -108,7 +108,7 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, cl
                         else -> null
                     }
                     SettingRow(formatter.format(Date(row.time * 1000)), detail, open = { selected = row }) {
-                        row.count?.let { Caption(tr(R.string.mobile_count, it)) }
+                        row.count?.let { Caption(quantityText(R.plurals.mobile_count, it)) }
                             ?: Caption(tr(R.string.mobile_history_open))
                     }
                 }

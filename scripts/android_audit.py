@@ -1,10 +1,9 @@
 """Measure packaged bytes and compare required ELF imports against NDK stubs.
 
 Static checks cannot verify dynamic lookups, Android framework calls or device behavior.
-Run with a single-ABI APK built by scripts/android.py.
+Run with a single-ABI APK from scripts/android.py or a Compose APK with --compose.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -13,27 +12,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
+import android_abi
 from android import find_build_tool, find_readelf, resolve_sdk_and_ndk
-
-TRIPLES = {"arm64-v8a": "aarch64-linux-android", "armeabi-v7a": "arm-linux-androideabi",
-           "x86_64": "x86_64-linux-android"}
-
-
-def symbols(tool, file):
-    output = subprocess.check_output([tool, "--dyn-syms", "--wide", "-d", file], text=True)
-    deps = re.findall(r"\(NEEDED\).*?\[(.*?)\]", output)
-    imports, exports = set(), set()
-    for line in output.splitlines():
-        fields = line.split()
-        if len(fields) < 8 or not fields[0].rstrip(":").isdigit():
-            continue
-        name = fields[7].split("@")[0]
-        if fields[6] == "UND":
-            if fields[4] == "GLOBAL":
-                imports.add(name)
-        elif fields[4] in ("GLOBAL", "WEAK") and fields[5] in ("DEFAULT", "PROTECTED"):
-            exports.add(name)
-    return set(deps), imports, exports
 
 
 def size_group(name):
@@ -58,7 +38,9 @@ def framework_calls(dumps, versions, minimum=26):
                 levels[owner, item.attrib["name"]] = int(item.get("since", cls.get("since", "1")))
     for dump in dumps:
         caller = None
-        for line in dump.splitlines():
+        for line in (dump.splitlines() if isinstance(dump, str) else dump):
+            if "Class descriptor" not in line and "Superclass" not in line and " // " not in line:
+                continue
             if m := re.match(r"\s*Class descriptor\s*: 'L([^;]+);'", line):
                 caller = m[1]
             elif m := re.match(r"\s*Superclass\s*: 'L([^;]+);'", line):
@@ -85,6 +67,16 @@ def framework_calls(dumps, versions, minimum=26):
             for level, caller, member in sorted(result)]
 
 
+def dex_lines(tool, path):
+    # A full Compose DEX disassembly can exceed hundreds of MiB. Keep only
+    # member references and class ancestry in memory while reading stdout.
+    with subprocess.Popen([tool, "-d", path], stdout=subprocess.PIPE,
+                          encoding="utf-8", errors="replace") as process:
+        yield from process.stdout
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, process.args)
+
+
 def framework_audit(apk, sdk, platform):
     versions = ET.parse(sdk / f"platforms/android-{platform}/data/api-versions.xml")
     tool = find_build_tool(sdk, "dexdump")
@@ -92,60 +84,43 @@ def framework_audit(apk, sdk, platform):
         # Windows dexdump cannot mmap compressed entries directly inside APKs.
         paths = [archive.extract(name, tmp) for name in archive.namelist()
                  if re.fullmatch(r"classes\d*\.dex", name)]
-        return framework_calls((subprocess.check_output(
-            [tool, "-d", path], encoding="utf-8", errors="replace") for path in paths), versions)
+        return framework_calls((dex_lines(tool, path) for path in paths), versions)
 
 
-def audit(apk, ndk):
+def audit(apk, ndk, *, compose=False):
     tool = find_readelf(ndk)
     if not tool:
-        raise RuntimeError("Install NDK llvm-readelf")
-    sizes, libs = {"fonts": 0, "geo": 0}, {}
-    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(apk) as z:
-        abis = {n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")}
-        if len(abis) != 1 or not abis.issubset(TRIPLES):
-            raise ValueError("Expected one Android ABI")
-        abi = abis.pop()
-        for entry in z.infolist():
+        raise SystemExit("Missing llvm-readelf")
+    root = next((ndk / "toolchains/llvm/prebuilt").glob("*/sysroot/usr/lib"), None)
+    report = android_abi.inspect(apk, tool, compose=compose, sysroot=root)
+    if compose:
+        return report
+
+    # Preserve the original report for existing NSH size comparisons.
+    sizes = {}
+    with zipfile.ZipFile(apk) as archive:
+        for entry in archive.infolist():
             group = size_group(entry.filename)
             sizes[group] = sizes.get(group, 0) + entry.compress_size
-            if entry.filename.startswith(f"lib/{abi}/") and entry.filename.endswith(".so"):
-                file = Path(tmp) / Path(entry.filename).name
-                file.write_bytes(z.read(entry))
-                libs[file.name] = symbols(tool, file)
-    sysroot = next((ndk / "toolchains/llvm/prebuilt").glob(f"*/sysroot/usr/lib/{TRIPLES[abi]}"))
-    report = {}
-    for api in range(26, 30):
-        available = {name: exports for name, (_, _, exports) in libs.items()}
-        issues = {}
-        for name, (deps, required, _) in libs.items():
-            missing = required.copy()
-            for dep in sorted(deps):
-                if dep not in available:
-                    if Path(dep).name != dep:
-                        raise ValueError("Invalid ELF dependency")
-                    stub = sysroot / str(api) / dep
-                    if not stub.is_file():
-                        missing.add(f"library:{dep}")
-                        continue
-                    available[dep] = symbols(tool, stub)[2]
-                missing -= available[dep]
-            if missing:
-                issues[name] = sorted(missing)
-        report[api] = issues
-    total = apk.stat().st_size
-    sizes["zip_and_signature"] = total - sum(sizes.values())
-    return {"abi": abi, "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
-            "bytes": total, "compressed_bytes": sizes, "unresolved_direct_imports": report}
+    sizes["zip_and_signature"] = report["apk_bytes"] - sum(sizes.values())
+    issues = {}
+    for api in android_abi.LEVELS:
+        issues[api] = {name: missing for name, lib in report["libraries"].items()
+                       if (missing := lib["api"][str(api)]["missing_required"])}
+    return {"abi": report["abi"], "sha256": report["sha256"], "bytes": report["apk_bytes"],
+            "compressed_bytes": sizes, "unresolved_direct_imports": issues}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
+    parser.add_argument("--compose", action="store_true", help="Verify Compose JNI, 16 KiB alignment and per-API imports")
     parser.add_argument("--framework-sdk", type=int, help="Use installed API metadata to list calls newer than 26")
     args = parser.parse_args()
     sdk, ndk = resolve_sdk_and_ndk()
-    report = audit(args.apk, ndk)
+    report = audit(args.apk, ndk, compose=args.compose)
     if args.framework_sdk is not None:
         report["framework_guard_review"] = framework_audit(args.apk, sdk, args.framework_sdk)
     print(json.dumps(report, indent=2))
+    if args.compose and report["unresolved_required_total"]:
+        raise SystemExit("Unresolved required imports in the Android 8-10 matrix")

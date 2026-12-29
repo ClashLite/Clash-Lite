@@ -126,6 +126,38 @@ impl Default for AndroidVpnSettings {
 }
 
 impl AndroidVpnSettings {
+    /// 仅应用新的接管范围。旧版界面同时提交 MTU，新版只在网络设置中修改它。
+    pub fn apply_app_scope(
+        &mut self,
+        enabled: bool,
+        include: bool,
+        packages: Vec<String>,
+        legacy_mtu: Option<u16>,
+    ) -> Result<(), &'static str> {
+        if enabled && include && packages.is_empty() {
+            return Err("empty_allowlist");
+        }
+        if legacy_mtu.is_some_and(|n| !(1280..=9000).contains(&n))
+            || packages.len() > 1024
+            || packages.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 255
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+            })
+        {
+            return Err("invalid");
+        }
+        self.per_app_enable = enabled;
+        self.per_app_whitelist = include;
+        self.per_app_packages = packages;
+        if let Some(mtu) = legacy_mtu {
+            self.mtu = mtu;
+        }
+        Ok(())
+    }
+
     /// Search only the current profile. Preserve selected, uninstalled packages
     /// so users can still remove them after refreshing the catalog.
     pub fn matching_apps(
@@ -225,14 +257,51 @@ pub fn set_minimal_home(dir: &Path, enabled: bool) -> std::io::Result<()> {
     }
 }
 
-/// Loads persisted Android VPN settings from `dir/android_vpn.json`.
-pub fn load_vpn_settings(dir: &Path) -> AndroidVpnSettings {
+/// Only a genuinely new install may use the all-app default. A truncated
+/// allowlist or missing mode must never turn into an all-app tunnel.
+pub fn read_vpn_settings(dir: &Path) -> Result<AndroidVpnSettings, &'static str> {
     let path = dir.join(VPN_SETTINGS_FILE);
-    std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<AndroidVpnSettings>(&bytes).ok())
-        .map(|s| s.normalized())
-        .unwrap_or_default()
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(_) => return Err("storage"),
+    };
+    let invalid = "scope_invalid";
+    // The original NSH serializer also wrote all three scope fields. Do
+    // not let serde defaults silently change a missing allow/deny bit.
+    let object: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    if ["per_app_enable", "per_app_whitelist", "per_app_packages"]
+        .iter()
+        .any(|name| object.get(name).is_none())
+    {
+        return Err(invalid);
+    }
+    let raw: AndroidVpnSettings = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    let mut normalized = raw.normalized();
+    let names = std::mem::take(&mut normalized.per_app_packages);
+    if names.is_empty() && raw.per_app_enable && raw.per_app_whitelist {
+        // Valid NSH drafts may have an empty include list. Keep the guard
+        // and its dedicated error when a connection is requested.
+        return Ok(normalized);
+    }
+    normalized
+        .apply_app_scope(raw.per_app_enable, raw.per_app_whitelist, names, None)
+        .map_err(|_| invalid)?;
+    Ok(normalized)
+}
+
+pub fn blocked_vpn_settings() -> AndroidVpnSettings {
+    AndroidVpnSettings {
+        per_app_enable: true,
+        per_app_whitelist: true,
+        ..Default::default()
+    }
+}
+
+/// A legacy read-only caller cannot report an error. An empty include
+/// list blocks establishment until the owner explicitly saves a scope.
+pub fn load_vpn_settings(dir: &Path) -> AndroidVpnSettings {
+    read_vpn_settings(dir).unwrap_or_else(|_| blocked_vpn_settings())
 }
 
 /// Atomically persists normalized Android VPN settings to `dir/android_vpn.json`.
@@ -907,6 +976,17 @@ mod jni_bridge {
     pub struct EmbeddedCore;
 
     impl EmbeddedCore {
+        /// Installed relay and connection-owner lookup are independent capabilities.
+        pub fn tunnel_capabilities() -> Result<(bool, bool), String> {
+            with_bridge(|env, cls, _| {
+                let flags = env
+                    .call_static_method(cls, "tunnelCapabilities", "()I", &[])
+                    .and_then(|value| value.i())
+                    .map_err(|e| clear_err(env, e))?;
+                Ok((flags & 1 != 0, flags & 2 != 0))
+            })
+        }
+
         pub fn start(
             home: &str,
             profile: &str,
@@ -1133,6 +1213,33 @@ mod jni_bridge {
         })
     }
 
+    /// None reads the cache, an empty value erases it. The caller never gets key material.
+    pub fn exit_cache(scope: &str, value: Option<&str>) -> Option<String> {
+        with_bridge(|env, cls, ctx| {
+            let key = env.new_string(scope).map_err(|e| clear_err(env, e))?;
+            let value = match value {
+                Some(text) => JObject::from(env.new_string(text).map_err(|e| clear_err(env, e))?),
+                None => JObject::null(),
+            };
+            let obj = env
+                .call_static_method(
+                    cls,
+                    "exitCache",
+                    "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(ctx), JValue::Object(&key), JValue::Object(&value)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| clear_err(env, e))?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            let text = env.get_string(&JString::from(obj)).map_err(|e| clear_err(env, e))?.into();
+            Ok(Some(text))
+        })
+        .ok()
+        .flatten()
+    }
+
     pub fn is_ignoring_battery_optimizations() -> bool {
         with_bridge(|env, cls, ctx| {
             let v = env
@@ -1264,8 +1371,8 @@ mod jni_bridge {
 
 #[cfg(target_os = "android")]
 pub use jni_bridge::{
-    EmbeddedCore, can_post_boot_reminder, clipboard_image, create_document, extract_bundled_geo,
-    http_get, init as init_bridge, init_from_service, installed_package,
+    EmbeddedCore, can_post_boot_reminder, clipboard_image, create_document, exit_cache,
+    extract_bundled_geo, http_get, init as init_bridge, init_from_service, installed_package,
     is_ignoring_battery_optimizations, legacy_snapshot, list_installed_apps, lookup_installed_app,
     open_document, open_url, package_identity, paths, prepare_vpn_intent, probe_http,
     read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
@@ -1388,6 +1495,97 @@ mod tests {
         let files = Path::new("files");
         assert_eq!(bundled_geo_dir(files), files.join("geo_bundled"));
         assert_ne!(bundled_geo_dir(files), files.join("providers"));
+    }
+
+    #[test]
+    fn app_scope_roundtrip_preserves_network_and_boot_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = AndroidVpnSettings {
+            mtu: 1360,
+            auto_connect_boot: true,
+            ..Default::default()
+        };
+        config
+            .apply_app_scope(true, true, vec!["qa.alpha".into()], None)
+            .unwrap();
+        save_vpn_settings(dir.path(), &config).unwrap();
+        let mut loaded = load_vpn_settings(dir.path());
+        assert!(loaded.per_app_enable && loaded.per_app_whitelist && loaded.auto_connect_boot);
+        assert_eq!(loaded.per_app_packages, ["qa.alpha"]);
+        assert_eq!(loaded.mtu, 1360);
+        loaded
+            .apply_app_scope(true, false, vec!["qa.beta".into()], Some(1420))
+            .unwrap();
+        assert!(loaded.per_app_enable && !loaded.per_app_whitelist && loaded.auto_connect_boot);
+        assert_eq!(loaded.mtu, 1420);
+        loaded.apply_app_scope(false, false, vec![], None).unwrap();
+        assert!(!loaded.per_app_enable && loaded.auto_connect_boot);
+        assert_eq!(loaded.mtu, 1420);
+    }
+
+    #[test]
+    fn unreadable_scope_never_silently_enables_all_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(VPN_SETTINGS_FILE);
+        let first = load_vpn_settings(dir.path());
+        assert!(!first.per_app_enable);
+        let samples = [
+            r#"{"per_app_enable": true,"#,
+            r#"{}"#,
+            r#"{"per_app_enable":true,"per_app_packages":["qa.alpha"]}"#,
+            r#"{"per_app_enable":true,"per_app_whitelist":false}"#,
+            r#"{"per_app_packages":["qa.alpha"]}"#,
+            r#"{"per_app_enable":true,"per_app_whitelist":false,"per_app_packages":["bad name"]}"#,
+        ];
+        for broken in samples {
+            std::fs::write(&path, broken).unwrap();
+            let safe = load_vpn_settings(dir.path());
+            assert!(
+                safe.per_app_enable && safe.per_app_whitelist && safe.per_app_packages.is_empty()
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+        let mut saved = first;
+        saved
+            .apply_app_scope(true, true, vec!["qa.kept".into()], None)
+            .unwrap();
+        save_vpn_settings(dir.path(), &saved).unwrap();
+        assert_eq!(load_vpn_settings(dir.path()), saved);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let blocked = load_vpn_settings(dir.path());
+        assert!(
+            blocked.per_app_enable
+                && blocked.per_app_whitelist
+                && blocked.per_app_packages.is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_app_scope_never_changes_the_existing_configuration() {
+        let mut config = AndroidVpnSettings {
+            per_app_enable: true,
+            per_app_packages: vec!["qa.original".into()],
+            ..Default::default()
+        };
+        let before = config.clone();
+        assert_eq!(
+            config.apply_app_scope(true, true, vec![], None),
+            Err("empty_allowlist")
+        );
+        assert_eq!(config, before);
+        for (names, mtu) in [
+            (vec!["qa.bad name".into()], None),
+            (vec!["qa.test".into(); 1025], None),
+            (vec!["qa.valid".into()], Some(1279)),
+            (vec!["qa.valid".into()], Some(9001)),
+        ] {
+            assert_eq!(
+                config.apply_app_scope(true, true, names, mtu),
+                Err("invalid")
+            );
+            assert_eq!(config, before);
+        }
     }
 
     #[test]

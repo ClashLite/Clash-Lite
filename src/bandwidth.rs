@@ -22,7 +22,7 @@ use std::time::Duration;
 
 // Request an exact-size binary sample independent of release asset retention.
 const PROBE_HOST: &str = "speed.cloudflare.com";
-const SIZE: u64 = 4 * 1024 * 1024;
+pub const SIZE: u64 = 4 * 1024 * 1024;
 const PROBE: &str = "LiteDownloadProbe";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -33,6 +33,8 @@ pub struct Report {
     pub running: bool,
     pub message: String,
     pub rates: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub group: String,
 }
 enum Event {
     Node(usize, usize, String),
@@ -217,6 +219,7 @@ fn probe(
     _tun: bool,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<Event>,
+    measure: impl Fn(u16, &AtomicBool) -> Option<u64>,
 ) -> Result<()> {
     let err = crate::i18n::t().bandwidth.config_failed;
     let raw = subscriptions::read_snapshot(&files.yaml)?;
@@ -257,6 +260,10 @@ fn probe(
     if names.is_empty() {
         return Err(crate::i18n::t().bandwidth.nested_only);
     }
+    #[cfg(target_os = "android")]
+    let dir =
+        tempfile::tempdir_in(crate::platform::android::data_dir().ok_or(err)?).map_err(|_| err)?;
+    #[cfg(not(target_os = "android"))]
     let dir = tempfile::tempdir().map_err(|_| err)?;
     let probe = Files {
         exe: files.exe,
@@ -299,7 +306,7 @@ fn probe(
             .apply(Request::Select(PROBE.into(), name.clone()), &mut core.mode)
             .is_ok_and(|s| s.groups.iter().any(|g| g.name == PROBE && g.now == *name));
         let score = selected
-            .then(|| download(port, cancel))
+            .then(|| measure(port, cancel))
             .flatten()
             .unwrap_or_default();
         if tx.send(Event::Rate(name.clone(), score)).is_err() {
@@ -346,7 +353,7 @@ impl Job {
             ..Default::default()
         };
         std::thread::spawn(move || {
-            let result = probe(files, &target, tun, &token, &tx);
+            let result = probe(files, &target, tun, &token, &tx, download);
             let _ = tx.send(Event::Done(result));
         });
         Ok(Self {
@@ -453,6 +460,102 @@ pub fn speed(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE; synthetic loopback proxies only"]
+    fn local_group_download_visits_each_eligible_node_and_honors_cancellation() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+        // Each fixture answers the one synthetic request itself. It never dials
+        // the destination, so neither a public server nor a real profile is used.
+        let endpoint = |marker: u8| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let mut client = listener.accept().unwrap().0;
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 32];
+                client.read_exact(&mut buf[..2]).unwrap();
+                assert_eq!(buf[0], 5);
+                let count = buf[1] as usize;
+                client.read_exact(&mut buf[..count]).unwrap();
+                client.write_all(&[5, 0]).unwrap();
+                client.read_exact(&mut buf[..10]).unwrap();
+                assert_eq!(buf[..10], [5, 1, 0, 1, 127, 0, 0, 1, 0, 80]);
+                client
+                    .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                    .unwrap();
+                client.read_exact(&mut buf[..4]).unwrap();
+                assert_eq!(&buf[..4], b"GET ");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{marker}"
+                );
+                client.write_all(response.as_bytes()).unwrap();
+            });
+            (port, handle)
+        };
+        let (a, first) = endpoint(1);
+        let (b, second) = endpoint(2);
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            yaml: dir.path().join("sample.yaml"),
+            ..Default::default()
+        };
+        let raw = json!({"proxies":[
+            {"name":"First", "type":"socks5","server":"127.0.0.1","port":a},
+            {"name":"Second", "type":"socks5","server":"127.0.0.1","port":b},
+            {"name":"Omitted", "type":"socks5","server":"127.0.0.1","port":1},
+            {"name":"Chained", "type":"socks5","server":"127.0.0.1","port":1,"dialer-proxy":"First"}]});
+        std::fs::write(&files.yaml, raw.to_string()).unwrap();
+        let group = Group {
+            name: "Pick".into(),
+            members: vec![
+                "First".into(),
+                "Chained".into(),
+                "Second".into(),
+                "DIRECT".into(),
+            ],
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        probe(
+            files.clone(),
+            &group,
+            false,
+            &AtomicBool::new(true),
+            &tx,
+            |_, _| panic!("cancelled"),
+        )
+        .unwrap();
+        assert!(rx.try_recv().is_err());
+        let measure = |port: u16, _: &AtomicBool| {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            client.write_all(b"GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).unwrap();
+            reply
+                .split_once("\r\n\r\n")
+                .and_then(|(_, body)| body.trim().parse().ok())
+        };
+        probe(files, &group, false, &AtomicBool::default(), &tx, measure).unwrap();
+        let mut seen = Vec::new();
+        for event in rx.try_iter() {
+            match event {
+                Event::Node(i, n, _) => assert_eq!((i, n), (seen.len() + 1, 2)),
+                Event::Rate(name, v) => seen.push((name, v)),
+                Event::Done(_) => panic!("unexpected event"),
+            }
+        }
+        assert_eq!(seen, [("First".to_owned(), 1), ("Second".to_owned(), 2)]);
+        first.join().unwrap();
+        second.join().unwrap();
+    }
     #[test]
     fn sample_must_be_complete() {
         assert_eq!(

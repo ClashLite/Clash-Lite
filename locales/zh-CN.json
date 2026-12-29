@@ -267,6 +267,8 @@
   "core": {
     "permission": "无法读取或执行内核，请检查文件权限及安全软件的拦截记录。",
     "port_busy": "本地代理端口已被占用，请在设置中更换混合端口或开启端口占用时顺延。",
+    "android_owner_required": "按包名、UID 或可能包含应用条件的远程经典规则集分流需要 Android 10 及以上。请移除这些规则或只设置 VPN 接管范围。",
+    "android_port_busy": "端口已被占用。请在「设置 → 网络 → 端口」更换端口后重试。",
     "port_denied": "系统拒绝绑定代理端口，请检查端口限制或更换混合端口。",
     "no_port": "没有可用的本地代理端口，请检查端口占用或配置。",
     "invalid_yaml": "YAML 格式无效，请检查配置文件。",
@@ -790,6 +792,7 @@
       "start_failed": "VPN 服务启动失败，请重新连接。",
       "start_timeout": "VPN 启动超时，已请求停止隧道。",
       "forward_failed": "VPN 流量转发组件启动失败。",
+      "scope_invalid": "无法读取 VPN 接管范围。请在规则的应用页重新选择并保存。",
       "empty_allowlist": "仅代理所选应用时，请至少选择一个已安装的其他应用。",
       "empty_apps": "未找到匹配的应用",
       "saved": "VPN 设置已保存",
@@ -1632,7 +1635,7 @@
     "match_src_site": "网站分流",
     "match_src_custom": "自定义规则",
     "match_src_profile": "订阅规则",
-    "match_dynamic_note": "注意：此前存在 GEOSITE / GEOIP / RULE-SET 规则，实际流量可能由内核提前命中。"
+    "match_dynamic_note": "有规则需要根据运行环境判定，实际出口可能不同。"
   },
   "diagnose": {
     "title": "一键诊断",

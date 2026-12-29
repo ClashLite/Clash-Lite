@@ -289,17 +289,12 @@ impl Inputs {
         self,
         base: &clashlite::dns::Settings,
     ) -> Result<clashlite::dns::Settings, &'static str> {
-        let next = clashlite::dns::Settings {
-            custom: base.custom,
-            nameserver: clashlite::dns::parse_servers(&self.dns_main.get_untracked())?,
-            fallback: clashlite::dns::parse_servers(&self.dns_fallback.get_untracked())?,
-            policy: clashlite::dns::parse_policy(&self.dns_policy.get_untracked())?,
-            fake_ip: base.fake_ip,
-            fake_ip_filter: clashlite::dns::parse_filter(&self.dns_filter.get_untracked())?,
-            advanced: base.advanced.clone(),
-        };
-        next.validate()?;
-        Ok(next)
+        base.edited(
+            &self.dns_main.get_untracked(),
+            &self.dns_fallback.get_untracked(),
+            Some(&self.dns_policy.get_untracked()),
+            Some(&self.dns_filter.get_untracked()),
+        )
     }
 }
 
@@ -486,15 +481,7 @@ pub(super) fn geo_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
         .filter(|u| !u.is_empty())
         .cloned()
         .collect();
-    // Blank fields keep the saved sources, so a later update needn't retype them.
-    let source = |typed: String, saved: &str| {
-        let typed = typed.trim().to_owned();
-        if typed.is_empty() {
-            saved.to_owned()
-        } else {
-            typed
-        }
-    };
+    use clashlite::geo::source;
 
     let body = view()
         .gap(px(4.))
@@ -543,8 +530,8 @@ pub(super) fn geo_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
                     !state.busy,
                     move || {
                         session::send(Message::Geo(GeoRequest::Update {
-                            site: source(i.geo_site.get_untracked(), &site),
-                            mmdb: source(i.geo_mmdb.get_untracked(), &mmdb),
+                            site: source(&i.geo_site.get_untracked(), &site),
+                            mmdb: source(&i.geo_mmdb.get_untracked(), &mmdb),
                         }))
                     },
                 )),
@@ -573,7 +560,7 @@ fn dns_draft_round_trips_through_reset_and_edit() {
         policy: vec![("+.corp.example".into(), vec!["192.0.2.1".into()])],
         fake_ip: true,
         fake_ip_filter: vec!["*.lan".into()],
-        advanced: None,
+        ..Default::default()
     };
     i.dns_error.set("stale".into());
     i.reset_dns(&saved);

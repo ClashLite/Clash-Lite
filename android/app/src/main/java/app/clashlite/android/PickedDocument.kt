@@ -20,7 +20,9 @@ private val readers = ThreadPoolExecutor(0, 2, 10, TimeUnit.SECONDS, Synchronous
 }
 private class DocumentFailure(val messageId: Int) : Exception()
 
-private class SelectedStream(private val context: Context, private val pick: Pick) {
+private enum class DocumentUse { Profile, Backup, Migration }
+
+private class SelectedStream(private val context: Context, private val pick: Pick, private val use: DocumentUse) {
     private val signal = CancellationSignal()
     private val stream = AtomicReference<InputStream?>()
     private val pending = AtomicReference<File?>()
@@ -29,7 +31,7 @@ private class SelectedStream(private val context: Context, private val pick: Pic
         val uri = pick.uri
         if (uri.scheme != "content" || uri.authority.isNullOrBlank()) throw DocumentFailure(R.string.mobile_bad_document)
         val resolver = context.contentResolver
-        val limit = (if (pick.image) 16L else 8L) * 1024L * 1024L
+        val limit = if (use != DocumentUse.Profile) BackupLimit else (if (pick.image) 16L else 8L) * 1024L * 1024L
         val displayName = OpenableColumns.DISPLAY_NAME
         val size = OpenableColumns.SIZE
         var label: String? = null
@@ -47,7 +49,7 @@ private class SelectedStream(private val context: Context, private val pick: Pic
         } catch (_: UnsupportedOperationException) { }
         signal.throwIfCanceled()
         val name = DocumentCache.sanitizeFileName(label).let {
-            if (pick.image) "qr.png" else if ('.' in it) it else "$it.yaml"
+            if (use == DocumentUse.Backup) "restore-backup.json" else if (pick.image) "qr.png" else if ('.' in it) it else "$it.yaml"
         }
         val dir = File(context.cacheDir, "picked")
         check(dir.isDirectory || dir.mkdirs())
@@ -99,16 +101,30 @@ private class SelectedStream(private val context: Context, private val pick: Pic
 }
 
 /** The selected stream stays in private cache. Only its basename crosses Binder. */
-internal suspend fun ServiceClient.importDocument(context: Context, pick: Pick): String? {
-    val source = SelectedStream(context.applicationContext, pick)
+internal suspend fun ServiceClient.importDocument(context: Context, pick: Pick): String? =
+    consumeDocument(context, pick, DocumentUse.Profile)?.text("text")?.takeIf { it.isNotBlank() }
+
+internal suspend fun ServiceClient.previewBackup(context: Context, uri: android.net.Uri): org.json.JSONObject? =
+    consumeDocument(context, Pick(uri, false), DocumentUse.Backup)
+
+internal suspend fun ServiceClient.previewMigration(context: Context, uri: android.net.Uri): org.json.JSONObject? =
+    consumeDocument(context, Pick(uri, false), DocumentUse.Migration)
+
+private suspend fun ServiceClient.consumeDocument(context: Context, pick: Pick, use: DocumentUse): org.json.JSONObject? {
+    val source = SelectedStream(context.applicationContext, pick, use)
     try {
         val file = withTimeout(30_000) { source.read() }
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
-            val response = request(if (pick.image) "decode_image" else "import_file", "file" to file.name)
+            val op = when (use) {
+                DocumentUse.Profile -> if (pick.image) "decode_image" else "import_file"
+                DocumentUse.Backup -> "backup_preview"
+                DocumentUse.Migration -> "migration_file"
+            }
+            val response = request(op, "file" to file.name)
             if (response != null) source.transferred()
             else if (!ready) problem(context.getString(R.string.mobile_service_failed))
-            response?.text("text")?.takeIf { it.isNotBlank() }
+            response
         }
     } catch (e: CancellationException) {
         if (e !is TimeoutCancellationException) throw e

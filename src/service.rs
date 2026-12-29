@@ -1313,6 +1313,24 @@ fn serve_with_geo(
                 });
                 feature_worker = Some(commands);
             }
+            // Keep the target stable while a validated restore is preparing its
+            // files. A stop or a quit is always allowed.
+            if restoring.is_some()
+                && (native_apply_pending || cfg!(target_os = "android"))
+                && matches!(
+                    &msg,
+                    Message::Set(_)
+                        | Message::Dns(_)
+                        | Message::Run(Action::Start | Action::Restart | Action::Startup)
+                )
+                || (restoring.is_some()
+                    && cfg!(target_os = "android")
+                    && matches!(&msg, Message::Network(next) if next.active()))
+            {
+                view.error = Some(crate::features::migration::native::diag_text("target_busy"));
+                publish(&view, pending.is_some(), &updater);
+                continue;
+            }
             let msg = match msg {
                 Message::Feature(mut command)
                     if command.module == "config_check" && command.action == "check" =>
@@ -1389,10 +1407,55 @@ fn serve_with_geo(
             let Some(msg) = queries::handle(msg, &files, &dir, &groups) else {
                 continue;
             };
+            // A mobile preview is only valid for an idle target. The message
+            // may have been queued before a tunnel or a catalog job started.
+            if let Message::Feature(command) = &msg
+                && command.module == "migration"
+                && matches!(
+                    command.action.as_str(),
+                    "preview_native" | "apply_native" | "undo_native"
+                )
+                && command.payload.get("mobile_revision").is_some()
+                && (view.mobile_port_locked() || pending.is_some())
+            {
+                use crate::features::migration::native;
+                native::set_feedback(None, Some(native::diag_text("target_busy")));
+                continue;
+            }
+            // Start the matching catalog job in this same turn. Enqueuing an
+            // untagged second RestoreBundle could associate the recovery with
+            // another restore or preference save that was already waiting.
+            let msg = match msg {
+                Message::Feature(command)
+                    if command.module == "migration" && command.action == "apply_native" =>
+                {
+                    use crate::features::migration::native;
+                    if pending.is_some() {
+                        native::set_feedback(None, Some(native::diag_text("target_busy")));
+                        continue;
+                    }
+                    match native::apply_command(&files, &command) {
+                        Ok(bundle) => {
+                            native_apply_pending = true;
+                            Message::RestoreBundle(Box::new(bundle))
+                        }
+                        Err(code) => {
+                            let msg = native::diag_text(&code);
+                            native::set_feedback(None, Some(msg.clone()));
+                            view.library.result = Some(Err(msg));
+                            publish(&view, false, &updater);
+                            continue;
+                        }
+                    }
+                }
+                other => other,
+            };
             match msg {
                 #[cfg(any(target_os = "android", test))]
                 Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
                 // Read-only queries were answered by `queries::handle` above.
+                #[cfg(any(target_os = "android", test))]
+                Message::StageBackup { .. } => {}
                 Message::ReadLink(..)
                 | Message::ReadHistory(..)
                 | Message::ReadVersion { .. }
@@ -1467,11 +1530,13 @@ fn serve_with_geo(
                             card.updated,
                             &tree,
                         );
-                        let revision = crate::features::enhance::snapshot()["revision"]
-                            .as_u64()
-                            .unwrap_or(0);
                         command.envelope.profile_id = Some(pid.clone());
-                        command.envelope.base_revision = revision;
+                        if command.payload.get("checked_revision").is_none() {
+                            command.envelope.base_revision =
+                                crate::features::enhance::panel_summary()["revision"]
+                                    .as_u64()
+                                    .unwrap_or(0);
+                        }
                         command.action = "preview".into();
                         command.payload = serde_json::json!({"candidate":{
                             "profile_id": pid,
@@ -1595,11 +1660,7 @@ fn serve_with_geo(
                     if command.module == "migration"
                         && matches!(
                             command.action.as_str(),
-                            "preview_native"
-                                | "apply_native"
-                                | "undo_native"
-                                | "webdav_upload"
-                                | "webdav_restore"
+                            "preview_native" | "undo_native" | "webdav_upload" | "webdav_restore"
                         ) =>
                 {
                     match command.action.as_str() {
@@ -1619,6 +1680,10 @@ fn serve_with_geo(
                                 Ok(restored) => {
                                     if persist(&path, &restored).is_err() {
                                         view.error = Some(t().service.save_failed.into());
+                                        crate::features::migration::native::set_feedback(
+                                            None,
+                                            view.error.clone(),
+                                        );
                                         publish(&view, false, &updater);
                                     } else {
                                         let active = core.is_some().then_some(session.mode);
@@ -1669,30 +1734,6 @@ fn serve_with_geo(
                                 }
                             }
                         }
-                        "apply_native" => {
-                            if pending.is_some() {
-                                continue;
-                            }
-                            match crate::features::migration::native::apply_command(
-                                &files, &command,
-                            ) {
-                                Ok(bundle) => {
-                                    native_apply_pending = true;
-                                    let _ = self_tx.send(Message::RestoreBundle(Box::new(bundle)));
-                                }
-                                Err(code) => {
-                                    let msg = crate::features::migration::locale::tr(&format!(
-                                        "diag.{code}"
-                                    ));
-                                    crate::features::migration::native::set_feedback(
-                                        None,
-                                        Some(msg.clone()),
-                                    );
-                                    view.library.result = Some(Err(msg));
-                                    publish(&view, false, &updater);
-                                }
-                            }
-                        }
                         "webdav_upload" => {
                             let links = command
                                 .payload
@@ -1702,6 +1743,10 @@ fn serve_with_geo(
                             crate::features::migration::native::spawn_webdav_upload(
                                 files.clone(),
                                 links,
+                                command
+                                    .payload
+                                    .get("mobile_revision")
+                                    .and_then(serde_json::Value::as_u64),
                             );
                         }
                         "webdav_restore" => {
@@ -1771,14 +1816,27 @@ fn serve_with_geo(
                     view.system_proxy = session.system_proxy(core.as_ref());
                     publish(&view, pending.is_some(), &updater);
                 }
+                Message::RefreshTraffic => {
+                    let today = crate::traffic::today();
+                    if traffic
+                        .borrow()
+                        .days
+                        .last()
+                        .is_none_or(|(day, _, _)| *day != today)
+                    {
+                        *traffic.borrow_mut() = std::sync::Arc::new(history.summary(today));
+                        publish(&view, pending.is_some(), &updater);
+                    }
+                    continue;
+                }
                 Message::FlushDns => {
-                    let Some(c) = &core else {
-                        continue;
-                    };
-                    let flushed = net::flush_dns(
-                        |path| c.controller.call("POST", path, None).is_ok(),
-                        net::needs_fake_ip(&files.dns),
-                    );
+                    let flushed = core.as_ref().is_some_and(|c| {
+                        net::flush_dns(
+                            |path| c.controller.call("POST", path, None).is_ok(),
+                            c.uses_fake_ip || net::needs_fake_ip(&files.dns),
+                        )
+                    });
+                    view.notice_success = Some(flushed);
                     view.notice = Some(if flushed {
                         t().service.dns_flushed.into()
                     } else {
@@ -1786,6 +1844,7 @@ fn serve_with_geo(
                     });
                     publish(&view, pending.is_some(), &updater);
                     view.notice = None;
+                    view.notice_success = None;
                     continue;
                 }
                 Message::CloseConnections(id) => {
@@ -1850,7 +1909,10 @@ fn serve_with_geo(
                         continue;
                     }
                     if let Some(c) = core.as_mut() {
-                        *view.bandwidth = Default::default();
+                        *view.bandwidth = crate::bandwidth::Report {
+                            group: name.clone(),
+                            ..Default::default()
+                        };
                         match crate::bandwidth::Job::start(
                             c,
                             &files,
@@ -1865,6 +1927,7 @@ fn serve_with_geo(
                                 view.bandwidth.message = t().service.speed_preparing.into();
                             }
                             Err(e) => {
+                                view.bandwidth.message = e.into();
                                 view.notice = Some(e.into());
                                 publish(&view, pending.is_some(), &updater);
                                 view.notice = None;
@@ -2048,6 +2111,11 @@ fn serve_with_geo(
                     }
                 }
                 Message::Update(action) => {
+                    if matches!(action, crate::updater::Action::Foreground)
+                        && !files.prefs.auto_update_check
+                    {
+                        continue;
+                    }
                     updater.command(action);
                     if matches!(action, crate::updater::Action::Check) {
                         manual_update = matches!(updater.state, crate::updater::State::Checking);
@@ -2196,13 +2264,13 @@ fn serve_with_geo(
                             .map_err(Into::into)
                     });
                 }
-                Message::RestoreBundle(_) if pending.is_some() => {
-                    // A prepared plan lost the race to another catalog job. Nothing was
-                    // saved, so its recovery point must not survive for a later save.
-                    if native_apply_pending {
-                        native_apply_pending = false;
-                        let _ = crate::features::migration::native::abort_native_apply();
-                    }
+                Message::RestoreBundle(_)
+                    if pending.is_some()
+                        || (cfg!(target_os = "android") && view.mobile_port_locked()) =>
+                {
+                    let message = crate::features::migration::native::diag_text("target_busy");
+                    view.library.result = Some(Err(message));
+                    publish(&view, pending.is_some(), &updater);
                 }
                 Message::RestoreBundle(bundle) => {
                     view.library.automatic = false;
@@ -2237,6 +2305,14 @@ fn serve_with_geo(
                     view.error = net::dns_validation_error(settings);
                 }
                 Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
+                    let network_setting = cfg!(target_os = "android")
+                        && matches!(
+                            &msg,
+                            Message::Dns(_)
+                                | Message::Set(
+                                    Change::Fallback(_) | Change::Ipv6(_) | Change::Sniffer(_)
+                                )
+                        );
                     let sets_startup =
                         matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
                     let mut next = files.clone();
@@ -2335,7 +2411,7 @@ fn serve_with_geo(
                             } else {
                                 view.error = Some(e.into());
                             }
-                            if native_apply_pending {
+                            if subscription && native_apply_pending {
                                 native_apply_pending = false;
                                 let _ = crate::features::migration::native::abort_native_apply();
                             }
@@ -2355,7 +2431,7 @@ fn serve_with_geo(
                             view.network_error = Some(e.into());
                             view.network = session.mode;
                             view.recovery = session.pending();
-                            if native_apply_pending {
+                            if subscription && native_apply_pending {
                                 native_apply_pending = false;
                                 let _ = crate::features::migration::native::abort_native_apply();
                             }
@@ -2414,6 +2490,10 @@ fn serve_with_geo(
                         view.save_failed = true;
                     }
                     if saved {
+                        if network_setting {
+                            view.notice = Some(t().shell.settings_saved.into());
+                            view.notice_success = Some(true);
+                        }
                         proxy_start_override |= sets_startup;
                         // The catalog that ended an undo is the one on disk now.
                         files.profiles.purge_removed(&dir);
@@ -2421,7 +2501,7 @@ fn serve_with_geo(
                         observe_enhance_sources(&files.profiles, &mut enhance_sources);
                         spawn_enhance_refresh(&self_tx, &files.profiles);
                     }
-                    if native_apply_pending {
+                    if subscription && native_apply_pending {
                         native_apply_pending = false;
                         if saved {
                             let _ = crate::features::migration::native::commit_native_apply(&files);
@@ -2750,8 +2830,13 @@ fn serve_with_geo(
             view.recovery = session.pending();
             view.system_proxy = session.system_proxy(core.as_ref());
             proxy_checked = std::time::Instant::now();
+            if view.notice_success == Some(true) && view.network_error.is_some() {
+                view.notice = view.network_error.clone();
+                view.notice_success = Some(false);
+            }
             publish(&view, pending.is_some(), &updater);
             view.notice = None;
+            view.notice_success = None;
         }
         drop(log_follow);
         let _ = session.release(core.as_ref());

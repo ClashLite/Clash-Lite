@@ -1,7 +1,7 @@
 //! On-demand exit address lookup using the selected network path.
 use std::net::IpAddr;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct IpInfo {
     pub ip: IpAddr,
     pub city: String,
@@ -110,17 +110,18 @@ pub fn lookup_key(
     s: &crate::service::Status,
     groups: Option<&crate::proxy::Snapshot>,
 ) -> Option<String> {
+    let exit = groups.and_then(|g| crate::proxy::exit_node(g, s.mode));
+    lookup_key_for_exit(s, exit.as_ref().map(|(_, node)| node.as_str()))
+}
+
+/// Use the caller's resolved exit. The first visible tab may be a read-only
+/// load balancer while a different selector controls the actual route.
+pub fn lookup_key_for_exit(s: &crate::service::Status, exit: Option<&str>) -> Option<String> {
     Route::current(s).map(|route| match route {
         Route::Local => format!("local|{:?}|{:?}", s.phase, s.network),
         Route::Proxy(port) => format!(
             "{port}|{:?}|{}|{}|{:?}|{:?}",
-            s.network,
-            s.started_at,
-            s.yaml,
-            s.mode,
-            groups
-                .and_then(|g| crate::proxy::exit_node(g, s.mode))
-                .map(|(_, node)| node)
+            s.network, s.started_at, s.yaml, s.mode, exit
         ),
     })
 }

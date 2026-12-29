@@ -60,6 +60,8 @@ fn describe(e: &'static str) -> String {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Action {
     Check,
+    /// UI cold start while the Android background service may already be running.
+    Foreground,
     Download,
     Cancel,
     Open,
@@ -1261,6 +1263,22 @@ impl Worker {
 }
 
 impl Package {
+    /// The foreground Activity owns the installer launch. Derive the file solely
+    /// from the verified backend package and check the digest again at hand-off.
+    #[cfg(target_os = "android")]
+    pub fn verified_android_file(&self, data: &Path) -> Result<String> {
+        let path = self.path(&data.join("updates"))?;
+        if !crate::IS_RELEASE
+            || !self.installer
+            || self.format != Format::Apk
+            || path.is_symlink()
+            || !verified(&path, self)
+        {
+            return Err(t().update.android_invalid);
+        }
+        filename(&self.version, true)
+    }
+
     #[cfg(target_os = "android")]
     fn verify_android(&self, open: bool) -> Result<()> {
         if self.format == Format::Apk
@@ -1616,6 +1634,26 @@ impl Manager {
             self.confirm = false;
             self.pending_check = false;
             self.next = None;
+            return;
+        }
+        if matches!(action, Action::Foreground) {
+            // next is absent when the user disabled automatic checks. Preserve
+            // pending downloads, verified installers and unacknowledged prompts.
+            if self.next.is_some()
+                && self.job.is_none()
+                && !self.prompt
+                && !self.confirm
+                && matches!(
+                    self.state,
+                    State::Idle
+                        | State::Empty
+                        | State::Current
+                        | State::Missing(_)
+                        | State::Failed(_)
+                )
+            {
+                self.command(Action::Check);
+            }
             return;
         }
         if matches!(action, Action::Dismiss | Action::Details) {

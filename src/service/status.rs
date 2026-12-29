@@ -69,6 +69,8 @@ pub struct Status {
     pub bypass: Vec<String>,
     #[serde(default)]
     pub notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_success: Option<bool>,
     pub prefs: Preferences,
     pub save_failed: bool,
     pub available: bool,
@@ -102,7 +104,12 @@ pub struct Status {
 impl Status {
     /// The mobile tunnel must keep its listener throughout authorization and recovery.
     pub fn mobile_port_locked(&self) -> bool {
-        self.phase != Phase::Idle || self.tun_authorizing || self.proxy_authorizing || self.recovery
+        // The TUN can outlive a stopped or failed engine while Android hands it off.
+        self.phase != Phase::Idle
+            || self.network.active()
+            || self.tun_authorizing
+            || self.proxy_authorizing
+            || self.recovery
     }
 
     /// Equality of everything except the four live traffic fields. The session
@@ -128,6 +135,7 @@ impl Status {
             && self.dns == other.dns
             && self.bypass == other.bypass
             && self.notice == other.notice
+            && self.notice_success == other.notice_success
             && self.prefs == other.prefs
             && self.save_failed == other.save_failed
             && self.available == other.available
@@ -217,6 +225,15 @@ pub enum Message {
     #[serde(skip)]
     AndroidVpnStopped(u64),
     ReadRules,
+    /// Rebase idle counters after midnight without a background wakeup timer.
+    #[serde(skip)]
+    RefreshTraffic,
+    #[cfg(any(target_os = "android", test))]
+    #[serde(skip)]
+    StageBackup {
+        links: bool,
+        tx: async_channel::Sender<Result<crate::backup::mobile::Staged, &'static str>>,
+    },
     #[serde(skip)]
     ReadLink(u64, async_channel::Sender<Option<String>>),
     #[serde(skip)]
@@ -322,6 +339,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mobile_listener_stays_locked_until_all_network_transitions_finish() {
+        for phase in [
+            Phase::Idle,
+            Phase::Connecting,
+            Phase::Starting,
+            Phase::Running,
+        ] {
+            for network in [Mode::Local, Mode::Tun, Mode::System, Mode::Both] {
+                for flags in 0..8 {
+                    let status = Status {
+                        phase,
+                        network,
+                        tun_authorizing: flags & 1 != 0,
+                        proxy_authorizing: flags & 2 != 0,
+                        recovery: flags & 4 != 0,
+                        ..Default::default()
+                    };
+                    let editable = matches!((phase, network, flags), (Phase::Idle, Mode::Local, 0));
+                    assert_eq!(
+                        status.mobile_port_locked(),
+                        !editable,
+                        "{phase:?}/{network:?}/{flags}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn live_sample_changes_keep_the_static_status_equal() {
         let base = Status::default();
         let mut live = base.clone();
@@ -374,6 +420,7 @@ mod tests {
         );
         changed!(bypass = vec!["localhost".into()]);
         changed!(notice = Some("synthetic notice".into()));
+        changed!(notice_success = Some(false));
         changed!(save_failed = true);
         changed!(available = true);
         changed!(yaml = "synthetic profile".into());

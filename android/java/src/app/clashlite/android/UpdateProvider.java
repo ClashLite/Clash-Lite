@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -34,46 +35,59 @@ public final class UpdateProvider extends ContentProvider {
         return file;
     }
 
+    @SuppressWarnings("deprecation")
+    private static long versionCode(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Signature[] signers(PackageInfo info) {
+        if (Build.VERSION.SDK_INT < 28) return info.signatures;
+        return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+    }
+
     /** Android checks the signer again when committing the installation. */
+    @SuppressWarnings("deprecation")
     static boolean check(Context context, String name, String version, boolean open) {
         try {
             File file = resolve(context, name);
             // Reject a mislabelled APK even when its manifest and signature are valid.
             try (ZipFile archive = new ZipFile(file)) {
-                boolean supported = false;
-                for (String abi : Build.SUPPORTED_ABIS) {
-                    if (name.endsWith("-android-" + abi + ".apk")
-                            && archive.getEntry("lib/" + abi + "/libnsh.so") != null) {
-                        supported = true;
-                        break;
-                    }
-                }
-                if (!supported) return false;
+                if (!UpdateArchive.supports(archive, name, version, Build.SUPPORTED_ABIS)) return false;
             }
             PackageManager manager = context.getPackageManager();
             String id = context.getPackageName();
-            PackageInfo installed = manager.getPackageInfo(id, PackageManager.GET_SIGNING_CERTIFICATES);
-            PackageInfo next = manager.getPackageArchiveInfo(file.getPath(),
-                    PackageManager.GET_SIGNING_CERTIFICATES);
+            int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+            PackageInfo installed = manager.getPackageInfo(id, flags);
+            PackageInfo next = manager.getPackageArchiveInfo(file.getPath(), flags);
             if (next == null || !id.equals(next.packageName) || !version.equals(next.versionName)
-                    || next.getLongVersionCode() <= installed.getLongVersionCode()
-                    || next.applicationInfo == null || next.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT
-                    || installed.signingInfo == null || next.signingInfo == null
-                    || installed.signingInfo.getApkContentsSigners().length != 1
-                    || !Arrays.equals(installed.signingInfo.getApkContentsSigners(),
-                                      next.signingInfo.getApkContentsSigners())) return false;
-            if (open) {
-                Uri uri = new Uri.Builder().scheme("content").authority(id + ".updates")
-                        .appendPath(name).build();
-                Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, APK)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                intent.setClipData(ClipData.newRawUri("APK", uri));
-                context.startActivity(intent);
-            }
+                    || versionCode(next) <= versionCode(installed)
+                    || next.applicationInfo == null || next.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT) return false;
+            Signature[] existing = signers(installed);
+            Signature[] candidate = signers(next);
+            if (existing == null || existing.length != 1 || existing[0] == null
+                    || !Arrays.equals(existing, candidate)) return false;
+            if (open) context.startActivity(installerIntent(id, name));
             return true;
         } catch (IOException | PackageManager.NameNotFoundException | RuntimeException invalid) {
             return false;
         }
+    }
+
+    // Verify on the I/O dispatcher. Only a still-active foreground Activity may
+    // start this intent, after the user confirms the exact offered version.
+    static Intent prepareInstall(Context context, String name, String version) {
+        return check(context, name, version, false)
+                ? installerIntent(context.getPackageName(), name) : null;
+    }
+
+    private static Intent installerIntent(String id, String name) {
+        Uri uri = new Uri.Builder().scheme("content").authority(id + ".updates")
+                .appendPath(name).build();
+        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, APK)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(ClipData.newRawUri("APK", uri));
+        return intent;
     }
 
     private File file(Uri uri) throws FileNotFoundException {

@@ -40,6 +40,10 @@ import org.json.JSONObject;
 public final class AndroidBridge {
     private AndroidBridge() {}
 
+    public static String exitCache(Context context, String scope, String value) {
+        return ExitCache.access(context, scope, value);
+    }
+
     public static String getDataDir(Context context) {
         UiLifecycle.install(context);
         return context.getFilesDir().getAbsolutePath();
@@ -122,22 +126,26 @@ public final class AndroidBridge {
         }
     }
 
+    // Retained for the existing Rust JNI entry. Both Android front ends only
+    // open a settings screen, leaving changes to the person using the phone.
     public static void requestIgnoreBatteryOptimizations(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return;
-        }
+        openBatterySettings(context);
+    }
+
+    public static boolean openBatterySettings(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
         try {
-            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-            intent.setData(Uri.parse("package:" + context.getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-        } catch (Exception ignored) {
+            context.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (RuntimeException unavailable) {
             try {
-                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(fallback);
-            } catch (Exception ignored2) {
-                // Device ROM does not expose battery optimization settings.
+                context.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.getPackageName(), null))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            } catch (RuntimeException ignored) {
+                return false;
             }
         }
     }
@@ -185,6 +193,12 @@ public final class AndroidBridge {
 
     public static String legacySnapshot(Context context) throws Exception {
         return LegacyProfiles.snapshot(context);
+    }
+
+    /** Separate optional relay presence from the OS ability to map sockets to owners. */
+    public static int tunnelCapabilities() {
+        return (Tun2SocksBridge.isAvailable() ? 1 : 0)
+                | (android.os.Build.VERSION.SDK_INT >= 29 ? 2 : 0);
     }
 
     public static void startEmbedded(String home, String profile, String address, String secret)

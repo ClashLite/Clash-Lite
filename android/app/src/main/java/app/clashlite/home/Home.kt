@@ -1,220 +1,228 @@
 package app.clashlite.home
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.*
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.clashlite.R
 import app.clashlite.android.*
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.drawWithCache
 import app.clashlite.pages.*
 import app.clashlite.ui.*
+import kotlinx.coroutines.delay
+import java.util.Locale
 
 @Composable
-internal fun Power(on: Boolean, diameter: Dp = 82.dp, enabled: Boolean = true, toggle: () -> Unit) {
-    val label = stringResource(if (on) R.string.stop else R.string.start)
-    val c = palette
-    val dark = c.isDark
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .94f else 1f, spring(.78f, 640f), label = "powerScale")
-    val primary = c.primary
-    val topHighlight = lerp(primary, Color.White, if (dark) .12f else .10f)
-    val discTop by animateColorAsState(if (on) topHighlight else c.surfaceContainer, label = "powerTop")
-    val discBottom by animateColorAsState(if (on) primary else c.surfaceContainer, label = "powerBottom")
-    val ink by animateColorAsState(if (on) c.onPrimary else c.onSurfaceVariant, label = "powerInk")
-    Canvas(
-        Modifier.size(diameter)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(CircleShape)
-            .clickable(source, null, enabled = enabled, role = Role.Button, onClick = toggle)
-            .semantics { contentDescription = label }
-    ) {
-        val unit = size.minDimension / 82f
-        val discRadius = 34f * unit
-        drawCircle(
-            Brush.linearGradient(
-                listOf(discTop, discBottom),
-                start = Offset(center.x - discRadius, center.y - discRadius),
-                end = Offset(center.x + discRadius, center.y + discRadius)
-            ),
-            radius = discRadius
-        )
-        val radius = 14f * unit
-        val line = 3.3f * unit
-        drawArc(ink, -52f, 284f, false, center - Offset(radius, radius),
-            Size(radius * 2, radius * 2), style = Stroke(line, cap = StrokeCap.Round))
-        drawLine(ink, center - Offset(0f, radius * 1.2f), center, line, StrokeCap.Round)
+internal fun HomeHeader() {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
+        Text("Clash Lite", Modifier.semantics { heading() }, fontSize = 16.5.sp,
+            fontWeight = FontWeight.SemiBold, letterSpacing = (-.3).sp)
     }
 }
 
-// 在安全区和页面边距之外绘制，避免渐变在导航或屏幕两侧出现截边。
-@Composable
-internal fun Modifier.minimalGlow(running: Boolean): Modifier {
-    val accent = palette.primary
-    val dark = palette.isDark
-    val opacity = animateFloatAsState(
-        if (running) 1f else .52f, tween(480), label = "minimalGlow"
-    )
-    return drawWithCache {
-        val strength = if (dark) .34f else .24f
-        val glow = Brush.radialGradient(
-            0f to accent.copy(alpha = strength),
-            .42f to accent.copy(alpha = strength * .67f),
-            .76f to accent.copy(alpha = strength * .19f),
-            1f to accent.copy(alpha = 0f),
-            center = Offset(size.width * .5f, size.height * .47f),
-            radius = minOf(size.minDimension * .94f, 520.dp.toPx()).coerceAtLeast(1f)
-        )
-        onDrawBehind { drawRect(glow, alpha = opacity.value) }
-    }
+internal fun connectionDuration(started: Long, now: Long): String {
+    val seconds = if (started > 0 && now >= started) now - started else 0L
+    return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
+// 只刷新计时文字，重新打开界面时仍使用后台记录的连接时间。
 @Composable
-internal fun Home(client: ServiceClient, bottom: Dp, minimal: Boolean, go: (Page) -> Unit, toggle: () -> Unit) {
-    val state = client.state
-    val running = state.connected
-    val pending = state.authorizing || state.phase == "starting"
-    val available = running || (!state.busy && !pending)
-    val status = stringResource(when {
-        pending -> R.string.mobile_connecting
-        running -> R.string.connected
+private fun ConnectionStatus(state: Overview, client: ServiceClient) {
+    val started = if (state.connected) state.started else 0L
+    val epoch = client.generation
+    val label by produceState(connectionDuration(started, System.currentTimeMillis() / 1000), started, client.ready, epoch) {
+        do {
+            val now = System.currentTimeMillis()
+            value = connectionDuration(started, now / 1000)
+            if (!client.ready || client.generation != epoch || started <= 0L) break
+            delay(1000L - now % 1000)
+        } while (true)
+    }
+    val status = tr(when {
+        state.authorizing || state.phase == "starting" -> R.string.mobile_connecting
+        state.connected -> R.string.connected
         else -> R.string.off
     })
-    if (state.id.isEmpty() && !running) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(status, color = if (state.connected) palette.tertiary else palette.onSurfaceVariant,
+            fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        Caption("·")
+        Text(label, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp,
+            lineHeight = 18.sp, color = palette.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle: () -> Unit) {
+    val state = client.state
+    if (state.id.isEmpty() && !state.connected) {
         Box(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally,
+            Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Image(androidx.compose.ui.res.painterResource(if (palette.isDark)
-                    R.drawable.home_sleep_dark else R.drawable.home_sleep_light), null,
-                    Modifier.width(154.dp).aspectRatio(244f / 106f))
-                Caption(stringResource(R.string.mobile_no_profile))
-                LiteAction({ go(Page.Profiles) }, icon = R.drawable.ic_plus_sign) {
-                    Text(stringResource(R.string.import_title))
+                Image(painterResource(if (palette.isDark) R.drawable.home_sleep_dark else R.drawable.home_sleep_light),
+                    null, Modifier.size(178.dp, 78.dp))
+                LiteAction({ go(Page.Profiles) }, icon = if (state.count == 0) R.drawable.ic_plus_sign else null) {
+                    Text(tr(if (state.count == 0) R.string.zen_add_profile else R.string.zen_choose_profile))
                 }
             }
         }
         return
     }
-    val context = LocalContext.current
-    val cards = remember(context) { HomeLayout.read(context) }
-    val exit = rememberExit(client, minimal || cards.exit)
-    var expanded by remember(state.id, state.mode, state.phase) { mutableStateOf(false) }
+    val exit = rememberExit(client)
+    val blocked = state.nodeEntryNotice(client.ready)?.let { tr(it) }
+    var expanded by remember(state.id, state.mode, blocked) { mutableStateOf(false) }
+    var traffic by remember { mutableStateOf(false) }
     BackHandler(expanded) { expanded = false }
-    val pick: () -> Unit = {
-        if (state.phase == "running") expanded = !expanded else go(Page.Nodes)
-    }
-    val choices: @Composable () -> Unit = {
-        QuickNodes(client, { expanded = false }) { expanded = false; go(Page.Nodes) }
-    }
-    if (minimal) {
-        BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {
-            val side = minOf(maxWidth * .64f, (maxHeight * .32f).coerceIn(128.dp, 224.dp))
-            val gap = (maxHeight * .028f).coerceIn(8.dp, 24.dp)
-            val mapWidth = (maxHeight * .38f).coerceIn(180.dp, 290.dp)
-            Column(Modifier.widthIn(max = 408.dp).fillMaxSize().padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (!expanded) Column(Modifier.verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
-                        ExitDetails(state, exit, true, mapWidth)
-                        SpeedReadout(client.flows.lastOrNull(), true)
-                        Power(running, side, available, toggle)
-                        Caption(status, if (running) palette.tertiary else palette.onSurfaceVariant)
-                    }
-                    androidx.compose.animation.AnimatedVisibility(expanded, Modifier.align(Alignment.BottomCenter),
-                        enter = expandVertically(expandFrom = Alignment.Bottom),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom)) { choices() }
-                }
-                Spacer(Modifier.height(10.dp))
-                NodeStrip(state, expanded, true, pick)
-            }
-        }
-    } else Feed(bottom) {
-        item("service") {
-            Panel {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        val dotColor = if (running) palette.tertiary else palette.onSurfaceVariant
-                        Surface(shape = CircleShape, color = if (running) palette.tertiary.copy(.14f) else palette.surfaceContainer) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (pending) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
-                                else Box(Modifier.size(10.dp), contentAlignment = Alignment.Center) {
-                                    Spacer(Modifier.size(10.dp).background(dotColor.copy(.18f), CircleShape))
-                                    Spacer(Modifier.size(6.5.dp).background(dotColor, CircleShape))
-                                }
-                                Spacer(Modifier.width(7.dp))
-                                Text(status, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = dotColor)
+    val available = client.ready && (state.connected || (!state.busy && !state.authorizing && state.phase != "starting"))
+    BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {
+        val width = minOf(maxWidth, 436.dp)
+        val stage = homeStageHeight(maxHeight)
+        Box(Modifier.width(width).fillMaxHeight()) {
+            BoxWithConstraints(Modifier.fillMaxWidth().height(stage), contentAlignment = Alignment.Center) {
+                val compact = maxHeight < 390.dp
+                val narrow = maxHeight < 218.dp
+                val edge = if (compact) ((maxHeight - 149.dp) * 2.2f).coerceIn(116.dp, 245.dp)
+                    else minOf(width, 340.dp, (maxHeight * .66f).coerceAtLeast(194.dp))
+                val orb = (maxHeight * .33f).coerceIn(104.dp, 170.dp)
+                val gap = if (compact) 6.dp else (maxHeight * .035f).coerceIn(8.dp, 18.dp)
+                // 在地图下和内容底部等量留白，只上移点阵，不移动网速与电源。
+                val lift = homeMapLift(maxHeight)
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 3.dp, bottom = 3.dp + lift),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(gap)) {
+                    ExitDetails(state, exit, edge, compact, narrow, lift)
+                    if (compact) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                SpeedReadout(client, compact = true) { traffic = true }
                             }
+                            Power(state.connected, 50.dp, available, client.ready, large = false, toggle = toggle)
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(state.profile, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ConnectionStatus(state, client)
+                    } else {
+                        SpeedReadout(client, compact = false) { traffic = true }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Power(state.connected, orb, available, client.ready, large = true, toggle = toggle)
+                            ConnectionStatus(state, client)
+                        }
                     }
-                    Power(running, enabled = available, toggle = toggle)
                 }
-                Spacer(Modifier.height(12.dp))
-                NodeStrip(state, expanded, false, pick)
-                if (expanded) {
-                    Spacer(Modifier.height(10.dp))
-                    choices()
-                }
-                if (state.phase == "running") {
-                    Spacer(Modifier.height(14.dp))
-                    ModeChooser(client)
+            }
+            // 正文尺寸固定，只有浮窗、节点胶囊和悬浮导航栏随输入法上移。
+            val dismiss = { expanded = false }
+            if (expanded) {
+                Spacer(Modifier.matchParentSize().clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null, onClickLabel = tr(R.string.cancel), onClick = dismiss))
+            }
+            BoxWithConstraints(Modifier.matchParentSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
+                val showStrip = !expanded || enoughRoomForNodeStrip(maxHeight)
+                val limit = pickerHeight(stage)
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    androidx.compose.animation.AnimatedVisibility(expanded, modifier = Modifier.weight(1f, fill = false),
+                        enter = expandVertically(expandFrom = Alignment.Bottom, animationSpec = tween(200)) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom, animationSpec = tween(160)) + fadeOut()) {
+                        Box(Modifier.heightIn(max = limit)) {
+                            QuickNodes(client, dismiss)
+                        }
+                    }
+                    if (showStrip) {
+                        Spacer(Modifier.height(NodeStripSpacing))
+                        NodeStrip(state, expanded) {
+                            if (blocked == null) expanded = !expanded else client.say(blocked)
+                        }
+                    }
                 }
             }
         }
-        val detail: @Composable () -> Unit = { Panel { ExitDetails(state, exit, false, 256.dp) } }
-        if (cards.exit && cards.exitFirst) item("exit") { detail() }
-        if (cards.traffic) item("traffic") { Traffic(client) }
-        if (cards.exit && !cards.exitFirst) item("exit") { detail() }
     }
+    if (traffic) TrafficDetails(client) { traffic = false }
 }
+
+private val NodeStripHeight = 48.dp
+private val NodeStripSpacing = 12.dp
+private val MinimumPickerHeight = 204.dp
+
+// 有订阅时节点栏常驻，连接状态只决定能否展开。
+internal fun homeStageHeight(available: Dp): Dp =
+    (available - NodeStripHeight - NodeStripSpacing).coerceAtLeast(0.dp)
+
+internal fun homeMapLift(stage: Dp): Dp =
+    ((stage - 520.dp) * .15f).coerceIn(0.dp, 12.dp)
+
+internal val ColorScheme.homeNodeFill: Color
+    get() = if (isDark) Color.Black.copy(alpha = .22f).compositeOver(background) else primaryContainer
+
+// 小屏上优先保留输入、分组和首行，下面的五项导航始终保留。
+internal fun enoughRoomForNodeStrip(available: Dp) =
+    available >= MinimumPickerHeight + NodeStripHeight + NodeStripSpacing
+
+internal fun pickerHeight(stage: Dp): Dp =
+    (stage * .70f).coerceIn(MinimumPickerHeight, 414.dp).coerceAtMost(stage.coerceAtLeast(0.dp))
 
 @Composable
 internal fun ModeChooser(client: ServiceClient) {
     val modes = listOf("rule", "global", "direct")
-    val labels = listOf(stringResource(R.string.rule), stringResource(R.string.global), stringResource(R.string.direct))
-    LiteSegments(labels, modes.indexOf(client.state.mode).coerceAtLeast(0)) {
-        if (modes[it] != client.state.mode) client.send("mode", "mode" to modes[it])
+    val labels = listOf(tr(R.string.rule), tr(R.string.global), tr(R.string.direct))
+    val state = client.state
+    LiteSegments(labels, modes.indexOf(state.mode).coerceAtLeast(0), onCanvas = true,
+        enabled = state.phase == "running" && !state.busy) {
+        if (modes[it] != state.mode) client.send("mode", "mode" to modes[it])
     }
 }
 
+internal fun nodeDetails(protocol: String, udp: Boolean, group: String = ""): String {
+    val kind = when (protocol.lowercase(Locale.ROOT)) {
+        "shadowsocks" -> "SS"
+        "shadowsocksr" -> "SSR"
+        "http", "https", "socks5", "vmess", "vless" -> protocol.uppercase(Locale.ROOT)
+        else -> protocol
+    }
+    return listOf(group, kind, if (udp) "UDP" else "").filter { it.isNotBlank() }.joinToString(" · ")
+}
+
 @Composable
-private fun NodeStrip(state: Overview, expanded: Boolean, upward: Boolean, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-        .background(palette.surfaceContainerLow).clickable(onClick = click).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Glyph(R.drawable.ic_globe_02, tint = palette.primary, size = 19.dp)
-        Text(when {
-            state.mode == "direct" -> stringResource(R.string.direct)
-            state.node.isNotBlank() -> state.node
-            else -> stringResource(R.string.nodes)
-        }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Glyph(if (upward != expanded) R.drawable.ic_arrow_up_01 else R.drawable.ic_arrow_down_01,
-            size = 16.dp, tint = palette.primary)
+private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
+    val direct = state.mode == "direct"
+    val label = when {
+        direct -> tr(R.string.direct)
+        state.node.isNotBlank() -> state.node
+        else -> tr(R.string.mobile_select_exit)
+    }
+    val fill = palette.homeNodeFill
+    val ink = if (palette.isDark) palette.onSurface else palette.onPrimaryContainer
+    val interactions = remember { MutableInteractionSource() }
+    Row(Modifier.fillMaxWidth().clip(CircleShape)
+        .componentSurface(ComponentPart.Select, CircleShape, fill, interactions, active = expanded) { background(fill) }
+        .clickable(interactionSource = interactions, indication = LocalIndication.current,
+            role = Role.Button, onClick = click).height(NodeStripHeight)
+        .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally)) {
+        RegionBadge(if (direct) "" else state.region)
+        Text(label, Modifier.weight(1f, fill = false), color = ink,
+            fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!direct && state.node.isNotEmpty()) DelayLabel(state.nodeDelay)
+        Glyph(if (expanded) R.drawable.ic_arrow_down_01 else R.drawable.ic_arrow_up_01,
+            size = 16.dp, tint = if (palette.isDark) palette.onSurfaceVariant else ink)
     }
 }

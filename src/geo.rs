@@ -181,6 +181,26 @@ fn stage_entries(bundled_dir: &Path, dir: &Path, entries: &[(&str, &str)]) -> Re
     Ok(())
 }
 
+/// An empty edit keeps the last successful source on either platform.
+pub fn source(typed: &str, saved: &str) -> String {
+    let typed = typed.trim();
+    if typed.is_empty() { saved } else { typed }.to_owned()
+}
+
+/// Mobile entries are public data sources, never credential storage.
+pub fn public_source(url: &str) -> bool {
+    url.is_empty()
+        || (url.len() <= 2048
+            && !url.chars().any(char::is_control)
+            && url::Url::parse(url).is_ok_and(|u| {
+                u.scheme() == "https"
+                    && u.has_host()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.fragment().is_none()
+            }))
+}
+
 pub fn valid_source(url: &str) -> bool {
     url.is_empty() || url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host())
 }
@@ -444,6 +464,31 @@ mod tests {
         assert!(valid_source(DEFAULT_SITE));
         assert!(!valid_source("http://example.org/geosite.dat"));
         assert!(!valid_source("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn edits_preserve_blank_sources_and_reject_private_mobile_urls() {
+        assert_eq!(source(" \n", DEFAULT_SITE), DEFAULT_SITE);
+        assert_eq!(
+            source(" https://qa.invalid/data ", DEFAULT_SITE),
+            "https://qa.invalid/data"
+        );
+        assert_eq!(source("", ""), "");
+        assert!(public_source("") && public_source(DEFAULT_SITE) && public_source(DEFAULT_MMDB));
+        for endpoint in [
+            "http://qa.invalid",
+            "https://key@qa.invalid/q",
+            "https://a:b@qa.invalid/",
+            "https://qa.invalid/#private",
+            "https://qa.invalid/\nfolder",
+            "file:///test",
+        ] {
+            assert!(!public_source(endpoint));
+        }
+        assert!(!public_source(&format!(
+            "https://qa.invalid/{}",
+            "a".repeat(2048)
+        )));
     }
 
     #[test]

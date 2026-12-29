@@ -1,7 +1,12 @@
 use super::*;
 use crate::ui::icons::ICON_EXPORT;
+#[cfg(test)]
+use clashlite::logs::view::core_level_bit;
+use clashlite::logs::view::{
+    ALL_CORE_LEVELS, count_levels, ordered, repeat_runs, visible_rows_mask,
+};
+pub(in crate::ui) use clashlite::logs::view::{CORE_LEVELS, DEFAULT_CORE_LEVELS, Snapshot};
 use clashlite::logs::{LOG_PAGE, LogRow, visible_rows};
-use std::{collections::VecDeque, sync::Arc};
 
 #[cfg(target_os = "macos")]
 const MONO_FONT: &str = "SF Mono";
@@ -17,13 +22,6 @@ const ICON_APP_EVENTS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const ICON_CORE_LOGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>"##;
 const ICON_FILTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h6M15 8h6"/><circle cx="12" cy="8" r="2.5"/><path d="M3 16h10M19 16h2"/><circle cx="16" cy="16" r="2.5"/></svg>"##;
 const ICON_SORT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m21 16-4 4-4-4m4 4V4M3 8l4-4 4 4M7 4v16"/></svg>"##;
-
-// Session buffers use copy-on-write, so pausing does not stop either producer.
-#[derive(Clone, PartialEq)]
-pub(in crate::ui) struct Snapshot {
-    events: Arc<VecDeque<LogRow>>,
-    core: Arc<VecDeque<clashlite::logs::Entry>>,
-}
 
 fn level_dot(level: &str) -> View {
     status_dot(
@@ -47,20 +45,6 @@ fn copy_log_line(i: Inputs, line: String) {
     });
 }
 
-pub(in crate::ui) const CORE_LEVELS: [&str; 4] = ["DEBUG", "INFO", "WARN", "ERROR"];
-pub(in crate::ui) const DEFAULT_CORE_LEVELS: u8 = 0b1110;
-const ALL_CORE_LEVELS: u8 = 0b1111;
-
-fn core_level_bit(level: &str) -> u8 {
-    match level {
-        "DEBUG" => 1 << 0,
-        "INFO" => 1 << 1,
-        "WARN" => 1 << 2,
-        "ERROR" => 1 << 3,
-        _ => 0,
-    }
-}
-
 fn core_level_label(mask: u8, all_label: &'static str) -> String {
     if mask & ALL_CORE_LEVELS == ALL_CORE_LEVELS {
         return all_label.to_owned();
@@ -76,60 +60,6 @@ fn core_level_label(mask: u8, all_label: &'static str) -> String {
     } else {
         picked.join(" · ")
     }
-}
-
-fn visible_rows_mask<'a>(
-    entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>,
-    mask: u8,
-    query: &str,
-    limit: usize,
-) -> (usize, Vec<LogRow>) {
-    let capacity = limit.min(LOG_PAGE);
-    let mut rows = Vec::with_capacity(capacity);
-    let mut total = 0;
-    for (time, entry_level, msg) in entries {
-        if mask & core_level_bit(entry_level) == 0 {
-            continue;
-        }
-        if !query.is_empty() && !msg.to_lowercase().contains(query) {
-            continue;
-        }
-        total += 1;
-        if rows.len() < limit {
-            rows.push((time, entry_level.to_owned(), msg.to_owned()));
-        }
-    }
-    (total, rows)
-}
-
-fn repeat_runs(rows: &[LogRow]) -> Vec<std::ops::Range<usize>> {
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let mut runs = Vec::new();
-    let mut start = 0;
-    for i in 1..rows.len() {
-        if rows[i].1 != rows[start].1 || rows[i].2 != rows[start].2 {
-            runs.push(start..i);
-            start = i;
-        }
-    }
-    runs.push(start..rows.len());
-    runs
-}
-
-fn count_levels<'a>(entries: impl IntoIterator<Item = &'a str>, levels: &[&str]) -> Vec<usize> {
-    let mut counts = vec![0usize; levels.len()];
-    for entry_level in entries {
-        counts[0] += 1;
-        for (idx, &lvl) in levels.iter().enumerate().skip(1) {
-            if entry_level == lvl {
-                counts[idx] += 1;
-                break;
-            }
-        }
-    }
-    counts
 }
 
 pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
@@ -166,13 +96,6 @@ pub(in crate::ui) fn logs_layout(i: Inputs, dock: Option<f32>) -> impl IntoEleme
     let level = (tab != 0).then(|| levels[tab]);
     let limit = LOG_PAGE * (f.page.get() + 1);
 
-    fn ordered<T>(entries: &VecDeque<T>, ascending: bool) -> Box<dyn Iterator<Item = &T> + '_> {
-        if ascending {
-            Box::new(entries.iter().rev())
-        } else {
-            Box::new(entries.iter())
-        }
-    }
     let (level_counts, total, matching): (Vec<usize>, usize, Vec<LogRow>) = if core {
         let entries = paused
             .as_ref()
@@ -209,10 +132,7 @@ pub(in crate::ui) fn logs_layout(i: Inputs, dock: Option<f32>) -> impl IntoEleme
         false,
         true,
         move || {
-            i.log_snapshot.set((!is_paused).then(|| Snapshot {
-                events: session::events(),
-                core: session::core_logs(),
-            }));
+            i.log_snapshot.set((!is_paused).then(session::log_snapshot));
         },
     )
     .test_id("logs-pause-btn");

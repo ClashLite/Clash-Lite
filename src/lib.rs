@@ -42,6 +42,7 @@ pub mod mac_lite;
 pub mod network;
 pub mod platform;
 pub mod preferences;
+pub mod probes;
 pub mod proxy;
 #[cfg(feature = "qr")]
 pub mod qr;

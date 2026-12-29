@@ -118,6 +118,10 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<Vec<Provider>>,
     pub groups: Vec<Group>,
+    /// The controller may keep a manual pin while routing through a healthy
+    /// fallback. Keep the preference distinct from Group::now (live traffic).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixed_targets: BTreeMap<String, String>,
     pub nodes: BTreeMap<String, Node>,
     pub mode: ProxyMode,
 }
@@ -498,11 +502,16 @@ fn snapshot(value: Value, mode: ProxyMode) -> Reply {
             && ((name == GLOBAL && mode == ProxyMode::Global)
                 || !p["hidden"].as_bool().unwrap_or_default())
         {
+            let pinned = p["fixed"]
+                .as_str()
+                .filter(|n| !n.is_empty() && matches!(kind.as_str(), "URLTest" | "Fallback"));
+            if let Some(target) = pinned {
+                data.fixed_targets.insert(name.clone(), target.to_owned());
+            }
             data.groups.push(Group {
                 name: name.clone(),
                 kind,
-                fixed: p["fixed"].as_str().is_some_and(|n| !n.is_empty())
-                    && matches!(p["type"].as_str(), Some("URLTest" | "Fallback")),
+                fixed: pinned.is_some(),
                 now: p["now"].as_str().unwrap_or_default().into(),
                 members: strings(&p["all"]),
             });
@@ -1486,6 +1495,24 @@ rules:
         assert_eq!(data.groups[0].members, ["A"]);
         assert!(!serde_json::to_string(&data).unwrap().contains("private"));
         assert_eq!(segment("a /?#"), "a%20%2F%3F%23");
+    }
+    #[test]
+    fn manual_pin_and_healthy_fallback_are_different_fields() {
+        let value = json!({"proxies":{
+            "Auto":{"type":"URLTest","now":"A","fixed":"B","all":["A","B"]},
+            "Backup":{"type":"Fallback","now":"A","fixed":"","all":["A","B"]},
+            "Selector":{"type":"Selector","now":"A","fixed":"B","all":["A","B"]},
+            "Hidden":{"type":"Fallback","hidden":true,"fixed":"A","all":["A","B"]},
+        }});
+        let data = snapshot(value, ProxyMode::Rule).unwrap();
+        assert_eq!(
+            data.fixed_targets,
+            BTreeMap::from([("Auto".into(), "B".into())])
+        );
+        let auto = data.groups.iter().find(|g| g.name == "Auto").unwrap();
+        assert!(auto.fixed);
+        assert_eq!(resolve_exit(&data, auto).unwrap().1, "A");
+        assert_eq!(data.groups.iter().filter(|g| g.fixed).count(), 1);
     }
     #[test]
     #[ignore = "requires packaged core"]

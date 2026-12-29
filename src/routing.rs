@@ -1,3 +1,5 @@
+pub mod editor;
+
 use crate::i18n::t;
 use serde_yaml::Value;
 use std::collections::BTreeMap;
@@ -30,7 +32,38 @@ pub struct Routes {
     #[serde(flatten)]
     pub apps: BTreeMap<String, String>,
 }
+pub struct SiteCorrection {
+    pub host: String,
+    pub package: String,
+    pub target: String,
+}
+
 impl Routes {
+    /// An Android package can also be a legitimate domain. Never move it
+    /// automatically or when a case-insensitive comparison is ambiguous.
+    pub fn site_correction<'a>(
+        &self,
+        host: &str,
+        packages: impl IntoIterator<Item = &'a str>,
+    ) -> Option<SiteCorrection> {
+        let target = self.sites.get(host)?;
+        if self.apps.keys().any(|name| name.eq_ignore_ascii_case(host)) {
+            return None;
+        }
+        let mut found = packages
+            .into_iter()
+            .filter(|name| name.eq_ignore_ascii_case(host));
+        let package = found.next()?;
+        if found.next().is_some() || validate_process(package).is_err() {
+            return None;
+        }
+        Some(SiteCorrection {
+            host: host.to_owned(),
+            package: package.into(),
+            target: target.clone(),
+        })
+    }
+
     /// Only convert the exact mapping the user confirmed. Never overwrite an app rule.
     pub(crate) fn convert_site_to_app(
         &mut self,
@@ -67,6 +100,17 @@ impl Routes {
             .chain(self.custom.iter().map(|rule| &rule.target))
             .chain(self.smart.iter().map(|active| &active.settings.target))
             .chain(self.groups.iter().flat_map(|group| &group.members))
+            .chain(self.chains.iter().flat_map(|chain| &chain.hops))
+    }
+
+    /// The custom editor must not silently redirect another feature's overrides.
+    pub fn has_external_reference(&self, name: &str) -> bool {
+        self.apps
+            .values()
+            .chain(self.sites.values())
+            .chain(self.overrides.iter().map(|(_, target)| target))
+            .chain(self.smart.iter().map(|active| &active.settings.target))
+            .any(|target| target == name)
     }
 
     // Only report names referenced by local rules. The rejected profile is never saved.
@@ -85,6 +129,7 @@ impl Routes {
         known.insert("DIRECT");
         known.insert("REJECT");
         known.extend(self.groups.iter().map(|g| g.name.as_str()));
+        known.extend(self.chains.iter().map(|c| c.name.as_str()));
         for key in ["proxies", "proxy-groups"] {
             if let Some(items) = v[key].as_sequence() {
                 known.extend(items.iter().filter_map(|item| item["name"].as_str()));
@@ -101,8 +146,12 @@ impl Routes {
     pub fn retain_missing(&self, missing: &mut Vec<String>) {
         if !missing.is_empty() {
             let targets: std::collections::HashSet<_> = self.targets().collect();
-            let group_names: std::collections::HashSet<&str> =
-                self.groups.iter().map(|g| g.name.as_str()).collect();
+            let group_names: std::collections::HashSet<&str> = self
+                .groups
+                .iter()
+                .map(|g| g.name.as_str())
+                .chain(self.chains.iter().map(|c| c.name.as_str()))
+                .collect();
             missing.retain(|name| targets.contains(name) && !group_names.contains(name.as_str()));
         }
     }
@@ -302,16 +351,26 @@ fn merge_yaml(dst: &mut Value, src: Value, root: bool) {
     }
 }
 
-pub fn apply_patch(v: &mut Value, raw: &str) -> Result<()> {
+fn parsed_patch(raw: &str) -> Result<Option<Value>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let patch: Value = serde_yaml::from_str(trimmed).map_err(|_| t().routing.invalid_patch)?;
     if !patch.is_mapping() {
         return Err(t().routing.invalid_patch);
     }
-    merge_yaml(v, patch, true);
+    Ok(Some(patch))
+}
+
+pub fn validate_patch(raw: &str) -> Result<()> {
+    parsed_patch(raw).map(|_| ())
+}
+
+pub fn apply_patch(v: &mut Value, raw: &str) -> Result<()> {
+    if let Some(patch) = parsed_patch(raw)? {
+        merge_yaml(v, patch, true);
+    }
     Ok(())
 }
 
@@ -373,28 +432,14 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
         check_target_in(&known, target)?;
         rules.push(Value::String(format!("PROCESS-NAME,{process},{target}")));
     }
-    let mut sites = BTreeMap::new();
-    if let Some(target) = routes.sites.get(GITHUB) {
-        for host in [
-            "github.com",
-            "githubusercontent.com",
-            "githubassets.com",
-            "ghcr.io",
-        ] {
-            sites.insert(host, target);
-        }
+    if routes
+        .sites
+        .keys()
+        .any(|host| host != GITHUB && domain(host).as_ref() != Some(host))
+    {
+        return Err(t().routing.invalid_site);
     }
-    for (host, target) in &routes.sites {
-        if host == GITHUB {
-            continue;
-        }
-        if domain(host).as_ref() != Some(host) {
-            return Err(t().routing.invalid_site);
-        }
-        sites.insert(host.as_str(), target);
-    }
-    let mut sites: Vec<_> = sites.into_iter().collect();
-    sites.sort_by_key(|(host, _)| std::cmp::Reverse(host.len()));
+    let sites = expanded_sites(routes);
     for (host, target) in sites {
         check_target_in(&known, target)?;
         rules.push(Value::String(format!("DOMAIN-SUFFIX,{host},{target}")));
@@ -437,6 +482,31 @@ pub fn overlay_in(v: &mut Value, routes: &Routes, dir: &std::path::Path) -> Resu
         apply_patch(v, patch)?;
     }
     Ok(())
+}
+
+/// Explicit entries supersede presets at the same suffix. Keep the editor
+/// preview and the actual config on exactly the same expansion and ordering.
+fn expanded_sites(routes: &Routes) -> Vec<(&str, &str)> {
+    let mut sites = BTreeMap::new();
+    if let Some(target) = routes.sites.get(GITHUB) {
+        for host in [
+            "github.com",
+            "githubusercontent.com",
+            "githubassets.com",
+            "ghcr.io",
+        ] {
+            sites.insert(host, target.as_str());
+        }
+    }
+    for (host, target) in &routes.sites {
+        if host == GITHUB {
+            continue;
+        }
+        sites.insert(host.as_str(), target.as_str());
+    }
+    let mut sites: Vec<_> = sites.into_iter().collect();
+    sites.sort_by_key(|(host, _)| std::cmp::Reverse(host.len()));
+    sites
 }
 
 /// Rule types a user can add on top of the profile.
@@ -483,7 +553,9 @@ impl Custom {
         let value = self.value.trim();
         let ok = valid_field(value)
             && match self.kind.as_str() {
-                "DOMAIN" | "DOMAIN-SUFFIX" => domain(value).is_some_and(|d| d == value),
+                "DOMAIN" | "DOMAIN-SUFFIX" => {
+                    domain(value).is_some_and(|d| d.eq_ignore_ascii_case(value))
+                }
                 "DOMAIN-KEYWORD" => !value.contains(char::is_whitespace),
                 "IP-CIDR" => value.split_once('/').is_some_and(|(ip, bits)| {
                     let max = match ip.parse::<std::net::IpAddr>() {
@@ -529,6 +601,18 @@ pub struct RuleSet {
     pub url: String,
     pub behavior: String,
     pub format: String,
+}
+
+impl RuleSet {
+    /// Shared by the editor and the final YAML overlay, which also checks the profile's names.
+    pub fn valid_definition(&self) -> bool {
+        valid_field(&self.name)
+            && url::Url::parse(self.url.trim())
+                .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+            && BEHAVIORS.contains(&self.behavior.as_str())
+            && FORMATS.contains(&self.format.as_str())
+            && !(self.format == "mrs" && self.behavior == "classical")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -993,15 +1077,7 @@ fn add_rule_sets(v: &mut Value, sets: &[RuleSet]) -> Result<()> {
         .as_mapping_mut()
         .ok_or(t().routing.invalid_rule_set)?;
     for (index, set) in sets.iter().enumerate() {
-        let url_ok = url::Url::parse(set.url.trim())
-            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host());
-        if !valid_field(&set.name)
-            || providers.contains_key(set.name.as_str())
-            || !url_ok
-            || !BEHAVIORS.contains(&set.behavior.as_str())
-            || !FORMATS.contains(&set.format.as_str())
-            || (set.format == "mrs" && set.behavior == "classical")
-        {
+        if !set.valid_definition() || providers.contains_key(set.name.as_str()) {
             return Err(t().routing.invalid_rule_set);
         }
         let ext = if set.format == "text" {
@@ -1045,9 +1121,7 @@ impl Rule {
                 .map(str::trim)
                 == Some(&self.line)
     }
-    // Keep the original condition, position and optional no-resolve flag intact.
-    pub fn retarget(&self, target: &str) -> Option<String> {
-        let mut parts: Vec<_> = self.line.split(',').collect();
+    fn target_slot(parts: &[&str]) -> Option<usize> {
         let kind = parts.first()?.trim().to_ascii_uppercase();
         let i = match kind.as_str() {
             "MATCH" | "FINAL" => 1,
@@ -1062,6 +1136,16 @@ impl Rule {
         {
             return None;
         }
+        Some(i)
+    }
+    pub fn original_target(&self) -> Option<&str> {
+        let parts: Vec<_> = self.line.split(',').collect();
+        Some(parts[Self::target_slot(&parts)?].trim())
+    }
+    // Keep the original condition, position and optional no-resolve flag intact.
+    pub fn retarget(&self, target: &str) -> Option<String> {
+        let mut parts: Vec<_> = self.line.split(',').collect();
+        let i = Self::target_slot(&parts)?;
         parts[i] = target;
         Some(parts.join(","))
     }
@@ -1232,19 +1316,32 @@ fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
     }
 }
 
+// Concord applies a case-insensitive glob to the full ASCII hostname. A
+// star can cross dots and match zero characters. A question mark matches one.
+// Track only the last star, avoiding recursion on repeated wildcards.
 fn wildcard_matches(pattern: &str, host: &str) -> bool {
-    let pat: Vec<&str> = pattern.split('.').collect();
-    let labels: Vec<&str> = host.split('.').collect();
-    fn rec(p: &[&str], h: &[&str]) -> bool {
-        match (p.first(), h.first()) {
-            (None, None) => true,
-            (Some(&"+"), _) => rec(&p[1..], h) || (!h.is_empty() && rec(p, &h[1..])),
-            (Some(&"*"), Some(_)) => rec(&p[1..], &h[1..]),
-            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => rec(&p[1..], &h[1..]),
-            _ => false,
+    let (p, h) = (pattern.as_bytes(), host.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    let mut star = None;
+    while j < h.len() {
+        if p.get(i) == Some(&b'*') {
+            i += 1;
+            star = Some((i, j));
+        } else if p
+            .get(i)
+            .is_some_and(|v| *v == b'?' || v.eq_ignore_ascii_case(&h[j]))
+        {
+            i += 1;
+            j += 1;
+        } else if let Some((resume, previous)) = star {
+            i = resume;
+            j = previous + 1;
+            star = Some((resume, j));
+        } else {
+            return false;
         }
     }
-    rec(&pat, &labels)
+    p[i..].iter().all(|v| *v == b'*')
 }
 
 fn domain_suffix_matches(host: &str, suffix: &str) -> bool {
@@ -1270,8 +1367,8 @@ fn eval_rule_line(
         "DOMAIN-WILDCARD" => Some(host.is_some_and(|h| wildcard_matches(value, h))),
         "IP-CIDR" | "IP-CIDR6" => Some(ip.is_some_and(|addr| ip_in_cidr(addr, value))),
         "MATCH" | "FINAL" => Some(true),
-        "GEOSITE" | "GEOIP" | "RULE-SET" => None,
-        _ => Some(false),
+        // Process, port, network, Geo and logical rules need runtime context.
+        _ => None,
     }
 }
 
@@ -1300,35 +1397,22 @@ pub fn match_rule(input: &str, routes: &Routes, profile_rules: &[Rule]) -> Optio
     let host_ref = host.as_deref();
 
     // 1. Site routes (longest suffix first, expanding built-in GitHub preset).
-    let mut sites: Vec<(&str, &str)> = Vec::new();
-    if let Some(target) = routes.sites.get(GITHUB) {
-        for h in [
-            "github.com",
-            "githubusercontent.com",
-            "githubassets.com",
-            "ghcr.io",
-        ] {
-            sites.push((h, target.as_str()));
-        }
-    }
-    for (h, target) in &routes.sites {
-        if h != GITHUB {
-            sites.push((h.as_str(), target.as_str()));
-        }
-    }
-    sites.sort_by_key(|(h, _)| std::cmp::Reverse(h.len()));
+    let sites = expanded_sites(routes);
+    // The query lacks an application identity. A package override or a patch
+    // that replaces the generated rules can change the live outcome.
+    let mut saw_dynamic =
+        !routes.apps.is_empty() || routes.patch.as_ref().is_some_and(|v| !v.trim().is_empty());
     for (suffix, target) in sites {
         if host_ref.is_some_and(|h| domain_suffix_matches(h, suffix)) {
             return Some(RuleMatch {
                 source: MatchSource::Site,
                 line: format!("DOMAIN-SUFFIX,{suffix},{target}"),
                 target: target.to_owned(),
-                saw_dynamic: false,
+                saw_dynamic,
             });
         }
     }
 
-    let mut saw_dynamic = false;
     // 2. Custom rules in user order.
     for rule in &routes.custom {
         let kind = rule.kind.to_ascii_uppercase();
@@ -1346,6 +1430,7 @@ pub fn match_rule(input: &str, routes: &Routes, profile_rules: &[Rule]) -> Optio
         }
     }
 
+    saw_dynamic |= routes.smart.is_some();
     // 3. Main-scope profile rules, applying any saved retarget override.
     // Indexed once so each profile rule is an O(1) lookup instead of a scan
     // over every saved override; first saved target wins, as in `target`.
@@ -2031,6 +2116,76 @@ rules:
     }
 
     #[test]
+    fn matcher_follows_explicit_sites_globs_and_runtime_precedence() {
+        let mut routes = Routes::default();
+        routes.sites.insert(GITHUB.into(), "Preset".into());
+        routes.sites.insert("github.com".into(), "Explicit".into());
+        routes.sites.insert("docs.github.com".into(), "Docs".into());
+        let mut config: Value =
+            serde_yaml::from_str("proxy-groups: [{name: Preset}, {name: Explicit}, {name: Docs}]")
+                .unwrap();
+        overlay(&mut config, &routes).unwrap();
+        for (host, want) in [
+            ("github.com", "Explicit"),
+            ("www.github.com", "Explicit"),
+            ("docs.github.com", "Docs"),
+            ("cdn.githubassets.com", "Preset"),
+        ] {
+            let hit = match_rule(host, &routes, &[]).unwrap();
+            assert_eq!(hit.target, want);
+            assert!(
+                config["rules"]
+                    .as_sequence()
+                    .unwrap()
+                    .contains(&Value::String(hit.line))
+            );
+        }
+        for (pattern, host, expected) in [
+            ("*.edge.test", "two.one.edge.test", true),
+            ("*.edge.test", "edge.test", false),
+            ("pic?.media.test", "pic0.media.test", true),
+            ("pic?.media.test", "pic10.media.test", false),
+            ("node*.part.test", "node42.part.test", true),
+            ("node*.part.test", "node.part.test", true),
+            ("node*.part.test", "my-node.part.test", false),
+            ("Ab**C*D", "aBCd", true),
+        ] {
+            assert_eq!(wildcard_matches(pattern, host), expected, "{host}");
+        }
+        routes.apps.insert("org.qa.alpha".into(), "DIRECT".into());
+        assert!(match_rule("github.com", &routes, &[]).unwrap().saw_dynamic);
+        routes.apps.clear();
+        let fallback = Rule {
+            line: "MATCH,Proxy".into(),
+            index: 2,
+            scope: String::new(),
+            category: 0,
+        };
+        for prior in [
+            "NETWORK,TCP,DIRECT",
+            "PROCESS-NAME,org.qa.alpha,DIRECT",
+            "DST-PORT,8080,DIRECT",
+            "AND,((NETWORK,TCP),(DST-PORT,443)),REJECT",
+        ] {
+            let hit = match_rule(
+                "demo.test",
+                &routes,
+                &[
+                    Rule {
+                        line: prior.into(),
+                        index: 1,
+                        ..fallback.clone()
+                    },
+                    fallback.clone(),
+                ],
+            )
+            .unwrap();
+            assert_eq!(hit.target, "Proxy");
+            assert!(hit.saw_dynamic, "{prior}");
+        }
+    }
+
+    #[test]
     fn batch_rules_and_match_rule_precedence() {
         let parsed = parse_custom_rules_batch(
             "# comment\n\nDOMAIN-SUFFIX,Example.com,DIRECT\nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n",
@@ -2039,6 +2194,7 @@ rules:
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].kind, "DOMAIN-SUFFIX");
         assert_eq!(parsed[1].value, "10.0.0.0/8");
+        assert!(parsed[0].line(&Value::Null).is_ok());
         assert_eq!(
             export_custom_rules(&parsed),
             "DOMAIN-SUFFIX,Example.com,DIRECT\nIP-CIDR,10.0.0.0/8,DIRECT"

@@ -4,21 +4,70 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
 }
 
+// Official identity is opt-in and never signs or installs anything. Only release
+// tasks exist in this configuration. The default build remains the independent Dev.
+val upgradeCode = providers.gradleProperty("clashLiteUpgradeCode").orNull?.toInt()?.also {
+    require(it in 8..2_100_000_000) { "Upgrade versionCode must be greater than 7" }
+}
+// Use one experimental Dev APK on Android 8.0, 8.1 and 9. Production still requires API 29.
+val runtimeApi = providers.gradleProperty("clashLiteMinApi").orNull?.toInt() ?: 29
+require(runtimeApi == 29 || (upgradeCode == null && runtimeApi == 26)) {
+    "Only the isolated Dev build supports the API 26 experiment"
+}
+// Side-by-side size measurements use the Dev application ID and Android debug
+// certificate. The shared runtime path is opt-in, never inferred from disk.
+val measureDev = providers.gradleProperty("clashLiteMeasureDev").orNull?.toBooleanStrict() ?: false
+val sharedCore = providers.gradleProperty("clashLiteSharedCore").orNull?.let {
+    rootDir.parentFile.resolve(it).also { path -> require(path.isFile) { "Missing shared Concord input" } }
+}
+require(!measureDev || upgradeCode == null) { "Dev measurements cannot use the upgrade identity" }
+require(sharedCore == null || measureDev) { "Shared Concord requires -PclashLiteMeasureDev=true" }
+val clientVersion = rootDir.parentFile.resolve("Cargo.toml").readLines()
+    .dropWhile { it.trim() != "[workspace.package]" }.first { it.startsWith("version = ") }
+    .substringAfter('=').trim().removeSurrounding("\"")
+
+// 仅同步在关于页列出的声明，避免把整个桌面资源目录带进 Android 包。
+val androidNotices by tasks.registering(Sync::class) {
+    into(layout.buildDirectory.dir("generated/licenseAssets"))
+    into("notices") {
+        from("../../third_party") { include("Concord-LICENSE.txt", "Concord-THIRD_PARTY_NOTICES.md") }
+        from("../../assets/ui") { include("LICENSE-lucide.txt") }
+        from("../../assets/marks") { include("LICENSE-devicon.txt") }
+    }
+}
+
+val compactGeo by tasks.registering(Exec::class) {
+    workingDir(rootDir.parentFile)
+    inputs.files("../../scripts/android_compose.py", "../../scripts/android.py", "../../scripts/geodata.lock")
+    inputs.dir("../../assets/geo")
+    val aar = layout.buildDirectory.file("generated/compact/geodata-bundle.aar")
+    outputs.file(aar)
+    commandLine(providers.gradleProperty("python").orElse("python").get(),
+        "scripts/android_compose.py", "--compact-geo", "--output", aar.get().asFile)
+}
+
 android {
     namespace = "app.clashlite"
     compileSdk = 36
     ndkVersion = "27.2.12479018"
     androidResources { localeFilters += listOf("en", "zh") }
+    // The language selected in Settings also works offline after installing a bundle.
+    bundle.language.enableSplit = false
     defaultConfig {
-        applicationId = "app.clashlite.android"
+        applicationId = if (upgradeCode == null) "app.clashlite.android" else "app.clashlite"
+        manifestPlaceholders["clashLiteLabel"] = if (upgradeCode == null) "ClashLite Dev" else "ClashLite"
         ndk { abiFilters += "arm64-v8a" }
-        minSdk = 29
+        minSdk = runtimeApi
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.6.2"
+        versionCode = upgradeCode ?: 5
+        versionName = clientVersion
+    }
+    if (upgradeCode != null) {
+        sourceSets.getByName("release").manifest.srcFile("src/upgrade/AndroidManifest.xml")
     }
     sourceSets.getByName("main") {
         java.srcDir("../java/src")
+        assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets"))
         res.srcDir("../res")
         jniLibs.srcDir(layout.buildDirectory.dir("generated/engine"))
     }
@@ -38,16 +87,30 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        if (measureDev) create("measure") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
+}
+
+androidComponents.beforeVariants { variant ->
+    if (measureDev && variant.buildType != "measure") variant.enable = false
+    if (upgradeCode != null && variant.buildType != "release") variant.enable = false
 }
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    implementation(files("../libs/geodata-bundle.aar", "../libs/hev-socks5-tunnel.aar"))
+    if (sharedCore != null) implementation(files(compactGeo))
+    else implementation(files("../libs/geodata-bundle.aar"))
+    // The fallback relay declares minSdk 29. Earlier devices hand the TUN to
+    // Concord directly. Do not override a dependency's manifest requirement.
+    if (runtimeApi >= 29) implementation(files("../libs/hev-socks5-tunnel.aar"))
     implementation(platform("androidx.compose:compose-bom:2025.06.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3")
@@ -57,15 +120,20 @@ dependencies {
 val prepareEngine by tasks.registering(Exec::class) {
     workingDir(rootDir.parentFile)
     commandLine(providers.gradleProperty("python").orElse("python").get(),
-        "scripts/android_compose.py", "--output", layout.buildDirectory.dir("generated/engine").get().asFile)
+        "scripts/android_compose.py", "--min-api", runtimeApi.toString(),
+        "--output", layout.buildDirectory.dir("generated/engine").get().asFile)
+    if (upgradeCode != null) args("--upgrade-code", upgradeCode.toString())
+    if (sharedCore != null) args("--shared-core", sharedCore)
 }
-tasks.named("preBuild") { dependsOn(prepareEngine) }
+tasks.named("preBuild") { dependsOn(prepareEngine, androidNotices) }
 
+val devVariant = if (measureDev) "measure" else "debug"
+val variantSuffix = devVariant.replaceFirstChar { it.uppercase() }
 val verifyDevRuntime by tasks.registering(Exec::class) {
-    dependsOn("packageDebug")
+    dependsOn("package$variantSuffix")
     workingDir(rootDir.parentFile)
     commandLine(providers.gradleProperty("python").orElse("python").get(), "scripts/android_compose.py",
         "--output", layout.buildDirectory.dir("generated/engine").get().asFile,
-        "--verify-apk", layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile)
+        "--verify-apk", layout.buildDirectory.file("outputs/apk/$devVariant/app-$devVariant.apk").get().asFile)
 }
-tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn(verifyDevRuntime) }
+tasks.matching { it.name == "assemble$variantSuffix" }.configureEach { dependsOn(verifyDevRuntime) }

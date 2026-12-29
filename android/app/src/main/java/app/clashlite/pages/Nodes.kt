@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -17,23 +18,70 @@ import app.clashlite.R
 import app.clashlite.android.*
 import app.clashlite.ui.*
 import kotlinx.coroutines.*
-import org.json.JSONObject
-import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import app.clashlite.home.ModeChooser
-import app.clashlite.home.countryFlag
+import app.clashlite.home.nodeDetails
 
-private data class Server(val name: String, val kind: String, val ms: Int, val selected: Boolean, val region: String)
-private data class Group(val name: String, val kind: String)
-private data class Members(
+internal data class Server(val name: String, val kind: String, val ms: Int, val selected: Boolean,
+    val region: String, val udp: Boolean, val favorite: Boolean = false)
+internal data class Group(val name: String, val kind: String)
+internal data class Members(
     val groups: List<Group>, val group: String, val current: String, val exit: String, val selectable: Boolean,
-    val rows: List<Server>, val count: Int, val empty: Boolean
-)
+    val rows: List<Server>, val count: Int, val empty: Boolean,
+    val fixed: Boolean = false, val countries: List<String> = emptyList(), val editable: Boolean = false,
+    val revision: Long = 0, val fixedTarget: String = ""
+) {
+    val kind get() = groups.firstOrNull { it.name == group }?.kind.orEmpty()
+    val automatic get() = kind == "URLTest" || kind == "Fallback"
+    val usingFallback get() = automatic && fixed && fixedTarget.isNotEmpty() && fixedTarget != current
+    fun acknowledges(name: String): Boolean = if (automatic) {
+        fixed && fixedTarget.ifBlank { current } == name
+    } else current == name
+    fun sameChoice(node: Server) = if (usingFallback) node.name == fixedTarget else node.selected
+}
+
+// 只清理装饰性的地球前缀，不改变传给内核的原名，也不合并重名分组。
+internal fun groupLabels(groups: List<Group>): List<String> {
+    val labels = groups.map { group ->
+        group.name.trim().replaceFirst(GlobePrefix, "").ifBlank { group.name }
+    }
+    val counts = labels.groupingBy { it }.eachCount()
+    return labels.mapIndexed { index, label -> if (counts[label] == 1) label else groups[index].name }
+}
+
+private val GlobePrefix = Regex("^(?:(?:🌐|🌍|🌎|🌏)\uFE0F?\\s*)+")
 
 @Composable
-private fun groupType(kind: String) = when (kind) {
+private fun GroupTabs(page: Members, onCanvas: Boolean, enabled: Boolean = true, choose: (String) -> Unit) {
+    if (page.groups.isEmpty()) return
+    val labels = remember(page.groups) { groupLabels(page.groups) }
+    val selected = page.groups.indexOfFirst { it.name == page.group }.coerceAtLeast(0)
+    if (labels.size == 1) {
+        Text(labels.first(), Modifier.fillMaxWidth().padding(vertical = 6.dp), color = palette.onSurfaceVariant,
+            fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    } else ScrollableSegments(labels, selected, onCanvas = onCanvas, enabled = enabled, fitLabels = true) {
+        if (it != selected) choose(page.groups[it].name)
+    }
+}
+
+internal fun nodeActionNotice(state: Overview, ready: Boolean, selectable: Boolean, selected: Boolean): Int? =
+    state.nodeEntryNotice(ready) ?: when {
+        state.busy -> R.string.mobile_busy
+        !selectable -> R.string.mobile_auto_group
+        selected -> R.string.mobile_same_node
+        else -> null
+    }
+
+private fun Members.noticeFor(state: Overview, ready: Boolean, node: Server): Int? =
+    nodeActionNotice(state, ready, selectable, sameChoice(node))?.let {
+        if (it == R.string.mobile_same_node && usingFallback) R.string.node_pin_fallback else it
+    }
+
+internal fun currentExit(actual: String, groupExit: String): String = actual.ifBlank { groupExit }
+
+@Composable
+internal fun groupType(kind: String) = when (kind) {
     "Selector" -> tr(R.string.manual)
     "URLTest" -> tr(R.string.auto)
     "LoadBalance" -> tr(R.string.balance)
@@ -41,70 +89,72 @@ private fun groupType(kind: String) = when (kind) {
     else -> kind
 }
 
-private suspend fun readMembers(
-    client: ServiceClient, group: String, text: String, pages: Int,
-    sorted: Boolean = false, hidden: Boolean = false, pinned: Boolean = false
-): Members? {
-    val rows = mutableListOf<Server>()
-    var result: JSONObject? = null
-    for (i in 0 until pages) {
-        val current = client.request("nodes", "group" to group, "search" to text,
-            "offset" to rows.size, "sort" to sorted, "hide" to hidden, "pinned" to pinned) ?: break
-        result = current
-        val chunk = current.array("rows").objects()
-        for (row in chunk) rows.add(Server(row.text("name"), row.text("kind"),
-            row.optInt("delay", -1), row.optBoolean("selected"), row.text("region")))
-        if (chunk.isEmpty() || rows.size >= current.getInt("count")) break
-    }
-    return result?.let { page ->
-        Members(page.array("groups").objects().map { Group(it.text("name"), it.text("kind")) },
-            page.text("group"), page.text("current"), page.text("exit"), page.optBoolean("selectable"),
-            rows.distinctBy(Server::name), page.optInt("count"), page.optBoolean("empty"))
-    }
-}
-
 @Composable
 internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     val state = client.state
     var search by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
-    var sorted by rememberSaveable { mutableStateOf(false) }
-    var hidden by rememberSaveable { mutableStateOf(false) }
-    var columns by rememberSaveable { mutableStateOf(false) }
-    var group by rememberSaveable(state.id, state.mode) { mutableStateOf("") }
-    val ready = state.phase == "running"
+    val byGroup = remember(state.id) { mutableStateMapOf<String, GroupFilter>() }
+    var columns by rememberSaveable { mutableStateOf(true) }
+    var group by remember(state.id, state.mode) { mutableStateOf("") }
+    val ready = state.nodeEntryNotice(client.ready) == null
     var data by remember(state.id, state.mode, ready) { mutableStateOf<Members?>(null) }
-    var pages by remember(state.id, group, sorted, hidden, text) { mutableIntStateOf(1) }
-    val scroll = rememberLazyGridState()
+    val currentGroup = group.ifEmpty { data?.group.orEmpty() }
+    val filter = byGroup[currentGroup] ?: GroupFilter()
+    var pages by remember(state.id, currentGroup, filter, text) { mutableIntStateOf(1) }
+    var options by remember(currentGroup, ready) { mutableStateOf(false) }
+    var selectedName by remember(currentGroup, ready) { mutableStateOf<String?>(null) }
+    var pending by remember(state.id, state.mode, ready) { mutableStateOf<NodeChange?>(null) }
+    var overlays by remember(state.id) { mutableStateOf<OverlayStart?>(null) }
+    val context = LocalContext.current
+    val scroll = rememberLazyStaggeredGridState()
     val active = data
     fun closeSearch() { search = false; text = "" }
     BackHandler(search) { closeSearch() }
-    LaunchedEffect(group, sorted, hidden, text, state.id, state.mode) {
+    LaunchedEffect(group, filter, text, state.id, state.mode) {
         scroll.scrollToItem(0)
     }
-    LaunchedEffect(client.ready, ready, group, state.revision, state.mode, state.id, text, pages, hidden, sorted) {
+    val pager = remember(client.generation, client.ready, ready, group, state.revision, state.favoriteCount,
+        state.mode, state.id, text, filter) { MemberPager() }
+    LaunchedEffect(pager, pages) {
         if (!client.ready || !ready) return@LaunchedEffect
         if (text.isNotEmpty()) delay(140)
-        data = readMembers(client, group, text, pages, sorted, hidden)
+        val next = readMembers(client, group, text, pages, filter.sorted, filter.hideTimeouts,
+            favoritesOnly = filter.favoritesOnly, country = filter.country, pager = pager) ?: return@LaunchedEffect
+        if (group.isNotEmpty() && group != next.group) group = next.group
+        if (filter.country != null && filter.country !in next.countries) {
+            byGroup[next.group] = filter.copy(country = null)
+        }
+        data = next
     }
+    NodeFeedback(client, pending, active) { pending = null }
+    overlays?.let { OverlaySheet(client, it) { overlays = null } }
     PageHeader(Page.Nodes) {
         if (ready && active != null && active.groups.isNotEmpty()) {
             IconTool(if (columns) R.drawable.ic_list else R.drawable.ic_grid,
                 tr(if (columns) R.string.mobile_single else R.string.mobile_grid)) { columns = !columns }
-            IconTool(if (search) R.drawable.ic_cancel_01 else R.drawable.ic_search_01, tr(R.string.search)) {
-                if (search) closeSearch() else search = true
+            IconTool(R.drawable.ic_link_01, tr(R.string.overlay_nodes), enabled = !state.busy) {
+                overlays = OverlayStart(OverlaySection.Chain)
+            }
+            Box {
+                IconTool(R.drawable.ic_sliders_horizontal, tr(R.string.node_group_menu)) { options = true }
+                if (filter.filtering) Spacer(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp)
+                    .size(6.dp).background(palette.primary, androidx.compose.foundation.shape.CircleShape))
+            }
+            IconTool(if (search) R.drawable.ic_cancel_01 else R.drawable.ic_search_01,
+                tr(if (search) R.string.cancel else R.string.search)) {
+                if (search) closeSearch() else {
+                    if (filter.collapsed) byGroup[currentGroup] = filter.copy(collapsed = false)
+                    search = true
+                }
             }
             PingButton(client, active.group.takeUnless { active.empty }.orEmpty())
         }
     }
     when {
         state.id.isEmpty() -> NoProfile(bottom, go)
-        !ready -> EmptyHint(tr(if (state.phase == "starting") R.string.mobile_loading else R.string.mobile_start_needed),
-            Modifier.fillMaxSize().padding(bottom = bottom)) {
-            if (state.phase == "idle") LiteAction({ client.send("refresh") }, enabled = !state.busy) {
-                Text(tr(R.string.mobile_startcore))
-            }
-        }
+        !ready -> EmptyHint(tr(state.nodeEntryNotice(client.ready) ?: R.string.mobile_nodes_need_vpn),
+            Modifier.fillMaxSize().padding(bottom = bottom))
         active == null || active.groups.isEmpty() -> {
             ModeChooser(client)
             ProviderButton(client)
@@ -114,37 +164,87 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
             }
         }
         else -> {
-            val groups = active.groups
-            val selected = groups.indexOfFirst { it.name == active.group }.coerceAtLeast(0)
+            fun actionAllowed(): Boolean {
+                val why = client.state.nodeEntryNotice(client.ready)
+                if (why == null && !client.state.busy && client.state.id == state.id &&
+                    active.group == currentGroup && pending == null) return true
+                client.say(context.getString(why ?: R.string.mobile_busy))
+                return false
+            }
+            fun select(node: Server) {
+                if (!actionAllowed()) return
+                val notice = active.noticeFor(client.state, client.ready, node)
+                if (notice != null) client.say(context.getString(notice))
+                else client.send("select", "group" to active.group, "node" to node.name) {
+                    pending = NodeChange(active.group, if (active.automatic) R.string.node_pinned_hint
+                        else R.string.mobile_node_changed, selected = node.name)
+                }
+            }
+            fun restore() {
+                if (!actionAllowed()) return
+                options = false
+                client.send("unpin", "id" to state.id, "group" to active.group) {
+                    pending = NodeChange(active.group, R.string.node_unpinned, restoreAuto = true)
+                }
+            }
+            if (options) NodeFilters(client, active, filter, { byGroup[active.group] = it }, ::restore,
+                { overlays = OverlayStart(OverlaySection.Group, editGroup = active.group.takeIf { active.editable }) }
+            ) { options = false }
+            val target = selectedName?.let { name -> active.rows.find { it.name == name } }
+            if (target != null) NodeActions(client, active, target, { selectedName = null }, { select(target) },
+                { overlays = OverlayStart(OverlaySection.Group, seed = target.name) }) {
+                if (actionAllowed()) {
+                    val enable = !target.favorite
+                    client.send("favorite", "id" to state.id, "group" to active.group,
+                        "node" to target.name, "enabled" to enable) {
+                        pending = NodeChange(active.group,
+                            if (enable) R.string.node_added_fav else R.string.node_dropped_fav,
+                            favoriteCount = state.favoriteCount + if (enable) 1 else -1)
+                    }
+                }
+            }
             Column(Modifier.fillMaxSize().padding(bottom = bottom)) {
                 Spacer(Modifier.height(6.dp))
                 if (search) LiteField(text, tr(R.string.search), search = true, onCanvas = true) { text = it }
-                else ScrollableSegments(groups.map(Group::name), selected, onCanvas = true) {
-                    if (it != selected) group = groups[it].name
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(groupType(groups[selected].kind), Modifier.weight(1f), color = palette.onSurfaceVariant,
-                        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                else GroupTabs(active, onCanvas = true, enabled = pending == null) { group = it }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (active.fixed) {
+                        if (active.usingFallback) PinFallbackLabel(active, Modifier.weight(1f))
+                        else Caption(tr(R.string.node_pinned))
+                        Spacer(Modifier.width(8.dp))
+                        LiteTool(::restore, enabled = !state.busy && pending == null) { Text(tr(R.string.node_unpin)) }
+                    }
+                    if (!active.usingFallback) Spacer(Modifier.weight(1f))
                     ProviderButton(client)
-                    IconToggleTool(sorted, R.drawable.ic_sorting_05, tr(R.string.sort)) { sorted = it }
-                    IconToggleTool(hidden, R.drawable.ic_filter, tr(R.string.hide)) { hidden = it }
                 }
-                if (active.rows.isEmpty()) EmptyHint(tr(if (active.empty) R.string.mobile_group_empty else R.string.mobile_none),
+                Spacer(Modifier.height(12.dp))
+                val lanes = if (columns) 2 else 1
+                val more = active.count > active.rows.size
+                if (filter.collapsed) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    LiteTool({ byGroup[active.group] = filter.copy(collapsed = false) }, icon = R.drawable.ic_arrow_down_01) {
+                        Text(tr(R.string.node_expand))
+                    }
+                } else if (active.rows.isEmpty()) EmptyHint(tr(if (active.empty) R.string.mobile_group_empty else R.string.mobile_none),
                     Modifier.weight(1f))
-                else LazyVerticalGrid(GridCells.Fixed(if (columns) 2 else 1), Modifier.weight(1f),
-                    state = scroll, verticalArrangement = Arrangement.spacedBy(9.dp),
+                else LazyVerticalStaggeredGrid(StaggeredGridCells.Fixed(lanes),
+                    Modifier.fillMaxWidth().weight(1f).scrollBar(scroll, lanes, more),
+                    state = scroll, verticalItemSpacing = 9.dp,
                     horizontalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
                     items(active.rows, key = Server::name) { item ->
-                        NodeCard(client, item, active, columns)
+                        NodeCard(client, item, columns, { select(item) }, { selectedName = item.name })
                     }
-                    if (active.count > active.rows.size) item(span = { GridItemSpan(maxLineSpan) }) {
+                    if (more) item(key = 0, span = StaggeredGridItemSpan.FullLine, contentType = "more") {
                         LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
                     }
                 }
                 HorizontalDivider(color = palette.outlineVariant)
                 Row(Modifier.padding(top = 10.dp).heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr(R.string.mobile_current) + "  " + active.exit.ifEmpty { "—" },
-                        Modifier.weight(1f), maxLines = 1, fontSize = 13.sp, overflow = TextOverflow.Ellipsis)
+                    Caption(tr(R.string.mobile_current))
+                    Spacer(Modifier.width(8.dp))
+                    val exit = currentExit(state.node, active.exit)
+                    Text(exit.ifBlank { tr(if (active.selectable || active.empty) R.string.mobile_no_exit else R.string.mobile_auto_exit) },
+                        Modifier.weight(1f), color = if (exit.isNotBlank()) palette.onPrimaryContainer else palette.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, fontSize = 13.sp, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(8.dp))
                     Caption("${active.rows.size}/${active.count}")
                 }
@@ -154,51 +254,86 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
 }
 
 @Composable
-internal fun PingButton(client: ServiceClient, group: String) {
+internal fun PingButton(client: ServiceClient, group: String, node: String? = null, requireVpn: Boolean = true) {
+    val context = LocalContext.current
     val testing = client.state.testing
-    LiteTool({ if (testing) client.send("cancel_delay") else client.send("delay", "group" to group) },
-        enabled = !client.state.busy && (testing || group.isNotEmpty()), tone = Tone.Accent,
-        icon = if (testing) null else R.drawable.ic_flash) {
-        if (testing) CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-        Text(tr(if (testing) R.string.cancel else R.string.ping))
+    val enabled = client.ready && !client.state.bandwidth && (testing || (!client.state.busy && group.isNotEmpty()))
+    val label = tr(if (testing) R.string.cancel else R.string.ping)
+    IconTool(R.drawable.ic_flash, label, enabled, loading = testing) {
+        val notice = if (requireVpn) client.state.nodeEntryNotice(client.ready) else null
+        when {
+            client.state.testing -> client.send("cancel_delay")
+            notice != null -> client.say(context.getString(notice))
+            node != null -> client.send("delay_node", "node" to node)
+            else -> client.send("delay", "group" to group)
+        }
     }
-}
-
-private fun displayName(node: Server): String {
-    val flag = countryFlag(node.region)
-    return if (flag.isBlank() || flag in node.name) node.name else "$flag  ${node.name}"
 }
 
 @Composable
-private fun NodeCard(client: ServiceClient, node: Server, data: Members, compact: Boolean) {
-    val state = client.state
-    val canChange = data.selectable && !node.selected && !state.busy
-    val clickable = Modifier.clip(panelShape).clickable(enabled = canChange) {
-        client.send("select", "group" to data.group, "node" to node.name)
-    }
-    Panel(clickable, highlighted = node.selected, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp)) {
-        val speed: @Composable () -> Unit = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DelayLabel(node.ms)
-                if (state.testingNode == node.name) CircularProgressIndicator(Modifier.padding(10.dp).size(18.dp), strokeWidth = 2.dp)
-                else IconTool(R.drawable.ic_flash, tr(R.string.ping), !state.testing && !state.busy) {
-                    client.send("delay_node", "node" to node.name)
-                }
-            }
-        }
+private fun NodeName(node: Server, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (node.selected) {
-                Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = palette.primary)
-                Spacer(Modifier.width(6.dp))
+            if (node.favorite) {
+                Glyph(R.drawable.ic_favorite, tr(R.string.node_flags), 14.dp, palette.onPrimaryContainer)
+                Spacer(Modifier.width(4.dp))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(displayName(node), fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (node.kind.isNotBlank()) Caption(groupType(node.kind))
-            }
-            if (!compact) speed()
+            Text(node.name, fontSize = 14.sp, lineHeight = 19.sp,
+                color = if (node.selected) palette.onPrimaryContainer else palette.onSurface,
+                fontWeight = if (node.selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = maxLines, overflow = TextOverflow.Ellipsis)
         }
-        if (compact) Box(Modifier.align(Alignment.End)) { speed() }
+        val details = nodeDetails(groupType(node.kind), node.udp)
+        if (details.isNotBlank()) Text(details, color = palette.onSurfaceVariant, fontSize = 11.5.sp,
+            lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun NodeCard(client: ServiceClient, node: Server, compact: Boolean, select: () -> Unit, menu: () -> Unit) {
+    val state = client.state
+    val context = LocalContext.current
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+    val bg = if (node.selected) palette.primaryContainer else palette.surface
+    val speed: @Composable RowScope.() -> Unit = {
+        Row(Modifier.widthIn(min = 40.dp).clip(controlShape).clickable(
+            enabled = !state.testing && !state.busy, role = Role.Button,
+            onClickLabel = tr(R.string.ping)
+        ) {
+            val notice = client.state.nodeEntryNotice(client.ready)
+            if (notice != null) client.say(context.getString(notice))
+            else client.send("delay_node", "node" to node.name)
+        }
+            .heightIn(min = 38.dp).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            when {
+                state.testingNode == node.name -> CircularProgressIndicator(
+                    Modifier.padding(horizontal = 5.dp).size(16.dp), strokeWidth = 2.dp)
+                node.ms < 0 -> Glyph(R.drawable.ic_flash, tr(R.string.ping), 17.dp, palette.onPrimaryContainer)
+                else -> DelayLabel(node.ms)
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth().then(if (node.selected) Modifier else Modifier.panelShadow(shape))
+        .clip(shape).background(bg).semantics { selected = node.selected }.optionHover()
+        .combinedClickable(role = Role.Button, onClick = select,
+            onLongClickLabel = tr(R.string.node_actions), onLongClick = menu)
+        .padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 7.dp else 13.dp)) {
+        if (compact) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                RegionBadge(node.region)
+                speed()
+            }
+            NodeName(node, Modifier.padding(top = 2.dp, bottom = 4.dp))
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RegionBadge(node.region)
+                NodeName(node, Modifier.weight(1f))
+                speed()
+            }
+        }
     }
 }
 
@@ -216,23 +351,47 @@ fun DelayLabel(ms: Int) {
 }
 
 @Composable
-internal fun QuickNodes(client: ServiceClient, close: () -> Unit, manage: () -> Unit) {
+private fun PinFallbackLabel(page: Members, modifier: Modifier) {
+    val description = tr(R.string.node_pin_targets, page.fixedTarget, page.current)
+    Row(modifier.clearAndSetSemantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(tr(R.string.node_pinned) + " " + page.fixedTarget, Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium, color = palette.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(tr(R.string.mobile_current) + " " + page.current, Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium, color = palette.onPrimaryContainer,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
     val state = client.state
     var query by remember { mutableStateOf("") }
-    var group by remember { mutableStateOf(state.group) }
-    var target by remember { mutableStateOf<String?>(null) }
-    var data by remember(group) { mutableStateOf<Members?>(null) }
+    // 初次打开使用首个可见分组。当前出口可由别的组决定，不据此跳转标签。
+    var group by remember(state.id, state.mode) { mutableStateOf("") }
+    var target by remember(state.id, state.mode, group) { mutableStateOf<String?>(null) }
+    var data by remember(group, state.id, state.mode, state.phase) { mutableStateOf<Members?>(null) }
     var pages by remember(group, query) { mutableIntStateOf(1) }
     val scroll = rememberLazyListState()
     val context = LocalContext.current
     LaunchedEffect(group, query) { scroll.scrollToItem(0) }
-    LaunchedEffect(client.ready, state.revision, group, query, pages) {
-        if (!client.ready || state.phase != "running") return@LaunchedEffect
+    val pager = remember(client.generation, client.ready, state.phase, state.id, state.mode, state.revision,
+        state.testing, state.connected, group, query) { MemberPager() }
+    LaunchedEffect(pager, pages) {
+        if (state.nodeEntryNotice(client.ready) != null || state.mode == "direct") return@LaunchedEffect
         if (query.isNotBlank()) delay(140)
-        val next = readMembers(client, group, query, pages, pinned = true)
-        data = next
-        if (target != null && target == next?.current) {
-            client.success(context.getString(R.string.mobile_node_changed))
+        data = readMembers(client, group, query, pages, pinned = true, pager = pager) ?: return@LaunchedEffect
+    }
+    // 接受请求和收到确认快照的顺序不固定，只有收到选中结果才反馈成功。
+    LaunchedEffect(target, data?.current, data?.fixed, data?.fixedTarget, state.saveFailed) {
+        val requested = target ?: return@LaunchedEffect
+        val page = data ?: return@LaunchedEffect
+        if (state.saveFailed) target = null
+        else if (page.acknowledges(requested)) {
+            if (page.usingFallback) client.say(context.getString(R.string.node_pin_fallback))
+            else client.success(context.getString(if (page.automatic) R.string.node_pinned_hint
+                else R.string.mobile_node_changed))
             close()
         }
     }
@@ -243,47 +402,48 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit, manage: () -> 
         client.problem(context.getString(R.string.mobile_timeout))
     }
     val page = data
-    Panel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { LiteField(query, tr(R.string.search), search = true) { query = it } }
-            IconTool(R.drawable.ic_sliders_horizontal, tr(R.string.nodes), onClick = manage)
-        }
-        Spacer(Modifier.height(10.dp))
+    FloatingPicker(tr(R.string.zen_close_picker), close) {
+        if (state.nodeEntryNotice(client.ready) != null) return@FloatingPicker
         if (state.mode == "direct") {
             ModeChooser(client)
-            return@Panel
+            return@FloatingPicker
         }
-        if (page == null) {
-            EmptyHint(tr(R.string.mobile_loading))
-            return@Panel
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.weight(1f)) {
+                LiteField(query, tr(R.string.zen_find_node), search = true) { query = it }
+            }
+            PingButton(client, page?.takeUnless { it.empty }?.group.orEmpty())
+        }
+        if (page == null || page.groups.isEmpty()) {
+            EmptyHint(tr(if (page == null) R.string.mobile_loading else R.string.mobile_no_node))
+            return@FloatingPicker
         }
         if (page.groups.size > 1) {
-            ScrollableSegments(page.groups.map(Group::name), page.groups.indexOfFirst { it.name == page.group }.coerceAtLeast(0)) {
-                if (target == null) group = page.groups[it].name
-            }
-            Spacer(Modifier.height(10.dp))
+            GroupTabs(page, onCanvas = false, enabled = target == null) { group = it }
         }
+        if (page.usingFallback) PinFallbackLabel(page, Modifier.fillMaxWidth())
         if (page.rows.isEmpty()) {
             EmptyHint(tr(if (page.empty) R.string.mobile_group_empty else R.string.mobile_none))
-            return@Panel
+            return@FloatingPicker
         }
-        if (!page.selectable) Caption(groupType(page.groups.firstOrNull { it.name == page.group }?.kind.orEmpty()))
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp), state = scroll,
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).scrollBar(scroll), state = scroll,
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(page.rows, key = Server::name) { node ->
-                val enabled = node.selected || (page.selectable && !state.busy && target == null)
-                Row(Modifier.fillMaxWidth().clip(panelShape)
-                    .background(if (node.selected) palette.primary.copy(.11f) else palette.surfaceContainerLow)
-                    .clickable(enabled = enabled) {
-                        if (node.selected) close()
+                val enabled = target == null
+                Row(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .background(if (node.selected) palette.primaryContainer else palette.surface)
+                    .semantics { selected = node.selected }.optionHover()
+                    .clickable(enabled = enabled, role = Role.Button) {
+                        val notice = page.noticeFor(client.state, client.ready, node)
+                        if (notice != null) client.say(context.getString(notice))
                         else client.send("select", "group" to page.group, "node" to node.name) {
                             target = node.name
                         }
-                    }.heightIn(min = 52.dp).padding(vertical = 10.dp, horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (node.selected) Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = palette.primary)
-                    Text(displayName(node), Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                    }.heightIn(min = 46.dp).padding(vertical = 6.dp, horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    RegionBadge(node.region)
+                    NodeName(node, Modifier.weight(1f), maxLines = 2)
                     if (target == node.name) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
                     else DelayLabel(node.ms)
                 }

@@ -150,6 +150,15 @@ struct Reservation {
     _udp: Option<UdpSocket>,
 }
 
+fn port_busy() -> &'static str {
+    let text = &crate::i18n::t().core;
+    if cfg!(target_os = "android") {
+        text.android_port_busy
+    } else {
+        text.port_busy
+    }
+}
+
 // Keep the candidates reserved until the validated config is handed to Concord.
 fn reserve(
     first: u16,
@@ -158,7 +167,7 @@ fn reserve(
     preferred: &[u16],
     fallback: bool,
 ) -> Result<Reservation> {
-    let mut error = crate::i18n::t().core.port_busy;
+    let mut error = port_busy();
     for number in first..=first.saturating_add(if fallback { 255 } else { 0 }) {
         if number == api || (number != first && preferred.contains(&number)) {
             continue;
@@ -175,7 +184,7 @@ fn reserve(
             Ok(reservation) => return Ok(reservation),
             Err(e) => {
                 error = match e.kind() {
-                    std::io::ErrorKind::AddrInUse => crate::i18n::t().core.port_busy,
+                    std::io::ErrorKind::AddrInUse => port_busy(),
                     std::io::ErrorKind::PermissionDenied => crate::i18n::t().core.port_denied,
                     _ => no_port(),
                 }
@@ -509,6 +518,21 @@ fn default_sniffer() -> Value {
     Value::Mapping(map)
 }
 
+// A TUN receives addresses, while the rules may need the original domain.
+// Filling in the missing mode must never replace an explicit resolver or filter.
+fn default_tun_mapping(dns: &mut Value) {
+    if dns.get("enhanced-mode").is_some() {
+        return;
+    }
+    dns["enhanced-mode"] = "fake-ip".into();
+    if dns.get("fake-ip-range").is_none() {
+        dns["fake-ip-range"] = "198.18.0.1/16".into();
+    }
+    if dns.get("fake-ip-filter").is_none() {
+        dns["fake-ip-filter"] = Value::Sequence(crate::dns::FAKE_IP_FILTER.map(Into::into).into());
+    }
+}
+
 fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     // Concord reads resolv.conf on demand. After a hot switch that file can
     // point back to the utun resolver, so resolve "system" before launch
@@ -589,16 +613,7 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     if dns.get("direct-nameserver").is_none() {
         dns["direct-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
-    if dns.get("enhanced-mode").is_none() {
-        dns["enhanced-mode"] = "fake-ip".into();
-        if dns.get("fake-ip-range").is_none() {
-            dns["fake-ip-range"] = "198.18.0.1/16".into();
-        }
-        if dns.get("fake-ip-filter").is_none() {
-            dns["fake-ip-filter"] =
-                Value::Sequence(crate::dns::FAKE_IP_FILTER.map(Into::into).into());
-        }
-    }
+    default_tun_mapping(dns);
     if v.get("sniffer").is_none() {
         v["sniffer"] = default_sniffer();
     }
@@ -747,6 +762,8 @@ pub struct Core {
     pub mode: crate::proxy::ProxyMode,
     pub endpoint: String,
     pub http_port: Option<u16>,
+    /// Actual mapping after subscription, user and platform preparation.
+    pub(crate) uses_fake_ip: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) tun_dns_snapshot: Vec<String>,
     #[cfg(target_os = "linux")]
@@ -784,13 +801,31 @@ fn prepare_android_dns(config: &mut Value, hints: ProfileDnsHints) {
                 )
             })
     };
+    // MATCH-only and global profiles can select TCP-only proxies. Sending the
+    // system's UDP DNS packets through that proxy leaves fresh names unresolved.
+    let has_proxy = ["proxies", "proxy-groups"]
+        .iter()
+        .any(|key| config[*key].as_sequence().is_some_and(|v| !v.is_empty()))
+        || config["proxy-providers"]
+            .as_mapping()
+            .is_some_and(|v| !v.is_empty());
     if config.get("dns").is_none()
-        && (hints.enabled || requires_android_tun(config) || routes_by_name())
+        && (hints.enabled || has_proxy || requires_android_tun(config) || routes_by_name())
     {
         prepare_tun_dns(config, Vec::new);
-        if let Some(enabled) = hints.use_hosts {
-            config["dns"]["use-hosts"] = enabled.into();
-        }
+    } else if config["dns"]["enable"].as_bool() == Some(true) {
+        // Existing split, custom and preset resolvers skip prepare_tun_dns.
+        // Keep their exact upstreams and bootstrap policy, including an empty fallback.
+        default_tun_mapping(&mut config["dns"]);
+    }
+    // A custom resolver must not implicitly re-enable a profile's disabled
+    // hosts answers, which can bypass domain routing before packets reach TUN.
+    if config["dns"]["enable"].as_bool() == Some(true)
+        && config["dns"]["enhanced-mode"].as_str() == Some("fake-ip")
+        && config["dns"].get("use-hosts").is_none()
+        && let Some(enabled) = hints.use_hosts
+    {
+        config["dns"]["use-hosts"] = enabled.into();
     }
     // Concord switches AAAA queries independently of IPv6 routing. Inherit
     // the profile unless advanced settings or the user's IPv6 switch override it.
@@ -805,6 +840,26 @@ fn prepare_android_dns(config: &mut Value, hints: ProfileDnsHints) {
 
 #[cfg(any(target_os = "android", test))]
 fn requires_android_tun(config: &Value) -> bool {
+    config
+        .get("dns")
+        .and_then(|v| v.get("enable"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || android_needs_owner(config)
+}
+
+// VpnService allowlists work from Android 8. Connection ownership for a
+// per-package route is a different API and cannot be inferred from that list.
+#[cfg(any(target_os = "android", test))]
+fn android_backend(config: &Value, relay: bool, lookup: bool) -> Result<bool> {
+    if !lookup && android_needs_owner(config) {
+        return Err(crate::i18n::t().core.android_owner_required);
+    }
+    Ok(!relay || requires_android_tun(config))
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_needs_owner(config: &Value) -> bool {
     fn identity(kind: &str) -> bool {
         [
             "PROCESS-NAME",
@@ -837,21 +892,16 @@ fn requires_android_tun(config: &Value) -> bool {
                 })
     }
 
-    config
-        .get("dns")
-        .and_then(|v| v.get("enable"))
-        .and_then(Value::as_bool)
-        == Some(true)
-        || rule_lines(config)
-            .flat_map(android_conditions)
-            .any(|(kind, name)| {
-                identity(kind)
-                    || (kind.eq_ignore_ascii_case("RULE-SET")
-                        && config
-                            .get("rule-providers")
-                            .and_then(|p| p.get(name))
-                            .is_some_and(needs_owner))
-            })
+    rule_lines(config)
+        .flat_map(android_conditions)
+        .any(|(kind, name)| {
+            identity(kind)
+                || (kind.eq_ignore_ascii_case("RULE-SET")
+                    && config
+                        .get("rule-providers")
+                        .and_then(|p| p.get(name))
+                        .is_some_and(needs_owner))
+        })
 }
 
 /// Starts the core once on candidate databases in `dir`. Downloads point at a closed loopback
@@ -1263,7 +1313,13 @@ impl Core {
             None => Process::spawn(&mut cmd)?,
         };
         #[cfg(all(target_os = "android", not(test)))]
-        let mut process = if requires_android_tun(&v) {
+        let native_tun = {
+            let (relay, lookup) = crate::platform::android::EmbeddedCore::tunnel_capabilities()
+                .map_err(|_| lost())?;
+            android_backend(&v, relay, lookup)?
+        };
+        #[cfg(all(target_os = "android", not(test)))]
+        let mut process = if native_tun {
             Runtime::Embedded(
                 crate::platform::android::EmbeddedCore::start(
                     home.path().to_str().ok_or_else(io)?,
@@ -1349,6 +1405,8 @@ impl Core {
                         .and_then(crate::proxy::ProxyMode::parse)
                         .unwrap_or_default(),
                     endpoint,
+                    uses_fake_ip: v["dns"]["enable"].as_bool() == Some(true)
+                        && v["dns"]["enhanced-mode"].as_str() == Some("fake-ip"),
                     http_port: ["mixed-port", "port"]
                         .into_iter()
                         .filter_map(|k| v[k].as_u64())
@@ -1579,6 +1637,33 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
     }
 
     #[test]
+    fn android_old_systems_never_silently_ignore_owner_rules_or_require_hev() {
+        let parse = |s| serde_yaml::from_str::<Value>(s).unwrap();
+        let plain = parse("rules: ['MATCH,DIRECT']");
+        let dns = parse("dns: {enable: true}\nrules: ['MATCH,PROXY']");
+        let owner = parse("rules: ['AND,((NETWORK,TCP),(UID,10495)),DIRECT']");
+        let provider = parse(
+            "rules: ['RULE-SET,x,PROXY']\nrule-providers:\n  x: {type: http, behavior: classical}",
+        );
+        for relay in [false, true] {
+            for lookup in [false, true] {
+                assert_eq!(android_backend(&plain, relay, lookup), Ok(!relay));
+                assert_eq!(android_backend(&dns, relay, lookup), Ok(true));
+                for rule in [&owner, &provider] {
+                    assert_eq!(android_backend(rule, relay, lookup).is_ok(), lookup);
+                    if lookup {
+                        assert_eq!(android_backend(rule, relay, lookup), Ok(true));
+                    }
+                }
+            }
+        }
+        let sites = parse(
+            "rules: ['RULE-SET,x,PROXY']\nrule-providers:\n  x: {type: http, behavior: domain}",
+        );
+        assert_eq!(android_backend(&sites, false, false), Ok(true));
+    }
+
+    #[test]
     fn android_tun_detects_app_identity_in_sub_rules_and_rule_sets() {
         let needs = |raw: &str| requires_android_tun(&serde_yaml::from_str(raw).unwrap());
         assert!(needs(
@@ -1633,6 +1718,24 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
     }
 
     #[test]
+    fn android_proxy_profiles_resolve_without_udp_or_domain_rules() {
+        for profile in [
+            "proxies: [{name: node, type: http, server: 127.0.0.1, port: 19281}]\nrules: ['MATCH,node']",
+            "mode: global\nproxies: [{name: node, type: http, server: 127.0.0.1, port: 19281}]",
+            "proxy-groups: [{name: Proxy, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,Proxy']",
+        ] {
+            let (mut v, hints) = sanitized_profile(profile, 1, "test").unwrap();
+            prepare_android_dns(&mut v, hints);
+            assert!(requires_android_tun(&v), "{profile}");
+            assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+            assert!(v["dns"].get("listen").is_none());
+        }
+        let (mut plain, hints) = sanitized_profile("mode: direct", 1, "test").unwrap();
+        prepare_android_dns(&mut plain, hints);
+        assert!(!requires_android_tun(&plain));
+    }
+
+    #[test]
     fn android_owner_tunnel_resolves_domains_without_exposing_profile_listeners() {
         let (mut v, _hints) = sanitized_profile(
             "dns: {enable: true, use-hosts: false, listen: '0.0.0.0:53'}\nrules: ['PROCESS-NAME,app.test,DIRECT']",
@@ -1661,6 +1764,77 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
                 },
             );
             assert_eq!(value, before);
+        }
+    }
+
+    #[test]
+    fn android_tun_dns_keeps_domain_mapping_with_explicit_upstreams() {
+        let raw = "hosts: {direct.test: 127.0.0.1}\ndns: {enable: true, use-hosts: false, listen: '0.0.0.0:53', nameserver: [192.0.2.73], nameserver-policy: {'+.private.test': [192.0.2.5]}}\nrules: ['DOMAIN,one.test,Proxy', 'MATCH,REJECT']";
+        let custom = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["tcp://127.0.0.1:19284".into()],
+            ..Default::default()
+        };
+        for (secure_dns, settings) in [
+            (false, custom),
+            (false, Default::default()),
+            (true, Default::default()),
+        ] {
+            let prefs = Preferences {
+                secure_dns,
+                ..Default::default()
+            };
+            let (mut v, _, hints) = prepare(raw, 1, "test", prefs, &settings).unwrap();
+            let before = v["dns"].clone();
+            prepare_android_dns(&mut v, hints);
+            assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+            assert_eq!(v["dns"]["fake-ip-range"], "198.18.0.1/16");
+            assert_eq!(v["dns"]["nameserver"], before["nameserver"]);
+            assert_eq!(v["dns"]["use-hosts"], false);
+            for key in [
+                "nameserver-policy",
+                "default-nameserver",
+                "direct-nameserver",
+                "fallback",
+            ] {
+                assert_eq!(v["dns"].get(key), before.get(key), "{key}");
+            }
+            assert!(v["dns"].get("listen").is_none());
+            assert!(requires_android_tun(&v));
+        }
+    }
+
+    #[test]
+    fn android_dns_distinguishes_legacy_defaults_from_a_saved_real_ip_choice() {
+        let raw = "proxies: []\nrules: ['MATCH,DIRECT']";
+        for (explicit, fake, expected) in [
+            (false, false, "fake-ip"),
+            (true, true, "fake-ip"),
+            (true, false, "redir-host"),
+        ] {
+            let settings: crate::dns::Settings = serde_json::from_value(serde_json::json!({
+                "custom": true, "nameserver":["192.0.2.1"], "fallback":["192.0.2.2"],
+                "policy": [["+.corp.test",["tcp://127.0.0.1:19284"]]],
+                "explicit_mode": explicit, "fake_ip": fake, "fake_ip_filter": ["+.lan"]
+            }))
+            .unwrap();
+            let (mut config, _, hints) =
+                prepare(raw, 1, "test", Preferences::default(), &settings).unwrap();
+            prepare_android_dns(&mut config, hints);
+            let dns = &config["dns"];
+            assert_eq!(dns["enhanced-mode"], expected);
+            assert_eq!(dns["nameserver"][0], "192.0.2.1");
+            assert_eq!(dns["fallback"][0], "192.0.2.2");
+            assert_eq!(
+                dns["nameserver-policy"]["+.corp.test"][0],
+                "tcp://127.0.0.1:19284"
+            );
+            if fake {
+                assert_eq!(dns["fake-ip-filter"][0], "+.lan");
+            } else if explicit {
+                assert!(dns.get("fake-ip-range").is_none());
+                assert!(dns.get("fake-ip-filter").is_none());
+            }
         }
     }
 
@@ -1952,25 +2126,7 @@ dns:
         )
         .unwrap();
         let core = Core::start(&files, dir.path()).unwrap();
-        dns.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let resolver = std::thread::spawn(move || {
-            let mut buf = [0u8; 1024];
-            let mut hits = 0;
-            while let Ok((n, addr)) = dns.recv_from(&mut buf) {
-                let Some(end) = buf[12..n].iter().position(|b| *b == 0).map(|i| i + 17) else {
-                    continue;
-                };
-                let a = buf[end - 3] == 1;
-                let mut packet = buf[..end].to_vec();
-                packet[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, u8::from(a), 0, 0, 0, 0]);
-                if a {
-                    hits += 1;
-                    packet.extend([192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 77]);
-                }
-                dns.send_to(&packet, addr).unwrap();
-            }
-            hits
-        });
+        let resolver = answer_dns(dns, 77);
         let query = || {
             core.controller
                 .call("GET", "/dns/query?name=custom.probe.test&type=A", None)
@@ -1984,6 +2140,28 @@ dns:
             .unwrap();
         assert_eq!(query()["Answer"][0]["data"], "192.0.2.77");
         assert_eq!(resolver.join().unwrap(), 2);
+    }
+
+    fn answer_dns(dns: std::net::UdpSocket, last: u8) -> std::thread::JoinHandle<usize> {
+        dns.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut hits = 0;
+            while let Ok((n, addr)) = dns.recv_from(&mut buf) {
+                let Some(end) = buf[12..n].iter().position(|b| *b == 0).map(|i| i + 17) else {
+                    continue;
+                };
+                let a = buf[end - 3] == 1;
+                let mut packet = buf[..end].to_vec();
+                packet[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, u8::from(a), 0, 0, 0, 0]);
+                if a {
+                    hits += 1;
+                    packet.extend([192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, last]);
+                }
+                dns.send_to(&packet, addr).unwrap();
+            }
+            hits
+        })
     }
 
     #[test]
@@ -2666,7 +2844,7 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         let port = busy.local_addr().unwrap().port();
         assert_eq!(
             reserve(port, 0, false, &[], false).unwrap_err(),
-            crate::i18n::t().core.port_busy
+            port_busy()
         );
         assert_eq!(
             prepare("bad: [", 0, "", Preferences::default(), &Default::default()).unwrap_err(),
@@ -2728,6 +2906,38 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         assert_eq!(core.mode, crate::proxy::ProxyMode::Rule);
         assert!(dir.path().join("Country.mmdb").is_file());
     }
+    mod mobile_dns;
+    mod mobile_groups;
+    mod route_probe;
+
+    fn marker_destination(stream: &mut TcpStream) -> String {
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut header = [0; 2];
+        stream.read_exact(&mut header).unwrap();
+        stream.read_exact(&mut vec![0; header[1] as usize]).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        let mut req = [0; 5];
+        stream.read_exact(&mut req).unwrap();
+        assert_eq!(&req[..4], &[5, 1, 0, 3]);
+        let mut host = vec![0; req[4] as usize];
+        stream.read_exact(&mut host).unwrap();
+        let host = String::from_utf8(host).unwrap();
+        stream.read_exact(&mut header).unwrap();
+        stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+        host
+    }
+
+    fn marker_reply(mut stream: TcpStream, marker: u8) -> String {
+        let host = marker_destination(&mut stream);
+        let mut ping = [0];
+        stream.read_exact(&mut ping).unwrap();
+        stream.write_all(&[marker]).unwrap();
+        host
+    }
+
     #[test]
     #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
     fn live_app_and_site_precedence() {
@@ -2741,29 +2951,11 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
                 let start = Instant::now();
                 let mut hosts = Vec::new();
                 while hosts.len() < 2 && start.elapsed() < Duration::from_secs(30) {
-                    let Ok((mut stream, _)) = listener.accept() else {
+                    let Ok((stream, _)) = listener.accept() else {
                         sleep(Duration::from_millis(10));
                         continue;
                     };
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(4)))
-                        .unwrap();
-                    let mut header = [0; 2];
-                    stream.read_exact(&mut header).unwrap();
-                    stream.read_exact(&mut vec![0; header[1] as usize]).unwrap();
-                    stream.write_all(&[5, 0]).unwrap();
-                    let mut req = [0; 5];
-                    stream.read_exact(&mut req).unwrap();
-                    assert_eq!(&req[..4], &[5, 1, 0, 3]);
-                    let mut host = vec![0; req[4] as usize];
-                    stream.read_exact(&mut host).unwrap();
-                    hosts.push(String::from_utf8(host).unwrap());
-                    stream.read_exact(&mut header).unwrap();
-                    stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
-                    let mut ping = [0];
-                    stream.read_exact(&mut ping).unwrap();
-                    stream.write_all(&[marker]).unwrap();
+                    hosts.push(marker_reply(stream, marker));
                 }
                 hosts
             });

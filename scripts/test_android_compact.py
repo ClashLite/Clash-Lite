@@ -28,6 +28,8 @@ class FrameworkAuditTests(unittest.TestCase):
           invoke-virtual {v1}, Ltest/Tile;.start:(J)V // method@0002
           iget v0, v1, Lsdk/New;.value:I // field@0003
         """
+        self.assertEqual(android_audit.framework_calls([dump, iter(dump.splitlines())], self.versions),
+                         android_audit.framework_calls([iter(dump.splitlines())], self.versions))
         self.assertEqual(android_audit.framework_calls([dump, dump], self.versions), [
             {"since": 28, "caller": "test/Tile", "member": "sdk/New.value"},
             {"since": 34, "caller": "test/Tile", "member": "sdk/Base.start(J)V"},

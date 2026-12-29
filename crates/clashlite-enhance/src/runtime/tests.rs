@@ -917,3 +917,63 @@ fn global_and_local_merges_are_scoped_and_reversible() {
         assert_eq!(out["result"]["tree"], candidate(profile, 1)["tree"]);
     }
 }
+
+#[test]
+fn compact_panel_keeps_profile_data_private_and_confirms_only_the_reviewed_job() {
+    let (_guard, _dir) = setup();
+    let definition =
+        json!({"format":1,"ops":[{"op":"merge","path":[],"value":{"value":"hidden-body"}}]});
+    let id = item_id(&save("merge", "mobile", definition.clone(), None));
+    let initial = rev();
+    assert_eq!(panel_definition(initial, &id), Some(definition));
+    trust_and_enable(&id, None);
+    assert!(panel_definition(initial, &id).is_none());
+    let profile = Some("native-2");
+    let mut candidate = candidate("native-2", 1);
+    candidate["tree"]["private"] = json!("fixture-only-no-output");
+    let response = send("preview", json!({"candidate":candidate}), profile, rev());
+    assert!(response.ok);
+    assert_eq!(wait_preview()["status"], "ready");
+    let summary = panel_summary();
+    assert!(!summary.to_string().contains("hidden-body"));
+    assert!(!summary.to_string().contains("fixture-only-no-output"));
+    assert_eq!(summary["items"][0]["id"], id);
+    assert_eq!(summary["items"][0]["trusted"], true);
+    assert_eq!(summary["preview"]["steps"], 1);
+    let job = summary["preview"]["job_id"].as_u64().unwrap();
+    let digest = summary["preview"]["tree_digest"].as_str().unwrap();
+    assert!(
+        !send(
+            "confirm",
+            json!({"job_id":job+1,"digest":digest}),
+            profile,
+            rev()
+        )
+        .ok
+    );
+    assert!(
+        !send(
+            "confirm",
+            json!({"job_id":job,"digest":"different"}),
+            profile,
+            rev()
+        )
+        .ok
+    );
+    assert!(panel_summary()["applied"].is_null());
+    assert!(
+        send(
+            "confirm",
+            json!({"job_id":job,"digest":digest}),
+            profile,
+            rev()
+        )
+        .ok
+    );
+    assert_eq!(panel_summary()["applied"]["tree_digest"], digest);
+    assert!(
+        !panel_summary()
+            .to_string()
+            .contains("fixture-only-no-output")
+    );
+}

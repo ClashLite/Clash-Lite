@@ -679,6 +679,61 @@ pub fn snapshot() -> Value {
     snapshot_locked(&lock_runtime())
 }
 
+/// A polling view for clients which cannot copy full candidate trees, history
+/// and script source each time a job changes. No configuration values leave it.
+pub fn panel_summary() -> Value {
+    let rt = lock_runtime();
+    let items: Vec<_> = rt
+        .state
+        .items
+        .iter()
+        .map(|item| {
+            json!({
+                "id":item.id,"name":item.name,"scope":item.scope,"profile_id":item.profile_id,
+                "kind":item.kind,"enabled":item.enabled,"trusted":item.is_trusted(),
+                "history_count":item.history.len()
+            })
+        })
+        .collect();
+    let preview=rt.preview.as_ref().map(|pending|{
+        let diff=pending.diff.as_ref().unwrap_or(&Value::Null);
+        json!({
+            "job_id":pending.job,"profile_id":pending.profile_id,"base_revision":pending.base_revision,
+            "status":pending.status,"tree_digest":pending.tree_digest,"steps":pending.chain.len(),
+            "added":diff["added"],"removed":diff["removed"],"changed":diff["changed"],
+            "error":pending.diagnostics.first().map(|d|&d["code"])
+        })
+    });
+    let applied = rt
+        .last_applied
+        .as_ref()
+        .filter(|v| applied_current(&rt, v))
+        .map(|v| {
+            json!({
+                "profile_id":v["enhanced"]["profile_id"], "tree_digest":v["tree_digest"]
+            })
+        });
+    let event = rt.last_event.as_ref().map(|e| {
+        json!({
+            "request":e["request_id"],"ok":e["ok"],"error":e["diagnostics"][0]["code"]
+        })
+    });
+    json!({"initialized":rt.dir.is_some(),"revision":rt.state.revision,"items":items,"preview":preview,
+        "worker":worker_available(),"storage":rt.load_error.is_none(),"undo":rt.undo.is_some(),
+        "applied":applied,"event":event})
+}
+
+/// Retrieve only the explicitly opened draft at a known revision. Source URLs,
+/// trust records and history bodies are not part of the editor hand-off.
+pub fn panel_definition(revision: u64, id: &str) -> Option<Value> {
+    let rt = lock_runtime();
+    if revision != rt.state.revision {
+        return None;
+    }
+    let item = rt.state.items.iter().find(|i| i.id == id)?;
+    Some(item.definition.clone())
+}
+
 fn remember_outcome(action: &str, reply: &FeatureReply) {
     let mut rt = lock_runtime();
     let diagnostics: Vec<Value> = reply
@@ -1572,6 +1627,23 @@ fn action_confirm(command: FeatureCommand) -> FeatureReply {
             true,
         );
     };
+    if command
+        .payload
+        .get("job_id")
+        .is_some_and(|job| job.as_u64() != Some(pending.job))
+        || command
+            .payload
+            .get("digest")
+            .is_some_and(|digest| digest.as_str() != pending.tree_digest.as_deref())
+    {
+        return error_reply_raw(
+            envelope,
+            "enhance.preview.stale",
+            "The preview changed. Review it again before confirming.",
+            true,
+            true,
+        );
+    }
     if pending.status != "ready" {
         return error_reply_raw(
             envelope,

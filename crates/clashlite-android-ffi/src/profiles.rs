@@ -11,9 +11,16 @@ use std::collections::HashSet;
 pub(super) fn query<T>(
     read: impl FnOnce(async_channel::Sender<T>) -> Message,
 ) -> Result<T, &'static str> {
+    query_with_timeout(read, 2)
+}
+
+pub(super) fn query_with_timeout<T>(
+    read: impl FnOnce(async_channel::Sender<T>) -> Message,
+    seconds: u64,
+) -> Result<T, &'static str> {
     let (tx, rx) = async_channel::bounded(1);
     session::send(read(tx));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         match rx.try_recv() {
             Ok(value) => return Ok(value),
@@ -59,11 +66,7 @@ pub(super) fn check_version(history: &[Version], version: &str) -> Result<(), &'
 }
 
 pub(super) fn copy_name(raw: &str) -> Result<String, &'static str> {
-    let name = raw.trim();
-    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
-        return Err("invalid");
-    }
-    Ok(name.to_owned())
+    clashlite::subscriptions::user_name(raw.to_owned()).map_err(|_| "profile_name")
 }
 
 pub(super) fn edit(
@@ -71,17 +74,13 @@ pub(super) fn edit(
     name: &str,
     interval: Option<u32>,
 ) -> Result<Operation, &'static str> {
-    let name = name.trim();
-    if name.is_empty()
-        || name.len() > 256
-        || name.chars().any(char::is_control)
-        || interval.is_some_and(|n| !card.remote || !(1..=10080).contains(&n))
-    {
+    let name = copy_name(name)?;
+    if interval.is_some_and(|n| !card.remote || !(1..=10080).contains(&n)) {
         return Err("invalid");
     }
     Ok(Operation::Edit {
         id: card.id,
-        name: name.to_owned(),
+        name,
         source: None,
         via: card.via,
         interval,
@@ -124,8 +123,9 @@ pub(super) fn outcome(batch: &Batch, id: u64) -> Option<&'static str> {
 pub(super) fn row(c: &Card, batch: Option<&Batch>) -> Value {
     json!({
         "id":c.id.to_string(), "name":c.name, "active":c.active, "remote":c.remote,
+        "enhanced":c.draft.as_ref().is_some_and(|(key,_)|key.starts_with("enhanced:")),
         "nodes":c.nodes, "updated":c.updated, "usage":c.usage, "interval":c.interval,
-        "outcome":batch.and_then(|b|outcome(b, c.id)),
+        "outcome":batch.and_then(|b|outcome(b, c.id)), "missing":c.missing_targets.len(),
     })
 }
 
@@ -168,6 +168,8 @@ mod tests {
         assert!(copy_name("  ").is_err());
         assert!(copy_name("a\nb").is_err());
         assert_eq!(copy_name(" 工作 ").unwrap(), "工作");
+        assert!(copy_name(&"中".repeat(64)).is_ok());
+        assert!(copy_name(&"x".repeat(65)).is_err());
     }
 
     #[test]

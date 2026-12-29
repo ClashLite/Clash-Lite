@@ -578,47 +578,10 @@ pub(super) fn chain_candidates(
     lists: &Lists,
     editing_name: &str,
 ) -> (Vec<String>, Vec<String>) {
-    let mut group_set: std::collections::HashSet<String> =
-        snapshot.groups.iter().map(|g| g.name.clone()).collect();
-    for g in &lists.groups {
-        group_set.insert(g.name.clone());
-    }
-    let chain_set: std::collections::HashSet<&str> =
-        lists.chains.iter().map(|ch| ch.name.as_str()).collect();
-    let is_generated_hop = |name: &str| {
-        chain_set.contains(name)
-            || lists
-                .chains
-                .iter()
-                .any(|ch| name.starts_with(&format!("{} #", ch.name)))
-    };
-    let mut concrete = Vec::new();
-    for name in snapshot.nodes.keys() {
-        if matches!(
-            name.as_str(),
-            "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP"
-        ) || group_set.contains(name)
-            || is_generated_hop(name)
-        {
-            continue;
-        }
-        concrete.push(name.clone());
-    }
-    let mut groups: Vec<String> = snapshot
-        .groups
-        .iter()
-        .map(|g| g.name.clone())
-        .filter(|name| name != "GLOBAL")
-        .collect();
-    for g in &lists.groups {
-        if !groups.contains(&g.name) {
-            groups.push(g.name.clone());
-        }
-    }
-    for ch in &lists.chains {
-        if ch.name != editing_name && !groups.contains(&ch.name) {
-            groups.push(ch.name.clone());
-        }
-    }
-    (concrete, groups)
+    clashlite::routing::editor::chain_candidates(
+        snapshot,
+        &lists.groups,
+        &lists.chains,
+        editing_name,
+    )
 }

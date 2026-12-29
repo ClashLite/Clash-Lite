@@ -422,10 +422,11 @@ pub fn library_results() -> u64 {
 fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'a str)> {
     if let Some(msg) = new.notice.as_deref() {
         // The service republishes a repeated network failure as a one-shot notice.
-        let level = if new.notice == new.network_error || new.save_failed {
-            ToastLevel::Error
-        } else {
-            ToastLevel::Info
+        let level = match new.notice_success {
+            Some(true) => ToastLevel::Success,
+            Some(false) => ToastLevel::Error,
+            None if new.notice == new.network_error || new.save_failed => ToastLevel::Error,
+            None => ToastLevel::Info,
         };
         return Some((level, msg));
     }
@@ -542,7 +543,14 @@ pub fn note_status(mut status: Status) {
         state.library_results = state.library_results.wrapping_add(1);
     }
     if let Some(n) = status.notice.take() {
-        state.log("INFO", n);
+        state.log(
+            if status.notice_success.take() == Some(false) {
+                "WARN"
+            } else {
+                "INFO"
+            },
+            n,
+        );
     }
     if status.geo.scheduled
         && status.geo.result != state.status.geo.result
@@ -710,6 +718,15 @@ impl State {
         }
     }
 }
+/// Pin both sources at the same instant. Producers keep writing via Arc::make_mut.
+pub fn log_snapshot() -> crate::logs::view::Snapshot {
+    let state = state().lock().expect("session");
+    crate::logs::view::Snapshot {
+        events: state.events.clone(),
+        core: state.core_logs.clone(),
+    }
+}
+
 pub fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>> {
     Arc::clone(&state().lock().unwrap().events)
 }
@@ -744,6 +761,12 @@ pub fn route_targets() -> Arc<Vec<(String, bool)>> {
 pub fn rules() -> Arc<RuleList> {
     Arc::clone(&state().lock().unwrap().rules)
 }
+/// Pair original rule positions with the revision that owns them.
+pub fn rules_view() -> (Arc<RuleList>, u64) {
+    let current = state().lock().expect("session");
+    (current.rules.clone(), rules_rev())
+}
+
 pub fn error() -> Option<String> {
     state().lock().unwrap().error.clone()
 }
@@ -1053,6 +1076,23 @@ fn repair_result_is_the_only_completion_of_its_publish() {
     let mut silent = failed.clone();
     silent.notice = None;
     assert_eq!(completion(&failed, &silent), None);
+}
+
+#[test]
+fn dns_cache_notice_carries_the_controller_result() {
+    let old = Status::default();
+    let words = &crate::i18n::t().service;
+    for (text, kind) in [
+        (words.dns_flushed, ToastLevel::Success),
+        (words.dns_flush_failed, ToastLevel::Error),
+    ] {
+        let done = Status {
+            notice: Some(text.into()),
+            notice_success: Some(kind == ToastLevel::Success),
+            ..Status::default()
+        };
+        assert_eq!(completion_event(&old, &done), Some((kind, text)));
+    }
 }
 
 #[test]
@@ -1657,6 +1697,12 @@ pub fn status() -> Arc<Status> {
     Arc::clone(&state().lock().expect("session").status)
 }
 
+/// Keep a paged editor's revision and the card it was derived from consistent.
+pub fn library_view() -> (Arc<Status>, u64) {
+    let state = state().lock().expect("session");
+    (Arc::clone(&state.status), state.library_results)
+}
+
 // The dashboard repaints on every traffic sample. Only copy the visible labels.
 pub fn group_preview() -> Vec<(String, String)> {
     let state = state().lock().expect("session");
@@ -1668,6 +1714,12 @@ pub fn group_preview() -> Vec<(String, String)> {
         .take(3)
         .map(|g| (g.name.clone(), g.now.clone()))
         .collect()
+}
+
+/// A paged Android read must not label the previous snapshot with a new revision.
+pub fn groups_view() -> (Option<Arc<Snapshot>>, u64) {
+    let current = state().lock().expect("session");
+    (current.groups.clone(), groups_rev())
 }
 
 pub fn groups() -> Option<Arc<Snapshot>> {

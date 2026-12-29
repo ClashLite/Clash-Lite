@@ -5,6 +5,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.*
@@ -17,11 +19,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.clashlite.R
@@ -29,16 +35,17 @@ import app.clashlite.R
 val controlShape = RoundedCornerShape(12.dp)
 private val fieldShape = RoundedCornerShape(16.dp)
 private val compactShape = RoundedCornerShape(10.dp)
-enum class Tone { Primary, Secondary, Accent, Danger, Plain }
+enum class Tone { Primary, Secondary, Accent, Danger, Plain, Link }
 
-// 使用不透明底色，避免按钮叠在选中卡片、弹窗或磨砂区域时与背景混在一起。
+// 工具栏的文字链接与图标均为透明底，其余按钮在选中卡片和磨砂区域保持不透明。
 internal fun ColorScheme.controlColors(tone: Tone, enabled: Boolean): Pair<Color, Color> {
     if (!enabled) return surfaceContainer to onSurfaceVariant.copy(.55f).compositeOver(surfaceContainer)
     return when (tone) {
         Tone.Primary -> primary to onPrimary
-        Tone.Accent -> primaryContainer to onPrimaryContainer
-        Tone.Secondary -> primary.copy(.12f).compositeOver(surface) to onPrimaryContainer
-        Tone.Plain -> primary.copy(.075f).compositeOver(surface) to onPrimaryContainer
+        Tone.Accent -> strongTint to onPrimaryContainer
+        Tone.Secondary -> primaryContainer to onPrimaryContainer
+        Tone.Plain -> surfaceContainerLow to onSurface
+        Tone.Link -> Color.Transparent to onPrimaryContainer
         Tone.Danger -> error.copy(.11f).compositeOver(surface) to error
     }
 }
@@ -52,15 +59,15 @@ internal fun Modifier.optionHover(): Modifier {
 }
 
 @Composable
-private fun Modifier.feedback(source: MutableInteractionSource, shape: Shape): Modifier {
+private fun Modifier.feedback(source: MutableInteractionSource, shape: Shape, outlineFocus: Boolean = true): Modifier {
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val hovered by source.collectIsHoveredAsState()
     val scale by animateFloatAsState(if (pressed) .966f else 1f, spring(.78f, 640f), label = "press")
     val ink = palette.primary
     return graphicsLayer { scaleX = scale; scaleY = scale }.clip(shape)
-        .then(if (focused) Modifier.border(1.5.dp, ink, shape) else Modifier)
-        .then(if (hovered) Modifier.drawWithContent {
+        .then(if (focused && outlineFocus) Modifier.border(1.5.dp, ink, shape) else Modifier)
+        .then(if (hovered || (focused && !outlineFocus)) Modifier.drawWithContent {
             drawContent()
             drawRect(ink.copy(.10f))
         } else Modifier)
@@ -70,7 +77,7 @@ private fun Modifier.feedback(source: MutableInteractionSource, shape: Shape): M
 @Composable
 fun LiteAction(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    tone: Tone = Tone.Primary, icon: Int? = null, content: @Composable RowScope.() -> Unit
+    tone: Tone = Tone.Primary, icon: Int? = null, compact: Boolean = false, content: @Composable RowScope.() -> Unit
 ) {
     val c = palette
     val source = remember { MutableInteractionSource() }
@@ -80,15 +87,18 @@ fun LiteAction(
     val weight = if (tone == Tone.Primary || tone == Tone.Accent) FontWeight.SemiBold else FontWeight.Medium
     Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
-        .padding(horizontal = 2.dp, vertical = 4.dp)
-        .feedback(source, CircleShape).background(bg)
-        .heightIn(min = 40.dp)
-        .padding(horizontal = 16.dp, vertical = 6.dp),
+        .padding(vertical = if (compact) 7.dp else 4.dp)
+        .then(if (tone == Tone.Primary && enabled && !c.isDark) Modifier.shadow(
+            6.dp, CircleShape, clip = false, ambientColor = bg.copy(.18f), spotColor = bg.copy(.32f)) else Modifier)
+        .feedback(source, CircleShape)
+        .componentSurface(ComponentPart.Button, CircleShape, bg, source, enabled) { background(bg) }
+        .heightIn(min = if (compact) 34.dp else 40.dp)
+        .padding(horizontal = if (compact) 13.dp else 16.dp, vertical = if (compact) 5.dp else 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         CompositionLocalProvider(LocalContentColor provides ink) {
             ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(color = ink, fontWeight = weight,
-                fontSize = 14.sp, letterSpacing = 0.sp)) {
+                fontSize = if (compact) 13.sp else 14.sp, lineHeight = 18.sp, letterSpacing = 0.sp)) {
                 if (icon != null) Glyph(icon, size = 16.dp, tint = ink)
                 content()
             }
@@ -99,34 +109,43 @@ fun LiteAction(
 @Composable
 fun LiteTool(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
              tone: Tone = Tone.Secondary, icon: Int? = null, content: @Composable RowScope.() -> Unit) {
-    LiteAction(onClick, modifier, enabled, tone, icon, content)
+    LiteAction(onClick, modifier, enabled, tone, icon, compact = true, content = content)
 }
 
 @Composable
-fun IconTool(icon: Int, label: String, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
+fun IconTool(
+    icon: Int, label: String, enabled: Boolean = true, danger: Boolean = false,
+    compact: Boolean = false, loading: Boolean = false, onClick: () -> Unit
+) {
     val source = remember { MutableInteractionSource() }
-    val tone = if (danger) Tone.Danger else Tone.Secondary
-    val (rawFill, rawInk) = palette.controlColors(tone, enabled)
-    val fill by animateColorAsState(rawFill, tween(130), label = "iconBg")
+    val rawInk = when {
+        !enabled -> palette.onSurfaceVariant.copy(.46f)
+        danger -> palette.error
+        compact -> palette.onSurfaceVariant
+        else -> palette.onPrimaryContainer
+    }
     val ink by animateColorAsState(rawInk, tween(130), label = "iconInk")
-    Box(Modifier.size(48.dp).clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
-        .padding(4.dp).feedback(source, CircleShape).background(fill),
+    Box(Modifier.size(if (compact) 40.dp else 48.dp)
+        .clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .padding(if (compact) 2.dp else 4.dp).feedback(source, CircleShape),
         contentAlignment = Alignment.Center) {
-        Glyph(icon, label, 18.dp, ink)
+        if (loading) CircularProgressIndicator(Modifier.size(17.dp).semantics { contentDescription = label },
+            color = ink, strokeWidth = 2.dp)
+        else Glyph(icon, label, if (compact) 18.dp else 20.dp, ink)
     }
 }
 
 @Composable
 fun IconToggleTool(checked: Boolean, icon: Int, label: String, change: (Boolean) -> Unit) {
     val source = remember { MutableInteractionSource() }
-    val rawFill = if (checked) palette.primaryContainer else Color.Transparent
-    val rawInk = if (checked) palette.primary else palette.onSurfaceVariant
-    val fill by animateColorAsState(rawFill, tween(130), label = "toggleBg")
+    val rawInk = if (checked) palette.onPrimaryContainer else palette.onSurfaceVariant
     val ink by animateColorAsState(rawInk, tween(130), label = "toggleInk")
     Box(Modifier.size(48.dp).toggleable(checked, source, null, role = Role.Checkbox, onValueChange = change)
-        .padding(4.dp).feedback(source, CircleShape).background(fill),
+        .padding(4.dp).feedback(source, CircleShape),
         contentAlignment = Alignment.Center) {
-        Glyph(icon, label, 19.dp, ink)
+        Glyph(icon, label, 20.dp, ink)
+        if (checked) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+            .size(4.dp).background(ink, CircleShape))
     }
 }
 
@@ -137,7 +156,7 @@ fun LiteFilter(
 ) {
     val source = remember { MutableInteractionSource() }
     val rawColor = when {
-        active -> palette.primaryContainer
+        active -> palette.strongTint
         onCanvas -> palette.surface
         else -> palette.surfaceContainerLow
     }
@@ -147,65 +166,51 @@ fun LiteFilter(
     val behavior = if (exclusive) Modifier.selectable(active, source, null, role = Role.RadioButton, onClick = click)
         else Modifier.toggleable(active, source, null, role = Role.Checkbox) { click() }
     Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).then(behavior)
-        .padding(vertical = 7.dp).feedback(source, CircleShape).background(color)
+        .padding(vertical = 7.dp).feedback(source, CircleShape, outlineFocus = false)
+        .componentSurface(ComponentPart.Filter, CircleShape, color, source, active = active) { background(color) }
         .heightIn(min = 34.dp).padding(horizontal = 13.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Glyph(icon, size = 16.dp, tint = ink)
-        Text(label, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, color = ink)
+        Text(label, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, color = ink)
     }
 }
 
 @Composable
 fun LiteSwitch(checked: Boolean) {
-    val dark = palette.isDark
-    val trackShape = RoundedCornerShape(8.dp)
-    val thumbShape = RoundedCornerShape(6.dp)
-    val bg by animateColorAsState(
-        if (checked) palette.primary else if (dark) Color(0xff3a3e44) else Color(0xffd4d9e0),
-        tween(160), label = "switch"
-    )
-    val border by animateColorAsState(
-        if (checked) palette.primary else if (dark) Color(0xff4a4f57) else Color(0xffc3c9d1),
-        tween(160), label = "switchEdge"
-    )
-    val x by animateFloatAsState(if (checked) 1f else 0f, spring(.82f, 570f), label = "thumb")
-    val gripColor = if (dark) Color(0xffadb4be) else Color(0xffbbc1c9)
-    Box(
-        Modifier.size(44.dp, 26.dp)
-            .background(bg, trackShape)
-            .border(1.dp, border, trackShape)
-            .padding(2.dp)
-    ) {
-        if (checked) {
-            Spacer(
-                Modifier.align(Alignment.CenterStart)
-                    .padding(start = 6.dp)
-                    .size(1.8.dp, 8.dp)
-                    .background(palette.onPrimary, RoundedCornerShape(1.dp))
-            )
-        } else {
-            Spacer(
-                Modifier.align(Alignment.CenterEnd)
-                    .padding(end = 5.dp)
-                    .size(8.dp)
-                    .border(1.4.dp, Color(0xff8b94a1), CircleShape)
-            )
-        }
-        Row(
-            Modifier.align(Alignment.CenterStart)
-                .size(20.dp)
-                .graphicsLayer { translationX = 20.dp.toPx() * x }
-                .shadow(1.5.dp, thumbShape, spotColor = Color.Black.copy(.22f))
-                .background(Color.White, thumbShape),
-            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            repeat(3) {
-                Spacer(Modifier.size(1.2.dp, 7.dp).background(gripColor, CircleShape))
+    val track by animateColorAsState(
+        if (checked) palette.primary else if (palette.isDark) Color(0xff3a3e44) else Color(0xffd5dce6),
+        tween(180), label = "switch")
+    val position by animateFloatAsState(if (checked) 1f else 0f,
+        tween(200, easing = CubicBezierEasing(.22f, 1f, .36f, 1f)), label = "thumb")
+    Box(Modifier.size(46.dp, 27.dp)
+        .componentSurface(ComponentPart.SwitchTrack, CircleShape, track, active = checked) {
+            background(track, CircleShape)
+        }.padding(3.dp)) {
+        Spacer(Modifier.offset { IntOffset((19.dp.toPx() * position).toInt(), 0) }
+            .size(21.dp).shadow(3.dp, CircleShape, spotColor = Color.Black.copy(.18f))
+            .componentSurface(ComponentPart.SwitchThumb, CircleShape, Color.White, active = checked) {
+                background(Color.White, CircleShape)
+            })
+    }
+}
+
+// 复用输入框自己的点击事件，不拦截光标、长按选择、清空或右侧按钮。
+@Composable
+private fun Modifier.searchKeyboard(source: MutableInteractionSource): Modifier {
+    val requester = remember { FocusRequester() }
+    val ime = LocalSoftwareKeyboardController.current
+    LaunchedEffect(source, ime) {
+        source.interactions.collect { event ->
+            if (event is PressInteraction.Release) {
+                requester.requestFocus()
+                // 焦点不变时（例如刚用返回键隐藏键盘）也允许再次点按唤起。
+                withFrameNanos { }
+                ime?.show()
             }
         }
     }
+    return focusRequester(requester)
 }
 
 @Composable
@@ -250,7 +255,12 @@ fun LiteField(
             imeAction = when { multi -> ImeAction.Default; search -> ImeAction.Search; else -> ImeAction.Done }),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }, onSearch = { focus.clearFocus() }),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        modifier = Modifier.fillMaxWidth().clip(shape).background(fill).border(1.25.dp, edge, shape)
+        modifier = Modifier.fillMaxWidth()
+            .then(if (search) Modifier.searchKeyboard(source) else Modifier)
+            .componentSurface(if (search) ComponentPart.Search else ComponentPart.Input, shape, fill,
+                source, active = focused, error = error) {
+                clip(shape).background(fill).border(1.25.dp, edge, shape)
+            }
             .semantics { if (error) this.error(hint) },
         decorationBox = { input ->
             if (search) {
@@ -312,9 +322,9 @@ fun LiteField(
 @Composable
 fun Meter(value: Float, modifier: Modifier = Modifier) {
     val amount by animateFloatAsState(value.coerceIn(0f, 1f), tween(240), label = "usage")
-    val track = palette.surfaceContainer
+    val track = palette.surfaceContainerLow
     val ink = palette.primary
-    val endInk = lerp(ink, palette.secondary, .28f)
+    val endInk = palette.gradientTop
     Canvas(modifier.height(6.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f) }) {
         val corner = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
         drawRoundRect(track, cornerRadius = corner)
@@ -329,7 +339,7 @@ fun Meter(value: Float, modifier: Modifier = Modifier) {
     }
 }
 
-// 与桌面端滑动分段控件共用等宽布局，选中底片无描边。
+// 模式和设置用等宽布局，动态代理组按各自的实测宽度滑动。
 @Composable
 fun LiteSegments(
     labels: List<String>,
@@ -339,64 +349,115 @@ fun LiteSegments(
     compact: Boolean = false,
     onCanvas: Boolean = false,
     icons: List<Pair<Int, Boolean>>? = null,
+    widths: List<Dp>? = null,
+    windowed: Boolean = false,
     choose: (Int) -> Unit
 ) {
     // 多行选择器中，未选中的行不绘制滑块。
     require(labels.isNotEmpty() && (selected == -1 || selected in labels.indices))
-    val position by animateFloatAsState(selected.coerceAtLeast(0).toFloat(), spring(.86f, 510f), label = "segment")
     val trackFill = if (onCanvas) palette.surface else palette.surfaceContainerLow
-    val selectedFill = if (enabled) palette.primaryContainer else palette.surface
-    val selectedInk = if (enabled) palette.onPrimaryContainer else palette.onSurfaceVariant
+    val soft = onCanvas || palette.isDark
+    val selectedFill = if (enabled && soft) palette.primaryContainer else palette.surface
+    val selectedInk = if (!enabled) palette.onSurfaceVariant else if (soft) palette.onPrimaryContainer else palette.onSurface
     val outerMin = if (compact) 40.dp else 48.dp
     val outerPad = if (compact) 3.dp else 4.dp
-    val cellMin = if (compact) 34.dp else 40.dp
-    val cellVPad = if (compact) 6.dp else 8.dp
-    val fontSize = if (compact) 13.sp else 14.sp
-    BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = outerMin).clip(CircleShape)
-        .background(trackFill)
+    BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = outerMin)
+        .then(if (onCanvas) Modifier.panelShadow(CircleShape) else Modifier)
+        .componentSurface(ComponentPart.SegmentTrack, CircleShape, trackFill, enabled = enabled) {
+            clip(CircleShape).background(trackFill)
+        }
         .padding(outerPad)) {
+        if (windowed) {
+            // Large profiles can exceed Compose's finite width constraint if
+            // every label is laid out in a single horizontalScroll row.
+            val strip = rememberLazyListState(initialFirstVisibleItemIndex = selected.coerceAtLeast(0))
+            val (minimum, maximum) = groupCellBounds(maxWidth)
+            val edge = with(LocalDensity.current) { 18.dp.roundToPx() }
+            LaunchedEffect(selected, labels.size, edge) {
+                if (selected >= 0) strip.animateScrollToItem(selected, -edge)
+            }
+            LazyRow(Modifier.fillMaxWidth().clip(CircleShape).selectableGroup(), state = strip,
+                verticalAlignment = Alignment.CenterVertically) {
+                items(labels.size) { index ->
+                    val active = index == selected
+                    val cell = Modifier.widthIn(min = minimum, max = maximum)
+                    val mark = if (!active) cell else cell.shadow(if (soft) 0.dp else 2.dp, CircleShape)
+                        .componentSurface(ComponentPart.SegmentIndicator, CircleShape, selectedFill, enabled = enabled) {
+                            background(selectedFill, CircleShape)
+                        }
+                    SegmentText(labels[index], icons?.getOrNull(index), active, enabled, compact, selectedInk,
+                        mark.padding(horizontal = 3.dp)) { choose(index) }
+                }
+            }
+            return@BoxWithConstraints
+        }
         val cell = maxWidth / labels.size
+        val index = selected.coerceAtLeast(0)
+        val start by animateDpAsState(widths?.segmentStart(index) ?: cell * index,
+            spring(.86f, 510f), label = "segment-start")
+        val span by animateDpAsState(widths?.get(index) ?: cell, spring(.86f, 510f), label = "segment-width")
         if (selected >= 0) Box(Modifier.matchParentSize()) {
-            Spacer(Modifier.offset { IntOffset((cell.toPx() * position).toInt(), 0) }
-                .width(cell).fillMaxHeight().background(selectedFill, CircleShape))
+            Spacer(Modifier.offset { IntOffset(start.roundToPx(), 0) }
+                .width(span).fillMaxHeight().shadow(if (soft) 0.dp else 2.dp, CircleShape)
+                .componentSurface(ComponentPart.SegmentIndicator, CircleShape, selectedFill, enabled = enabled) {
+                    background(selectedFill, CircleShape)
+                })
         }
         Row(Modifier.fillMaxWidth().selectableGroup().height(IntrinsicSize.Min)) {
             labels.forEachIndexed { index, text ->
-                val active = selected == index
-                val interaction = Modifier.selectable(active, enabled = enabled, role = Role.Tab) {
-                    if (!active) choose(index)
-                }
-                val ink by animateColorAsState(if (!enabled) palette.onSurfaceVariant.copy(.48f)
-                    else if (active) selectedInk else palette.onSurfaceVariant,
-                    tween(145), label = "segment-ink")
-                val iconSpec = icons?.getOrNull(index)
-                Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = cellMin).clip(CircleShape)
-                    .then(interaction)
-                    .padding(horizontal = 6.dp, vertical = cellVPad), contentAlignment = Alignment.Center) {
-                    if (iconSpec != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            if (iconSpec.second) {
-                                Glyph(iconSpec.first, size = 15.dp, tint = ink)
-                            } else {
-                                Image(painterResource(iconSpec.first), null, Modifier.size(15.dp))
-                            }
-                            Text(text, color = ink, fontSize = fontSize, lineHeight = 18.sp,
-                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
-                        }
-                    } else {
-                        Text(text, color = ink, fontSize = fontSize, lineHeight = 18.sp,
-                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
-                    }
-                }
+                SegmentText(text, icons?.getOrNull(index), selected == index, enabled, compact, selectedInk,
+                    Modifier.weight(widths?.get(index)?.value ?: 1f).fillMaxHeight()) { choose(index) }
             }
         }
     }
+}
+
+@Composable
+private fun SegmentText(
+    label: String, icon: Pair<Int, Boolean>?, active: Boolean, enabled: Boolean,
+    compact: Boolean, selectedInk: Color, modifier: Modifier, choose: () -> Unit
+) {
+    val ink by animateColorAsState(if (!enabled) palette.onSurfaceVariant.copy(.48f)
+        else if (active) selectedInk else palette.onSurfaceVariant, tween(145), label = "segment-ink")
+    Row(modifier.heightIn(min = if (compact) 34.dp else 40.dp).clip(CircleShape)
+        .selectable(active, enabled = enabled, role = Role.Tab) { if (!active) choose() }
+        .padding(horizontal = 6.dp, vertical = if (compact) 6.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            if (icon.second) Glyph(icon.first, size = 15.dp, tint = ink)
+            else Image(painterResource(icon.first), null, Modifier.size(15.dp))
+        }
+        Text(label, color = ink, fontSize = if (compact) 13.sp else 14.sp, lineHeight = 18.sp,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+    }
+}
+
+internal fun groupCellBounds(available: Dp): Pair<Dp, Dp> {
+    // A visible neighbour signals that additional groups can be scrolled into view.
+    val maximum = (available - 18.dp).coerceAtLeast(1.dp)
+    return minOf(48.dp, maximum) to maximum
+}
+
+internal fun List<Dp>.segmentStart(index: Int): Dp {
+    var start = 0.dp
+    for (i in 0 until index) start += this[i]
+    return start
+}
+
+internal fun segmentWidth(text: Dp, icon: Boolean, available: Dp): Dp =
+    (text + 18.dp + if (icon) 20.dp else 0.dp).coerceIn(48.dp, available.coerceAtLeast(48.dp))
+
+// 优先与页面两侧对齐。长名称先按实测字宽保留空间，放不下时再启用横滑。
+internal fun groupWidths(minimum: List<Dp>, available: Dp): List<Dp> {
+    if (minimum.isEmpty()) return emptyList()
+    val even = available / minimum.size
+    if (minimum.all { it <= even }) return List(minimum.size) { even }
+    val spare = available - minimum.segmentStart(minimum.size)
+    if (spare <= 0.dp) return minimum
+    return minimum.map { it + spare / minimum.size }
 }
 
 @Composable
@@ -408,27 +469,44 @@ fun ScrollableSegments(
     compact: Boolean = true,
     onCanvas: Boolean = false,
     icons: List<Pair<Int, Boolean>>? = null,
+    fitLabels: Boolean = false,
     choose: (Int) -> Unit
 ) {
     if (labels.isEmpty()) return
     val safeSelected = selected.coerceIn(labels.indices)
-    BoxWithConstraints(modifier.fillMaxWidth()) {
+    if (labels.size > 16) {
+        LiteSegments(labels, safeSelected, modifier, enabled, compact, onCanvas, icons,
+            windowed = true, choose = choose)
+        return
+    }
+    val measure = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = LocalTextStyle.current.copy(fontSize = if (compact) 13.sp else 14.sp, fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val available = maxWidth
-        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val maxCell = labels.indices.maxOf { idx ->
-            val s = labels[idx]
-            val textW = s.fold(0f) { acc, ch -> acc + if (ch.code < 128) 8f else 14f }
-            val iconW = if (icons?.getOrNull(idx) != null) 22f else 0f
-            (textW + iconW + 28f) * scale
-        }.dp
-        val width = maxOf(available, maxCell * labels.size + 8.dp)
+        val edges = if (compact) 6.dp else 8.dp
+        val widths = remember(labels, icons, measure, style, available, fitLabels) {
+            val limit = if (labels.size > 1 && fitLabels) groupCellBounds(available - edges).second else available - edges
+            val sizes = labels.mapIndexed { index, text ->
+                val px = measure.measure(text, style, softWrap = false, maxLines = 1).size.width
+                segmentWidth(with(density) { px.toDp() }, icons?.getOrNull(index) != null, limit)
+            }
+            if (fitLabels) groupWidths(sizes, available - edges) else {
+                val cell = maxOf(sizes.max(), (available - edges) / labels.size)
+                List(labels.size) { cell }
+            }
+        }
+        val width = widths.segmentStart(widths.size) + edges
         val scroll = rememberScrollState()
-        val density = LocalDensity.current
-        LaunchedEffect(safeSelected, width, available) {
-            val x = with(density) { ((width / labels.size) * (safeSelected + .5f) - available / 2).roundToPx() }
+        LaunchedEffect(safeSelected, widths, available) {
+            val center = edges / 2 + widths.segmentStart(safeSelected) + widths[safeSelected] / 2
+            val x = with(density) { (center - available / 2).roundToPx() }
             scroll.animateScrollTo(x.coerceAtLeast(0))
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
+        // 圆角属于固定的可见区域。长分组滚到中段时，轨道的两端仍为半圆。
+        Row(Modifier.width(minOf(width, available))
+            .then(if (width > available) Modifier.clip(CircleShape) else Modifier)
+            .horizontalScroll(scroll)) {
             LiteSegments(
                 labels = labels,
                 selected = safeSelected,
@@ -437,6 +515,7 @@ fun ScrollableSegments(
                 compact = compact,
                 onCanvas = onCanvas,
                 icons = icons,
+                widths = widths,
                 choose = choose
             )
         }
@@ -444,9 +523,116 @@ fun ScrollableSegments(
 }
 
 @Composable
-internal fun NetworkTag(label: String) {
-    Surface(shape = RoundedCornerShape(6.dp), color = palette.primaryContainer, contentColor = palette.onPrimaryContainer) {
-        Text(label, Modifier.padding(horizontal = 7.dp, vertical = 2.dp), fontSize = 11.sp,
-            lineHeight = 15.sp, fontWeight = FontWeight.SemiBold)
+internal fun StatusTag(label: String, color: Color = palette.onPrimaryContainer, fill: Color = palette.primaryContainer) {
+    val shape = RoundedCornerShape(7.dp)
+    Box(Modifier.heightIn(min = 24.dp)
+        .componentSurface(ComponentPart.Tag, shape, fill) { background(fill, shape) }
+        .padding(horizontal = 9.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
+        Text(label, fontSize = 11.5.sp, lineHeight = 16.sp, color = color, fontWeight = FontWeight.SemiBold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun NetworkTag(label: String) = StatusTag(label)
+
+internal enum class TagTone { Accent, Muted, Positive, Pending }
+
+internal fun ColorScheme.tagColors(tone: TagTone): Pair<Color, Color> {
+    val (ink, fill) = when (tone) {
+        TagTone.Accent -> onPrimaryContainer to primaryContainer
+        TagTone.Muted -> onSurfaceVariant to surfaceContainerLow
+        TagTone.Positive -> (if (isDark) tertiary else lerp(tertiary, onSurface, .3f)) to
+            tertiary.copy(.11f).compositeOver(surface)
+        TagTone.Pending -> amber to amber.copy(.13f).compositeOver(surface)
+    }
+    return readableInk(ink, fill) to fill
+}
+
+@Composable
+internal fun ValueTag(label: String, tone: TagTone = TagTone.Accent, arrow: Int? = null) {
+    val colors = palette
+    val (ink, fill) = remember(colors, tone) { colors.tagColors(tone) }
+    if (arrow == null) StatusTag(label, ink, fill)
+    else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.weight(1f, fill = false)) { StatusTag(label, ink, fill) }
+        Glyph(arrow, size = 16.dp, tint = palette.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun RegionBadge(code: String) {
+    if (code.length != 2 || code.any { it !in 'A'..'Z' }) {
+        Glyph(R.drawable.ic_globe_02, size = 18.dp, tint = palette.onPrimaryContainer)
+        return
+    }
+    Box(Modifier.size(32.dp, 24.dp).background(
+        if (palette.isDark) palette.surfaceContainer else Color(0xffedf2f7), RoundedCornerShape(7.dp)),
+        contentAlignment = Alignment.Center) {
+        Text(code, color = if (palette.isDark) palette.onSurface else Color(0xff334155),
+            fontSize = 10.5.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun SelectMark(mark: Pair<Int, Boolean>, tint: Color) {
+    val (id, monochrome) = mark
+    if (monochrome) Glyph(id, size = 16.dp, tint = tint)
+    else Image(painterResource(id), null, Modifier.size(16.dp))
+}
+
+// 控件和状态标签使用相同的强调色。极浅或极深的自定义色只调整文字对比度。
+internal fun readableInk(ink: Color, background: Color): Color {
+    var result = ink
+    val base = background.luminance() + .05f
+    repeat(20) {
+        val text = result.luminance() + .05f
+        if (maxOf(base, text) / minOf(base, text) >= 4.5f) return result
+        result = lerp(result, if (base > .229f) Color.Black else Color.White, .12f)
+    }
+    return result
+}
+
+internal fun ColorScheme.selectColors(enabled: Boolean, highlighted: Boolean): Pair<Color, Color> {
+    val fill = when {
+        !enabled -> surfaceContainerLow
+        highlighted -> lerp(primaryContainer, primary, if (isDark) .14f else .09f)
+        else -> primaryContainer
+    }
+    return readableInk(if (enabled) onPrimaryContainer else onSurfaceVariant, fill) to fill
+}
+
+@Composable
+internal fun SelectTrigger(
+    label: String, expanded: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true,
+    fill: Boolean = false, mark: Pair<Int, Boolean>? = null, onClick: () -> Unit
+) {
+    val angle by animateFloatAsState(if (expanded) 180f else 0f, label = "select")
+    val source = remember { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val focused by source.collectIsFocusedAsState()
+    val pressed by source.collectIsPressedAsState()
+    val colors = palette
+    val active = expanded || hovered || focused || pressed
+    val (ink, tint) = remember(colors, enabled, active) {
+        colors.selectColors(enabled, active)
+    }
+    val surface by animateColorAsState(tint, tween(130), label = "select-fill")
+    val shape = if (fill) controlShape else RoundedCornerShape(18.dp)
+    // 保留 48 dp 触控区。包含键盘焦点在内，所有状态均用底色反馈，不画外框。
+    Row(modifier.heightIn(min = 48.dp)
+        .clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .padding(vertical = 6.dp)
+        .componentSurface(ComponentPart.Select, shape, surface, source, enabled, active) {
+            clip(shape).background(surface)
+        }
+        .padding(horizontal = 12.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (mark != null) SelectMark(mark, ink)
+        Text(label, Modifier.weight(1f, fill = fill), fontSize = 13.sp, lineHeight = 18.sp,
+            color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+        Box(Modifier.graphicsLayer { rotationZ = angle }) {
+            Glyph(R.drawable.ic_arrow_down_01, size = 14.dp, tint = ink)
+        }
     }
 }

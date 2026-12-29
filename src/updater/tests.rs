@@ -930,13 +930,13 @@ fn startup_and_manual_checks_follow_the_same_saved_channel() {
                 .replace(env!("CARGO_PKG_REPOSITORY"), repo)
                 .into();
         }
-        vec![full(serde_json::to_vec(&entries).unwrap()); 4]
+        vec![full(serde_json::to_vec(&entries).unwrap()); 6]
     });
     for (channel, version) in [
         (UpdateChannel::Stable, "9.0.0"),
         (UpdateChannel::Beta, "9.1.0-beta.1"),
     ] {
-        for auto in [true, false] {
+        for (auto, foreground) in [(true, false), (true, true), (false, false)] {
             let prefs = Preferences {
                 auto_update_check: auto,
                 update_channel: channel,
@@ -945,12 +945,19 @@ fn startup_and_manual_checks_follow_the_same_saved_channel() {
             let mut m = Manager::from_settings(dir.path(), &prefs, true);
             m.fixture_server = Some(fixture.repository.clone());
             assert!(!m.set_beta(channel == UpdateChannel::Beta));
-            if auto {
+            if foreground {
+                m.command(Action::Foreground);
+                assert!(m.job.is_some());
+                m.command(Action::Foreground);
+                assert!(matches!(m.state, State::Checking));
+            } else if auto {
                 assert!(m.wait().is_some());
                 m.next = Some(Instant::now());
                 assert!(m.tick(true));
             } else {
                 assert!(m.wait().is_none());
+                m.command(Action::Foreground);
+                assert!(m.job.is_none());
                 m.command(Action::Check);
             }
             let start = Instant::now();
@@ -965,6 +972,6 @@ fn startup_and_manual_checks_follow_the_same_saved_channel() {
         }
     }
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 6);
     assert!(requests.iter().all(|req| req.contains("get /update.json ")));
 }
