@@ -213,6 +213,8 @@ struct Inputs {
     settings_open: Signal<u16>,
     /// `true` shows every settings group as an open card, like the home dashboard.
     settings_cards: Signal<bool>,
+    /// `true` renders proxy nodes as full-width list rows instead of multi-column cards.
+    node_list_view: Signal<bool>,
     /// Per-section revision: only the affected section body rebuilds when service
     /// data changes, keeping the rest of the page and its controls intact.
     settings_section_rev: [Signal<u64>; SETTINGS_SECTIONS],
@@ -660,6 +662,9 @@ pub fn App() -> impl IntoElement {
                 }
                 if status.prefs.settings_open != inputs.settings_open.get_untracked() {
                     inputs.settings_open.set(status.prefs.settings_open);
+                }
+                if status.prefs.node_list_view != inputs.node_list_view.get_untracked() {
+                    inputs.node_list_view.set(status.prefs.node_list_view);
                 }
                 // Only poll section revisions while Settings is on screen: a
                 // fresh mount reads the current snapshot itself.
@@ -1583,6 +1588,7 @@ impl Inputs {
             settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),
+            node_list_view: signal(session::status().prefs.node_list_view),
             settings_section_rev: std::array::from_fn(|_| signal(0)),
             speed_group: signal(String::new()),
             test_view: signal(0),

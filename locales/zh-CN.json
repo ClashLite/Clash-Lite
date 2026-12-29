@@ -1369,6 +1369,8 @@
     "sort_default": "默认排序",
     "hide_timeouts": "隐藏超时",
     "show_timeouts": "显示超时",
+    "view_list": "切换为列表视图",
+    "view_cards": "切换为卡片视图",
     "kind_selector": "手动选择",
     "kind_url_test": "自动测速",
     "kind_fallback": "故障转移",

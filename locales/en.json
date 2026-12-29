@@ -1369,6 +1369,8 @@
     "sort_default": "Default order",
     "hide_timeouts": "Hide timed out",
     "show_timeouts": "Show timed out",
+    "view_list": "Switch to list view",
+    "view_cards": "Switch to card view",
     "kind_selector": "Manual",
     "kind_url_test": "Auto",
     "kind_fallback": "Fallback",

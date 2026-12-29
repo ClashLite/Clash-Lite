@@ -376,6 +376,8 @@ pub struct Preferences {
     pub settings_cards: bool,
     /// Bitmask of expanded groups in the Settings page fold view.
     pub settings_open: u16,
+    /// Proxy page renders nodes as full-width list rows instead of multi-column cards.
+    pub node_list_view: bool,
 }
 
 impl Preferences {
@@ -452,6 +454,7 @@ impl Default for Preferences {
             sniffer: false,
             settings_cards: false,
             settings_open: DEFAULT_SETTINGS_OPEN,
+            node_list_view: false,
         }
     }
 }
@@ -491,6 +494,7 @@ pub enum Change {
     Sniffer(bool),
     SettingsCards(bool),
     SettingsOpen(u16),
+    NodeListView(bool),
     /// Every choice on the settings page back to its default.
     Reset,
 }
@@ -529,6 +533,7 @@ impl Preferences {
             Change::SettingsCards(v) => self.settings_cards = v,
             // Backups may carry extra bits; only known sections are expanded.
             Change::SettingsOpen(v) => self.settings_open = v & ((1 << SETTINGS_SECTIONS) - 1),
+            Change::NodeListView(v) => self.node_list_view = v,
             Change::Reset => *self = self.reset(),
             Change::Probe(target, ms) => {
                 self.probe_target = target;
