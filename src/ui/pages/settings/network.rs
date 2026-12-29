@@ -376,68 +376,81 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                 .when_some(configured_line, |v, line| v.child(subtle(line))),
         )
         .child(dynamic(move || {
-            view().gap_2().when(
+            view().when(
                 target_edited || mode_edited || i.feedback.is_saved("settings-port"),
                 |v| {
-                    v.child(subtle(n.port_change_hint)).child(
+                    v.child(
                         view()
                             .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
                             .gap_2()
-                            .justify_end()
-                            .child(action(t().common.cancel, true, {
-                                let original = saved_text.clone();
-                                move || {
-                                    port.set(original.clone());
-                                    i.port_custom_draft.set(None);
-                                    i.port_error.set(false);
-                                    i.clear_field_warn("settings-port");
-                                    i.feedback.clear_saved("settings-port");
-                                }
-                            }))
-                            .child(feedback::save_feedback_button(
-                                n.save_port,
-                                t().common.saved,
-                                settled,
-                                false,
-                                i.feedback.is_saved("settings-port"),
-                                88.,
-                                move || {
-                                    let parsed =
-                                        if i.port_custom_draft.get_untracked().unwrap_or(false) {
-                                            let raw = port.get_untracked();
-                                            let raw = raw.trim();
-                                            let ok = !raw.is_empty()
-                                                && raw.len() <= 5
-                                                && raw.bytes().all(|c| c.is_ascii_digit());
-                                            if !ok {
-                                                None
-                                            } else {
-                                                match raw.parse::<std::num::NonZeroU16>() {
-                                                    Ok(v) => Some(Some(v)),
-                                                    Err(_) => None,
-                                                }
-                                            }
-                                        } else {
-                                            Some(None)
-                                        };
-                                    match parsed {
-                                        Some(value) => {
+                            .child(subtle(n.port_change_hint))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(action(t().common.cancel, true, {
+                                        let original = saved_text.clone();
+                                        move || {
+                                            port.set(original.clone());
+                                            i.port_custom_draft.set(None);
                                             i.port_error.set(false);
                                             i.clear_field_warn("settings-port");
-                                            session::send(Message::Set(Change::MixedPort(value)));
-                                            i.feedback.mark_saved("settings-port");
+                                            i.feedback.clear_saved("settings-port");
                                         }
-                                        None => {
-                                            i.port_error.set(true);
-                                            i.notify_field_warn(
-                                                "settings-port",
-                                                n.port_invalid,
-                                                true,
-                                            );
-                                        }
-                                    }
-                                },
-                            )),
+                                    }))
+                                    .child(feedback::save_feedback_button(
+                                        n.save_port,
+                                        t().common.saved,
+                                        settled,
+                                        false,
+                                        i.feedback.is_saved("settings-port"),
+                                        88.,
+                                        move || {
+                                            let parsed = if i
+                                                .port_custom_draft
+                                                .get_untracked()
+                                                .unwrap_or(false)
+                                            {
+                                                let raw = port.get_untracked();
+                                                let raw = raw.trim();
+                                                let ok = !raw.is_empty()
+                                                    && raw.len() <= 5
+                                                    && raw.bytes().all(|c| c.is_ascii_digit());
+                                                if !ok {
+                                                    None
+                                                } else {
+                                                    match raw.parse::<std::num::NonZeroU16>() {
+                                                        Ok(v) => Some(Some(v)),
+                                                        Err(_) => None,
+                                                    }
+                                                }
+                                            } else {
+                                                Some(None)
+                                            };
+                                            match parsed {
+                                                Some(value) => {
+                                                    i.port_error.set(false);
+                                                    i.clear_field_warn("settings-port");
+                                                    session::send(Message::Set(Change::MixedPort(
+                                                        value,
+                                                    )));
+                                                    i.feedback.mark_saved("settings-port");
+                                                }
+                                                None => {
+                                                    i.port_error.set(true);
+                                                    i.notify_field_warn(
+                                                        "settings-port",
+                                                        n.port_invalid,
+                                                        true,
+                                                    );
+                                                }
+                                            }
+                                        },
+                                    )),
+                            ),
                     )
                 },
             )
@@ -857,39 +870,69 @@ fn policy_modal(i: Inputs) -> AnyElement {
         let error = i.dns_policy_error.get();
         let footer_left: AnyElement = if batch {
             let structured_rc = rows_rc.clone();
-            action(
-                d.policy_structured,
-                true,
-                move || match clashlite::dns::parse_policy(&i.dns_policy.get_untracked()) {
-                    Ok(parsed) => {
-                        *structured_rc.borrow_mut() = parsed
-                            .into_iter()
-                            .map(|(p, srv)| (p, srv.join(", ")))
-                            .collect();
-                        i.dns_policy_batch.set(false);
-                        i.dns_policy_error.set(String::new());
-                        i.dns_policy_rev
-                            .set(i.dns_policy_rev.get_untracked().wrapping_add(1));
+            button()
+                .accessibility_label(d.policy_structured)
+                .h(px(BTN_H))
+                .px_2()
+                .rounded(px(CONTROL_RADIUS))
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(hover_fill()))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+                .on_press(move || {
+                    match clashlite::dns::parse_policy(&i.dns_policy.get_untracked()) {
+                        Ok(parsed) => {
+                            *structured_rc.borrow_mut() = parsed
+                                .into_iter()
+                                .map(|(p, srv)| (p, srv.join(", ")))
+                                .collect();
+                            i.dns_policy_batch.set(false);
+                            i.dns_policy_error.set(String::new());
+                            i.dns_policy_rev
+                                .set(i.dns_policy_rev.get_untracked().wrapping_add(1));
+                        }
+                        Err(e) => i.dns_policy_error.set(e.to_owned()),
                     }
-                    Err(e) => i.dns_policy_error.set(e.to_owned()),
-                },
-            )
-            .into_element()
+                })
+                .child(
+                    text(d.policy_structured)
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted())
+                        .number_of_lines(1),
+                )
+                .into_element()
         } else {
             let batch_rc = rows_rc.clone();
-            action(d.policy_batch, true, move || {
-                let rows = batch_rc.borrow().clone();
-                let text = rows
-                    .iter()
-                    .filter(|(p, s)| !p.trim().is_empty() || !s.trim().is_empty())
-                    .map(|(p, s)| format!("{}={}", p.trim(), s.trim()))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                i.dns_policy.set(text);
-                i.dns_policy_batch.set(true);
-                i.dns_policy_error.set(String::new());
-            })
-            .into_element()
+            button()
+                .accessibility_label(d.policy_batch)
+                .h(px(BTN_H))
+                .px_2()
+                .rounded(px(CONTROL_RADIUS))
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(hover_fill()))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+                .on_press(move || {
+                    let rows = batch_rc.borrow().clone();
+                    let text = rows
+                        .iter()
+                        .filter(|(p, s)| !p.trim().is_empty() || !s.trim().is_empty())
+                        .map(|(p, s)| format!("{}={}", p.trim(), s.trim()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    i.dns_policy.set(text);
+                    i.dns_policy_batch.set(true);
+                    i.dns_policy_error.set(String::new());
+                })
+                .child(
+                    text(d.policy_batch)
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted())
+                        .number_of_lines(1),
+                )
+                .into_element()
         };
 
         modal_shell(
@@ -1144,10 +1187,37 @@ pub(super) fn dns_section(
         } else {
             d.custom_configured(saved.nameserver.len())
         };
-        body = body.child(b4_nav_sub(d.edit_custom, Some(status_text), move || {
-            i.dns_mode_draft.set(Some(2));
-            i.dns_error.set(String::new());
-        }));
+        body = body.child(
+            button()
+                .test_id("settings-dns-follow-edit")
+                .accessibility_label(d.edit_custom)
+                .w_full()
+                .min_h(px(44.))
+                .rounded(px(CONTROL_RADIUS))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .cursor_pointer()
+                .hover(|s| s.bg(hover_fill()))
+                .active(|s| s.opacity(PRESSED_OPACITY))
+                .on_press(move || {
+                    i.dns_mode_draft.set(Some(2));
+                    i.dns_error.set(String::new());
+                })
+                .child(
+                    text(d.edit_custom)
+                        .text_size(px(TEXT_BODY))
+                        .text_color(ink())
+                        .number_of_lines(1),
+                )
+                .child(
+                    text(format!("{status_text}  ›"))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted())
+                        .number_of_lines(1),
+                ),
+        );
     }
 
     if draft_mode == 2 {

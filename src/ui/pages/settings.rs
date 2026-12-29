@@ -167,6 +167,31 @@ pub(in crate::ui) fn settings(
             if searching || i.settings_tab.get() != 2 {
                 return view().into_element();
             }
+            let narrow = stacked.get();
+            let footer = network::dns_footer(i, &session::status());
+            let inner = if narrow {
+                view()
+                    .w_full()
+                    .max_w(px(SETTINGS_MAX_W))
+                    .py_3()
+                    .child(footer)
+            } else {
+                view()
+                    .w_full()
+                    .max_w(px(SETTINGS_MAX_W))
+                    .py_3()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        view()
+                            .w(relative(0.22))
+                            .min_w(px(118.))
+                            .max_w(px(LEFT_COL_W + 24.))
+                            .flex_shrink(0.),
+                    )
+                    .child(view().flex_1().min_w(px(0.)).child(footer))
+            };
             view()
                 .test_id("settings-dns-footer-bar")
                 .w_full()
@@ -175,13 +200,7 @@ pub(in crate::ui) fn settings(
                 .bg(backdrop())
                 .border_t_1()
                 .border_color(edge())
-                .child(
-                    view()
-                        .w_full()
-                        .max_w(px(SETTINGS_MAX_W))
-                        .py_3()
-                        .child(network::dns_footer(i, &session::status())),
-                )
+                .child(inner)
                 .into_element()
         }))
         .child(top_fade)

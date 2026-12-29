@@ -264,14 +264,14 @@ fn PreviewWindow() -> impl IntoElement {
                     if options.state == "policy-error" {
                         inputs
                             .dns_policy
-                            .set("+.corp.example=192.0.2.1; bad entry here".into());
+                            .set("+.corp.example=192.0.2.1\nbad entry here".into());
                         let err = clashlite::dns::parse_policy("bad entry here")
                             .unwrap_err()
                             .to_owned();
                         inputs.dns_policy_error.set(format!("2 · {err}"));
                     } else {
                         inputs.dns_policy.set(
-                            "+.corp.example=192.0.2.1; geosite:cn=223.5.5.5, 119.29.29.29".into(),
+                            "+.corp.example=192.0.2.1\ngeosite:cn=223.5.5.5, 119.29.29.29".into(),
                         );
                     }
                     inputs.dns_policy_modal.set(true);
