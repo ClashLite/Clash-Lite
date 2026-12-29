@@ -973,6 +973,29 @@ mod jni_bridge {
         with_bridge(|env, cls, ctx| get_string_result(env, cls, ctx, "legacySnapshot"))
     }
 
+    pub fn legacy_history(id: i32, index: i32) -> Result<String, String> {
+        with_bridge(|env, cls, ctx| {
+            let obj = env
+                .call_static_method(
+                    cls,
+                    "legacyHistory",
+                    "(Landroid/content/Context;II)Ljava/lang/String;",
+                    &[JValue::Object(ctx), JValue::Int(id), JValue::Int(index)],
+                )
+                .and_then(|value| value.l())
+                .map_err(|e| clear_err(env, e))?;
+            if obj.is_null() {
+                return Err("legacyHistory returned null".to_owned());
+            }
+            let value = env.auto_local(JString::from(obj));
+            let body: String = env
+                .get_string(&value)
+                .map_err(|e| clear_err(env, e))?
+                .into();
+            Ok(body)
+        })
+    }
+
     pub struct EmbeddedCore;
 
     impl EmbeddedCore {
@@ -1373,9 +1396,9 @@ mod jni_bridge {
 pub use jni_bridge::{
     EmbeddedCore, can_post_boot_reminder, clipboard_image, create_document, exit_cache,
     extract_bundled_geo, http_get, init as init_bridge, init_from_service, installed_package,
-    is_ignoring_battery_optimizations, legacy_snapshot, list_installed_apps, lookup_installed_app,
-    open_document, open_url, package_identity, paths, prepare_vpn_intent, probe_http,
-    read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
+    is_ignoring_battery_optimizations, legacy_history, legacy_snapshot, list_installed_apps,
+    lookup_installed_app, open_document, open_url, package_identity, paths, prepare_vpn_intent,
+    probe_http, read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
     set_auto_connect_on_boot, start_vpn_service, stop_vpn_service, take_share, update_notification,
     verify_update, vpn_prepared,
 };

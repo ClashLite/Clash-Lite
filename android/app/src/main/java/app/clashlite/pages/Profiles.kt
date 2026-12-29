@@ -22,21 +22,18 @@ import org.json.JSONObject
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.selection.SelectionContainer
-import app.clashlite.home.bytesLabel
 import java.text.DateFormat
 import java.util.Date
 
 private data class ProfileRow(
     val id: String, val name: String, val active: Boolean, val remote: Boolean,
-    val count: Int?, val updated: Long, val used: Long, val total: Long, val expires: Long, val interval: Int, val outcome: String, val enhanced: Boolean, val missing: Int
+    val count: Int?, val updated: Long, val quota: ProfileQuota?, val interval: Int, val outcome: String, val enhanced: Boolean, val missing: Int
 ) {
     companion object {
         fun read(row: JSONObject): ProfileRow {
-            val usage = row.optJSONObject("usage")
             return ProfileRow(row.text("id"), row.text("name"), row.optBoolean("active"),
                 row.optBoolean("remote"), if (row.isNull("nodes")) null else row.getInt("nodes"),
-                row.optLong("updated"), (usage?.optLong("upload") ?: 0) + (usage?.optLong("download") ?: 0),
-                usage?.optLong("total") ?: 0, usage?.optLong("expire") ?: 0, row.optInt("interval"), row.text("outcome"), row.optBoolean("enhanced"), row.optInt("missing"))
+                row.optLong("updated"), ProfileQuota.read(row), row.optInt("interval"), row.text("outcome"), row.optBoolean("enhanced"), row.optInt("missing"))
         }
     }
 }
@@ -204,24 +201,19 @@ private fun ProfileCard(row: ProfileRow, busy: Boolean, batch: BatchSelection, s
                 }
                 if (resultLabel != null && !busy) Caption(tr(resultLabel),
                     if (row.outcome == "failed") palette.error else palette.onSurfaceVariant)
-                if (row.total > 0) Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(bytesLabel(row.used), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Caption("/ " + bytesLabel(row.total))
-                }
+                row.quota?.let { QuotaReadout(it) }
             }
             if (batch.choosing) LiteSwitch(selected)
             else IconTool(R.drawable.ic_more, tr(R.string.mobile_menu), !busy, onClick = edit)
         }
         if (row.missing > 0) Caption(tr(R.string.profile_missing_count, row.missing), palette.error)
-        if (row.total > 0) Meter(row.used.toFloat() / row.total, Modifier.fillMaxWidth())
-        if (row.expires > 0) Caption(tr(R.string.mobile_expires, date.format(Date(row.expires * 1000))))
+        row.quota?.let { QuotaDetail(it) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val source = tr(if (row.remote) R.string.remote else R.string.mobile_local)
             val title = row.count?.let { source + " · " + quantityText(R.plurals.mobile_count, it) } ?: source
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CardContentGap)) {
                 Caption(title)
-                if (row.updated > 0) Caption(date.format(Date(row.updated * 1000)))
+                if (row.updated in 1..(Long.MAX_VALUE / 1000)) Caption(date.format(Date(row.updated * 1000)))
             }
             if (row.active) ValueTag(tr(R.string.active_profile), TagTone.Positive)
             else if (!batch.choosing) LiteTool(select, enabled = !busy, tone = Tone.Plain) { Text(tr(R.string.mobile_select)) }

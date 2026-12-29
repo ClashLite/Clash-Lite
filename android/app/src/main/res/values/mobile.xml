@@ -564,4 +564,12 @@
     <string name="net_sniffer_hint">Identify HTTP, TLS and QUIC domains. Changes restart the core.</string>
     <string name="net_port_fallback">Port fallback</string>
     <string name="net_port_fallback_hint">Try another port at startup if the configured port is busy.</string>
+    <string name="legacy_import_reading">Importing settings and subscriptions…</string>
+    <string name="legacy_import_failed">Import could not finish. Your original data is intact. Unlock the device, check the connection and retry. Keep the app installed and do not clear its data.</string>
+    <string name="mobile_expired">Expired %1$s</string>
+    <string name="mobile_quota_usage">Used %1$s / %2$s · %3$d%%</string>
+    <string name="mobile_quota_used">Used %1$s</string>
+    <string name="mobile_quota_left">%1$s remaining</string>
+    <string name="legacy_history_failed">Subscription history could not be imported. Retry, or import current profiles only. Skipped versions stay in the old data and will not appear here.</string>
+    <string name="legacy_current_only">Import current profiles only</string>
 </resources>

@@ -195,6 +195,10 @@ public final class AndroidBridge {
         return LegacyProfiles.snapshot(context);
     }
 
+    public static String legacyHistory(Context context, int id, int index) throws Exception {
+        return LegacyProfiles.history(context, id, index);
+    }
+
     /** Separate optional relay presence from the OS ability to map sockets to owners. */
     public static int tunnelCapabilities() {
         return (Tun2SocksBridge.isAvailable() ? 1 : 0)

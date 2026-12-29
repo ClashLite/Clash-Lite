@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 mod catalog;
+#[cfg(any(target_os = "android", test))]
+mod legacy;
 mod lifecycle;
 mod net;
 mod queries;
@@ -22,7 +24,7 @@ mod status;
 mod store;
 use repair::RepairOps;
 pub use repair::{RepairBlock, RepairPlan, RepairReport};
-pub use status::{Action, GeoRequest, GeoState, Message, Phase, Status};
+pub use status::{Action, GeoRequest, GeoState, LegacyLoad, Message, Phase, Status};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
@@ -597,25 +599,32 @@ fn serve_with_geo(
         #[cfg(target_os = "android")]
         crate::subscriptions::vault::set_android_dir(&dir);
         #[cfg(all(target_os = "android", not(test)))]
-        let failed_upgrade = crate::subscriptions::legacy::migrate(
-            &dir,
-            &exe,
-            || crate::platform::android::legacy_snapshot().map_err(|_| ()),
-            true,
-            |files| {
-                files.prefs.vault =
-                    Some(crate::subscriptions::vault::create(None).map_err(|_| ())?);
-                persist(&path, files).map_err(|_| ())
-            },
-        )
-        .is_err();
+        if !path.is_file()
+            && !legacy::wait_for_import(&rx, &publish, |skip_history| {
+                crate::subscriptions::legacy::migrate_with_history(
+                    &dir,
+                    &exe,
+                    || crate::platform::android::legacy_snapshot().map_err(|_| ()),
+                    |id, index| {
+                        if skip_history {
+                            Ok(String::new())
+                        } else {
+                            crate::platform::android::legacy_history(id, index).map_err(|_| ())
+                        }
+                    },
+                    true,
+                    |files| {
+                        files.prefs.vault =
+                            Some(crate::subscriptions::vault::create(None).map_err(|_| ())?);
+                        persist(&path, files).map_err(|_| ())
+                    },
+                )
+            })
+        {
+            finished();
+            return;
+        }
         let (mut files, load_error) = load_files(&path);
-        #[cfg(all(target_os = "android", not(test)))]
-        let load_error = if failed_upgrade {
-            Some(t().service.android_upgrade_failed.into())
-        } else {
-            load_error
-        };
         #[cfg(not(test))]
         {
             crate::features::init(&dir);
@@ -2098,6 +2107,7 @@ fn serve_with_geo(
                 }
                 #[cfg(test)]
                 Message::CrashTestCore => core.as_mut().unwrap().crash_for_test(),
+                Message::RetryLegacy { .. } => continue,
                 Message::Quit => break,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => {

@@ -199,6 +199,9 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
     let other = &rows.iter().find(|r| r["id"] != first).unwrap()["id"];
     let before = remote_row();
     assert_eq!(&before["id"], other);
+    assert_eq!(before["quota"]["used"], 90);
+    assert_eq!(before["quota"]["remain"], 934);
+    assert_eq!(before["quota"]["ratio"], 934.0 / 1024.0);
     assert_eq!(
         before["usage"],
         json!({"download":80,"upload":10,"expire":2090000000_u64,"total":1024})
@@ -214,6 +217,7 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
     });
     let failed = remote_row();
     assert_eq!(failed["usage"], before["usage"]);
+    assert_eq!(failed["quota"], before["quota"]);
     assert_eq!(failed["nodes"], 2);
     call(json!({"op":"retry_failed"}));
     serve(&source, &second, 120);
@@ -221,6 +225,8 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
         s["busy"] == false && remote_row()["usage"]["download"] == 120
     });
     assert_eq!(remote_row()["interval"], 120);
+    assert_eq!(remote_row()["quota"]["used"], 130);
+    assert_eq!(remote_row()["quota"]["remain"], 894);
     assert_eq!(call(json!({"op":"profiles","offset":0}))["failed"], 0);
     for id in [other, &first] {
         if call(json!({"op":"status"}))["active"] != *id {

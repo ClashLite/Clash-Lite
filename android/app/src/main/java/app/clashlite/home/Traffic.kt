@@ -32,9 +32,11 @@ import app.clashlite.android.UsageReport
 import app.clashlite.ui.*
 import java.util.Locale
 
-internal fun bytesLabel(count: Long): String {
+internal fun bytesLabel(count: Long): String = bytesLabel(count.toDouble())
+
+internal fun bytesLabel(count: Double): String {
     val units = arrayOf("B", "KB", "MB", "GB", "TB", "PB", "EB")
-    var n = count.coerceAtLeast(0).toDouble()
+    var n = count.takeIf { it.isFinite() && it > 0 } ?: 0.0
     var i = 0
     while (n >= 1024 && i < units.lastIndex) { n /= 1024; i++ }
     return (if (i == 0) n.toInt().toString() else String.format(Locale.ROOT, "%.2f", n)) + " " + units[i]

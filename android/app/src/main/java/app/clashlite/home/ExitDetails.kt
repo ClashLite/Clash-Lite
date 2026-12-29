@@ -30,14 +30,41 @@ import java.util.Locale
 private data class ExitRoute(val network: Long, val mode: String, val node: String, val connected: Boolean,
                              val port: Int, val started: Long, val generation: Long)
 
-internal class ExitState {
+internal class ExitState(automatic: Boolean = false) {
+    var automatic by mutableStateOf(automatic)
     var result by mutableStateOf<JSONObject?>(null)
     var token by mutableLongStateOf(0L)
     var refresh by mutableIntStateOf(0)
     var loading by mutableStateOf(false)
     var failed by mutableStateOf(false)
-    var revealed by mutableStateOf(false)
     var ask by mutableStateOf(false)
+    private var sequence = 0L
+    private var visible by mutableStateOf<String?>(null)
+    var disclosure by mutableLongStateOf(0L)
+        private set
+    val revealed get() = disclosure != 0L
+
+    // 详情始终保留遮蔽后的值。隐藏立即清除明文，迟到的回复不能把它放回去。
+    fun address(masked: String) = visible ?: masked
+
+    fun toggle() {
+        if (revealed) hide() else disclosure = ++sequence
+    }
+
+    fun hide() {
+        disclosure = 0
+        visible = null
+    }
+
+    fun show(request: Long, value: String) {
+        if (request != 0L && request == disclosure) visible = value
+    }
+
+    fun clearResult() {
+        hide()
+        result = null
+        token = 0
+    }
 }
 
 @Composable
@@ -45,16 +72,16 @@ internal fun rememberExit(client: ServiceClient): ExitState {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
     val state = client.state
-    var automatic by remember { mutableStateOf(prefs.getBoolean("autoIp", false)) }
     val network = networkHandle()
     val route = ExitRoute(network, state.mode, state.node, state.connected, state.port, state.started, client.generation)
     val canQuery = client.ready && !state.authorizing && state.phase in listOf("running", "idle")
-    val view = remember(route, state.id, canQuery) { ExitState() }
+    val view = remember(route, state.id, canQuery) { ExitState(prefs.getBoolean("autoIp", false)) }
+    StartedEffect(view) { view::hide }
     val chinese = LocalConfiguration.current.locales[0].language == "zh"
-    suspend fun fetch(): JSONObject? = client.request("exit_result", "token" to view.token,
-        "network" to network, "reveal" to view.revealed, "chinese" to chinese)
+    suspend fun fetch(reveal: Boolean): JSONObject? = client.request("exit_result", "token" to view.token,
+        "network" to network, "reveal" to reveal, "chinese" to chinese)
     val failure = tr(R.string.mobile_ip_error)
-    LaunchedEffect(view, automatic, view.refresh) {
+    LaunchedEffect(view, view.automatic, view.refresh) {
         if (!canQuery) return@LaunchedEffect
         val manual = view.refresh != 0
         var pending = 0L
@@ -72,12 +99,11 @@ internal fun rememberExit(client: ServiceClient): ExitState {
                     return@LaunchedEffect
                 }
             }
-            if (pending == 0L && (!automatic || network == 0L)) return@LaunchedEffect
+            if (pending == 0L && (!view.automatic || network == 0L)) return@LaunchedEffect
         }
         view.loading = true
         view.failed = false
-        view.revealed = false
-        view.result = null
+        view.clearResult()
         try {
             // 已有请求只接续轮询。单次授权离开首页后不再额外发起查询。
             if (!manual && pending == 0L) delay(450)
@@ -86,7 +112,7 @@ internal fun rememberExit(client: ServiceClient): ExitState {
             if (view.token != 0L) {
                 for (i in 0 until 32) {
                     delay(if (i < 4) 150L else 350L)
-                    val value = fetch() ?: break
+                    val value = fetch(reveal = false) ?: break
                     when (value.text("state")) {
                         "ready" -> {
                             view.result = value
@@ -102,11 +128,20 @@ internal fun rememberExit(client: ServiceClient): ExitState {
             if (view.refresh != 0) client.problem(failure)
         } finally { view.loading = false }
     }
-    LaunchedEffect(view, view.revealed) {
-        if (view.result == null || view.loading) return@LaunchedEffect
-        val reply = fetch()
-        if (reply?.text("state") == "ready") view.result = reply
-        else { view.result = null; view.revealed = false; view.failed = true }
+    val masked = view.result
+    LaunchedEffect(view, masked) {
+        if (masked == null) return@LaunchedEffect
+        val seconds = masked.optLong("ttl").coerceIn(0, 900)
+        delay(seconds * 1000)
+        if (view.result === masked) view.clearResult()
+    }
+    val request = view.disclosure
+    LaunchedEffect(view, request) {
+        if (request == 0L || view.result == null || view.loading) return@LaunchedEffect
+        val reply = fetch(reveal = true)
+        if (request != view.disclosure) return@LaunchedEffect
+        if (reply?.text("state") == "ready") view.show(request, reply.text("address"))
+        else { view.clearResult(); view.failed = true }
     }
     if (view.ask) LiteDialog(tr(R.string.mobile_ip_lookup), { view.ask = false }) {
         Text(tr(R.string.ip_source))
@@ -114,7 +149,7 @@ internal fun rememberExit(client: ServiceClient): ExitState {
             LiteTool({ view.ask = false; view.refresh++ }) { Text(tr(R.string.mobile_ip_once)) }
             LiteAction({
                 view.ask = false
-                automatic = true
+                view.automatic = true
                 prefs.edit { putBoolean("autoIp", true) }
             }) { Text(tr(R.string.mobile_ip_always)) }
         }
@@ -153,7 +188,8 @@ private fun RiskBadge(value: Int) {
 }
 
 private fun ExitState.requestLookup() {
-    if (result == null && !failed) ask = true else refresh++
+    hide()
+    if (!automatic && result == null && !failed) ask = true else refresh++
 }
 
 @Composable
@@ -169,7 +205,7 @@ private fun ExitState.canRefresh(state: Overview) = !loading && !state.authorizi
 @Composable
 private fun AddressLine(state: Overview, view: ExitState) {
     val info = view.result
-    val address = info?.text("address").orEmpty()
+    val address = view.address(info?.text("address").orEmpty())
     val enabled = view.canRefresh(state)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
@@ -188,7 +224,7 @@ private fun AddressLine(state: Overview, view: ExitState) {
         else IconTool(R.drawable.ic_refresh, tr(R.string.refresh), enabled, compact = true, onClick = view::requestLookup)
         IconTool(if (view.revealed) R.drawable.ic_eye_off else R.drawable.ic_eye,
             tr(if (view.revealed) R.string.conceal else R.string.reveal), address.isNotEmpty(),
-            compact = true) { view.revealed = !view.revealed }
+            compact = true, onClick = view::toggle)
     }
 }
 
@@ -247,5 +283,5 @@ internal fun ExitDetails(state: Overview, view: ExitState, mapWidth: Dp, compact
             address()
         }
     }
-    if (details) AddressDetails(state, view) { details = false }
+    if (details) AddressDetails(state, view) { view.hide(); details = false }
 }

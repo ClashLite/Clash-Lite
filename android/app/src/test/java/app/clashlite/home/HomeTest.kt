@@ -12,6 +12,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeTest {
+    @Test fun hideDropsPlaintextBeforeTheNextFrameAndIgnoresLateReplies() {
+        val view = ExitState()
+        val stars = "203.0.***.***"
+        val full = "203.0.113.42"
+        assertEquals(stars, view.address(stars))
+        view.toggle()
+        val first = view.disclosure
+        view.show(first, full)
+        assertEquals(full, view.address(stars))
+        view.toggle()
+        assertEquals(stars, view.address(stars))
+        view.show(first, full)
+        assertEquals(stars, view.address(stars))
+        view.toggle()
+        view.show(first, full)
+        assertEquals(stars, view.address(stars))
+        view.show(view.disclosure, full)
+        view.hide()
+        assertEquals(stars, view.address(stars))
+    }
+
+    @Test fun droppingAnExpiredOrReplacedResultAlsoDropsTheRevealRequest() {
+        val view = ExitState(automatic = true)
+        view.token = 99L
+        view.toggle()
+        val first = view.disclosure
+        view.clearResult()
+        view.show(first, "203.0.113.42")
+        assertEquals(0L, view.token)
+        assertEquals(0L, view.disclosure)
+        assertEquals("", view.address(""))
+        assertTrue(view.automatic)
+    }
+
     @Test fun nodeStripReservesTheSameSpaceThroughoutTheConnection() {
         assertEquals(580.dp, homeStageHeight(640.dp))
         assertEquals(0.dp, homeStageHeight(30.dp))

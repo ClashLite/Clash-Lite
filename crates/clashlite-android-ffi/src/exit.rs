@@ -17,7 +17,14 @@ fn now() -> u64 {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedExit {
     at: u64,
-    info: IpInfo,
+    // A failed explicit refresh supersedes any older success, even after a
+    // process restart. Record only the cooldown, never the provider error.
+    info: Option<IpInfo>,
+}
+
+fn remaining(at: u64, time: u64, success: bool) -> Option<u64> {
+    let ttl = if success { SUCCESS_TTL } else { RETRY_TTL };
+    ttl.checked_sub(time.checked_sub(at)?).filter(|n| *n > 0)
 }
 
 fn cache(scope: &str, value: Option<&str>) -> Option<String> {
@@ -99,13 +106,8 @@ impl Lookup {
     }
 
     fn reusable(&self, key: &str, time: u64) -> bool {
-        let ttl = if matches!(self.response, Some(Ok(_))) {
-            SUCCESS_TTL
-        } else {
-            RETRY_TTL
-        };
         self.route_key.as_deref() == Some(key)
-            && time.checked_sub(self.at).is_some_and(|age| age < ttl)
+            && remaining(self.at, time, matches!(self.response, Some(Ok(_)))).is_some()
     }
 
     // The UI may have left and re-entered Home between its cache read and the start command.
@@ -116,16 +118,13 @@ impl Lookup {
     }
 
     fn restore(&mut self, key: &str, saved: SavedExit, time: u64) -> bool {
-        if !time
-            .checked_sub(saved.at)
-            .is_some_and(|age| age < SUCCESS_TTL)
-        {
+        if remaining(saved.at, time, saved.info.is_some()).is_none() {
             return false;
         }
         self.clear();
         self.route_key = Some(key.to_owned());
         self.at = saved.at;
-        self.response = Some(Ok(saved.info));
+        self.response = Some(saved.info.ok_or_else(String::new));
         true
     }
 
@@ -133,11 +132,14 @@ impl Lookup {
         if key.is_none() || self.generation != token || key != self.route_key.as_deref() {
             return json!({"state":"stale"});
         }
+        let Some(ttl) = remaining(self.at, now(), matches!(self.response, Some(Ok(_)))) else {
+            return json!({"state":"stale"});
+        };
         match self.response.as_ref() {
             None => json!({"state":"pending"}),
             Some(Err(_)) => json!({"state":"failed"}),
             Some(Ok(info)) => json!({
-                "state":"ready",
+                "state":"ready", "ttl":ttl,
                 "address":if reveal { info.ip.to_string() } else { ipinfo::mask_address(info.ip, true) },
                 "location":info.location(chinese),
                 "country":info.country,
@@ -178,6 +180,15 @@ pub(super) fn start(
     network: u64,
     refresh: bool,
 ) -> Result<Value, &'static str> {
+    start_with(s, network, refresh, ipinfo::lookup)
+}
+
+fn start_with(
+    s: &clashlite::service::Status,
+    network: u64,
+    refresh: bool,
+    fetch: impl FnOnce(Route) -> Result<IpInfo, String> + Send + 'static,
+) -> Result<Value, &'static str> {
     let route = Route::current(s).ok_or("offline")?;
     let key = route_key(s, network).ok_or("offline")?;
     let token = {
@@ -194,15 +205,15 @@ pub(super) fn start(
     let started = std::thread::Builder::new()
         .name("exit-address".into())
         .spawn(move || {
-            let reply = ipinfo::lookup(route);
+            let reply = fetch(route);
             let mut lookup = LOOKUP.lock().unwrap();
             lookup.complete(token, reply);
             if network != 0
                 && lookup.generation == token
-                && let Some(Ok(info)) = &lookup.response
+                && let Some(result) = &lookup.response
                 && let Ok(body) = serde_json::to_string(&SavedExit {
                     at: lookup.at,
-                    info: info.clone(),
+                    info: result.as_ref().ok().cloned(),
                 })
             {
                 cache(&key, Some(&body));
@@ -281,21 +292,25 @@ mod tests {
         assert!(lookup.reusable("17|A", lookup.at + SUCCESS_TTL - 1));
         assert!(!lookup.reusable("17|B", lookup.at + 1));
         assert!(!lookup.reusable("17|A", lookup.at + SUCCESS_TTL));
-        let saved = SavedExit { at: 100, info };
+        let at = now() - 10;
+        let saved = SavedExit {
+            at,
+            info: Some(info),
+        };
         let json = serde_json::to_string(&saved).unwrap();
         let mut restored = Lookup::default();
-        assert!(!restored.restore("17|A", serde_json::from_str(&json).unwrap(), 99));
+        assert!(!restored.restore("17|A", serde_json::from_str(&json).unwrap(), at - 1));
         assert!(!restored.restore(
             "17|A",
             serde_json::from_str(&json).unwrap(),
-            100 + SUCCESS_TTL
+            at + SUCCESS_TTL
         ));
-        assert!(restored.restore("17|A", saved, 110));
+        assert!(restored.restore("17|A", saved, at + 10));
         assert_eq!(
             restored.result(restored.generation, Some("17|A"), true, false)["address"],
             "203.0.***.***"
         );
-        assert!(!restored.reusable("17|A", 100 + SUCCESS_TTL));
+        assert!(!restored.reusable("17|A", at + SUCCESS_TTL));
         let retry = restored.begin("17|A".into()).unwrap();
         restored.complete(retry, Err("synthetic".into()));
         assert!(restored.reusable("17|A", restored.at + 1));
@@ -362,6 +377,137 @@ mod tests {
             lookup.existing("wifi|A", lookup.at + RETRY_TTL, false),
             None
         );
+    }
+
+    #[test]
+    fn expiry_and_clock_rollback_block_reveal_even_with_the_current_token() {
+        let mut lookup = Lookup::default();
+        let token = lookup.begin("17|A".into()).unwrap();
+        let info = IpInfo::parse(r#"{"ip":"203.0.113.54"}"#).unwrap();
+        lookup.complete(token, Ok(info));
+        for at in [now() - SUCCESS_TTL, now() + 3600] {
+            lookup.at = at;
+            let reply = lookup.result(token, Some("17|A"), false, true);
+            assert_eq!(reply["state"], "stale");
+            assert!(reply.get("address").is_none());
+        }
+    }
+
+    #[test]
+    fn controlled_lookup_coalesces_navigation_and_rechecks_consent_boundaries() {
+        use clashlite::service::{Phase, Status};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const WAIT: Duration = Duration::from_secs(5);
+        let (ask, requests) = mpsc::channel();
+        let start = |s: &Status, network, refresh| {
+            let ask = ask.clone();
+            start_with(s, network, refresh, move |route| {
+                let (reply, receive) = mpsc::channel();
+                ask.send((route, reply)).unwrap();
+                receive.recv_timeout(WAIT).unwrap()
+            })
+            .map(|v| v["token"].as_u64().unwrap())
+        };
+        let wait = |s: &Status, network, state| {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let value = cached(s, network, true);
+                if value["state"] == state {
+                    return value;
+                }
+                assert!(Instant::now() < deadline, "{value}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut s = Status {
+            phase: Phase::Idle,
+            ..Status::default()
+        };
+        clear();
+        assert_eq!(cached(&s, 17, true)["state"], "empty");
+        assert!(requests.try_recv().is_err());
+        let token = start(&s, 17, false).unwrap();
+        let (route, reply) = requests.recv_timeout(WAIT).unwrap();
+        assert_eq!(route, Route::Local);
+        for _ in 0..10 {
+            assert_eq!(cached(&s, 17, true)["state"], "pending");
+            assert_eq!(start(&s, 17, true), Ok(token));
+        }
+        let info = IpInfo::parse(r#"{"ip":"203.0.113.42","location":{"country_code":"US","city":"Los Angeles"},"risk":{"is_datacenter":true,"risk_score":0}}"#).unwrap();
+        reply.send(Ok(info.clone())).unwrap();
+        let ready = wait(&s, 17, "ready");
+        assert_eq!(ready["risk"], 0);
+        assert_eq!(ready["hosting"], true);
+        assert!(ready["location"].as_str().unwrap().contains("洛杉矶"));
+        for _ in 0..10 {
+            assert_eq!(start(&s, 17, false), Ok(token));
+            assert_eq!(read(&s, 17, token, true, true)["address"], "203.0.113.42");
+            let hidden = cached(&s, 17, true);
+            assert_eq!(hidden["address"], "203.0.***.***");
+            assert!(!hidden.to_string().contains("113.42"));
+        }
+        assert!(requests.try_recv().is_err());
+        let retry = start(&s, 17, true).unwrap();
+        assert_ne!(retry, token);
+        requests
+            .recv_timeout(WAIT)
+            .unwrap()
+            .1
+            .send(Err("test failure".into()))
+            .unwrap();
+        wait(&s, 17, "failed");
+        for _ in 0..10 {
+            assert_eq!(start(&s, 17, false), Ok(retry));
+        }
+        assert!(requests.try_recv().is_err());
+        let second = start(&s, 17, true).unwrap();
+        requests
+            .recv_timeout(WAIT)
+            .unwrap()
+            .1
+            .send(Ok(info.clone()))
+            .unwrap();
+        wait(&s, 17, "ready");
+        assert_ne!(retry, second);
+        assert_eq!(read(&s, 18, second, true, true)["state"], "stale");
+        s.phase = Phase::Running;
+        s.network = clashlite::network::Mode::Tun;
+        assert_eq!(start(&s, 18, false), Err("offline"));
+        s.http_port = Some(12345);
+        let next = start(&s, 18, false).unwrap();
+        let (route, reply) = requests.recv_timeout(WAIT).unwrap();
+        assert_eq!(route, Route::Proxy(12345));
+        clear();
+        reply.send(Ok(info)).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while LOOKUP.lock().unwrap().running > 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(read(&s, 18, next, true, true)["state"], "stale");
+        assert_eq!(cached(&s, 18, true)["state"], "empty");
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn restart_respects_the_negative_cache_but_does_not_store_error_text() {
+        let at = now();
+        let saved = SavedExit { at, info: None };
+        let raw = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({"at":at,"info":null})
+        );
+        let mut restored = Lookup::default();
+        assert!(restored.restore("path", serde_json::from_str(&raw).unwrap(), at + 29));
+        assert_eq!(
+            restored.result(restored.generation, Some("path"), true, true)["state"],
+            "failed"
+        );
+        assert!(!restored.restore("path", saved, at + 30));
+        assert_eq!(restored.existing("path", at + 30, false), None);
     }
 
     #[test]

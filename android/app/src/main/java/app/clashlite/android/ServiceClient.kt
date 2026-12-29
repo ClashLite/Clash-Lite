@@ -30,11 +30,18 @@ internal data class Overview(
     val nodeKind: String = "", val nodeDelay: Int = -1, val nodeUdp: Boolean = false,
     val favoriteCount: Int = 0, val lastOk: Boolean = false, val bandwidth: Boolean = false,
     val geo: GeoStatus = GeoStatus(),
-    val sniffer: Boolean = false, val portFallback: Boolean = true, val networkEditable: Boolean = false
+    val sniffer: Boolean = false, val portFallback: Boolean = true, val networkEditable: Boolean = false,
+    val legacyRetry: Long = 0L, val legacyHistoryFailed: Boolean = false
 ) {
     // Connecting is the initial Rust session, before the first library snapshot.
     val available get() = phase == "idle" || phase == "starting" || phase == "running"
+    val migrating get() = phase == "legacy"
+    val needsLegacyRetry get() = migrating && legacyRetry > 0L
+    val maySkipHistory get() = needsLegacyRetry && legacyHistoryFailed
+    val startupPending get() = !available && !migrating
     val sampleInterval get() = when {
+        needsLegacyRetry -> 1000L
+        migrating -> 400L
         !available -> 200L
         authorizing || busy || testing || bandwidth || phase == "starting" -> 300L
         else -> 1000L
@@ -53,6 +60,8 @@ internal class ServiceClient(private val context: Context, private val scope: Co
     var state by mutableStateOf(Overview())
         private set
     var speed by mutableStateOf(Speed(0, 0))
+        private set
+    var legacyRetrying by mutableStateOf(false)
         private set
     var usage by mutableStateOf<UsageReport?>(null)
         private set
@@ -125,7 +134,18 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         bind()
     }
 
+    fun retryLegacy(skipHistory: Boolean = false) {
+        if (!state.needsLegacyRetry || legacyRetrying || (skipHistory && !state.maySkipHistory)) return
+        val attempt = state.legacyRetry
+        legacyRetrying = true
+        scope.launch {
+            if (request("retry_legacy", "attempt" to attempt, "skip_history" to skipHistory) == null) legacyRetrying = false
+            else sample()
+        }
+    }
+
     private fun detached() {
+        legacyRetrying = false
         sampling?.cancel()
         sampling = null
         port = null
@@ -142,7 +162,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         sampling = scope.launch {
             val deadline = android.os.SystemClock.elapsedRealtime() + 30_000
             while (isActive) {
-                if (!sample() || (!ready && android.os.SystemClock.elapsedRealtime() > deadline)) {
+                if (!sample() || (state.startupPending && android.os.SystemClock.elapsedRealtime() > deadline)) {
                     failure = true
                     break
                 }
@@ -266,7 +286,9 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             favoriteCount = obj.optInt("favorite_count"), lastOk = obj.optBoolean("last_ok"),
             bandwidth = obj.optBoolean("bandwidth"), geo = GeoStatus.read(obj.optJSONObject("geo")),
             sniffer = obj.optBoolean("sniffer"), portFallback = obj.optBoolean("port_fallback", true),
-            networkEditable = obj.optBoolean("network_editable"))
+            networkEditable = obj.optBoolean("network_editable"), legacyRetry = obj.optLong("legacy_retry"),
+            legacyHistoryFailed = obj.optBoolean("legacy_history_failed"))
+        if (!state.needsLegacyRetry || state.legacyRetry != previous.legacyRetry) legacyRetrying = false
         statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
             ?.let { notices.value = it }
         ready = state.available

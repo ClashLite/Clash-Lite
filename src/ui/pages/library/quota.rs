@@ -20,10 +20,9 @@ pub(in crate::ui) fn usage_line(u: &clashlite::subscriptions::Usage, now: u64) -
     } else if u.used() > 0 {
         parts.push(f.used(super::super::bytes(u.used())));
     }
-    if let Some(expire) = u.expire {
-        let (y, m, d) = clashlite::logs::civil((expire / 86400) as i64);
-        let date = format!("{y}-{m:02}-{d:02}");
-        parts.push(if expire <= now {
+    let quota = QuotaView::from_usage(Some(*u), now);
+    if let Some(date) = quota.expiry_date {
+        parts.push(if quota.expired {
             f.expired(date)
         } else {
             f.expires(date)
@@ -71,74 +70,12 @@ pub(super) fn remove_hint(
     (f.remove_replaces_active(&next), true)
 }
 
-pub(super) struct QuotaView {
-    pub(super) total: u64,
-    pub(super) used: u64,
-    pub(super) remain: u64,
-    pub(super) percent: u8,
-    pub(super) near_limit: bool,
-    pub(super) expiry_date: Option<String>,
-    pub(super) expired: bool,
-}
-
-impl QuotaView {
-    pub(super) fn from_usage(usage: Option<clashlite::subscriptions::Usage>, now: u64) -> Self {
-        let Some(u) = usage else {
-            return Self {
-                total: 0,
-                used: 0,
-                remain: 0,
-                percent: 0,
-                near_limit: false,
-                expiry_date: None,
-                expired: false,
-            };
-        };
-        let used = u.used();
-        let total = u.total;
-        let remain = total.saturating_sub(used);
-        let percent = if total > 0 {
-            ((used as f64 / total as f64) * 100.)
-                .round()
-                .clamp(0., 100.) as u8
-        } else {
-            0
-        };
-        let (expiry_date, expired) = match u.expire {
-            Some(ts) => {
-                let (y, m, d) = clashlite::logs::civil((ts / 86400) as i64);
-                (Some(format!("{y}-{m:02}-{d:02}")), ts <= now)
-            }
-            None => (None, false),
-        };
-        Self {
-            total,
-            used,
-            remain,
-            percent,
-            near_limit: total > 0 && percent >= 90,
-            expiry_date,
-            expired,
-        }
-    }
-
-    pub(super) fn has_details(&self) -> bool {
-        self.total > 0 || self.used > 0 || self.expiry_date.is_some()
-    }
-}
+pub(super) use clashlite::subscriptions::Quota as QuotaView;
 
 fn split_metric(formatted: String) -> (String, String) {
     match formatted.split_once(' ') {
         Some((num, unit)) => (num.to_owned(), unit.to_owned()),
         None => (formatted, String::new()),
-    }
-}
-
-pub(super) fn remaining_ratio(q: &QuotaView) -> f32 {
-    if q.total == 0 {
-        0.0
-    } else {
-        (q.remain as f32 / q.total as f32).clamp(0.0, 1.0)
     }
 }
 
@@ -212,7 +149,7 @@ pub(super) fn quota_body(q: &QuotaView) -> AnyElement {
             )
         });
     if q.total > 0 {
-        let ratio = remaining_ratio(q);
+        let ratio = q.remaining_ratio();
         let tip = f.usage_tooltip(bytes(q.total), bytes(q.used), q.percent, bytes(q.remain));
         let bar = view()
             .test_id("library-quota-bar")
@@ -286,9 +223,9 @@ fn quota_view_clamps_overuse_and_treats_the_expiry_instant_as_expired() {
     assert_eq!(unlimited.remain, 0);
     assert!(!unlimited.near_limit);
     assert!(unlimited.has_details());
-    assert_eq!(remaining_ratio(&over), 0.0);
-    assert_eq!(remaining_ratio(&unlimited), 0.0);
-    assert!((remaining_ratio(&almost) - 0.11).abs() < 0.001);
+    assert_eq!(over.remaining_ratio(), 0.0);
+    assert_eq!(unlimited.remaining_ratio(), 0.0);
+    assert!((almost.remaining_ratio() - 0.11).abs() < 0.001);
 }
 
 #[test]
@@ -304,7 +241,7 @@ fn remaining_ratio_handles_normal_exhausted_overused_and_unknown() {
         }),
         now,
     );
-    assert!((remaining_ratio(&sample) - 0.33805).abs() < 0.001);
+    assert!((sample.remaining_ratio() - 0.33805).abs() < 0.001);
     assert_eq!(sample.percent, 66);
 
     let full = QuotaView::from_usage(
@@ -316,7 +253,7 @@ fn remaining_ratio_handles_normal_exhausted_overused_and_unknown() {
         }),
         now,
     );
-    assert_eq!(remaining_ratio(&full), 1.0);
+    assert_eq!(full.remaining_ratio(), 1.0);
 
     let exhausted = QuotaView::from_usage(
         Some(Usage {
@@ -327,7 +264,7 @@ fn remaining_ratio_handles_normal_exhausted_overused_and_unknown() {
         }),
         now,
     );
-    assert_eq!(remaining_ratio(&exhausted), 0.0);
+    assert_eq!(exhausted.remaining_ratio(), 0.0);
     assert_eq!(exhausted.percent, 100);
 }
 #[test]

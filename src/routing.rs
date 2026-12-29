@@ -1,4 +1,6 @@
 pub mod editor;
+mod selector;
+pub use selector::ImportedSelector;
 
 use crate::i18n::t;
 use serde_yaml::Value;
@@ -29,6 +31,12 @@ pub struct Routes {
     pub transform: NodeTransform,
     #[serde(default, rename = ":patch", skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
+    #[serde(
+        default,
+        rename = ":imported-selector",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub imported_selector: Option<ImportedSelector>,
     #[serde(flatten)]
     pub apps: BTreeMap<String, String>,
 }

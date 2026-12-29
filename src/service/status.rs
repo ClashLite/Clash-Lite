@@ -29,8 +29,18 @@ pub enum Phase {
     Starting,
     Running,
 }
+/// Android's first run after an in-place upgrade. Never part of desktop IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyLoad {
+    Reading,
+    Failed(u64),
+    HistoryFailed(u64),
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Status {
+    #[serde(skip)]
+    pub legacy_load: Option<LegacyLoad>,
     #[serde(default)]
     pub started_at: u64,
     #[serde(default)]
@@ -116,7 +126,8 @@ impl Status {
     /// wake loop uses this to skip rebuilding UI on traffic-only updates
     /// without cloning the previous status or its sample buffers.
     pub(crate) fn same_without_live_samples(&self, other: &Self) -> bool {
-        self.started_at == other.started_at
+        self.legacy_load == other.legacy_load
+            && self.started_at == other.started_at
             && self.proxy_started_at == other.proxy_started_at
             && self.bandwidth == other.bandwidth
             && self.bandwidth_auto == other.bandwidth_auto
@@ -215,6 +226,11 @@ pub enum Action {
 
 #[derive(Serialize, Deserialize)]
 pub enum Message {
+    #[serde(skip)]
+    RetryLegacy {
+        attempt: u64,
+        skip_history: bool,
+    },
     #[cfg(test)]
     #[serde(skip)]
     CrashTestCore,

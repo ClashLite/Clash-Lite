@@ -555,4 +555,12 @@
     <string name="net_sniffer_hint">识别 HTTP、TLS 和 QUIC 的目标域名。修改后会重启内核。</string>
     <string name="net_port_fallback">自动切换端口</string>
     <string name="net_port_fallback_hint">启动时若端口被占用，尝试其他端口。</string>
+    <string name="legacy_import_reading">正在迁移旧版配置…</string>
+    <string name="legacy_import_failed">旧版配置迁移未完成，原数据已保留。请确认设备已解锁且网络可用后重试。请勿卸载应用或清除数据。</string>
+    <string name="mobile_expired">已过期 %1$s</string>
+    <string name="mobile_quota_usage">已用 %1$s / %2$s · %3$d%%</string>
+    <string name="mobile_quota_used">已用 %1$s</string>
+    <string name="mobile_quota_left">剩余 %1$s</string>
+    <string name="legacy_history_failed">旧版订阅的历史版本迁移失败。可重试，或只迁移当前配置。跳过的历史版本会保留在旧数据中，新版将无法查看。</string>
+    <string name="legacy_current_only">只迁移当前配置</string>
 </resources>

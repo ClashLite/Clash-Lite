@@ -3,7 +3,7 @@
 use clashlite::{
     service::{Message, Status},
     session,
-    subscriptions::{Batch, Card, HISTORY_KEPT, Operation, Version},
+    subscriptions::{Batch, Card, HISTORY_KEPT, Operation, Quota, Version},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -121,10 +121,18 @@ pub(super) fn outcome(batch: &Batch, id: u64) -> Option<&'static str> {
 }
 
 pub(super) fn row(c: &Card, batch: Option<&Batch>) -> Value {
+    let q = Quota::from_usage(c.usage, clashlite::subscriptions::now());
+    let quota = q.has_details().then(|| {
+        json!({
+            "used":q.used, "total":q.total, "remain":q.remain, "percent":q.percent,
+            "nearLimit":q.near_limit, "expiryDate":q.expiry_date, "expired":q.expired,
+            "ratio":q.remaining_ratio(),
+        })
+    });
     json!({
         "id":c.id.to_string(), "name":c.name, "active":c.active, "remote":c.remote,
         "enhanced":c.draft.as_ref().is_some_and(|(key,_)|key.starts_with("enhanced:")),
-        "nodes":c.nodes, "updated":c.updated, "usage":c.usage, "interval":c.interval,
+        "nodes":c.nodes, "updated":c.updated, "usage":c.usage, "quota":quota, "interval":c.interval,
         "outcome":batch.and_then(|b|outcome(b, c.id)), "missing":c.missing_targets.len(),
     })
 }
@@ -138,6 +146,42 @@ mod tests {
             "updated":100, "user_agent":"secret", "timeout_secs":45, "interval":120,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn card_quota_keeps_unlimited_expiry_only_and_overdrawn_profiles_distinct() {
+        use clashlite::subscriptions::Usage;
+        let mut card = profile(1, true);
+        assert!(row(&card, None)["quota"].is_null());
+        card.usage = Some(Usage {
+            upload: 5,
+            download: 22,
+            ..Default::default()
+        });
+        let quota = row(&card, None)["quota"].clone();
+        assert_eq!(quota["used"], 27);
+        assert_eq!(quota["total"], 0);
+        assert_eq!(quota["nearLimit"], false);
+        assert!(quota["expiryDate"].is_null());
+        card.usage = Some(Usage {
+            expire: Some(86400),
+            ..Default::default()
+        });
+        let expired = row(&card, None)["quota"].clone();
+        assert_eq!(expired["expiryDate"], "1970-01-02");
+        assert_eq!(expired["expired"], true);
+        card.usage = Some(Usage {
+            upload: u64::MAX,
+            download: 1,
+            total: 1000,
+            expire: None,
+        });
+        let quota = row(&card, None)["quota"].clone();
+        assert_eq!(quota["used"], u64::MAX);
+        assert_eq!(quota["percent"], 100);
+        assert_eq!(quota["nearLimit"], true);
+        assert_eq!(quota["remain"], 0);
+        assert_eq!(quota["ratio"], 0.0);
     }
 
     #[test]

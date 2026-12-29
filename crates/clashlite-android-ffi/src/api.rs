@@ -3,7 +3,7 @@ use clashlite::{
     commands, network,
     preferences::Page,
     proxy::{ProxyMode, Request},
-    service::{Action, Message, Phase, Status},
+    service::{Action, LegacyLoad, Message, Phase, Status},
     session, smart,
     subscriptions::{Card, Operation},
 };
@@ -36,6 +36,11 @@ mod usage;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Call {
+    RetryLegacy {
+        attempt: u64,
+        #[serde(default)]
+        skip_history: bool,
+    },
     Status {
         #[serde(default)]
         traffic: bool,
@@ -789,8 +794,31 @@ fn picked_file(file: &str) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+// Before a failed legacy import is resolved, even a normal preference write
+// could create files.json. Only allow progress, diagnostics, and a current retry.
+fn startup_guard(state: Option<LegacyLoad>, call: &Call) -> Result<()> {
+    match (state, call) {
+        (
+            Some(LegacyLoad::Failed(expected)),
+            Call::RetryLegacy {
+                attempt,
+                skip_history: false,
+            },
+        )
+        | (Some(LegacyLoad::HistoryFailed(expected)), Call::RetryLegacy { attempt, .. })
+            if expected == *attempt =>
+        {
+            Ok(())
+        }
+        (_, Call::RetryLegacy { .. }) => Err("stale"),
+        (None, _) | (_, Call::Status { .. } | Call::Diagnostic {}) => Ok(()),
+        _ => Err("busy"),
+    }
+}
+
 fn dispatch(call: Call) -> Result<Value> {
     let (s, library_version) = session::library_view();
+    startup_guard(s.legacy_load, &call)?;
     let subscription = |op| {
         if s.library.busy {
             return Err("busy");
@@ -804,6 +832,13 @@ fn dispatch(call: Call) -> Result<Value> {
         Ok(send(Message::Proxy(op)))
     };
     match call {
+        Call::RetryLegacy {
+            attempt,
+            skip_history,
+        } => Ok(send(Message::RetryLegacy {
+            attempt,
+            skip_history,
+        })),
         Call::CachedExit { network, chinese } => Ok(super::exit::cached(&s, network, chinese)),
         Call::StartExit { network, refresh } => super::exit::start(&s, network, refresh),
         Call::ExitResult {
@@ -820,6 +855,16 @@ fn dispatch(call: Call) -> Result<Value> {
             traffic,
             cached_day,
         } => {
+            if let Some(progress) = s.legacy_load {
+                let retry = match progress {
+                    LegacyLoad::Reading => None,
+                    LegacyLoad::Failed(attempt) | LegacyLoad::HistoryFailed(attempt) => {
+                        Some(attempt)
+                    }
+                };
+                return Ok(json!({"phase":"legacy","legacy_retry":retry,
+                   "legacy_history_failed":matches!(progress, LegacyLoad::HistoryFailed(_))}));
+            }
             let (groups, revision) = session::groups_view();
             let mut summary = overview(&s, groups.as_deref());
             summary["geo"] = geodata::state(&s.geo);
@@ -1689,6 +1734,59 @@ pub fn exchange(raw: &str) -> String {
 mod tests {
     use super::*;
     use clashlite::proxy::{Group, Snapshot};
+
+    #[test]
+    fn migration_only_accepts_a_retry_for_the_visible_failure() {
+        let retry = Call::RetryLegacy {
+            attempt: 2,
+            skip_history: false,
+        };
+        let current_only = Call::RetryLegacy {
+            attempt: 2,
+            skip_history: true,
+        };
+        assert_eq!(
+            startup_guard(Some(LegacyLoad::Failed(2)), &current_only),
+            Err("stale")
+        );
+        assert_eq!(
+            startup_guard(Some(LegacyLoad::HistoryFailed(2)), &current_only),
+            Ok(())
+        );
+        assert_eq!(
+            startup_guard(Some(LegacyLoad::HistoryFailed(1)), &current_only),
+            Err("stale")
+        );
+        let status = Call::Status {
+            traffic: false,
+            cached_day: None,
+        };
+        for progress in [
+            LegacyLoad::Reading,
+            LegacyLoad::Failed(2),
+            LegacyLoad::HistoryFailed(2),
+        ] {
+            let state = Some(progress);
+            for action in [
+                Call::Import {
+                    text: "invalid".into(),
+                },
+                Call::Connect {},
+                Call::Refresh {},
+                Call::Port { value: None },
+                Call::ClearLogs { confirmed: true },
+            ] {
+                assert_eq!(startup_guard(state, &action), Err("busy"));
+            }
+            assert_eq!(startup_guard(state, &status), Ok(()));
+            assert_eq!(startup_guard(state, &Call::Diagnostic {}), Ok(()));
+        }
+        for state in [None, Some(LegacyLoad::Failed(1)), Some(LegacyLoad::Reading)] {
+            assert_eq!(startup_guard(state, &retry), Err("stale"));
+        }
+        assert_eq!(startup_guard(Some(LegacyLoad::Failed(2)), &retry), Ok(()));
+        assert_eq!(startup_guard(None, &Call::Refresh {}), Ok(()));
+    }
 
     fn nodes(
         s: &Snapshot,

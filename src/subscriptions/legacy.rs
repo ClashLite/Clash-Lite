@@ -12,7 +12,21 @@ use serde::Deserialize;
 use serde_yaml::Value;
 use std::{collections::BTreeMap, path::Path};
 
+mod history;
+
 type Result<T> = std::result::Result<T, ()>;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ImportError {
+    Current,
+    History,
+}
+
+impl From<()> for ImportError {
+    fn from(_: ()) -> Self {
+        Self::Current
+    }
+}
 
 #[derive(Deserialize)]
 struct Snapshot {
@@ -23,6 +37,58 @@ struct Snapshot {
     accent: i32,
     minimal: bool,
     profiles: Vec<OldProfile>,
+    #[serde(flatten)]
+    options: MobileOptions,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct MobileOptions {
+    port: Option<u16>,
+    ipv6: bool,
+    sniff: u8,
+    target: usize,
+    timeout: u16,
+    update_auto: Option<bool>,
+    preview: bool,
+    mirror: String,
+}
+
+impl MobileOptions {
+    fn apply(&self, prefs: &mut crate::preferences::Preferences, site_rules: bool) {
+        use crate::preferences::{UpdateChannel, UpdateMirror};
+        use crate::proxy::{PROBE_TIMEOUTS, ProbeTarget};
+        // Preserve the local listener number, never enable LAN or VPN takeover.
+        prefs.mixed_port = self
+            .port
+            .filter(|p| *p >= 1024)
+            .and_then(std::num::NonZeroU16::new);
+        prefs.allow_lan = false;
+        prefs.startup_proxy = false;
+        prefs.startup_tun = false;
+        prefs.startup_running = false;
+        prefs.ipv6 = self.ipv6;
+        prefs.sniffer = self.sniff == 1 || self.sniff == 0 && site_rules;
+        prefs.probe_target = ProbeTarget::ALL
+            .get(self.target)
+            .copied()
+            .unwrap_or_default();
+        if PROBE_TIMEOUTS.contains(&self.timeout) {
+            prefs.probe_timeout_ms = self.timeout;
+        }
+        if let Some(on) = self.update_auto {
+            prefs.auto_update_check = on;
+        }
+        prefs.update_channel = if self.preview {
+            UpdateChannel::Beta
+        } else {
+            UpdateChannel::Stable
+        };
+        prefs.update_mirror = UpdateMirror::ALL
+            .into_iter()
+            .find(|m| m.host().unwrap_or("direct") == self.mirror)
+            .unwrap_or_default();
+    }
 }
 
 #[derive(Deserialize)]
@@ -42,6 +108,10 @@ struct OldProfile {
     entries: Vec<(String, String, bool)>,
     stars: Vec<usize>,
     interval: u32,
+    updated: Option<u64>,
+    usage: Option<(u64, u64, u64, u64)>,
+    #[serde(default)]
+    dns: String,
     routes: BTreeMap<String, i32>,
     #[serde(default)]
     route_order: Vec<String>,
@@ -75,6 +145,24 @@ struct Pool {
     entry: bool,
 }
 
+fn custom_dns(text: &str) -> Result<Option<String>> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let servers = crate::dns::parse_servers(text).map_err(|_| ())?;
+    if servers.is_empty() || servers.len() > 8 {
+        return Err(());
+    }
+    // The old app stored resolvers per subscription. A profile patch keeps
+    // them attached across refresh, without changing global DNS or other profiles.
+    let patch = serde_yaml::to_string(&serde_json::json!({
+        "dns":{"enable":true,"enhanced-mode":"fake-ip","nameserver":servers}
+    }))
+    .map_err(|_| ())?;
+    crate::routing::validate_patch(&patch).map_err(|_| ())?;
+    Ok(Some(patch))
+}
+
 fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
     let mut config = links::convert(&old.config).unwrap_or(old.config);
     let mut doc: Value = serde_yaml::from_str(&config).map_err(|_| ())?;
@@ -98,36 +186,25 @@ fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
         })
         .filter_map(|g| g["name"].as_str())
         .min_by_key(|name| !name.eq_ignore_ascii_case("PROXY"));
+    let generated = main.is_none();
     let primary = if let Some(name) = main {
         name.to_owned()
     } else {
-        // Legacy node-only YAML had an implicit selector. Make it explicit.
-        let names = doc
-            .get("proxies")
-            .and_then(Value::as_sequence)
-            .ok_or(())?
-            .iter()
-            .map(|p| p["name"].clone())
-            .collect::<Vec<_>>();
-        if !names.iter().any(|m| m.as_str() == Some(&selected)) {
+        // Nodes, imported groups and locally defined groups share one namespace.
+        let nodes = doc["proxies"].as_sequence().ok_or(())?;
+        if !nodes.iter().any(|n| n["name"].as_str() == Some(&selected)) {
             return Err(());
         }
-        let name = "ClashLite";
-        if doc.get("proxy-groups").is_none() {
-            doc["proxy-groups"] = Value::Sequence(vec![]);
-        }
-        let group =
-            serde_yaml::to_value(serde_json::json!({"name":name,"type":"select","proxies":names}))
-                .map_err(|_| ())?;
-        doc["proxy-groups"].as_sequence_mut().ok_or(())?.push(group);
-        if doc
-            .get("rules")
-            .is_none_or(|r| r.as_sequence().is_some_and(Vec::is_empty))
-        {
-            doc["rules"] = Value::Sequence(vec![format!("MATCH,{name}").into()]);
-        }
-        config = serde_yaml::to_string(&doc).map_err(|_| ())?;
-        name.to_owned()
+        let reserved: std::collections::HashSet<_> = nodes
+            .iter()
+            .chain(groups.into_iter().flatten())
+            .filter_map(|p| p["name"].as_str())
+            .chain(old.groups.iter().map(|g| g.name.as_str()))
+            .collect();
+        std::iter::once("ClashLite".to_owned())
+            .chain((2..).map(|n| format!("ClashLite {n}")))
+            .find(|name| !reserved.contains(name.as_str()))
+            .ok_or(())?
     };
     for group in &old.selectors {
         if let Some(chosen) = &group.chosen {
@@ -135,6 +212,7 @@ fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
         }
     }
     let mut routes = Routes {
+        patch: custom_dns(&old.dns)?,
         rule_sets: old.rule_sets,
         ..Default::default()
     };
@@ -195,19 +273,20 @@ fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
         selected
     } else {
         let name = destinations.get(&old.active).ok_or(())?;
-        let group = doc["proxy-groups"]
-            .as_sequence_mut()
-            .ok_or(())?
-            .iter_mut()
-            .find(|g| g["name"].as_str() == Some(&primary))
-            .ok_or(())?;
-        group["proxies"]
-            .as_sequence_mut()
-            .ok_or(())?
-            .push(name.clone().into());
-        config = serde_yaml::to_string(&doc).map_err(|_| ())?;
         name.clone()
     };
+    if generated || old.active != 0 {
+        let selector = crate::routing::ImportedSelector {
+            name: primary.clone(),
+            generated,
+            member: (old.active != 0).then(|| selection.clone()),
+        };
+        selector.apply(&mut doc).map_err(|_| ())?;
+        config = serde_yaml::to_string(&doc).map_err(|_| ())?;
+        if old.url.is_some() {
+            routes.imported_selector = Some(selector);
+        }
+    }
     choices.record(Request::Select(primary.clone(), selection));
     let target = |id: i32| match id {
         0 => Ok("DIRECT".to_owned()),
@@ -286,7 +365,7 @@ fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
             target: target(old.proxy)?,
             auto: old.auto,
             apps: old.smart_apps.unwrap_or(false),
-            dns: old.smart_dns.unwrap_or(false),
+            dns: old.smart_dns.unwrap_or(false) && routes.patch.is_none(),
             prefer: old.prefer_smart.unwrap_or(true),
         }));
     }
@@ -304,8 +383,7 @@ fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
     })
 }
 
-/// Stage in a private temporary tree. Move only accepted snapshots, keeping
-/// ownership until the catalog commit succeeds. Any failure removes staged data.
+#[cfg(test)]
 pub(crate) fn migrate(
     dir: &Path,
     exe: &Path,
@@ -313,6 +391,20 @@ pub(crate) fn migrate(
     verify: bool,
     commit: impl FnOnce(&mut Files) -> Result<()>,
 ) -> Result<()> {
+    migrate_with_history(dir, exe, snapshot, |_, _| Ok(String::new()), verify, commit)
+        .map_err(|_| ())
+}
+
+/// Stage in a private temporary tree. Move only accepted snapshots, keeping
+/// ownership until the catalog commit succeeds. Any failure removes staged data.
+pub(crate) fn migrate_with_history(
+    dir: &Path,
+    exe: &Path,
+    snapshot: impl FnOnce() -> Result<String>,
+    mut version: impl FnMut(i32, i32) -> Result<String>,
+    verify: bool,
+    commit: impl FnOnce(&mut Files) -> Result<()>,
+) -> std::result::Result<(), ImportError> {
     if dir.join("files.json").try_exists().map_err(|_| ())? {
         return Ok(());
     }
@@ -321,6 +413,11 @@ pub(crate) fn migrate(
         return Ok(());
     }
     let old: Snapshot = serde_json::from_str(&raw).map_err(|_| ())?;
+    drop(raw);
+    let mut owners = std::collections::HashSet::new();
+    if old.profiles.iter().any(|p| !owners.insert(p.id)) {
+        return Err(ImportError::Current);
+    }
     let mut files = Files::default();
     files.prefs.dark = match old.theme {
         1 => Some(false),
@@ -333,9 +430,25 @@ pub(crate) fn migrate(
         2 => Language::fixed("en"),
         _ => Language::SYSTEM,
     };
-    files.prefs.startup_running = false;
+    let site_rules = old
+        .profiles
+        .iter()
+        .find(|p| p.id == old.current)
+        .or_else(|| old.profiles.first())
+        .is_some_and(|p| {
+            p.routes.keys().any(|name| {
+                name.split_once(':')
+                    .is_some_and(|(kind, _)| matches!(kind, "site" | "host" | "word" | "wild"))
+            })
+        });
+    old.options.apply(&mut files.prefs, site_rules);
     let mode = *ProxyMode::ALL.get(old.mode).ok_or(())?;
     let count = old.profiles.len();
+    let metadata: Vec<_> = old
+        .profiles
+        .iter()
+        .map(|p| (p.id, p.updated, p.usage))
+        .collect();
     let saved = old
         .profiles
         .into_iter()
@@ -343,12 +456,10 @@ pub(crate) fn migrate(
         .collect::<Result<Vec<_>>>()?;
     let work = tempfile::tempdir_in(dir).map_err(|_| ())?;
     if count != 0 {
-        files.profiles = Catalog::default()
-            .restore_with(saved, work.path(), exe, verify)
-            .map_err(|_| ())?;
+        files.profiles = Catalog::from_legacy(saved, work.path(), exe, verify).map_err(|_| ())?;
     }
     if files.profiles.items.len() != count {
-        return Err(());
+        return Err(ImportError::Current);
     }
     let mut staged = Vec::new();
     let mut stage = |folder: &str, prefix: &str, bytes: &[u8]| -> Result<std::path::PathBuf> {
@@ -367,23 +478,36 @@ pub(crate) fn migrate(
         staged.push(file);
         Ok(path)
     };
-    for profile in &mut files.profiles.items {
-        let bytes = std::fs::read(&profile.path).map_err(|_| ())?;
-        profile.path = stage("profiles", "profile-", &bytes)?;
+    // from_legacy preserves input order. Reject a partial restore above before
+    // associating provider information with the accepted profiles.
+    let mut pending = history::Pending::default();
+    for (profile, (legacy_id, updated, usage)) in files.profiles.items.iter_mut().zip(metadata) {
+        if let Some(ms) = updated.filter(|ms| *ms >= 1000) {
+            profile.updated = ms / 1000;
+        }
+        profile.usage = usage.map(|(upload, download, total, expire)| super::Usage {
+            upload,
+            download,
+            total,
+            expire: (expire > 0).then_some(expire),
+        });
+        let content = super::read_snapshot(&profile.path).map_err(|_| ())?;
+        pending
+            .history(
+                dir,
+                profile,
+                &content,
+                updated.unwrap_or_default() / 1000,
+                |pos| version(legacy_id, pos),
+            )
+            .map_err(|_| ImportError::History)?;
+        let bytes = content.as_bytes();
+        profile.path = stage("profiles", "profile-", bytes)?;
         if let Source::Local(path) = &mut profile.source {
-            *path = stage("restored", "restored-", &bytes)?;
+            *path = stage("restored", "restored-", bytes)?;
         }
     }
     files.yaml = files.profiles.current();
-    struct Pending(Vec<std::path::PathBuf>);
-    impl Drop for Pending {
-        fn drop(&mut self) {
-            for path in &self.0 {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-    let mut pending = Pending(Vec::new());
     for file in staged {
         pending.0.push(file.keep().map_err(|_| ())?.1);
     }
@@ -523,6 +647,93 @@ mod tests {
         reply.join().unwrap();
     }
 
+    #[test]
+    #[ignore = "requires trusted local Concord and loopback HTTP"]
+    fn live_same_feed_refresh_keeps_upgraded_selectors_and_distinct_choices() {
+        use crate::{core::Core, subscriptions::Operation};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut value = snapshot();
+        let p = &mut value["profiles"][0];
+        p["preset"] = 0.into();
+        p["routes"] = serde_json::json!({});
+        p["url"] = format!("http://{}/source", listener.local_addr().unwrap()).into();
+        let body = format!(
+            "{}  - {{name: KR, type: http, server: 127.0.0.1, port: 19183}}\n",
+            p["config"].as_str().unwrap()
+        );
+        let mut other = p.clone();
+        other["id"] = 16.into();
+        other["name"] = "alternate".into();
+        other["node"] = 0.into();
+        value["profiles"].as_array_mut().unwrap().push(other);
+        value["current"] = 16.into();
+        let mut files = Files::default();
+        migrate(
+            dir,
+            &exe,
+            || Ok(value.to_string()),
+            true,
+            |loaded| {
+                // The first refresh may run after a process restart.
+                files = serde_json::from_slice(&serde_json::to_vec(loaded).unwrap()).unwrap();
+                Ok(())
+            },
+        )
+        .expect("upgrade same source");
+        assert_eq!(files.profiles.active, Some(2));
+        let feeds = std::thread::spawn(move || {
+            for used in [30, 60] {
+                let (mut s, _) = listener.accept().unwrap();
+                for line in BufReader::new(&s).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(s, "HTTP/1.1 200 OK\r\nsubscription-userinfo: upload=2; download={used}; total=1000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        files.exe = exe.clone();
+        let mut refreshed = files
+            .profiles
+            .clone()
+            .apply(Operation::UpdateAll, dir, &exe)
+            .unwrap();
+        assert!(refreshed.take_batch().unwrap().failed.is_empty());
+        feeds.join().unwrap();
+        refreshed.merge_choices(&files.profiles);
+        files.profiles = refreshed;
+        for (i, want) in ["US", "JP"].iter().enumerate() {
+            let card = &files.profiles.items[i];
+            assert_eq!(card.usage.unwrap().download, [30, 60][i]);
+            files.profiles.active = Some(card.id);
+            files.yaml = files.profiles.current();
+            let yaml: Value =
+                serde_yaml::from_str(&std::fs::read_to_string(&files.yaml).unwrap()).unwrap();
+            assert_eq!(yaml["rules"][0], "MATCH,ClashLite");
+            assert_eq!(yaml["proxy-groups"][0]["proxies"][2], "KR");
+            let mut core = Core::start(&files, dir).unwrap();
+            let view = core
+                .controller
+                .apply(Request::Refresh, &mut core.mode)
+                .unwrap();
+            assert_eq!(
+                view.groups
+                    .iter()
+                    .find(|g| g.name == "ClashLite")
+                    .unwrap()
+                    .now,
+                *want
+            );
+        }
+    }
+
     fn snapshot() -> serde_json::Value {
         serde_json::json!({"theme":2,"language":1,"mode":0,"current":3,"minimal":true,"accent":-65536,
             "profiles":[{"id":3,"name":"fixture","node":1,"entries":[["JP","http",false],["US","http",false]],
@@ -558,6 +769,51 @@ mod tests {
     }
 
     #[test]
+    fn same_endpoint_keeps_independent_cards_only_when_upgrading() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = snapshot();
+        let url = "https://127.0.0.1:1/profile";
+        value["profiles"][0]["url"] = url.into();
+        let mut other = value["profiles"][0].clone();
+        other["id"] = 16.into();
+        other["name"] = "second".into();
+        other["node"] = 0.into();
+        other["routes"] = serde_json::json!({});
+        other["usage"] = serde_json::json!([5, 50, 100, 0]);
+        value["profiles"].as_array_mut().unwrap().push(other);
+        value["current"] = 16.into();
+        migrate(
+            dir.path(),
+            Path::new("unused"),
+            || Ok(value.to_string()),
+            false,
+            |files| {
+                let catalog = &files.profiles;
+                assert_eq!(catalog.items.len(), 2);
+                let [first, second] = &catalog.items[..] else { unreachable!() };
+                assert!(first.source == second.source);
+                assert_ne!(first.id, second.id);
+                assert_ne!(first.path, second.path);
+                assert_eq!(second.name, "second");
+                assert!(first.usage.is_none());
+                assert_eq!(second.usage.unwrap().used(), 55);
+                assert_eq!(first.routes.apps["app.clashlite.qa.alpha"], "JP");
+                assert!(second.routes.apps.is_empty());
+                assert_eq!(first.routes.sites["example.org"], "DIRECT");
+                assert!(second.routes.sites.is_empty());
+                assert_ne!(serde_json::to_value(&first.choices).unwrap(),
+                    serde_json::to_value(&second.choices).unwrap());
+                // A new import must still be rejected, before any network I/O.
+                assert!(matches!(
+                    catalog.clone().apply(super::super::Operation::Import(first.source.clone()), dir.path(), Path::new("unused")),
+                    Err(msg) if msg == crate::i18n::t().subscription.duplicate
+                ));
+                Ok(())
+            }
+        ).expect("both profiles saved by the legacy app must survive");
+    }
+
+    #[test]
     fn keeps_android_conditions_in_saved_order() {
         let mut value = snapshot();
         let p = &mut value["profiles"][0];
@@ -584,6 +840,61 @@ mod tests {
                 ("NETWORK", "udp", "DIRECT")
             ]
         );
+    }
+
+    #[test]
+    fn restore_profile_usage_resolvers_and_app_preferences_without_crossing_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let value = include_str!("../../android/tests/fixtures/legacy-profiles.json");
+        migrate(
+            dir.path(),
+            Path::new("unused"),
+            || Ok(value.to_string()),
+            false,
+            |files| {
+                let primary = &files.profiles.items[0];
+                let alternate = &files.profiles.items[1];
+                assert!(matches!(&primary.source, Source::Remote(url) if url=="https://example.invalid/profile"));
+                assert!(matches!(&alternate.source, Source::Local(path) if path.is_file()));
+                assert_eq!(primary.routes.rule_sets[0].url,"https://rules.invalid/sample.txt");
+                assert_eq!(primary.updated, 1_765_393_345);
+                assert_eq!(primary.usage.unwrap().upload, 10);
+                assert_eq!(primary.usage.unwrap().download, 80);
+                assert_eq!(primary.usage.unwrap().total, 1024);
+                assert_eq!(primary.usage.unwrap().expire, Some(2_090_000_000));
+                assert_eq!(alternate.usage.unwrap().expire, None);
+                assert_eq!(alternate.usage.unwrap().download, 30);
+                let mut yaml: Value = serde_yaml::from_str("mode: rule").unwrap();
+                crate::routing::apply_patch(&mut yaml, primary.routes.patch.as_deref().unwrap())
+                    .unwrap();
+                assert_eq!(yaml["dns"]["nameserver"][0], "127.0.0.1");
+                assert_eq!(
+                    yaml["dns"]["nameserver"][1],
+                    "https://resolver.invalid/dns-query"
+                );
+                assert_eq!(yaml["dns"]["enhanced-mode"], "fake-ip");
+                assert!(!primary.routes.smart.as_ref().unwrap().settings.dns);
+                assert!(alternate.routes.patch.is_none());
+                assert!(alternate.routes.smart.as_ref().unwrap().settings.dns);
+                assert!(!files.dns.custom);
+                assert_eq!(files.prefs.mixed_port.unwrap().get(), 21888);
+                assert!(!files.prefs.allow_lan);
+                assert!(files.prefs.ipv6 && files.prefs.sniffer);
+                assert_eq!(files.prefs.probe_target, crate::proxy::ProbeTarget::Apple);
+                assert_eq!(files.prefs.probe_timeout_ms, 8000);
+                assert!(!files.prefs.auto_update_check);
+                assert_eq!(
+                    files.prefs.update_channel,
+                    crate::preferences::UpdateChannel::Beta
+                );
+                assert_eq!(
+                    files.prefs.update_mirror,
+                    crate::preferences::UpdateMirror::HkGhProxyOrg
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
     }
 
     #[test]
@@ -645,9 +956,55 @@ mod tests {
         let choices = serde_json::to_value(migrated.choices).unwrap();
         assert_eq!(choices["pinned"]["ClashLite"], "Pool");
         assert_eq!(choices["pinned"]["Pool"], "US");
+        let refreshed = migrated
+            .routes
+            .refresh_selector(migrated.config.clone())
+            .unwrap();
+        let twice: Value = serde_yaml::from_str(&refreshed).unwrap();
+        assert_eq!(
+            twice["proxy-groups"][0]["proxies"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(twice["proxy-groups"][0]["proxies"][2], "Pool");
         let mut doc: Value = serde_yaml::from_str(&migrated.config).unwrap();
         let dir = tempfile::tempdir().unwrap();
         crate::routing::overlay_in(&mut doc, &migrated.routes, dir.path()).unwrap();
+    }
+
+    #[test]
+    fn adopted_selectors_avoid_collisions_and_respect_new_provider_rules() {
+        let mut raw = snapshot();
+        let p = &mut raw["profiles"][0];
+        let body = format!(
+            "{}  - {{name: ClashLite, type: http, server: 127.0.0.1, port: 19183}}\n",
+            p["config"].as_str().unwrap()
+        );
+        p["config"] = body.clone().into();
+        let old: OldProfile = serde_json::from_value(p.clone()).unwrap();
+        let migrated = convert(old, 3, ProxyMode::Rule).unwrap();
+        let initial: Value = serde_yaml::from_str(&migrated.config).unwrap();
+        assert_eq!(initial["rules"][0], "MATCH,ClashLite 2");
+        let refresh = |body| migrated.routes.refresh_selector(body);
+        let provider = format!(
+            "{body}proxy-groups: [{{name: ClashLite 2, type: select, proxies: [US]}}]\nrules: ['MATCH,DIRECT']\n"
+        );
+        let parsed: Value = serde_yaml::from_str(&refresh(provider.clone()).unwrap()).unwrap();
+        assert_eq!(parsed["proxy-groups"].as_sequence().unwrap().len(), 1);
+        assert_eq!(
+            parsed["proxy-groups"][0]["proxies"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(parsed["rules"][0], "MATCH,DIRECT");
+        assert!(refresh(provider.replace("type: select", "type: load-balance")).is_err());
+        assert!(refresh(body.replace("name: ClashLite,", "name: ClashLite 2,")).is_err());
+        assert!(refresh("proxies: []".to_string()).is_err());
+        assert!(refresh("html".to_string()).is_err());
     }
 
     #[test]

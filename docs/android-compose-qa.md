@@ -98,6 +98,11 @@
 | [x] | R02 · 公开 APK | [0.1.2](https://github.com/ClashLite/ClashLite-Android/releases/tag/v0.1.2)、[0.1.4](https://github.com/ClashLite/ClashLite-Android/releases/tag/v0.1.4) | SHA-256 与发布资产一致。两个非调试 APK 的包名、单一证书均匹配脚本基线，版本码 5、7，最低 API 26。用旧包冒充新候选、用 Dev 冒充正式包均被拒绝。未使用私钥和真实用户数据，未打正式包。 |
 | [x] | M11 · 流量详情 | Dev 46a7f08f，102 项 JVM，Lint 0 错误、19 警告 | Rust 3 项、JVM 3 项定向回归。平时状态不携带日期序列，打开时读取当天与前 29 天，同日续取复用历史，闰日到 3 月 1 日自然月归零，滚动区间保留 2 月数据。未在设备上换日期或修改系统时间。 |
 | [x] | M07、M11、M13、M15 · 跨模块 | [mobile_session](../crates/clashlite-android-ffi/tests/mobile_session.rs)，Windows Concord | 全流程连续 3 轮，每轮独立空库、真实 HTTP 源、2 个合成节点、9 次回包。预期 A、B、直连、B、A、B、A、B、B，合计 27/27。订阅头 80 → 无效更新保留 80 → 重试 120，保留 120 分钟间隔。运行中改端口被拒，停机解锁。两类日志可取单行，筛选报告与诊断未检出 5 个合成标记。此项不经过 Android Binder 或手机网络。 |
+| [x] | M04、Z05i · 缓存与明文 | Dev 7571dc90，104 项 JVM，Lint 0 错误 | 原先旧令牌能展开过期地址。修复后 Rust 8 项通过。受控查询函数在途、成功和失败冷却各 10 次重入均不重发。仅手动刷新与重试另发请求。JVM 2 项验证立即遮蔽与迟到回复。未使用生产 IP 接口，尚未在 Android Keystore 上复核。 |
+| [x] | M07 · 订阅用量与到期 | `quota_view`、`remaining_ratio`、`ProfileQuotaTest`、`mobile_session` | 桌面 4 例、ARM64 Dev `4b8edf05` 的 108 项 JVM 测试通过。流量按剩余占比显示，未知总量仍显示用量。实际回环先查到已用 90 B、剩余 934 B，错误更新后数据不变，重试变为已用 130 B、剩余 894 B。未验证手机锁屏定时刷新 |
+| [x] | R03 · 旧版迁移与重试 | `LegacySnapshotSmoke`、`legacy::history`、`service::legacy` | 使用临时密钥和相同合成样本验证密钥缺失、密文损坏、同源多卡、用量、解析器、网络及更新偏好。迁移、目录和重试共 21 项。ARM64 Dev `e185d941` 的 109 项 JVM 测试通过，含仅在历史失败时允许用户单独导入当前订阅。异常中断不写空库，只有历史失败且用户选择跳过时可保留当前版本单独迁移 |
+| [x] | R03 · 本机内核复核 | `live_same_feed_refresh`、`live_archived_profiles`、`live_migrated_set` | 同源两卡经序列化重读、批量刷新新增 KR 后分别仍选 US 和 JP。旧版两份不同的历史可回退或另存，本地副本无远端地址。规则源离线后重新提供，复测目标返回 91。未调用手机 Keystore 或正式应用数据 |
+| [ ] | R03 · 同签名覆盖 | 隔离手机 | 使用专用测试签名从旧版升级到候选版，检查系统密钥、覆盖安装、冷启、失败重试、迁移后回包。旧版自动嗅探按迁移时当前订阅的网站条件折算为开关，后续规则变化不会自动改此开关 |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -197,6 +202,37 @@ cargo test --locked -p clashlite-android-ffi --test mobile_session -- --ignored 
 ```
 
 逐个核对 90–98 返回的标记。依次为默认规则、手选节点、直连、回到规则、全局选择、回到规则、切到另一订阅、切回、内核重启。任何一处显示值和实际监听端口不符都算失败。手机端仍须复核界面、权限、Binder 和 VPN 接管。
+
+### 同包升级前的本地复核
+
+从仓库根目录运行，使用 JDK 17、Android SDK 36 与 Gradle 缓存中已有的 `org.json` 主机实现。它只加入下列命令的类路径。两端分别读取 `android/tests/fixtures/legacy-profiles.json` 和 `legacy-history.json`。Java 使用本次运行创建的临时密钥构造旧版存储，Rust 在临时目录验证迁移和回滚。
+
+```powershell
+$sdk = Join-Path $env:ANDROID_HOME "platforms/android-36/android.jar"
+$gradleHome = if ($env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME } else { Join-Path $HOME ".gradle" }
+$jsonCache = Join-Path $gradleHome "caches/modules-2/files-2.1/org.json/json/20240303"
+$jsonJar = Get-ChildItem -LiteralPath $jsonCache -Filter json-20240303.jar -File -Recurse | Select-Object -First 1
+if (!$jsonJar) { throw "org.json 20240303 required on the host" }
+$out = New-Item -ItemType Directory -Path .local/legacy-test -Force
+$cp = "$($jsonJar.FullName);$($out.FullName);$sdk"
+javac --release 11 -encoding UTF-8 -cp $cp -d $out.FullName android/java/src/app/clashlite/android/LegacyProfiles.java android/tests/LegacySmoke.java android/tests/LegacySnapshotSmoke.java
+if ($LASTEXITCODE) { throw "javac" }
+java -ea -cp $cp app.clashlite.android.LegacySmoke
+if ($LASTEXITCODE) { throw "LegacySmoke" }
+java -ea -cp $cp app.clashlite.android.LegacySnapshotSmoke android/tests/fixtures/legacy-profiles.json
+if ($LASTEXITCODE) { throw "LegacySnapshotSmoke" }
+cargo test --locked -p clashlite --lib -- subscriptions::legacy:: service::legacy:: subscriptions::storage::
+```
+
+设置并校验本机 `CLASHLITE_TEST_EXE` 后分别执行下列三项。每条命令应实际执行一项测试。仅使用回环和合成节点，系统 VPN 与正式签名不在本项范围内。
+
+```powershell
+cargo test --locked -p clashlite --lib -- subscriptions::legacy::tests::live_same_feed_refresh_keeps_upgraded_selectors_and_distinct_choices --exact --ignored
+cargo test --locked -p clashlite --lib -- subscriptions::legacy::history::tests::live_archived_profiles_restore_or_copy_without_the_legacy_link --exact --ignored
+cargo test --locked -p clashlite --lib -- subscriptions::legacy::tests::live_migrated_set_retries_after_outage_and_routes_to_the_saved_node --exact --ignored
+```
+
+历史迁移只转入订阅正文、时间和节点数。同一配置的不同保存时间按正文去重，旧版历史中的链接、临时授权和应用清单不进入新目录。确认只迁移当前配置会保留旧存储，之后新版历史中不会再自动补录旧版本。
 
 ### 真机回环
 

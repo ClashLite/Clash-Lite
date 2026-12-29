@@ -71,9 +71,9 @@ pub struct Version {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct HistoryIndex(Vec<Version>);
+pub(super) struct HistoryIndex(pub(super) Vec<Version>);
 
-fn history_dir(dir: &Path, id: u64) -> PathBuf {
+pub(super) fn history_dir(dir: &Path, id: u64) -> PathBuf {
     dir.join("history").join(id.to_string())
 }
 
@@ -132,6 +132,13 @@ pub(super) fn read(input: impl Read) -> Result<String> {
         return Err(t().subscription.too_large);
     }
     String::from_utf8(data).map_err(|_| t().subscription.utf8)
+}
+
+#[derive(PartialEq)]
+enum RestoreLinks {
+    Unique,
+    #[cfg(any(target_os = "android", test))]
+    ExistingCards,
 }
 
 impl Catalog {
@@ -317,11 +324,34 @@ impl Catalog {
     /// uses it when no usable kernel exists: every profile is then stored unenabled with
     /// an unknown node count, and enabling or updating one later validates it again.
     pub(crate) fn restore_with(
+        self,
+        saved: Vec<Exported>,
+        dir: &Path,
+        exe: &Path,
+        verify: bool,
+    ) -> Result<Self> {
+        self.restore_items(saved, dir, exe, verify, RestoreLinks::Unique)
+    }
+
+    /// The old app identifies a card by its id, not its URL. Only an in-place
+    /// upgrade into an empty catalog may carry over such independent cards.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn from_legacy(
+        saved: Vec<Exported>,
+        dir: &Path,
+        exe: &Path,
+        verify: bool,
+    ) -> Result<Self> {
+        Self::default().restore_items(saved, dir, exe, verify, RestoreLinks::ExistingCards)
+    }
+
+    fn restore_items(
         mut self,
         saved: Vec<Exported>,
         dir: &Path,
         exe: &Path,
         verify: bool,
+        links: RestoreLinks,
     ) -> Result<Self> {
         fs::create_dir_all(dir).map_err(|_| io())?;
         if verify {
@@ -341,14 +371,14 @@ impl Catalog {
                 Some(Err(_)) => continue,
                 None => None,
             };
-            if link.as_ref().is_some_and(|s| {
-                self.items.iter().any(|p| &p.source == s)
-                    || accepted
-                        .iter()
-                        .any(|(_, source, _)| source.as_ref() == Some(s))
-            }) || e.config.len() as u64 > MAX
-                || looks_like_html(&e.config)
-            {
+            let duplicate = links == RestoreLinks::Unique
+                && link.as_ref().is_some_and(|s| {
+                    self.items.iter().any(|p| &p.source == s)
+                        || accepted
+                            .iter()
+                            .any(|(_, source, _)| source.as_ref() == Some(s))
+                });
+            if duplicate || e.config.len() as u64 > MAX || looks_like_html(&e.config) {
                 continue;
             }
             e.routes.retain_matching(&e.config);

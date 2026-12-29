@@ -18,11 +18,13 @@ pub(crate) mod legacy;
 pub(crate) mod links;
 #[cfg(windows)]
 pub(crate) mod protected;
+mod quota;
 mod storage;
 #[cfg(any(unix, all(test, windows)))]
 pub mod vault;
 
 pub use fetch::{FetchVia, Usage};
+pub use quota::Quota;
 pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot, user_name};
 
 use fetch::{Fetched, download};
@@ -1328,11 +1330,11 @@ impl Catalog {
                 (Some(id), s.normalize()?, Some(name))
             }
         };
-        if self
-            .items
-            .iter()
-            .any(|p| Some(p.id) != id && p.source == source)
-        {
+        // A refresh or edit of a migrated card may keep its original shared
+        // endpoint. Imports and moves to another card's URL remain forbidden.
+        let same_source =
+            id.is_some_and(|id| self.items.iter().any(|p| p.id == id && p.source == source));
+        if !same_source && self.items.iter().any(|p| p.source == source) {
             return Err(t().subscription.duplicate.into());
         }
         let (original, raw, usage, title) = match &draft {
@@ -1354,6 +1356,15 @@ impl Catalog {
             self.items[self.index(id)?].routes.clone()
         } else {
             Routes::default()
+        };
+        let raw = if !same_source {
+            // A replacement URL may describe a completely different group layout.
+            routes.imported_selector = None;
+            raw
+        } else if draft.is_none() {
+            routes.refresh_selector(raw)?
+        } else {
+            raw
         };
         routes.retain_matching(&raw);
         let nodes = crate::core::inspect(exe, dir, &raw, &routes).map_err(|message| {

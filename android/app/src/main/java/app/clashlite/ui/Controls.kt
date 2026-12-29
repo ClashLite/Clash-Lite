@@ -320,12 +320,13 @@ fun LiteField(
 }
 
 @Composable
-fun Meter(value: Float, modifier: Modifier = Modifier) {
-    val amount by animateFloatAsState(value.coerceIn(0f, 1f), tween(240), label = "usage")
+fun Meter(value: Float, modifier: Modifier = Modifier, warning: Boolean = false) {
+    val fraction = value.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+    val amount by animateFloatAsState(fraction, tween(240), label = "usage")
     val track = palette.surfaceContainerLow
-    val ink = palette.primary
-    val endInk = palette.gradientTop
-    Canvas(modifier.height(6.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f) }) {
+    val ink = if (warning) palette.amber else palette.primary
+    val endInk = if (warning) ink else palette.gradientTop
+    Canvas(modifier.height(6.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }) {
         val corner = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
         drawRoundRect(track, cornerRadius = corner)
         val w = size.width * amount

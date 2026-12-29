@@ -45,6 +45,30 @@ internal fun Workspace(
     showNodes: Boolean, clearNodes: () -> Unit,
     tileStart: Long, clearTile: () -> Unit, appearance: @Composable () -> Unit
 ) {
+    // 迁移结束前不挂载空订阅库，也不执行磁贴在失败前留下的启动请求。
+    if (client.state.migrating && !client.failure) {
+        LaunchedEffect(tileStart) { if (tileStart != 0L) clearTile() }
+        val retry = client.state.needsLegacyRetry && !client.legacyRetrying
+        Box(Modifier.fillMaxSize().background(palette.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp), contentAlignment = Alignment.Center) {
+            val hint = when {
+                !retry -> R.string.legacy_import_reading
+                client.state.maySkipHistory -> R.string.legacy_history_failed
+                else -> R.string.legacy_import_failed
+            }
+            EmptyHint(tr(hint), Modifier.widthIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                if (retry) {
+                    LiteAction({ client.retryLegacy() }) { Text(tr(R.string.mobile_retry)) }
+                    if (client.state.maySkipHistory) {
+                        LiteTool({ client.retryLegacy(skipHistory = true) }, tone = Tone.Plain) {
+                            Text(tr(R.string.legacy_current_only))
+                        }
+                    }
+                } else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
+        }
+        return
+    }
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf(context.readStartupPage()) }
     var tool by rememberSaveable { mutableStateOf<Tool?>(null) }
