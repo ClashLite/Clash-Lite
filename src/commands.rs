@@ -132,6 +132,22 @@ pub fn shortcut(id: &str, s: &Status) -> Option<Message> {
     }
 }
 
+/// Builds a single-line shell command that exports the active local proxy port
+/// for terminal tools (`curl`, `git`, `npm`, etc.).
+pub fn proxy_env_command(port: u16, env_type: crate::preferences::EnvType) -> String {
+    match env_type {
+        crate::preferences::EnvType::Bash => format!(
+            "export https_proxy=http://127.0.0.1:{port} http_proxy=http://127.0.0.1:{port} all_proxy=socks5://127.0.0.1:{port}"
+        ),
+        crate::preferences::EnvType::PowerShell => format!(
+            "$env:HTTP_PROXY=\"http://127.0.0.1:{port}\"; $env:HTTPS_PROXY=\"http://127.0.0.1:{port}\"; $env:ALL_PROXY=\"socks5://127.0.0.1:{port}\""
+        ),
+        crate::preferences::EnvType::Cmd => format!(
+            "set http_proxy=http://127.0.0.1:{port} && set https_proxy=http://127.0.0.1:{port} && set all_proxy=socks5://127.0.0.1:{port}"
+        ),
+    }
+}
+
 pub fn reveal_folder(folder: &std::path::Path) {
     if std::fs::create_dir_all(folder).is_ok() {
         let opener = if cfg!(windows) {
@@ -401,6 +417,23 @@ mod tests {
         let id = serde_json::to_string(&("A:B", "香港 & 01")).unwrap();
         assert!(
             matches!(command(&id, &s), Some(Message::Proxy(crate::proxy::Request::Select(g, n))) if g == "A:B" && n == "香港 & 01")
+        );
+    }
+
+    #[test]
+    fn proxy_env_command_formats_each_shell_style() {
+        use crate::preferences::EnvType;
+        assert_eq!(
+            proxy_env_command(7890, EnvType::Bash),
+            "export https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890 all_proxy=socks5://127.0.0.1:7890"
+        );
+        assert_eq!(
+            proxy_env_command(7890, EnvType::PowerShell),
+            "$env:HTTP_PROXY=\"http://127.0.0.1:7890\"; $env:HTTPS_PROXY=\"http://127.0.0.1:7890\"; $env:ALL_PROXY=\"socks5://127.0.0.1:7890\""
+        );
+        assert_eq!(
+            proxy_env_command(7890, EnvType::Cmd),
+            "set http_proxy=http://127.0.0.1:7890 && set https_proxy=http://127.0.0.1:7890 && set all_proxy=socks5://127.0.0.1:7890"
         );
     }
 }

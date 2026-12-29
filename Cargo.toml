@@ -104,7 +104,7 @@ security-framework = "3.7"
 hmac = "0.13"
 nsh-platform-macos = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features = false, optional = true }
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibilityProtocols", "NSApplication", "NSButton", "NSCell", "NSControl", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibilityProtocols", "NSApplication", "NSButton", "NSCell", "NSControl", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["block2", "NSArray", "NSDate", "NSEnumerator", "NSGeometry", "NSLocale", "NSNotification", "NSObject", "NSString", "NSTimer", "std"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

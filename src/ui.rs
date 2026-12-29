@@ -1137,6 +1137,7 @@ impl SettingsSnapshot {
             || old.ipv6 != new.ipv6
             || old.sniffer != new.sniffer
             || old.mixed_port != new.mixed_port
+            || old.env_type != new.env_type
         {
             mask |= 1 << 2;
         }

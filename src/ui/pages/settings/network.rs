@@ -16,7 +16,8 @@ pub(super) fn network_tab(
         takeover = takeover.child(bypass_row(i, s));
     }
 
-    let ports_body = view()
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut ports_body = view()
         .gap(px(2.))
         .child(port_row(i, s))
         .child(b4_toggle(
@@ -31,6 +32,36 @@ pub(super) fn network_tab(
             },
         ))
         .child(lan_row(i, s));
+
+    #[cfg(windows)]
+    {
+        use clashlite::preferences::EnvType;
+        let current = s.prefs.env_type;
+        let env_dropdown = dropdown(move || current.label().to_owned())
+            .test_id("settings-env-type")
+            .items(
+                EnvType::ALL
+                    .into_iter()
+                    .map(|kind| nsh_base::SelectItem::new(kind.label(), kind.label()))
+                    .collect::<Vec<_>>(),
+            )
+            .value(Some(SharedString::from(current.label())))
+            .on_change(|value: &Option<SharedString>| {
+                if let Some(next) = EnvType::ALL
+                    .into_iter()
+                    .find(|kind| value.as_deref() == Some(kind.label()))
+                    && session::status().prefs.env_type != next
+                {
+                    session::send(Message::Set(Change::EnvType(next)));
+                }
+            })
+            .w(px(160.));
+        ports_body = ports_body.child(b4_row(
+            st.network.env_type,
+            Some(st.network.env_type_hint.to_owned()),
+            env_dropdown,
+        ));
+    }
 
     let traffic_body = view()
         .gap(px(2.))
