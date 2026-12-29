@@ -6,7 +6,7 @@
 
 // Headless (agent) builds have no ui module consuming part of the shared
 // tree; keep dead-code warnings enabled for the default (desktop) build.
-#![cfg_attr(not(feature = "ui"), allow(dead_code))]
+#![cfg_attr(not(any(feature = "ui", feature = "ui-cpui")), allow(dead_code))]
 
 /// Data directory suffix for `--dev-host` launches, compared against the
 /// active data dir by the network and platform layers.
@@ -42,7 +42,7 @@ pub mod network;
 pub mod platform;
 pub mod preferences;
 pub mod proxy;
-#[cfg(feature = "ui")]
+#[cfg(any(feature = "ui", feature = "ui-cpui"))]
 pub mod qr;
 pub mod regions;
 pub mod routing;
