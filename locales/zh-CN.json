@@ -766,6 +766,9 @@
       "flush": "清除 DNS 缓存"
     },
     "android_vpn": {
+      "connect": "连接 VPN",
+      "disconnect": "断开 VPN",
+      "connecting": "连接中…",
       "title": "Android VPN",
       "mtu": "隧道 MTU",
       "mtu_hint": "范围 1280–9000，默认 1500。保存后若 VPN 正在运行将自动重连。",

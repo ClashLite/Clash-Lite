@@ -766,6 +766,9 @@
       "flush": "Clear DNS cache"
     },
     "android_vpn": {
+      "connect": "Connect VPN",
+      "disconnect": "Disconnect VPN",
+      "connecting": "Connecting…",
       "title": "Android VPN",
       "mtu": "Tunnel MTU",
       "mtu_hint": "Range 1280–9000, default 1500. Reconnects automatically if VPN is active.",

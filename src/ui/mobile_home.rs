@@ -12,9 +12,9 @@ pub(super) fn home_view(
     let label = if empty {
         t().common.import_subscription
     } else if active {
-        t().common.on
+        t().settings.android_vpn.disconnect
     } else {
-        t().common.off
+        t().settings.android_vpn.connect
     };
     let height = signal(740f32);
     let available_height = move || (height.get() - safe_area().top.0 - dock_space()).max(0.);

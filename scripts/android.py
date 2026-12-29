@@ -488,6 +488,15 @@ def stage_geodata(*, compact: bool = False) -> None:
     print(f"Packaged {GEODATA_AAR.relative_to(ROOT)} ({len(names)} files)")
 
 
+def check_launcher(xmltree: str, package: str) -> None:
+    activities = re.split(r"(?m)^\s*E: activity\b", xmltree)[1:]
+    launchers = [block for block in activities if '"com.longbridge.nsh.AppActivity"' in block]
+    if len(launchers) != 1 or not re.search(r"android:launchMode\([^)]*\)=(?:0x0*)?2\b", launchers[0]):
+        raise SystemExit("NSH launcher must use singleTask")
+    if not re.search(r'android:scheme\([^)]*\)="' + re.escape(package) + '"', launchers[0]):
+        raise SystemExit("Unexpected launcher scheme")
+
+
 def inspect_apk(
     apk_path: Path,
     abi: str,
@@ -549,6 +558,7 @@ def inspect_apk(
     match = re.search(r"^package: name='([^']+)' versionCode='(\d+)'", identity, re.M)
     if not match or match[1] != package or (version_code is not None and int(match[2]) != version_code):
         raise SystemExit("APK identity does not match the requested package and version code")
+    check_launcher(xmltree, package)
     for token in (
         "app.clashlite.android.VpnPermissionActivity",
         "app.clashlite.android.NodePickerActivity",
@@ -701,6 +711,10 @@ def cmd_build(args: argparse.Namespace) -> None:
     original_cfg = cfg_path.read_text(encoding="utf-8")
     cfg = json.loads(original_cfg)
     configure_identity(cfg, args.upgrade_code)
+    # NSH uses singleTask for link-enabled launchers. Keep launch-only
+    # links scoped to this package. Android settings and notifications can
+    # otherwise stack multiple NSH windows consuming the same UI wakeups.
+    cfg["schemes"] = [cfg["id"]]
     upgrade = args.upgrade_code is not None
     if upgrade and (not args.out or not has_concord or not has_geodata or not args.concord_sha256):
         raise SystemExit("Upgrade candidate requires a separate --out, Concord hash, runtime and Geo assets")
@@ -717,7 +731,7 @@ def cmd_build(args: argparse.Namespace) -> None:
             extras.append("android/libs/concord-bundle.aar")
     if has_geodata:
         extras.append("android/libs/geodata-bundle.aar")
-    changed = upgrade
+    changed = upgrade or cfg["schemes"] != json.loads(original_cfg).get("schemes")
     for rel in extras:
         if rel not in libs:
             libs.append(rel)

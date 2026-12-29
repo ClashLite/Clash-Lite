@@ -72,56 +72,14 @@ pub(super) fn shell_mobile(
                 let active = s.phase == Phase::Running && s.network.tun();
                 let has_err = s.error.is_some() || s.network_error.is_some();
                 let busy = s.phase == Phase::Starting;
-                let dot_color = if active {
-                    mint()
-                } else if has_err {
-                    danger_color()
-                } else {
-                    muted()
-                };
-                let pill_bg = if active {
-                    with_alpha(mint(), 28)
-                } else if has_err {
-                    with_alpha(danger_color(), 24)
-                } else {
-                    surface_alt()
-                };
-                let pill_border = if active {
-                    with_alpha(mint(), 84)
-                } else if has_err {
-                    with_alpha(danger_color(), 80)
-                } else {
-                    edge()
-                };
-                let label = if active {
-                    t().common.on
-                } else {
-                    t().common.off
-                };
-                button()
-                    .min_h(px(34.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(pill_bg)
-                    .border_1()
-                    .border_color(pill_border)
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                    .on_press(move || {
-                        if busy {
-                            return;
-                        }
+                let empty = s.yaml.is_empty() && !active;
+                super::mobile_nav::vpn_action(active, busy, has_err, empty, move || {
+                    if empty {
+                        navigate(page, Page::Files);
+                    } else {
                         toggle_android_vpn(inputs);
-                    })
-                    .child(status_dot(dot_color, 8.))
-                    .child(
-                        text(label)
-                            .text_size(px(TEXT_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if active { mint() } else { ink() }),
-                    )
+                    }
+                })
             }))
     };
 

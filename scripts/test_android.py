@@ -40,6 +40,20 @@ class AndroidHelperTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             android.configure_identity(cfg, None)
 
+    def test_launcher_is_single_task_and_uses_its_own_scheme(self):
+        xml = """E: activity (line=7)
+            A: android:name(0x01010003)="com.longbridge.nsh.AppActivity"
+            A: android:launchMode(0x0101001d)=0x2
+            E: intent-filter
+              E: data
+                A: android:scheme(0x01010027)="app.clashlite.android"
+        """
+        android.check_launcher(xml, android.DEV_PACKAGE)
+        android.check_launcher(xml.replace("=0x2", "=2"), android.DEV_PACKAGE)
+        for bad in (xml.replace("=0x2", "=0x0"), xml + xml, xml.replace(android.DEV_PACKAGE, android.UPGRADE_PACKAGE)):
+            with self.assertRaises(SystemExit):
+                android.check_launcher(bad, android.DEV_PACKAGE)
+
     def test_workflow_abis_match_every_command(self):
         workflow = (SCRIPTS_DIR.parent / ".github/workflows/android.yml").read_text(encoding="utf-8")
         matrix = json.loads(re.search(r"abis=(\[.*?\])", workflow).group(1))

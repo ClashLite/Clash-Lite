@@ -4,6 +4,67 @@ use super::*;
 const PRIMARY_TABS: [Page; 4] = [Page::Home, Page::Proxy, Page::Files, Page::Rules];
 const MORE_PAGES: [Page; 4] = [Page::Links, Page::Test, Page::Logs, Page::Settings];
 
+pub(super) fn vpn_action(
+    active: bool,
+    busy: bool,
+    has_err: bool,
+    empty: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let dot_color = if active {
+        mint()
+    } else if has_err {
+        danger_color()
+    } else {
+        accent()
+    };
+    let pill_bg = if active {
+        with_alpha(mint(), 28)
+    } else if has_err {
+        with_alpha(danger_color(), 24)
+    } else {
+        surface_alt()
+    };
+    let pill_border = if active {
+        with_alpha(mint(), 84)
+    } else if has_err {
+        with_alpha(danger_color(), 80)
+    } else {
+        edge()
+    };
+    let label = if busy {
+        t().settings.android_vpn.connecting
+    } else if active {
+        t().settings.android_vpn.disconnect
+    } else if empty {
+        t().common.import_subscription
+    } else {
+        t().settings.android_vpn.connect
+    };
+    button()
+        .test_id("mobile-vpn-action")
+        .accessibility_label(label)
+        .disabled(busy)
+        .min_h(px(40.))
+        .px(px(12.))
+        .rounded_full()
+        .bg(pill_bg)
+        .border_1()
+        .border_color(pill_border)
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .active(|st| st.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+        .on_press(press)
+        .child(symbol(pages::settings::ICON_STARTUP, 16., dot_color))
+        .child(
+            text(label)
+                .number_of_lines(1)
+                .text_size(px(TEXT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { mint() } else { ink() }),
+        )
+}
 pub(super) fn listen_back(
     page: Signal<Page>,
     inputs: Inputs,
@@ -437,6 +498,49 @@ mod tests {
         app.wait_for("destination-Files").unwrap();
         app.back().unwrap();
         app.wait_for("destination-Home").unwrap();
+    }
+
+    #[component]
+    fn VpnActionPreview() -> impl IntoElement {
+        let active = signal(false);
+        view()
+            .size_full()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(text(t().pages.proxy))
+            .child(dynamic(move || {
+                vpn_action(active.get(), false, false, false, move || {
+                    active.set(!active.get_untracked())
+                })
+            }))
+    }
+
+    #[test]
+    fn mobile_vpn_action_shows_the_next_action_and_accepts_taps() {
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<VpnActionPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        for width in [320., 393.] {
+            app.set_viewport(nsh_core::Size::new(px(width), px(720.)))
+                .unwrap();
+            let strings = &t().settings.android_vpn;
+            for label in [strings.connect, strings.disconnect] {
+                app.wait_for(label).unwrap();
+                let bounds = app
+                    .screen()
+                    .layout("id:mobile-vpn-action")
+                    .unwrap()
+                    .unwrap()
+                    .bounds;
+                assert!(bounds.size.height.0 >= 40.);
+                assert!(bounds.origin.x.0 + bounds.size.width.0 <= width + 1.);
+                app.press("id:mobile-vpn-action").unwrap();
+            }
+        }
     }
 
     #[component]
