@@ -1,4 +1,4 @@
-use super::{Message, Phase, Result, Status};
+use super::{Message, MobileMaintenance, Phase, Result, Status};
 use clashlite::{dns, preferences::Change};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +41,7 @@ pub(super) fn form(s: &Status) -> Value {
 pub(super) fn ready(s: &Status) -> Result<()> {
     if s.library.busy
         || s.tun_authorizing
+        || s.proxy_authorizing
         || s.recovery
         || !matches!(s.phase, Phase::Idle | Phase::Running)
     {
@@ -75,10 +76,29 @@ pub(super) fn save(s: &Status, draft: Draft) -> Result<Message> {
 
 pub(super) fn change(s: &Status, change: Change) -> Result<Message> {
     ready(s)?;
+    if matches!(change, Change::SecureDns(_)) && s.dns.custom {
+        return Err("dns_stale");
+    }
     if matches!(change, Change::Fallback(_)) && s.mobile_port_locked() {
         return Err("busy");
     }
     Ok(Message::Set(change))
+}
+
+pub(super) fn maintenance(
+    s: &Status,
+    action: MobileMaintenance,
+    confirm: Option<u64>,
+) -> Result<Value> {
+    let revision = action.revision(s).ok_or("busy")?;
+    if let Some(confirm) = confirm {
+        if confirm != revision {
+            return Err("maintenance_stale");
+        }
+        return Ok(super::send(Message::MobileMaintenance(action, revision)));
+    }
+    let plan = clashlite::commands::repair_plan(s);
+    Ok(json!({"revision":revision, "reset_dns":plan.dns, "restart":plan.restart}))
 }
 
 pub(super) fn flush(s: &Status) -> Result<Message> {
@@ -190,6 +210,37 @@ mod tests {
         let mut extra = message();
         extra["listen"] = "0.0.0.0:53".into();
         assert!(serde_json::from_value::<super::super::Call>(extra).is_err());
+    }
+
+    #[test]
+    fn custom_dns_prevents_overwriting_the_remembered_secure_preset() {
+        let mut s = base();
+        assert!(matches!(
+            change(&s, Change::SecureDns(true)),
+            Ok(Message::Set(Change::SecureDns(true)))
+        ));
+        s.dns.custom = true;
+        assert!(matches!(
+            change(&s, Change::SecureDns(false)),
+            Err("dns_stale")
+        ));
+        s.proxy_authorizing = true;
+        assert!(matches!(change(&s, Change::AutoRestart(true)), Err("busy")));
+    }
+
+    #[test]
+    fn mobile_maintenance_needs_an_unchanged_confirmation() {
+        let mut s = base();
+        let reset = MobileMaintenance::Reset;
+        let preview = maintenance(&s, reset, None).unwrap();
+        assert!(preview.get("accepted").is_none());
+        s.prefs.ipv6 = !s.prefs.ipv6;
+        assert_eq!(
+            maintenance(&s, reset, preview["revision"].as_u64()),
+            Err("maintenance_stale")
+        );
+        s.phase = Phase::Running;
+        assert_eq!(maintenance(&s, reset, None), Err("busy"));
     }
 
     #[test]

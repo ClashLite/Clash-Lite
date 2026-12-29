@@ -23,7 +23,7 @@ mod revive;
 mod status;
 mod store;
 use repair::RepairOps;
-pub use repair::{RepairBlock, RepairPlan, RepairReport};
+pub use repair::{MobileMaintenance, RepairBlock, RepairPlan, RepairReport};
 pub use status::{Action, GeoRequest, GeoState, LegacyLoad, Message, Phase, Status};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
@@ -893,10 +893,10 @@ fn serve_with_geo(
                                 view.network = session.mode;
                                 let reason = t().service.core_unresponsive;
                                 view.error = Some(
-                                    match revive
-                                        .crashed(std::time::Instant::now())
-                                        .filter(|_| files.prefs.auto_restart)
-                                    {
+                                    match revive.failure(
+                                        files.prefs.auto_restart,
+                                        std::time::Instant::now(),
+                                    ) {
                                         Some(delay) => {
                                             t().service.core_restarting(reason, delay.as_secs())
                                         }
@@ -1191,11 +1191,8 @@ fn serve_with_geo(
                                 };
                                 view = Status::idle(&files);
                                 view.network = session.mode;
-                                let restart = if files.prefs.auto_restart {
-                                    revive.crashed(std::time::Instant::now())
-                                } else {
-                                    None
-                                };
+                                let restart = revive
+                                    .failure(files.prefs.auto_restart, std::time::Instant::now());
                                 view.restart_exhausted =
                                     files.prefs.auto_restart && restart.is_none();
                                 view.error = Some(match restart {
@@ -1245,6 +1242,9 @@ fn serve_with_geo(
                     if !crate::network::android::current_vpn(generation) {
                         continue;
                     }
+                    // Only a stop for the currently owned TUN cancels an
+                    // automatic retry. A retired tunnel cannot cancel its replacement.
+                    revive.cancel();
                     Message::Network(crate::network::Mode::Local)
                 }
                 other => other,
@@ -1322,6 +1322,34 @@ fn serve_with_geo(
                 });
                 feature_worker = Some(commands);
             }
+            let mobile_reset = matches!(
+                &msg,
+                Message::MobileMaintenance(MobileMaintenance::Reset, _)
+            );
+            let msg = match msg {
+                Message::MobileMaintenance(task, revision) => {
+                    if pending.is_some()
+                        || restoring.is_some()
+                        || geo_task.is_some()
+                        || session.pending()
+                        || session.mode.active()
+                        || core.is_some() != (view.phase == Phase::Running)
+                        || task.revision(&view) != Some(revision)
+                    {
+                        view.notice = Some(t().studio.stale.into());
+                        view.notice_success = Some(false);
+                        publish(&view, pending.is_some(), &updater);
+                        view.notice = None;
+                        view.notice_success = None;
+                        continue;
+                    }
+                    match task {
+                        MobileMaintenance::Repair => Message::QuickRepair,
+                        MobileMaintenance::Reset => Message::Set(Change::Reset),
+                    }
+                }
+                other => other,
+            };
             // Keep the target stable while a validated restore is preparing its
             // files. A stop or a quit is always allowed.
             if restoring.is_some()
@@ -1462,6 +1490,7 @@ fn serve_with_geo(
             match msg {
                 #[cfg(any(target_os = "android", test))]
                 Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
+                Message::MobileMaintenance(..) => unreachable!("normalized before dispatch"),
                 // Read-only queries were answered by `queries::handle` above.
                 #[cfg(any(target_os = "android", test))]
                 Message::StageBackup { .. } => {}
@@ -1905,12 +1934,15 @@ fn serve_with_geo(
                     view.notice = Some(repair::notice(&report));
                     // Only a failed run keeps a visible record next to the button.
                     view.repair = (report.failed() || report.blocked.is_some()).then_some(report);
+                    view.notice_success = Some(view.repair.is_none());
+                    crate::features::network::sync_host_dns(&files.dns);
                     if let Some(error) = view.repair.as_ref().and_then(RepairReport::first_error) {
                         view.error = Some(error.to_owned());
                     }
                     publish(&view, pending.is_some(), &updater);
                     // Left set, every later traffic tick would toast the result again.
                     view.notice = None;
+                    view.notice_success = None;
                     continue;
                 }
                 Message::Bandwidth(Some((name, auto))) => {
@@ -2311,6 +2343,12 @@ fn serve_with_geo(
                     files.profiles.record_failure(e);
                     view.library.cards = files.profiles.cards();
                 }
+                #[cfg(target_os = "android")]
+                Message::Set(Change::SecureDns(_)) if files.dns.custom => {
+                    // A custom editor save may have reached the queue first.
+                    view.notice = Some(t().studio.stale.into());
+                    view.notice_success = Some(false);
+                }
                 Message::Dns(ref settings) if net::dns_validation_error(settings).is_some() => {
                     view.error = net::dns_validation_error(settings);
                 }
@@ -2320,11 +2358,16 @@ fn serve_with_geo(
                             &msg,
                             Message::Dns(_)
                                 | Message::Set(
-                                    Change::Fallback(_) | Change::Ipv6(_) | Change::Sniffer(_)
+                                    Change::Fallback(_)
+                                        | Change::Ipv6(_)
+                                        | Change::Sniffer(_)
+                                        | Change::SecureDns(_)
+                                        | Change::AutoRestart(_)
+                                        | Change::Reset
                                 )
                         );
-                    let sets_startup =
-                        matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
+                    let sets_startup = !mobile_reset
+                        && matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
                     let background = view.library.automatic;
@@ -2398,7 +2441,11 @@ fn serve_with_geo(
                             continue;
                         }
                         Message::Set(Change::Reset) => {
-                            next.prefs.apply(Change::Reset);
+                            if mobile_reset {
+                                next.prefs.reset_mobile_network();
+                            } else {
+                                next.prefs.apply(Change::Reset);
+                            }
                             next.dns = Default::default();
                         }
                         Message::Set(change) => next.prefs.apply(change),
@@ -2500,6 +2547,9 @@ fn serve_with_geo(
                         view.save_failed = true;
                     }
                     if saved {
+                        if !files.prefs.auto_restart || mobile_reset {
+                            revive.cancel();
+                        }
                         if network_setting {
                             view.notice = Some(t().shell.settings_saved.into());
                             view.notice_success = Some(true);
@@ -2667,7 +2717,13 @@ fn serve_with_geo(
                                     }
                                     save_state(&path, &files, &mut view);
                                 }
-                                match lifecycle::restore(action, protecting, retry, manual_resume) {
+                                match lifecycle::restore_after_start(
+                                    action,
+                                    protecting,
+                                    retry,
+                                    manual_resume,
+                                    cfg!(target_os = "android") && (revived || retry),
+                                ) {
                                     lifecycle::Restore::Protecting => {
                                         // The proxy stayed claimed while the dead core lost its TUN device.
                                         view.network_error = startup_error;

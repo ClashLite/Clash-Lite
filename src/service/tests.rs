@@ -1631,6 +1631,7 @@ fn check_core_crash(auto_restart: bool, exhaust: bool) {
         prefs: Preferences {
             startup_proxy: false,
             auto_restart,
+            geo_days: 0,
             auto_update_check: false,
             mixed_port: std::num::NonZeroU16::new(port),
             fallback: false,

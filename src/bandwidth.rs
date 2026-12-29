@@ -487,8 +487,16 @@ mod tests {
                 client
                     .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
                     .unwrap();
-                client.read_exact(&mut buf[..4]).unwrap();
-                assert_eq!(&buf[..4], b"GET ");
+                // Read the complete request first. On Windows closing a socket
+                // with unread headers can reset the stream before the proxy
+                // receives our response, intermittently producing HTTP 502.
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    client.read_exact(&mut buf[..1]).unwrap();
+                    request.push(buf[0]);
+                }
+                assert!(request.starts_with(b"GET "));
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{marker}"
                 );
@@ -539,6 +547,10 @@ mod tests {
             client.write_all(b"GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
             let mut reply = String::new();
             client.read_to_string(&mut reply).unwrap();
+            assert!(
+                reply.starts_with("HTTP/1.1 200 "),
+                "loopback response: {reply:?}"
+            );
             reply
                 .split_once("\r\n\r\n")
                 .and_then(|(_, body)| body.trim().parse().ok())

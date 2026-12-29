@@ -268,6 +268,9 @@ pub enum Message {
     #[serde(skip)]
     RenderConfig(async_channel::Sender<Result<String, String>>),
     QuickRepair,
+    /// Only the in-process mobile adapter can send a confirmed maintenance plan.
+    #[serde(skip)]
+    MobileMaintenance(MobileMaintenance, u64),
     Connections(u64),
     CloseConnections(Option<String>),
     Subscription(Operation),

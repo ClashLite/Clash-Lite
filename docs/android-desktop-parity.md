@@ -33,7 +33,7 @@
 | [x] | M15 | `CoreLog` | 区分日志列表级别过滤与内核日志采集。列表筛选仅影响展示，不能作为已更改内核日志级别的证据 |
 | [x] | M16、M17 | `StartupProxy`、`AllowLan`、`FailClosed`、`Bypass` | 桌面系统代理、局域网监听与系统代理故障保护不显示。手机使用 Android VPN、系统设置及开机提醒 |
 | [x] | M17 | `GlobalShortcuts`、`Shortcut`、`ResetShortcuts`、`SilentStart`、`KeepInDock` | 桌面窗口、托盘和全局热键转为系统磁贴、通知和后台服务，UI 进程可释放 |
-| [ ] | M16、M19 | `SecureDns`、`AutoRestart`、`Reset`、`QuickRepair` | 核对生效配置、重启条件、撤权和恢复默认的影响范围，只提供实际可执行操作 |
+| [x] | M16、M19 | `SecureDns`、`AutoRestart`、`Reset`、`QuickRepair` | 加密默认上游优先于智能 DNS，自定义优先于两者。快速修复只操作本地内核。Android 重置只还原网络和测速，不重置订阅、计划或密钥。异常重试不重获 VPN。系统回收仍需真机另验 |
 
 ## 需单独核对的编辑器
 

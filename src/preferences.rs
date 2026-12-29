@@ -398,6 +398,19 @@ impl Preferences {
         }
         self
     }
+    /// Network-only reset on mobile. Keep scheduled jobs, storage, appearance,
+    /// update settings, startup intent and the encrypted subscription vault.
+    pub(crate) fn reset_mobile_network(&mut self) {
+        let defaults = Self::default();
+        self.mixed_port = defaults.mixed_port;
+        self.fallback = defaults.fallback;
+        self.secure_dns = defaults.secure_dns;
+        self.ipv6 = defaults.ipv6;
+        self.sniffer = defaults.sniffer;
+        self.auto_restart = defaults.auto_restart;
+        self.probe_target = defaults.probe_target;
+        self.probe_timeout_ms = defaults.probe_timeout_ms;
+    }
     /// Defaults for the user's choices. Keeps what the service recorded on its
     /// own and the vault key, which still seals the saved subscription links.
     fn reset(self) -> Self {
@@ -670,6 +683,35 @@ fn shortcuts_default_off_roundtrip_and_reset() {
 }
 
 #[cfg(test)]
+#[test]
+fn mobile_network_reset_preserves_update_jobs_and_vault() {
+    let mut p = Preferences {
+        mixed_port: std::num::NonZeroU16::new(10025),
+        fallback: false,
+        secure_dns: true,
+        sniffer: true,
+        ipv6: true,
+        probe_timeout_ms: 8000,
+        auto_restart: false,
+        geo_days: 0,
+        auto_update_check: false,
+        startup_running: false,
+        startup_tun: true,
+        vault: Some([42; 16]),
+        ..Default::default()
+    };
+    p.reset_mobile_network();
+    let expected = Preferences {
+        geo_days: 0,
+        auto_update_check: false,
+        startup_running: false,
+        startup_tun: true,
+        vault: Some([42; 16]),
+        ..Default::default()
+    };
+    assert!(p == expected);
+}
+
 #[test]
 fn reset_keeps_recorded_state_and_vault() {
     let mut prefs = Preferences {

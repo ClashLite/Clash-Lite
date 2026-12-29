@@ -31,6 +31,8 @@ internal data class Overview(
     val favoriteCount: Int = 0, val lastOk: Boolean = false, val bandwidth: Boolean = false,
     val geo: GeoStatus = GeoStatus(),
     val sniffer: Boolean = false, val portFallback: Boolean = true, val networkEditable: Boolean = false,
+    val secureDns: Boolean = false, val autoRestart: Boolean = false,
+    val canRepair: Boolean = false, val canReset: Boolean = false,
     val legacyRetry: Long = 0L, val legacyHistoryFailed: Boolean = false
 ) {
     // Connecting is the initial Rust session, before the first library snapshot.
@@ -210,6 +212,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         else if (code != "empty") problem(context.getString(when (code) {
             "dns_invalid" -> R.string.dns_invalid
             "dns_stale" -> R.string.dns_stale
+            "maintenance_stale" -> R.string.network_plan_stale
             "busy" -> R.string.mobile_busy
             "offline" -> R.string.mobile_offline
             "too_large" -> R.string.mobile_large
@@ -289,6 +292,8 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             favoriteCount = obj.optInt("favorite_count"), lastOk = obj.optBoolean("last_ok"),
             bandwidth = obj.optBoolean("bandwidth"), geo = GeoStatus.read(obj.optJSONObject("geo")),
             sniffer = obj.optBoolean("sniffer"), portFallback = obj.optBoolean("port_fallback", true),
+            secureDns = obj.optBoolean("secure_dns"), autoRestart = obj.optBoolean("auto_restart"),
+            canRepair = obj.optBoolean("can_repair"), canReset = obj.optBoolean("can_reset"),
             networkEditable = obj.optBoolean("network_editable"), legacyRetry = obj.optLong("legacy_retry"),
             legacyHistoryFailed = obj.optBoolean("legacy_history_failed"))
         if (!state.needsLegacyRetry || state.legacyRetry != previous.legacyRetry) legacyRetrying = false

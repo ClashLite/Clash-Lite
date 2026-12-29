@@ -595,4 +595,21 @@
     <string name="document_preview_error">Cannot prepare configuration preview</string>
     <string name="document_redacted">Read only · Credentials hidden</string>
     <string name="document_unconfirmed">The saved file has changed. Your draft is still open.</string>
+    <string name="secure_dns">Encrypted DNS</string>
+    <string name="secure_dns_overridden">Custom DNS takes priority. Disable it to use this option.</string>
+    <string name="secure_dns_detail">Use Cloudflare DoH and DoT by default. Keep domain policies.</string>
+    <string name="core_retry">Restart after a core failure</string>
+    <string name="core_retry_detail">Retry up to 3 times while the service is alive. Reconnect VPN manually.</string>
+    <string name="network_repair">Quick repair</string>
+    <string name="network_reset">Network defaults</string>
+    <string name="network_repair_action">Repair</string>
+    <string name="network_reset_action">Reset</string>
+    <string name="network_stop_vpn">Disconnect VPN first</string>
+    <string name="network_stop_core">Stop the local core first</string>
+    <string name="network_need_profile">Select a profile first</string>
+    <string name="network_reset_confirm">Reset DNS, port, IPv6, sniffing, probe and core retry settings. Keep profiles, routing, update schedules and app settings.</string>
+    <string name="repair_restart">Restart the local core for the active profile. Current connections will close. VPN will stay off.</string>
+    <string name="repair_start">Start the local core for the active profile. VPN will stay off.</string>
+    <string name="repair_clear_dns">This clears saved DNS settings and disables the encrypted DNS preset.</string>
+    <string name="network_plan_stale">The network settings or profile changed. Review the action again.</string>
 </resources>

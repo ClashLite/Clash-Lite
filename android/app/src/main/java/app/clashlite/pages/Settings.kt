@@ -31,10 +31,10 @@ private enum class Section(val tab: Int, vararg val terms: Int) {
     Network(R.string.pref_network, R.string.mobile_ip6, R.string.match_dns,
         R.string.pref_port, R.string.custom_dns, R.string.mobile_main_dns, R.string.mobile_alternate_dns,
         R.string.dns_policy, R.string.dns_exceptions, R.string.dns_cache, R.string.net_port_fallback,
-        R.string.net_sniffer, R.string.mobile_mtu),
+        R.string.net_sniffer, R.string.mobile_mtu, R.string.secure_dns),
     Engine(R.string.pref_network, R.string.mobile_core_state, R.string.mobile_engine, R.string.mobile_geo,
         R.string.mobile_core_control, R.string.mobile_startcore, R.string.mobile_core_stop, R.string.geo_manage,
-        R.string.geo_title, R.string.geo_reset),
+        R.string.geo_title, R.string.geo_reset, R.string.core_retry, R.string.network_repair, R.string.network_reset),
     Software(R.string.pref_about, R.string.about_section_info, R.string.about_core, R.string.about_ui,
         R.string.mobile_core_version, R.string.mobile_licenses),
     Links(R.string.pref_about, R.string.about_section_links, R.string.about_website, R.string.about_source,
@@ -105,6 +105,12 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
                     SettingRow(tr(R.string.match_dns), open = { dns = true }) {
                         ValueTag(tr(if (state.customDns) R.string.custom_dns else R.string.mobile_dns_auto),
                             if (state.customDns) TagTone.Accent else TagTone.Muted, R.drawable.ic_arrow_right_01)
+                    }
+                    SettingDivider()
+                    Toggle(tr(R.string.secure_dns), state.secureDns && !state.customDns,
+                        tr(if (state.customDns) R.string.secure_dns_overridden else R.string.secure_dns_detail),
+                        enabled = editable && !state.customDns) {
+                        client.send("secure_dns", "enabled" to it)
                     }
                     SettingDivider()
                     PortControl(client)

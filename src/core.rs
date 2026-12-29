@@ -653,17 +653,16 @@ fn apply_listener_settings(v: &mut Value, prefs: &Preferences, mobile: bool) {
     }
 }
 
-fn prepare(
-    raw: &str,
-    api: u16,
-    secret: &str,
-    prefs: Preferences,
+// Both the running core and the redacted preview use these same defaults.
+// Custom DNS wins even when a previously enabled secure preset is retained.
+fn apply_profile_settings(
+    v: &mut Value,
+    prefs: &Preferences,
     dns: &crate::dns::Settings,
-) -> Result<(Value, Vec<Reservation>, ProfileDnsHints)> {
-    let (mut v, hints) = sanitized_profile(raw, api, secret)?;
+) -> Result<()> {
     if dns.custom {
         dns.validate()?;
-        dns.apply(&mut v);
+        dns.apply(v);
         v["tun"]["enable"] = false.into();
     } else if prefs.secure_dns {
         v["dns"]["enable"] = true.into();
@@ -683,7 +682,29 @@ fn prepare(
     if prefs.sniffer {
         v["sniffer"] = default_sniffer();
     }
-    apply_listener_settings(&mut v, &prefs, cfg!(target_os = "android"));
+    apply_listener_settings(v, prefs, cfg!(target_os = "android"));
+    Ok(())
+}
+
+fn apply_smart_dns(v: &mut Value, files: &Files) -> Result<()> {
+    if !files.dns.custom
+        && !files.prefs.secure_dns
+        && let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref())
+    {
+        active.apply_dns(v)?;
+    }
+    Ok(())
+}
+
+fn prepare(
+    raw: &str,
+    api: u16,
+    secret: &str,
+    prefs: Preferences,
+    dns: &crate::dns::Settings,
+) -> Result<(Value, Vec<Reservation>, ProfileDnsHints)> {
+    let (mut v, hints) = sanitized_profile(raw, api, secret)?;
+    apply_profile_settings(&mut v, &prefs, dns)?;
     let mut requested = vec![];
     for k in ["mixed-port", "port", "socks-port"] {
         if let Some(x) = v.get(k) {
@@ -1131,31 +1152,8 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
         return Err(crate::i18n::t().proxy.too_large);
     }
     let (mut v, _hints) = sanitized_profile(&raw, 0, REDACTED)?;
-    if files.dns.custom {
-        files.dns.validate()?;
-        files.dns.apply(&mut v);
-        v["tun"]["enable"] = false.into();
-    } else if files.prefs.secure_dns {
-        v["dns"]["enable"] = true.into();
-        v["dns"]["nameserver"] = Value::Sequence(vec![
-            "https://1.1.1.1/dns-query".into(),
-            "tls://1.0.0.1:853".into(),
-        ]);
-        v["tun"]["enable"] = false.into();
-        v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
-    } else if let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref()) {
-        active.apply_dns(&mut v)?;
-    }
-    if !files.prefs.ipv6 {
-        v["ipv6"] = false.into();
-        if let Some(dns) = v.get_mut("dns").and_then(Value::as_mapping_mut) {
-            dns.insert("ipv6".into(), false.into());
-        }
-    }
-    if files.prefs.sniffer {
-        v["sniffer"] = default_sniffer();
-    }
-    apply_listener_settings(&mut v, &files.prefs, cfg!(target_os = "android"));
+    apply_profile_settings(&mut v, &files.prefs, &files.dns)?;
+    apply_smart_dns(&mut v, files)?;
     if let Some(routes) = files.profiles.routes() {
         crate::routing::overlay_in(&mut v, routes, dir)?;
     }
@@ -1254,12 +1252,7 @@ impl Core {
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
         let (mut v, reservations, _hints) =
             prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
-        if !files.dns.custom
-            && !files.prefs.secure_dns
-            && let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref())
-        {
-            active.apply_dns(&mut v)?;
-        }
+        apply_smart_dns(&mut v, files)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut tun_dns_snapshot = Vec::new();
         #[cfg(target_os = "macos")]
@@ -1811,6 +1804,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             ..Default::default()
         };
         for (secure_dns, settings) in [
+            (true, custom.clone()),
             (false, custom),
             (false, Default::default()),
             (true, Default::default()),
@@ -1822,6 +1816,23 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             let (mut v, _, hints) = prepare(raw, 1, "test", prefs, &settings).unwrap();
             let before = v["dns"].clone();
             prepare_android_dns(&mut v, hints);
+            assert_eq!(
+                v["dns"]["nameserver"][0],
+                if settings.custom {
+                    "tcp://127.0.0.1:19284"
+                } else if secure_dns {
+                    "https://1.1.1.1/dns-query"
+                } else {
+                    // A subscription supplies its split policy, not a default resolver.
+                    "system"
+                }
+            );
+            if !settings.custom {
+                assert_eq!(
+                    v["dns"]["nameserver-policy"]["+.private.test"][0],
+                    "192.0.2.5"
+                );
+            }
             assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
             assert_eq!(v["dns"]["fake-ip-range"], "198.18.0.1/16");
             assert_eq!(v["dns"]["nameserver"], before["nameserver"]);

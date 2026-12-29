@@ -3,7 +3,7 @@ use clashlite::{
     commands, network,
     preferences::Page,
     proxy::{ProxyMode, Request},
-    service::{Action, LegacyLoad, Message, Phase, Status},
+    service::{Action, LegacyLoad, Message, MobileMaintenance, Phase, Status},
     session, smart,
     subscriptions::{Card, Operation},
 };
@@ -182,6 +182,16 @@ enum Call {
     Dns {},
     SaveDns(network_settings::Draft),
     FlushDns {},
+    SecureDns {
+        enabled: bool,
+    },
+    AutoRestart {
+        enabled: bool,
+    },
+    Maintenance {
+        action: MobileMaintenance,
+        confirm: Option<u64>,
+    },
     Sniffer {
         enabled: bool,
     },
@@ -564,6 +574,8 @@ fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
         "port_locked":s.mobile_port_locked(), "saved_port":s.prefs.mixed_port,
         "save_failed":s.save_failed, "vault":vault_enabled(s),
         "network_editable":network_settings::ready(s).is_ok(), "custom_dns": s.dns.custom, "sniffer":s.prefs.sniffer, "port_fallback":s.prefs.fallback, "testing_node":s.delay_node,
+        "secure_dns":s.prefs.secure_dns, "auto_restart":s.prefs.auto_restart,
+        "can_repair":MobileMaintenance::Repair.allowed(s), "can_reset":MobileMaintenance::Reset.allowed(s),
         "geo_days":s.prefs.geo_days, "probe":s.prefs.probe_target, "timeout":s.prefs.probe_timeout_ms,
     })
 }
@@ -1108,6 +1120,15 @@ fn dispatch(call: Call) -> Result<Value> {
         Call::Dns {} => Ok(network_settings::form(&s)),
         Call::SaveDns(draft) => network_settings::save(&s, draft).map(send),
         Call::FlushDns {} => network_settings::flush(&s).map(send),
+        Call::SecureDns { enabled } => {
+            network_settings::change(&s, clashlite::preferences::Change::SecureDns(enabled))
+                .map(send)
+        }
+        Call::AutoRestart { enabled } => {
+            network_settings::change(&s, clashlite::preferences::Change::AutoRestart(enabled))
+                .map(send)
+        }
+        Call::Maintenance { action, confirm } => network_settings::maintenance(&s, action, confirm),
         Call::Sniffer { enabled } => {
             network_settings::change(&s, clashlite::preferences::Change::Sniffer(enabled)).map(send)
         }

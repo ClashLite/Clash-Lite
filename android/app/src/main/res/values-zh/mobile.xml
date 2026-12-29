@@ -586,4 +586,21 @@
     <string name="document_preview_error">无法生成配置预览</string>
     <string name="document_redacted">只读 · 已隐藏凭据</string>
     <string name="document_unconfirmed">保存后文件内容发生变化，草稿已保留</string>
+    <string name="secure_dns">加密 DNS</string>
+    <string name="secure_dns_overridden">自定义 DNS 优先，关闭后恢复此选项</string>
+    <string name="secure_dns_detail">默认上游使用 Cloudflare DoH 和 DoT，保留分域策略</string>
+    <string name="core_retry">异常后重启内核</string>
+    <string name="core_retry_detail">服务仍在时最多重试 3 次，VPN 需手动重连</string>
+    <string name="network_repair">快速修复</string>
+    <string name="network_reset">恢复网络默认值</string>
+    <string name="network_repair_action">修复</string>
+    <string name="network_reset_action">重置</string>
+    <string name="network_stop_vpn">请先断开 VPN</string>
+    <string name="network_stop_core">请先停止本地内核</string>
+    <string name="network_need_profile">请先选择订阅</string>
+    <string name="network_reset_confirm">重置 DNS、端口、IPv6、嗅探、测速和内核重试设置。保留订阅、分流、更新计划和应用设置。</string>
+    <string name="repair_restart">重启当前订阅的本地内核。现有连接会中断，VPN 保持关闭。</string>
+    <string name="repair_start">启动当前订阅的本地内核，VPN 保持关闭。</string>
+    <string name="repair_clear_dns">将清除已保存的 DNS 配置并关闭加密 DNS 选项。</string>
+    <string name="network_plan_stale">网络设置或订阅已变化，请重新确认</string>
 </resources>

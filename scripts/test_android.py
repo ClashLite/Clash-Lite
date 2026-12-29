@@ -18,6 +18,47 @@ import android
 import android_abi
 import android_audit
 import android_compose
+import android_recheck
+
+
+class MobileParityTests(unittest.TestCase):
+    def test_local_suite_requires_all_named_cases_and_no_ambient_manual_tests(self):
+        full = list(android_recheck.plan("all"))
+        seen = [case for _, _, tests in full for case in tests]
+        self.assertGreater(len(seen), 40)
+        self.assertEqual(len(set(seen)), len(seen))
+        self.assertEqual(list(android_recheck.plan("unreviewed")), [])
+        self.assertNotIn("network::tests::live_guard_launch_and_host_loss", seen)
+        self.assertNotIn("updater::tests::live_update_via_proxy", seen)
+        data = "test a::case ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured"
+        self.assertTrue(android_recheck.verified(data, ("a::case",)))
+        for text, names in [("", ("a",)), (data, ("other",)), (data, ()),
+                            (data, ("a::case", "missing")), (data.replace("0 ignored;", "1 ignored;"), ("a::case",)),
+                            (data.replace("... ok", "... FAILED"), ("a::case",))]:
+            self.assertFalse(android_recheck.verified(text, names))
+
+    def test_recheck_pins_local_core_and_both_geo_files_before_any_launch(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(android_recheck.platform, "machine", return_value="AMD64"), \
+             mock.patch.object(android_recheck.sys, "platform", "win32"):
+            root = Path(td)
+            digest = hashlib.sha256(b"fixture").hexdigest()
+            (root / "concord.lock").write_text(f"v1\ncore-x86_64-pc-windows-msvc.exe {digest}\n")
+            geo = ["GeoSite.dat", "Country.mmdb"]
+            (root / "geodata.lock").write_text("".join(f"{name} {digest}\n" for name in geo))
+            exe = root / "concord.exe"
+            inputs = [exe, *(root / name for name in geo)]
+            for item in inputs:
+                item.write_bytes(b"fixture")
+            android_recheck.check_local_files(exe, root)
+            for item in inputs:
+                item.write_bytes(b"wrong")
+                with self.assertRaises(SystemExit):
+                    android_recheck.check_local_files(exe, root)
+                item.write_bytes(b"fixture")
+            (root / "concord.lock").write_text("v1\n")
+            with self.assertRaises(SystemExit):
+                android_recheck.check_local_files(exe, root)
 
 
 class AndroidAbiTests(unittest.TestCase):

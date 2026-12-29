@@ -12,8 +12,8 @@ fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
 }
 
-// take_wake hands out the wake receiver once per process, so split tests
-// sharing one cargo-test process poll the home-sample flag instead (80 ms,
+// Headless previews share a process-wide wake channel. Poll the
+// home-sample flag without racing the native window's receiver (80 ms,
 // like the probe polling in pages::probes). The generation guards against
 // pollers left behind by a dropped preview.
 static LIVE_PREVIEW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -967,6 +967,9 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
         if page == p.home {
             session::set_page(Page::Home);
             session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+            // The native window handles a pending show request before taking
+            // samples. Headless has no window event loop to do this for us.
+            let _ = session::take_show();
             let _ = session::take_shell_change();
             let mut sample = session::status().as_ref().clone();
             let amounts = (
@@ -1382,6 +1385,8 @@ fn home_dashboard_layout_live_rates_and_switch_styles() {
     session::bind_commands(tx);
     let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
     app.wait_for("id:library-card-menu-1").unwrap();
+    // A preceding update dialog can leave this flag set in a shared process.
+    session::ask_show();
     navigate_demo_pages(app, dir.path(), &[t().pages.home]);
     session::note_status(initial.as_ref().clone());
     let commands: Vec<_> = rx.try_iter().collect();

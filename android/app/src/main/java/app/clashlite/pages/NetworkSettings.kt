@@ -12,6 +12,7 @@ import app.clashlite.R
 import app.clashlite.android.Overview
 import app.clashlite.android.ServiceClient
 import app.clashlite.ui.*
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
@@ -180,6 +181,73 @@ internal fun EngineControls(client: ServiceClient) {
             }
             SettingDivider()
         }
+        Toggle(tr(R.string.core_retry), state.autoRestart, tr(R.string.core_retry_detail),
+            enabled = client.ready && state.networkEditable) {
+            client.send("auto_restart", "enabled" to it)
+        }
+        SettingDivider()
         GeoControls(client)
+        SettingDivider()
+        MaintenanceControls(client)
+    }
+}
+
+private enum class Maintenance(val key: String, val title: Int, val verb: Int) {
+    Repair("repair", R.string.network_repair, R.string.network_repair_action),
+    Reset("reset", R.string.network_reset, R.string.network_reset_action)
+}
+
+private data class MaintenancePlan(val task: Maintenance, val revision: Long, val restart: Boolean, val dns: Boolean)
+
+@Composable
+private fun MaintenanceControls(client: ServiceClient) {
+    val state = client.state
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var review by remember(state.id, state.phase, state.connected, client.ready) { mutableStateOf<MaintenancePlan?>(null) }
+    fun enabled(task: Maintenance) = client.ready && !loading &&
+        (if (task == Maintenance.Repair) state.canRepair else state.canReset)
+    fun preview(task: Maintenance) {
+        if (!enabled(task)) return
+        loading = true
+        scope.launch {
+            try {
+                val reply = client.request("maintenance", "action" to task.key) ?: return@launch
+                val revision = reply.optLong("revision", -1)
+                if (revision >= 0) review = MaintenancePlan(task, revision, reply.optBoolean("restart"), reply.optBoolean("reset_dns"))
+            } finally {
+                loading = false
+            }
+        }
+    }
+    Maintenance.entries.forEachIndexed { i, task ->
+        if (i > 0) SettingDivider()
+        val extra = when {
+            state.connected -> R.string.network_stop_vpn
+            task == Maintenance.Reset && state.portLocked -> R.string.network_stop_core
+            task == Maintenance.Repair && state.id.isEmpty() -> R.string.network_need_profile
+            else -> null
+        }
+        SettingRow(tr(task.title), extra?.let { tr(it) }) {
+            LiteTool({ preview(task) }, enabled = enabled(task)) { Text(tr(task.verb)) }
+        }
+    }
+    review?.let { plan ->
+        val task = plan.task
+        LiteDialog(tr(task.title), { review = null }) {
+            if (task == Maintenance.Reset) {
+                Text(tr(R.string.network_reset_confirm))
+            } else {
+                Text(tr(if (plan.restart) R.string.repair_restart else R.string.repair_start))
+                if (plan.dns) Caption(tr(R.string.repair_clear_dns), palette.error)
+            }
+            DialogFooter {
+                LiteTool({ review = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                LiteAction({
+                    review = null
+                    client.send("maintenance", "action" to task.key, "confirm" to plan.revision)
+                }, enabled = enabled(task)) { Text(tr(task.verb)) }
+            }
+        }
     }
 }
