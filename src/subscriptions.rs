@@ -12,6 +12,7 @@ use std::{
 };
 use url::Url;
 
+pub mod document;
 mod fetch;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod legacy;

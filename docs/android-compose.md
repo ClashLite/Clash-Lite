@@ -1,6 +1,6 @@
 # Clash Lite Android · Compose 开发与验收表
 
-[架构](#架构与复用范围) · [首版](#首版-dev) · [功能补齐](#功能补齐) · [升级与性能](#升级与性能) · [验证记录](#验证记录) · [真机验收矩阵](android-compose-qa.md)
+[架构](#架构与复用范围) · [首版](#首版-dev) · [功能补齐](#功能补齐) · [升级与性能](#升级与性能) · [验证记录](#验证记录) · [真机验收矩阵](android-compose-qa.md) · [桌面功能对照](android-desktop-parity.md)
 
 | 版本 | 范围 | 通过条件 |
 | --- | --- | --- |
@@ -169,6 +169,19 @@
 | [x] | M07 · 订阅额度 | `subscriptions::Quota`、`ProfileQuota` | 桌面和 Compose 共用剩余额度、用量阈值和 UTC 到期日，覆盖仅已用、仅到期、超额、最大计数和刷新失败后的重试 |
 | [x] | R03 · 迁移和恢复逻辑 | `LegacyProfiles`、`subscriptions::legacy`、`service::legacy` | 同一份合成样本对照旧端读取和共享库导入。保留同源多卡、偏好、单订阅 DNS 与用量，迁移最多 5 份历史。失败阻止空库覆盖，可显式重试。隔离设备的同签名覆盖另验 |
 | [x] | M07、R03 · 旧订阅刷新 | `ImportedSelector`、`Catalog::apply_via` | 同源双卡重启刷新保留选择。仅补迁移时需要的选择组和成员，保留订阅源后来新增的规则，冲突不替换当前内容 |
+| [x] | R01、R04 · 分架构验证 | `scripts/android.py`、`android_compose.py`、`android_audit.py` | ARM64、ARMv7、x86_64 各自验证 API 26 与 29，15 包验证签名身份、DEX、Geo、JNI、TLS、16 KiB 对齐和直接依赖。3 个低版本反例正确拦截。详见[分包复核](android-performance.md#单架构对照结果) |
+| [x] | R05 · 共享内核测量 | `android_compact.py`、`assembleMeasure` | 三架构共 9 份独立 Dev 测量包。API 29 同源双库与共享库，API 26 另测共享库。确认 R8、资源压缩、Baseline Profile、包内 Geo 和原生库。正式版与真机性能单列 |
+| [x] | M07 · 本地文档 | `library/editor`、`Operation::SaveLocal`、`SaveDraftAs` | 本地文档按页查找、编辑与比对，源变化可重载或另存。保存校验原文和落盘摘要，失败保留草稿。复用桌面校验和版本记录，手机交互另验 |
+| [ ] | M07 · 文档真机 | 独立 Dev | 选择合成文件、长文档分页和查找、改错回退、历史、前后台、键盘、丢弃确认、另存后切换并验证出口 |
+| [x] | M07 · 批量操作和后台服务 | `UpdateMany`、`UpdateAll`、`CancelUpdates`、`claim_due` | 两个回环源核对取消、失败重试、同名合并、撤销、历史回退和实际出口。共享服务不靠界面轮询执行间隔更新，锁屏与系统回收另验 |
+| [x] | M07、M10 · 配置预览 | `Message::ReadVersion`、`Message::RenderConfig` | 共享服务按确切历史版本或当前订阅生成配置，停机可看。验证只读、脱敏、搜索、跨订阅隔离、离开页面清理和无效版本拒绝 |
+| [ ] | M16、M19 · 网络与恢复 | `Change::SecureDns`、`AutoRestart`、`Reset`、`QuickRepair` | 逐个核对是否能安全复用，已支持的能力接共享偏好，系统专属项列明区别。复核自定义 DNS 优先级、内核异常重启范围及恢复默认影响 |
+| [ ] | M07、M10 · 配置检查 | `features::compat::check` | 复用桌面配置检查，核对语法、策略、内核、草稿、确认状态、过期报告与隐私过滤 |
+| [ ] | M13 · 节点编辑副本 | `features::nodes` | 从订阅导入，编辑本地节点和批量处理，核对分组、规则、预览、撤销、发布副本和实际出口 |
+| [ ] | M10 · 整库预检 | `features::enhance` | 全局和单订阅扩展逐一预检，核对无授权脚本、过期结果与失败回退 |
+| [ ] | M16 · 高级网络 | `features::network` | 对照网络编辑器与 Android 有效配置，区分支持项、系统专属项及模拟状态 |
+| [x] | M03、M16 · 直连解析策略 | `default_tun_mapping`、`live_isolated_dns` | 同时存在分域策略和直连上游时，直连使用明确配置的域名规则。保留显式关闭、真实地址模式和上游列表。测试真实 HTTP 成功及 NXDOMAIN 拒绝 |
+| [x] | M03、M07、M13、M16 · 交叉复测 | Windows 锁定 Concord、移动端合成样本 | 分别检查组合 YAML、协议解析、规则集与节点源的 64 MiB 边界、双跳、分域 DNS、分组、日志和本地副本。17 项已通过，设备与协议实际握手单列 |
 | [ ] | M20、R01、R05–R08 | 桌面与 Android 工程 | 三桌面回归、构建、包体、内存、帧率和耗电分别给出实际样本，保留设备及权限限制 |
 
 ## 升级与性能

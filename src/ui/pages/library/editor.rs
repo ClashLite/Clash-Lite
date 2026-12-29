@@ -101,46 +101,11 @@ fn hints_use_utf16_caret() {
     );
 }
 
-/// Differences listed before the rest is only counted.
-const COMPARE_SHOWN: usize = 200;
-
-/// Where an open document differs from the file it came from, one line each, with
-/// secrets left out by the diff. `Err` when either side is not a YAML document.
 pub(super) fn compare_lines(
     source: &std::path::Path,
     draft: &str,
 ) -> std::result::Result<Vec<String>, ()> {
-    use clashlite::features::compat::yaml::{self, Limits};
-    let disk = std::fs::read_to_string(source).map_err(|_| ())?;
-    let parse = |text: &str| yaml::parse_with(text, Limits::default()).value;
-    let (Some(before), Some(after)) = (parse(&disk), parse(draft)) else {
-        return Err(());
-    };
-    let diffs = clashlite::features::compat::diff::diff_trees(
-        "edit",
-        "compare",
-        "source_changed",
-        "review",
-        &before,
-        &after,
-    );
-    let shown = |v: &serde_json::Value| {
-        let text = match v {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Null => "—".into(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        };
-        text.chars().take(120).collect::<String>()
-    };
-    let mut lines: Vec<String> = diffs
-        .iter()
-        .take(COMPARE_SHOWN)
-        .map(|d| format!("{}  {} → {}", d.path, shown(&d.before), shown(&d.after)))
-        .collect();
-    if diffs.len() > COMPARE_SHOWN {
-        lines.push(t().files.editor.compare_more(diffs.len() - COMPARE_SHOWN));
-    }
-    Ok(lines)
+    clashlite::subscriptions::document::compare_lines(source, draft).map_err(|_| ())
 }
 
 pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
@@ -212,10 +177,10 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                     if let (Some(id), Some(original)) =
                         (e.id.get_untracked(), e.hash.get_untracked())
                     {
-                        let mut text = e.body.get_untracked().to_string();
-                        if e.crlf.get_untracked() {
-                            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-                        }
+                        let text = clashlite::subscriptions::document::restore_newlines(
+                            e.body.get_untracked().to_string(),
+                            e.crlf.get_untracked(),
+                        );
                         e.saving.set(true);
                         e.notice.set(String::new());
                         submit(Operation::SaveLocal { id, original, text });
@@ -249,10 +214,10 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                         // The document becomes a card of its own; the one it came from stays.
                         if let (Some(id), Some(_)) = (e.id.get_untracked(), e.hash.get_untracked())
                         {
-                            let mut text = e.body.get_untracked().to_string();
-                            if e.crlf.get_untracked() {
-                                text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-                            }
+                            let text = clashlite::subscriptions::document::restore_newlines(
+                                e.body.get_untracked().to_string(),
+                                e.crlf.get_untracked(),
+                            );
                             let name: String = e.name.get_untracked().chars().take(56).collect();
                             e.saving.set(true);
                             e.notice.set(String::new());

@@ -103,6 +103,15 @@
 | [x] | R03 · 旧版迁移与重试 | `LegacySnapshotSmoke`、`legacy::history`、`service::legacy` | 使用临时密钥和相同合成样本验证密钥缺失、密文损坏、同源多卡、用量、解析器、网络及更新偏好。迁移、目录和重试共 21 项。ARM64 Dev `e185d941` 的 109 项 JVM 测试通过，含仅在历史失败时允许用户单独导入当前订阅。异常中断不写空库，只有历史失败且用户选择跳过时可保留当前版本单独迁移 |
 | [x] | R03 · 本机内核复核 | `live_same_feed_refresh`、`live_archived_profiles`、`live_migrated_set` | 同源两卡经序列化重读、批量刷新新增 KR 后分别仍选 US 和 JP。旧版两份不同的历史可回退或另存，本地副本无远端地址。规则源离线后重新提供，复测目标返回 91。未调用手机 Keystore 或正式应用数据 |
 | [ ] | R03 · 同签名覆盖 | 隔离手机 | 使用专用测试签名从旧版升级到候选版，检查系统密钥、覆盖安装、冷启、失败重试、迁移后回包。旧版自动嗅探按迁移时当前订阅的网站条件折算为开关，后续规则变化不会自动改此开关 |
+| [x] | R01、R04、R05 · 分包 | 独立 Dev，锁定 Concord 与 Geo | 18 份 Dev 样本，15 份在声明范围通过，3 份低版本反例正确拒绝。三架构各自核对 API 26 和 29，ARM64 API 29 共享库测量包 27,039,599 字节。详见[分包复核](android-performance.md#单架构对照结果)。未安装低版本或共享库包 |
+| [x] | M07 · 本地编辑 | 本地 YAML、JSON、中文与表情、CRLF、长规则列表 | `mobile_document` 和 `live_android_import_survives_picked_cache_removal` 通过。回环标记 61、62、63 对应原配置、错误后原出口、正确后新出口。808,930 字节单行 JSON 含 20,001 条规则，编辑 132 页，历史预览 133 页，均可定位末尾。末页错误不落盘，修正后逐字节核对。另测源冲突、另存、并发修改、撤页失效、文件选择器缓存被删除。手机操作另验 |
+| [x] | M07 · 批量操作与后台服务 | `mobile_library`、Windows Concord、两个回环 HTTP 源 | 两份订阅使用相同节点名。第一个请求在途取消，得到一项更新、一项取消。再测无变化与失败，只重试失败源。合并为 4 个节点、两份原始各 2 个，删除并撤销恢复顺序。回退前后出口回包 71、72。停止内核并关闭界面轮询，1 分钟间隔在约 59 秒后由 2 节点更新到 3 个。关闭后 65 秒未收到请求。见 `m07-live-batch1.log`，不证明 Android 锁屏调度。 |
+| [x] | M07、M10 · 历史与生效配置 | 两个独立版本，敏感样本和长规则文件 | `mobile_document` 在停止内核后分别搜索到旧、新出口端口。无效版本、跨订阅、编辑、保存和比较被拒绝。共享查询 4 项通过，脱敏覆盖凭据、控制器、请求头、代理地址、路径、标签及 URL。预览不进入常驻快照 |
+| [ ] | M16、M19 · 配置边界 | 共享设置、查询和 Android 网络层 | 按真实可调用能力核对，不能脱离 VPN 系统的保护和服务生命周期。真实手机只使用已获准的包含模式，排除模式留给隔离环境。 |
+| [ ] | M07、M10、M13、M16 · 扩展编辑器 | [对照表](android-desktop-parity.md)，隔离数据目录与锁定内核 | 配置检查、节点副本、扩展预检和网络边界分项记录。有入口不代表操作和失败路径已验证。 |
+| [x] | M03、M16 · 直连解析策略 | 锁定 Concord、临时 DNS 和 HTTP 服务 | 旧逻辑查 DNS 成功，实际直连报 502 且独立解析器未收到该请求。修复后 HTTP 200，NXDOMAIN 不到达目标。双跳 TCP 和 UDP、自定义 DNS、缓存及端口回退共 4 项通过。见 `cross-network-green.log` |
+| [x] | M03、M07、M13、M16 · 交叉复测 | 共享 Rust 服务与锁定 Concord | 首轮 15/17。Windows 接收套接字继承非阻塞与直连 DNS 忽略策略修复后 17/17。含 64 MiB 上下各 1 字节、空内容、超时和恢复。5,000 节点、20 次选择，Rust 反馈 P95 为 15.601 ms，未测手机帧率。见 `cross-suite-a2.log` |
+| [x] | M07、M10 · 编译 | Dev e4ec54a0，ARM64、最低 API 29 | JVM 114 项，无失败和跳过，Lint 0 错误、19 条警告。仅 Dev 身份，无正式更新安装权限。见 `dev33.log` |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -183,7 +192,8 @@
 从仓库根目录运行。已有校验过的 AAR 时可以跳过准备步骤。首次需要本地具备或下载相应的构建工具、依赖和公开资源。
 
 ```powershell
-python scripts/android.py prepare --abi arm64-v8a --concord .local/shared/concord --compact-geo
+python scripts/android.py prepare --abi arm64-v8a --concord .local/concord-src/target/aarch64-linux-android/release/concord
+if ($LASTEXITCODE) { throw "Dev dependencies" }
 .\android\gradlew.bat -p android :app:clean :app:testDebugUnitTest :app:assembleDebug
 cargo test --locked -p clashlite-android-ffi --lib
 cargo test --locked -p clashlite --no-default-features --features qr --lib
@@ -191,7 +201,7 @@ python -B -m unittest scripts.test_android
 python -B android/tests/test_verify_device.py
 ```
 
-产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。比较体积前使用干净构建。构建会逐项核对打入 APK 的原生库与准备目录，阻止剥离符号或二次加工破坏内核摘要校验。
+产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。更换架构或降低 Dev 最低版本时使用[单架构构建及复核](android-performance.md#compose-单架构与低版本复核)，避免覆盖日常 AAR。比较体积前使用干净构建。构建会逐项核对打入 APK 的原生库与准备目录，阻止剥离符号或二次加工破坏内核摘要校验。
 
 ### 连续复核共享服务
 
@@ -202,6 +212,21 @@ cargo test --locked -p clashlite-android-ffi --test mobile_session -- --ignored 
 ```
 
 逐个核对 90–98 返回的标记。依次为默认规则、手选节点、直连、回到规则、全局选择、回到规则、切到另一订阅、切回、内核重启。任何一处显示值和实际监听端口不符都算失败。手机端仍须复核界面、权限、Binder 和 VPN 接管。
+
+### 本地编辑与后台订阅
+
+沿用上述独立内核。每个命令必须执行一项测试。文档用例在临时目录生成 YAML 和 20,001 条规则的 JSON。后台用例包含两次实际调度等待，通常需要两分多钟。
+
+```powershell
+cargo test --locked -p clashlite-android-ffi --test mobile_document -- --ignored --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_document" }
+cargo test --locked -p clashlite --lib -- subscriptions::tests::live_android_import_survives_picked_cache_removal --exact --ignored
+if ($LASTEXITCODE) { throw "picked document" }
+cargo test --locked -p clashlite-android-ffi --test mobile_library -- --ignored --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_library" }
+```
+
+手机复核时从系统文件选择器导入同类合成文件，先关内核预览，再开启限定 QA 包的 Dev VPN。编辑后检查旧版本与新出口，退到后台再回来验证输入保留。切页、换订阅和退出后旧预览不可再读。仅使用无敏感数据的测试文件，安全窗口不做原文截图。锁屏、服务回收和自动更新需另记设备行为。
 
 ### 同包升级前的本地复核
 

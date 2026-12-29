@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import re
@@ -15,10 +16,39 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import android
 import android_abi
+import android_audit
 import android_compose
 
 
 class AndroidAbiTests(unittest.TestCase):
+    def test_api_scope_reads_manifest_and_keeps_unsupported_rows_visible(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(android_audit, "find_build_tool", return_value="aapt"):
+            root = Path(temp)
+            apk = root / "test.apk"
+            by_api = {str(api): {"missing_required": ["tls"] if api < 29 else []} for api in android_abi.LEVELS}
+            report = {"libraries": {"libx.so": {"api": by_api, "build_api_note": 28, "elf_tls": True}},
+                      "unresolved_required_total": 3}
+            for sdk, count in [(26, 3), (27, 2), (28, 1), (29, 0)]:
+                with mock.patch.object(android_audit.subprocess, "check_output",
+                                       return_value=f"package: name='app.clashlite.android'\nsdkVersion:'{sdk}'\n"):
+                    android_audit.declared_apis(report, apk, root)
+                self.assertEqual(report["min_sdk"], sdk)
+                self.assertEqual(report["unresolved_declared_total"], count)
+                self.assertEqual(report["elf_tls_libraries"], ["libx.so"])
+                self.assertEqual(report["newer_build_api_libraries"], ["libx.so"] if sdk < 28 else [])
+                self.assertEqual(report["incompatible_tls_libraries"], ["libx.so"] if sdk < 29 else [])
+                if sdk < 29:
+                    with self.assertRaisesRegex(SystemExit, "ELF TLS"):
+                        android_audit.check_declared(report)
+                else:
+                    android_audit.check_declared(report)
+                self.assertEqual(report["unresolved_required_total"], 3)
+                self.assertEqual(report["unresolved_by_api"], {"26": 1, "27": 1, "28": 1, "29": 0})
+            for output in ("", "sdkVersion:'25'", "sdkVersion:'30'", "sdkVersion:'26'\nsdkVersion:'29'"):
+                with mock.patch.object(android_audit.subprocess, "check_output", return_value=output):
+                    with self.assertRaises(SystemExit):
+                        android_audit.declared_apis(report, apk, root)
+
     def test_versioned_imports_are_matched_by_default_exports_only(self):
         data = """
           1: 00000000 0 FUNC GLOBAL DEFAULT UND normal@LIBC
@@ -34,6 +64,18 @@ class AndroidAbiTests(unittest.TestCase):
                 android_abi.symbols(empty)
         self.assertEqual(android_abi.api_note("NT_ANDROID_TYPE_IDENT\n description data: 1d 00 00 00 32 "), 29)
         self.assertIsNone(android_abi.api_note("description data: 1a 00 00 00 32"))
+
+    def test_note_with_unusual_alignment_needs_a_valid_android_ident_section(self):
+        # LLVM refuses to decode the x86 AndroidX graphics note at alignment 2.
+        note = ("Hex dump of section '.note.android.ident':\n"
+                "0x00000270 08000000 04000000 01000000 416e6472 ............Andr\n"
+                "0x00000280 6f696400 15000000                   oid.....\n")
+        self.assertEqual(android_abi.ident_api(note), 21)
+        self.assertEqual(android_abi.ident_api(note.replace("15000000", "1d000000")), 29)
+        for bad in ("", note[:45], note.replace("416e6472", "00000000"),
+                    note.replace("01000000", "02000000"), note.replace("04000000", "84000000"),
+                    note.replace("00000280", "00000281"), note.replace(".android.ident", ".other")):
+            self.assertIsNone(android_abi.ident_api(bad))
 
     def test_inventory_sums_actual_bytes_and_rejects_incomplete_or_mixed_libraries(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -56,6 +98,49 @@ class AndroidAbiTests(unittest.TestCase):
             for bad in ((), runtime[1:], (*runtime, "libnsh.so"), (*runtime, "../x86/libsample.so")):
                 with self.assertRaises(SystemExit):
                     fixture(bad)
+
+    def test_early_android_rejects_elf_tls_even_without_unresolved_symbols(self):
+        header = "Machine: AArch64\n  LOAD 0 0 0 1 1 R E 0x4000\n  TLS 0 0 0 4 8 R 0x8\n"
+        for api in (26, 27, 28):
+            with self.assertRaisesRegex(SystemExit, "ELF TLS"):
+                android_compose.check_elf(header, "libexample.so", "arm64-v8a", api)
+        android_compose.check_elf(header, "libexample.so", "arm64-v8a", 29)
+        self.assertTrue(android_compose.has_elf_tls(header))
+        self.assertFalse(android_compose.has_elf_tls("  LOAD 0 0 0 1 1 R E 0x4000\n TLS-like text"))
+
+    def test_binary_target_above_minimum_is_rejected_even_if_symbols_exist(self):
+        header = ("Machine: AArch64\n  LOAD 0 0 0 1 1 R E 0x4000\n"
+                  "NT_ANDROID_TYPE_IDENT\n description data: 1d 00 00 00 32 \n")
+        with self.assertRaisesRegex(SystemExit, "API 29"):
+            android_compose.check_elf(header, "libexample.so", "arm64-v8a", 26)
+        android_compose.check_elf(header, "libexample.so", "arm64-v8a", 29)
+        android_compose.check_elf(header.replace("1d", "1a"), "libexample.so", "arm64-v8a", 26)
+        with self.assertRaisesRegex(SystemExit, "minSdk"):
+            android_audit.check_declared({"newer_build_api_libraries": ["a.so"], "incompatible_tls_libraries": []})
+
+    def test_compose_audit_requires_elf_machine_to_match_its_apk_directory(self):
+        symbols = "\n".join("1: 0 0 FUNC GLOBAL DEFAULT 12 " + n for n in android_compose.JNI_SYMBOLS)
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            elf = base / "bin/llvm-readelf"
+            apk = base / "app.apk"
+            for abi in android.ABI_TARGETS:
+                with zipfile.ZipFile(apk, "w") as bundle:
+                    for name in android_compose.RUNTIME:
+                        bundle.writestr(f"lib/{abi}/{name}", b"x")
+
+                for machine in android.ABI_MACHINES.values():
+                    header = f"Machine: {machine}\n  LOAD 0 0 0 1 1 R E 0x4000\n"
+
+                    def read(_, path, *args):
+                        return header if "-h" in args else symbols
+
+                    with self.subTest(abi=abi, machine=machine), mock.patch.object(android_abi, "read", side_effect=read):
+                        if machine == android.ABI_MACHINES[abi]:
+                            self.assertEqual(android_abi.inspect(apk, elf)["abi"], abi)
+                        else:
+                            with self.assertRaisesRegex(SystemExit, "machine mismatch"):
+                                android_abi.inspect(apk, elf)
 
     def test_actual_api_rows_ignore_optional_but_report_missing_required_dependencies(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -218,6 +303,48 @@ class AndroidHelperTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "16 KiB"):
                 android_compose.check_alignment(invalid, "sample")
 
+    def test_compose_dex_and_geo_follow_the_minimum_and_locked_data(self):
+        payload = b"local Geo fixture"
+        sites = "assets/geo/GeoSite.dat"
+        geo = [("GeoSite.dat", hashlib.sha256(payload).hexdigest())]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(android_compose, "_read_geodata_lock", return_value=geo):
+            apk = Path(tmp) / "fixture.apk"
+
+            def verify(entries, minimum=26):
+                with zipfile.ZipFile(apk, "w") as archive:
+                    for name, data in entries.items():
+                        archive.writestr(name, data)
+                with zipfile.ZipFile(apk) as archive:
+                    android_compose.check_payload(archive, minimum)
+
+            valid = {"classes.dex": b"dex\n038\0", sites: payload}
+            verify(valid)
+            newer = {**valid, "classes2.dex": b"dex\n039\0"}
+            verify(newer, 29)
+            codec = mock.Mock()
+            codec.decompress.return_value = payload
+            codec.error = ValueError
+            frame = b"CLB1\0\0\0\x11compressed"
+            with mock.patch.dict(sys.modules, {"brotli": codec}):
+                verify({**valid, sites: frame})
+                codec.decompress.assert_called_once_with(b"compressed")
+                codec.decompress.return_value = payload[:-1]
+                with self.assertRaisesRegex(SystemExit, "Truncated"):
+                    verify({**valid, sites: frame})
+                codec.decompress.side_effect = ValueError()
+                with self.assertRaisesRegex(SystemExit, "Invalid"):
+                    verify({**valid, sites: frame})
+            for entries in ({}, {sites: payload}, {"classes.dex": b"dex\n038\0"}, newer,
+                            {**valid, "classes.dex": b"dex\n036\0"}, {**valid, "classes.dex": b"no"},
+                            {**valid, "classes3.dex": b"dex\n038\0"}, {**valid, sites: b"altered"},
+                            {**valid, sites: b"CLB1\0\0\0\0"}):
+                with self.subTest(entries=entries), self.assertRaises(SystemExit):
+                    verify(entries)
+            with mock.patch.object(android_compose, "_read_geodata_lock", return_value=[]):
+                with self.assertRaises(SystemExit):
+                    verify(valid)
+
+    @mock.patch.object(android_compose, "check_payload", lambda bundle, min_api: None)
     def test_compose_packaging_preserves_verified_runtime_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -234,12 +361,77 @@ class AndroidHelperTests(unittest.TestCase):
                         bundle.writestr(f"lib/{android_compose.ABI}/{name}", data)
 
             pack(contents)
-            android_compose.verify_packaged(base, apk)
+            android_compose.verify_packaged(base, apk, min_api=26)
             for bad in ({}, dict(contents, **{"libconcord.so": b"stripped"}),
                         dict(contents, **{"libnsh.so": b"unexpected"})):
                 pack(bad)
                 with self.assertRaises(SystemExit):
-                    android_compose.verify_packaged(base, apk)
+                    android_compose.verify_packaged(base, apk, min_api=26)
+
+    def test_isolated_concord_build_never_replaces_the_prepared_aar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").touch()
+            target = "x86_64-linux-android"
+            with mock.patch.object(android, "resolve_sdk_and_ndk", return_value=(root, root)), \
+                    mock.patch.object(android.shutil, "which", return_value="tool"), \
+                    mock.patch.object(android, "ensure_concord_ca_bundle"), \
+                    mock.patch.object(android, "build_concord_env", return_value=(target, {})), \
+                    mock.patch.object(android.subprocess, "check_call") as build, \
+                    mock.patch.object(android, "verify_concord_binary", return_value="sha") as verify, \
+                    mock.patch.object(android, "package_runtime") as package:
+                android.cmd_build_concord(mock.Mock(abi="x86_64", source=root, runtime_dir=root / "staged"))
+                self.assertEqual(Path(build.call_args.kwargs["env"]["CARGO_TARGET_DIR"]), root / "staged")
+                self.assertEqual([a.args[0] for a in verify.call_args_list],
+                                 [root / "staged" / target / "release" / lib for lib in ("concord","libconcord.so")])
+                package.assert_not_called()
+
+    def test_compose_cargo_and_ndk_follow_the_requested_abi(self):
+        for abi, (target, prefix) in android.ABI_TARGETS.items():
+            key = target.replace("-", "_")
+            for level in (26, 29):
+                with self.subTest(abi=abi, level=level):
+                    env = android_compose.engine_toolchain(Path("tools"), level, None, abi)
+                    self.assertIn(f"{prefix}{level}-clang", env[f"CC_{key}"])
+                    self.assertIn(f"{prefix}{level}-clang++", env[f"CXX_{key}"])
+                    self.assertEqual(env[f"CC_{key}"], env[f"CARGO_TARGET_{key.upper()}_LINKER"])
+            header = f"Machine: {android.ABI_MACHINES[abi]}\n"
+            android.validate_android_concord_elf(header, abi)
+            with self.assertRaises(SystemExit):
+                other = next(a for a in android.ABI_TARGETS if a != abi)
+                android.validate_android_concord_elf(header, other)
+
+    @mock.patch.object(android_compose, "check_payload", lambda bundle, min_api: None)
+    def test_compose_archive_and_package_never_mix_abis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "concord"
+            cli.touch()
+            mobile = root / "libconcord.so"
+            mobile.touch()
+            for abi in android.ABI_TARGETS:
+                with self.subTest(abi=abi), mock.patch.object(android_compose, "package_runtime") as pack:
+                    archive = android_compose.engine_archive(root, root, None, None, abi, cli)
+                    pack.assert_called_once_with(cli.resolve(), abi, root, out_aar=archive)
+                    self.assertNotEqual(archive, android.CONCORD_AAR)
+                    runtime = root / abi
+                    runtime.mkdir()
+                    apk = root / "x.apk"
+                    with zipfile.ZipFile(apk, "w") as bundle:
+                        for lib in android_compose.RUNTIME:
+                            (runtime / lib).write_bytes(b"same")
+                            bundle.writestr(f"lib/{abi}/{lib}", b"same")
+                        bundle.writestr(f"lib/{abi}/libhev-socks5-tunnel.so", b"test")
+                    android_compose.verify_packaged(root, apk, abi, 29)
+                    with self.assertRaises(SystemExit):
+                        android_compose.verify_packaged(root, apk, abi, 26)
+                    other = next(a for a in android.ABI_TARGETS if a != abi)
+                    with self.assertRaises(SystemExit):
+                        android_compose.verify_packaged(root, apk, other, 29)
+                    with zipfile.ZipFile(apk, "a") as bundle:
+                        bundle.writestr(f"lib/{other}/libstale.so", b"other")
+                    with self.assertRaises(SystemExit):
+                        android_compose.verify_packaged(root, apk, abi, 29)
 
     def test_dev_and_upgrade_identity_are_isolated(self):
         cfg = json.loads((android.ROOT / "nsh.json").read_text(encoding="utf-8"))

@@ -76,6 +76,12 @@ ABI_TARGETS = {
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
 }
 
+ABI_MACHINES = {
+    "arm64-v8a": "AArch64",
+    "armeabi-v7a": "ARM",
+    "x86_64": "Advanced Micro Devices X86-64",
+}
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -168,12 +174,7 @@ def parse_readelf_machine(output: str) -> str:
 
 def validate_android_concord_elf(readelf_output: str, abi: str) -> None:
     machine = parse_readelf_machine(readelf_output)
-    expected_machines = {
-        "arm64-v8a": "AArch64",
-        "armeabi-v7a": "ARM",
-        "x86_64": "Advanced Micro Devices X86-64",
-    }
-    expected = expected_machines.get(abi)
+    expected = ABI_MACHINES.get(abi)
     if not expected or expected != machine:
         raise SystemExit(f"Concord ELF machine mismatch for {abi}: got {machine!r}")
     needed = parse_readelf_needed(readelf_output)
@@ -641,8 +642,12 @@ def cmd_build_concord(args: argparse.Namespace) -> None:
     if not (src_dir / "Cargo.toml").is_file():
         raise SystemExit(f"Concord source not found at {src_dir}")
     ensure_concord_ca_bundle(src_dir)
-    toolchain_file = Path(tempfile.gettempdir()) / f"clashlite-android-{args.abi}.toolchain.cmake"
+    isolated = args.runtime_dir.resolve() if args.runtime_dir else None
+    toolchain_root = isolated if isolated else Path(tempfile.gettempdir())
+    toolchain_file = toolchain_root / f"clashlite-android-{args.abi}.toolchain.cmake"
     target, env = build_concord_env(sdk, ndk, args.abi, toolchain_file)
+    if isolated:
+        env["CARGO_TARGET_DIR"] = str(isolated)
     subprocess.check_call(
         [
             "cargo",
@@ -659,8 +664,12 @@ def cmd_build_concord(args: argparse.Namespace) -> None:
         cwd=src_dir,
         env=env,
     )
-    out = src_dir / "target" / target / "release" / "concord"
+    out = (src_dir / env.get("CARGO_TARGET_DIR", "target")) / target / "release" / "concord"
     digest = verify_concord_binary(out, args.abi, ndk)
+    if isolated:
+        mobile = verify_concord_binary(out.with_name("libconcord.so"), args.abi, ndk)
+        print(f"Built {args.abi} at {out} (CLI sha256={digest}, library sha256={mobile})")
+        return
     package_runtime(out, args.abi, ndk)
     print(f"Built and packaged {CONCORD_AAR.relative_to(ROOT)} (sha256={digest})")
 
@@ -808,6 +817,8 @@ def main(argv: list[str] | None = None) -> None:
     p_concord = sub.add_parser("build-concord", help="Cross-compile Bionic Concord from source")
     p_concord.add_argument("--source", required=True, help="Path to concord-net/concord checkout")
     p_concord.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
+    p_concord.add_argument("--runtime-dir", type=Path,
+                           help="Build into this Cargo directory without replacing the prepared runtime AAR")
     p_concord.set_defaults(func=cmd_build_concord)
 
     p_build = sub.add_parser("build", help="Package and inspect Android APK via nsh")

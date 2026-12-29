@@ -521,6 +521,19 @@ fn default_sniffer() -> Value {
 // A TUN receives addresses, while the rules may need the original domain.
 // Filling in the missing mode must never replace an explicit resolver or filter.
 fn default_tun_mapping(dns: &mut Value) {
+    // Concord builds a separate resolver when direct-nameserver is present.
+    // Its default bypasses nameserver-policy, so a successful controller lookup
+    // can still fail when the same domain is dialled through DIRECT.
+    if dns.get("direct-nameserver-follow-policy").is_none()
+        && dns["direct-nameserver"]
+            .as_sequence()
+            .is_some_and(|v| !v.is_empty())
+        && dns["nameserver-policy"]
+            .as_mapping()
+            .is_some_and(|v| !v.is_empty())
+    {
+        dns["direct-nameserver-follow-policy"] = true.into();
+    }
     if dns.get("enhanced-mode").is_some() {
         return;
     }
@@ -1044,6 +1057,10 @@ fn is_sensitive_key(key: &str) -> bool {
         "psk",
         "key",
         "cipher-key",
+        "external-controller",
+        "external-controller-tls",
+        "external-controller-unix",
+        "external-controller-pipe",
         "obfs-password",
         "authentication",
         "short-id",
@@ -1059,10 +1076,12 @@ fn redact_value(value: &mut Value) {
         Value::Mapping(map) => {
             for (k, v) in map.iter_mut() {
                 let key = k.as_str().unwrap_or_default();
+                // A provider may carry its access key in a path segment, custom
+                // header or query of any name. Keep the DNS structure for review.
                 if is_sensitive_key(key)
-                    || (key.eq_ignore_ascii_case("url")
-                        && v.as_str()
-                            .is_some_and(|u| u.contains('@') || u.contains("token=")))
+                    || (!key.eq_ignore_ascii_case("dns")
+                        && !key.eq_ignore_ascii_case("tls")
+                        && crate::features::compat::redact::is_sensitive_path(key))
                 {
                     *v = Value::String(REDACTED.into());
                 } else {
@@ -1075,8 +1094,24 @@ fn redact_value(value: &mut Value) {
                 redact_value(item);
             }
         }
+        Value::String(s) if s.contains("://") => *value = Value::String(REDACTED.into()),
+        Value::Tagged(_) => *value = Value::String(REDACTED.into()),
         _ => {}
     }
+}
+
+/// A read-only view of a stored configuration. Never return the raw source on parse failure.
+pub fn redacted_profile(raw: &str) -> Result<String> {
+    if raw.len() > crate::subscriptions::document::MAX_BYTES {
+        return Err(crate::i18n::t().proxy.too_large);
+    }
+    let mut value: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
+    if !value.is_mapping() {
+        return Err(invalid());
+    }
+    value.apply_merge().map_err(|_| invalid())?;
+    redact_value(&mut value);
+    serde_yaml::to_string(&value).map_err(|_| invalid())
 }
 
 /// Builds the effective configuration YAML for the active profile and masks secrets
@@ -1965,6 +2000,32 @@ dns:
     }
 
     #[test]
+    fn tun_direct_lookups_keep_split_dns_without_overriding_explicit_preferences() {
+        let raw =
+            "mode: direct\ndns: {enable: true, nameserver-policy: {'+.corp.test': [192.0.2.5]}}";
+        let (v, hints) = sanitized_profile(raw, 1, "test").unwrap();
+        let mut desktop = v.clone();
+        prepare_tun_dns(&mut desktop, || vec!["192.0.2.53".into()]);
+        let flag = "direct-nameserver-follow-policy";
+        assert_eq!(desktop["dns"][flag], true);
+        assert_eq!(desktop["dns"]["direct-nameserver"][0], "192.0.2.53");
+        let mut mobile = v;
+        prepare_android_dns(&mut mobile, hints);
+        assert!(mobile["dns"].get(flag).is_none());
+        mobile["dns"]["direct-nameserver"] = Value::Sequence(vec!["192.0.2.53".into()]);
+        mobile["dns"]["enhanced-mode"] = "redir-host".into();
+        prepare_android_dns(&mut mobile, Default::default());
+        assert_eq!(mobile["dns"][flag], true);
+        assert_eq!(mobile["dns"]["enhanced-mode"], "redir-host");
+        mobile["dns"][flag] = false.into();
+        prepare_android_dns(&mut mobile, Default::default());
+        assert_eq!(mobile["dns"][flag], false);
+        let mut plain = sanitized("mode: direct", 1, "test").unwrap();
+        prepare_tun_dns(&mut plain, Vec::new);
+        assert!(plain["dns"].get(flag).is_none());
+    }
+
+    #[test]
     #[ignore = "requires packaged Concord; synthetic loopback DNS and HTTP"]
     fn live_isolated_dns() {
         use std::net::UdpSocket;
@@ -2027,8 +2088,9 @@ dns:
         let http = std::thread::spawn(move || {
             for _ in 0..400 {
                 if let Ok((mut s, _)) = server.accept() {
+                    s.set_nonblocking(false).unwrap();
                     s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                    let _ = s.read(&mut [0; 1024]);
+                    assert!(s.read(&mut [0; 1024]).unwrap() > 0);
                     s.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     )
@@ -2579,6 +2641,8 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
             assert!(start_time.elapsed() < timeout);
             sleep(Duration::from_millis(10));
         };
+        // Winsock can inherit nonblocking mode from the listener.
+        peer.set_nonblocking(false).unwrap();
         peer.set_read_timeout(Some(timeout)).unwrap();
         let mut data = [0; 4];
         peer.read_exact(&mut data).unwrap();
@@ -3262,6 +3326,21 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
             sanitized(&custom, 9090, "secret").unwrap()["find-process-mode"],
             "off"
         );
+    }
+
+    #[test]
+    fn config_previews_mask_headers_private_locations_and_tagged_values() {
+        let text = "mode: rule\n\
+            proxy-providers: {qa: {url: 'https://example.invalid/t/QA_URL', path: QA_FILE, header: {Authorization: [QA_HEADER]}}}\n\
+            rules: ['MATCH,DIRECT']\n\
+            external-controller: QA_CONTROLLER\n\
+            other: ['https://example.invalid/QA_QUERY', !meta {COOKIE: QA_COOKIE}]\n\
+            proxies: [{name: local, server: QA_HOST, type: ss, port: 9, password: QA_PASS, plugin-opts: {headers: {X-Value: QA_OTHER}}}]\n";
+        let result = redacted_profile(text).unwrap();
+        assert!(redacted_profile("broken: [").is_err());
+        assert!(redacted_profile("not a configuration").is_err());
+        assert!(!result.contains("QA_"));
+        assert!(result.contains("mode: rule") && result.contains("MATCH,DIRECT"));
     }
 
     #[test]

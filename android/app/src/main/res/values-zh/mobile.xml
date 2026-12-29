@@ -563,4 +563,27 @@
     <string name="mobile_quota_left">剩余 %1$s</string>
     <string name="legacy_history_failed">旧版订阅的历史版本迁移失败。可重试，或只迁移当前配置。跳过的历史版本会保留在旧数据中，新版将无法查看。</string>
     <string name="legacy_current_only">只迁移当前配置</string>
+    <string name="document_title">编辑本地配置</string>
+    <string name="document_compare">对比改动</string>
+    <string name="document_no_change">没有配置差异</string>
+    <string name="document_invalid">无法对比，请检查两份配置的格式</string>
+    <string name="document_reload">重新加载</string>
+    <string name="document_discard">放弃修改</string>
+    <string name="document_confirm_close">放弃未保存的修改？</string>
+    <string name="document_confirm_reload">重新加载将放弃未保存的修改</string>
+    <string name="document_save_copy">另存为</string>
+    <string name="document_changed">源文件已更改。请先对比改动，再另存或重新加载。</string>
+    <string name="document_session">原配置已更改，草稿无法自动恢复</string>
+    <string name="document_limit">内容过长，请缩短当前页或检查文件大小</string>
+    <string name="document_next">查找下一个</string>
+    <string name="document_not_found">未找到匹配项</string>
+    <string name="document_code">配置内容</string>
+    <string name="document_too_large">当前页最多 %1$d 字节</string>
+    <string name="document_no_reply">未能打开本地文档</string>
+    <string name="document_effective">生效配置</string>
+    <string name="document_history">版本预览</string>
+    <string name="document_view">查看配置</string>
+    <string name="document_preview_error">无法生成配置预览</string>
+    <string name="document_redacted">只读 · 已隐藏凭据</string>
+    <string name="document_unconfirmed">保存后文件内容发生变化，草稿已保留</string>
 </resources>

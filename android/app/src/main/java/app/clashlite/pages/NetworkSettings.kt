@@ -160,6 +160,8 @@ internal fun VpnStateTag(state: Overview) {
 internal fun EngineControls(client: ServiceClient) {
     val state = client.state
     val running = state.phase == "running"
+    var preview by remember(state.id) { mutableStateOf(false) }
+    if (preview) DocumentSheet(client, state.id, state.profile, DocumentKind.Effective) { preview = false }
     SectionPanel(R.drawable.ic_server_stack_01, tr(R.string.mobile_engine), action = { CoreStateTag(state) }) {
         if (state.canStartCore || state.canStopCore) {
             SettingRow(tr(R.string.mobile_core_control)) {
@@ -170,6 +172,12 @@ internal fun EngineControls(client: ServiceClient) {
             SettingDivider()
         } else if (state.connected) {
             SettingRow(tr(R.string.vpn)) { VpnStateTag(state) }
+            SettingDivider()
+        }
+        if (state.id.isNotEmpty()) {
+            SettingRow(tr(R.string.document_effective), open = { preview = true }) {
+                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+            }
             SettingDivider()
         }
         GeoControls(client)

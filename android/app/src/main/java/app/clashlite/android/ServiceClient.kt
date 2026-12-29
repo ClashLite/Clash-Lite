@@ -214,6 +214,9 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             "offline" -> R.string.mobile_offline
             "too_large" -> R.string.mobile_large
             "storage" -> R.string.mobile_storage
+            "document_limit" -> R.string.document_limit
+            "document_compare" -> R.string.document_invalid
+            "document_invalid" -> R.string.document_preview_error
             "qr" -> R.string.mobile_qr_invalid
             "notification" -> R.string.mobile_boot_blocked
             "empty_allowlist" -> R.string.mobile_empty_allowlist

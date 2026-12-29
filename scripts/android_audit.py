@@ -87,6 +87,36 @@ def framework_audit(apk, sdk, platform):
         return framework_calls((dex_lines(tool, path) for path in paths), versions)
 
 
+def declared_apis(report: dict, apk: Path, sdk: Path) -> None:
+    """Keep the complete API matrix, even for a package that excludes older releases."""
+    badging = subprocess.check_output([find_build_tool(sdk, "aapt"), "dump", "badging", apk],
+                                      text=True, encoding="utf-8", errors="replace")
+    declared = re.findall(r"^sdkVersion:'(\d+)'\s*$", badging, re.MULTILINE)
+    if len(declared) != 1 or int(declared[0]) not in android_abi.LEVELS:
+        raise SystemExit("Missing, ambiguous or untested minSdk in Compose manifest")
+    minimum = int(declared[0])
+    missing = {str(api): sum(len(lib["api"][str(api)]["missing_required"])
+                            for lib in report["libraries"].values()) for api in android_abi.LEVELS}
+    libraries = report["libraries"]
+    tls = sorted(name for name, lib in libraries.items() if lib.get("elf_tls"))
+    report["elf_tls_libraries"] = tls
+    report["incompatible_tls_libraries"] = tls if minimum < 29 else []
+    report["newer_build_api_libraries"] = sorted(
+        name for name, lib in libraries.items() if (lib.get("build_api_note") or 0) > minimum)
+    report["unknown_build_api_libraries"] = sorted(
+        name for name, lib in libraries.items() if lib.get("build_api_note") is None)
+    report["min_sdk"] = minimum
+    report["unresolved_by_api"] = missing
+    report["unresolved_declared_total"] = sum(n for api, n in missing.items() if int(api) >= minimum)
+
+
+def check_declared(report: dict) -> None:
+    if report["incompatible_tls_libraries"]:
+        raise SystemExit(f"ELF TLS below API 29: {report['incompatible_tls_libraries']}")
+    if report["newer_build_api_libraries"]:
+        raise SystemExit(f"NDK target newer than minSdk: {report['newer_build_api_libraries']}")
+
+
 def audit(apk, ndk, *, compose=False):
     tool = find_readelf(ndk)
     if not tool:
@@ -115,12 +145,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
     parser.add_argument("--compose", action="store_true", help="Verify Compose JNI, 16 KiB alignment and per-API imports")
+    parser.add_argument("--declared-range", action="store_true",
+                        help="Check exit status from the APK minSdk to API 29, keeping all older rows in the report")
     parser.add_argument("--framework-sdk", type=int, help="Use installed API metadata to list calls newer than 26")
     args = parser.parse_args()
+    if args.declared_range and not args.compose:
+        parser.error("--declared-range requires --compose")
     sdk, ndk = resolve_sdk_and_ndk()
     report = audit(args.apk, ndk, compose=args.compose)
+    if args.compose:
+        declared_apis(report, args.apk, sdk)
     if args.framework_sdk is not None:
         report["framework_guard_review"] = framework_audit(args.apk, sdk, args.framework_sdk)
     print(json.dumps(report, indent=2))
-    if args.compose and report["unresolved_required_total"]:
-        raise SystemExit("Unresolved required imports in the Android 8-10 matrix")
+    if args.compose:
+        check_declared(report)
+        total = report["unresolved_declared_total"] if args.declared_range else report["unresolved_required_total"]
+        if total:
+            first = report["min_sdk"] if args.declared_range else min(android_abi.LEVELS)
+            raise SystemExit(f"Unresolved required imports for API {first}-{max(android_abi.LEVELS)}")

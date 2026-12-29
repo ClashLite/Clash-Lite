@@ -68,6 +68,7 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, cl
     var loading by remember(id) { mutableStateOf(true) }
     var error by remember(id) { mutableStateOf(false) }
     var selected by remember(id) { mutableStateOf<Version?>(null) }
+    var preview by remember(id) { mutableStateOf(false) }
     var copy by remember(id) { mutableStateOf(false) }
     LaunchedEffect(client.ready, id) {
         if (!client.ready) return@LaunchedEffect
@@ -83,9 +84,13 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, cl
 
     val version = selected
     when {
+        preview && version != null -> DocumentSheet(client, id, formatter.format(Date(version.time * 1000)),
+            DocumentKind.History(version.id)) { preview = false }
         copy && version != null -> CopyProfile(client, id, title, version.id, close)
         version != null -> LiteDialog(tr(R.string.restore), { selected = null }) {
             Text(formatter.format(Date(version.time * 1000)), fontWeight = FontWeight.SemiBold)
+            LiteTool({ preview = true }, Modifier.fillMaxWidth(), enabled = client.ready && !client.state.busy,
+                icon = R.drawable.ic_code) { Text(tr(R.string.document_view)) }
             Caption(tr(R.string.restore_hint))
             DialogFooter {
                 LiteTool({ copy = true }, tone = Tone.Secondary) { Text(tr(R.string.mobile_copy_profile)) }

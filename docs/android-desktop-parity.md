@@ -1,0 +1,51 @@
+# Android 与桌面端功能对照
+
+[开发清单](android-compose.md) · [测试记录](android-compose-qa.md) · [包体和性能](android-performance.md)
+
+下表对照同一提交的 [桌面页面](../src/ui/pages)、[桌面扩展](../src/ui/features)、[Android 入口](../crates/clashlite-android-ffi/src/api.rs)和 [Compose 页面](../android/app/src/main/java/app/clashlite/pages)。勾选表示该行写明的**调用链核对**已完成。真机测试按包摘要、设备、操作和实际回包单独记录。
+
+## 业务操作
+
+| 复核 | 清单 | 桌面操作 | Android 调用与边界 |
+| --- | --- | --- | --- |
+| [x] | M07、M09 | `Import`、`Paste` | 文件、分享、二维码、链接经确认进入同一订阅服务。大文件从系统选择器流式写入私有目录 |
+| [x] | M07 | `Update`、`UpdateAll`、`UpdateMany` | 手动、批量及只重试失败项。取消走 `Message::CancelUpdates`，定时刷新由服务调度 |
+| [x] | M07 | `Merge`、`Select`、`Remove`、`UndoRemove` | 合并重名节点、订阅切换、删除与撤销。已用两个合成源在本机核对 |
+| [x] | M07、M10 | `RestoreVersion`、`SaveVersionAs`、`SaveLocalCopy` | 版本使用实际摘要，远程订阅可复制为本地文件。原始链接默认遮蔽 |
+| [x] | M07 | `SaveLocal`、`SaveDraftAs` | 文档按页读写，使用原文摘要防止覆盖并发修改。复用桌面换行、差异、校验、历史和回退逻辑 |
+| [x] | M07、M10 | `Reorder`、`Patch`、`Edit` | 订阅顺序、补丁、名称与更新参数走 `profile_options`，不在 Kotlin 处理 YAML |
+| [x] | M01、M02 | `Route`、`Site`、`Retarget`、`ConvertSiteToApp` | 应用、网站与原规则选择同一套目标。应用使用包名。仅接管名单在系统 VPN 层独立生效 |
+| [x] | M01、M10、M13 | `Custom`、`Smart`、`RefreshSmart` | 自建分组、链式代理与智能分流走路由服务。按国内、回国、原规则分别核对 |
+| [x] | M11、M13 | `Refresh`、`Mode`、`Select`、`Unpin` | 读取组、模式切换、手选和取消固定。自动选择与负载均衡属于代理组，和全局、规则、直连分开 |
+| [x] | M04、M13 | `Delay`、`NodeDelay`、`CancelDelay`、`ToggleFavorite` | 组测速、单节点测速、取消与收藏。界面分页，结果来自共享服务 |
+| [x] | M07、M13 | `Providers`、`UpdateProvider` | 经 `session::providers`、`session::update_provider` 间接发给内核。手机分别验证节点源和规则集 |
+| [x] | M07、M10 | `ReadVersion`、`RenderConfig` | 历史版本与当前配置只读预览。当前订阅在内核停止时也可生成预览 |
+| [x] | M10 | `StageBackup`、`RestoreBundle`、`Feature` | 共享归档、WebDAV 与迁移。文件出入采用系统文档授权，不暴露桌面目录操作 |
+| [x] | M04、M15 | `Bandwidth`、`Connections`、`CloseConnections` | 共享流量测试和连接管理。日志保留来源、级别、暂停帧、查询和导出。诊断另做脱敏 |
+
+## 设置及平台差异
+
+| 复核 | 清单 | 桌面端 | Android 处理 |
+| --- | --- | --- | --- |
+| [x] | M03、M16 | `MixedPort`、`Fallback`、`Ipv6`、`Sniffer`、`GeoDays`、`Probe` | 使用共享偏好。运行和交接期间端口锁定。Geo 更新与重置通过 `GeoRequest` |
+| [x] | M10、M18 | `Vault`、`AutoUpdateCheck`、`UpdateChannel`、`UpdateMirror` | 共享持久化，平台处理密钥、下载及安装。Dev 不提供正式安装入口 |
+| [x] | M11、M12 | `Dashboard`、`Open`、`Theme`、`Accent`、`Language`、`SettingsCards`、`SettingsOpen` | 移动首页按设计固定，启动页、主题、颜色和语言走 Android 偏好。桌面卡片排列及折叠状态不搬到手机 |
+| [x] | M15 | `CoreLog` | 区分日志列表级别过滤与内核日志采集。列表筛选仅影响展示，不能作为已更改内核日志级别的证据 |
+| [x] | M16、M17 | `StartupProxy`、`AllowLan`、`FailClosed`、`Bypass` | 桌面系统代理、局域网监听与系统代理故障保护不显示。手机使用 Android VPN、系统设置及开机提醒 |
+| [x] | M17 | `GlobalShortcuts`、`Shortcut`、`ResetShortcuts`、`SilentStart`、`KeepInDock` | 桌面窗口、托盘和全局热键转为系统磁贴、通知和后台服务，UI 进程可释放 |
+| [ ] | M16、M19 | `SecureDns`、`AutoRestart`、`Reset`、`QuickRepair` | 核对生效配置、重启条件、撤权和恢复默认的影响范围，只提供实际可执行操作 |
+
+## 需单独核对的编辑器
+
+| 复核 | 清单 | 桌面模块 | 复核点 |
+| --- | --- | --- | --- |
+| [ ] | M07、M10 | `features::compat::check` | 选中或未选中的订阅、编辑中的草稿，共享语法、宿主策略和内核校验。确认、失效和报告脱敏 |
+| [ ] | M13 | `features::nodes` | 独立节点编辑副本、导入、单项编辑、批量处理、分组、规则、预览及应用。区别于运行时选节点和自建组 |
+| [ ] | M10 | `features::enhance` | 整库预检、历史、变更预览、应用及回退。区分脚本授权和普通 YAML |
+| [ ] | M16 | `features::network` | 核对高级 DNS、TUN 预览和当前设备实际可用的设置。模拟的主机状态不能作为设备连接结果 |
+
+## 复核方式
+
+1. 从 [订阅操作](../src/subscriptions.rs)、[代理请求](../src/proxy.rs)、[设置变更](../src/preferences.rs)和[服务消息](../src/service/status.rs)逐项定位桌面调用及 Android 消费方。上述核对覆盖 24 个订阅操作、10 个代理请求及 29 个设置变更的归属。
+2. 继续检查 `Message::Feature` 下各编辑器的命令及回执。出现同名按钮、字符串或命令枚举只说明找到入口，仍需检查参数、状态、存储、失败分支与退出清理。
+3. 本机使用锁定的 Concord、临时数据目录、合成配置和回环服务。设备复核记录 APK 摘要，核对目标包、系统 VPN 范围、实际出口、断开和清理。锁屏、重启、版本升级及低版本兼容分别验收。

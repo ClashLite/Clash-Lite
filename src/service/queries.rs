@@ -50,9 +50,15 @@ pub(super) fn handle(
             None
         }
         Message::RenderConfig(tx) => {
-            let rendered =
-                crate::core::render_redacted_config(files, dir).map_err(|e| e.to_owned());
-            let _ = tx.try_send(rendered);
+            // Rendering may parse the full profile and its route set. Keep VPN
+            // control and traffic samples responsive while the preview is open.
+            let files = files.clone();
+            let dir = dir.to_path_buf();
+            std::thread::spawn(move || {
+                let rendered =
+                    crate::core::render_redacted_config(&files, &dir).map_err(str::to_owned);
+                let _ = tx.try_send(rendered);
+            });
             None
         }
         Message::ReadRules => {

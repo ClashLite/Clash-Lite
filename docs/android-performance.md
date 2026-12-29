@@ -27,7 +27,67 @@ python scripts/android.py build --abi arm64-v8a --out .local/shared-apk
 
 分别复测首次启动、旧数据目录重启、离线 Geo、订阅校验、脚本扩展、普通 VPN、按应用分流和双栈 DNS。通过前保留默认构建路径。实验和常规构建共用 AAR 目录，切换前重新运行 prepare，避免串包。
 
-### Compose 体积对照
+### Compose 单架构与低版本复核
+
+准备好锁定版本的 Concord 源码副本、[构建环境](android-compose-qa.md)及对应 Rust 标准库。日常 `android/libs` 已含核对过的原版 Geo 和备用转发 AAR。下列构建单独生成 CLI 和移动库，不会替换日常 Concord AAR。仅 Dev 支持 26 和 29 两种最低版本。
+
+```powershell
+$targets = [ordered]@{
+    'arm64-v8a' = 'aarch64-linux-android'
+    'armeabi-v7a' = 'armv7-linux-androideabi'
+    'x86_64' = 'x86_64-linux-android'
+}
+foreach ($abi in $targets.Keys) {
+    python -B scripts/android.py build-concord --source .local/concord-src --runtime-dir .local/matrix --abi $abi
+    if ($LASTEXITCODE) { throw "Concord $abi" }
+    $cli = ".local/matrix/$($targets[$abi])/release/concord"
+    $build = if ($abi -eq 'arm64-v8a') { 'android/app/build' } else { "android/app/build/abi/$abi" }
+    foreach ($api in 29,26) {
+        & .\android\gradlew.bat -p android "-PclashLiteAbi=$abi" "-PclashLiteMinApi=$api" "-PclashLiteConcord=$cli" :app:assembleDebug
+        if ($LASTEXITCODE) { throw "Gradle $abi $api" }
+        $saved = ".local/matrix/dev-$abi-$api.apk"
+        Copy-Item -LiteralPath "$build/outputs/apk/debug/app-debug.apk" -Destination $saved
+        python -B scripts/android_audit.py --compose --declared-range $saved
+        if ($LASTEXITCODE) { throw "Audit $abi $api" }
+    }
+}
+```
+
+- 构建任务核对单一架构、原生库摘要、JNI 导出、DEX 版本和离线资源摘要。锁定的两份 Geo 以原文或 CLB1 压缩方式打包，均比较还原后的摘要。
+- 审核脚本从 APK 清单获取最低 API，保留 26 至 29 四行依赖结果。加 `--declared-range` 时只要求声明范围内的必需符号齐全。省略它会同时检查更低版本的必需符号。运行时使用的第三方库也检查 16 KiB LOAD 对齐和 NDK 目标。
+- Android 8、8.1 和 9 使用 Concord 接管 TUN，不打包声明最低 API 29 的备用转发库。26 版不能仅调低清单下限。AArch64 的 TLS 描述符可能没有未解析符号，应检查 PT_TLS 和 Android 编译版本标记。参见 [Android ELF TLS 支持](https://android.googlesource.com/platform/bionic/+/HEAD/android-changes-for-ndk-developers.md#elf-tls-available-for-api-level-29) 与 [DEX 版本](https://source.android.com/docs/core/runtime/dex-format)。
+- x86_64 的 AndroidX 路径库标记节按 2 字节对齐，LLVM 直接解析会告警。回退读取 `.note.android.ident` 的完整十六进制数据，验证节名、偏移、长度、Android 标识及类型，样本为 API 21。无法识别的库列入 `unknown_build_api_libraries`，不得以空值推断支持。
+- 原生依赖通过后仍要复核各系统的进程冷启动、TUN 交接、包名能力降级、授权与更新。静态结果不能代替设备结果。
+
+### 单架构对照结果
+
+固定 `f8cfdb2` 的业务代码与界面，仅加入分架构构建变更。使用 SDK 36、NDK 27.2.12479018、Concord v0.1.1+3 和同一批 Geo 原文。各包经过 apksigner 和清单核对，使用独立 Dev 包名与 Android Debug 证书。下列大小以字节计，摘要列为 APK 的 SHA-256 前 12 位。
+
+| ABI | 最低 API | 变体 | 原生库 | Geo | APK 合计 | 摘要 |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| arm64-v8a | 29 | 双库 Debug | 38,857,263 | 5,388,357 | 75,473,462 | `e185d9412417` |
+| arm64-v8a | 26 | 双库 Debug | 38,965,249 | 5,388,357 | 54,842,976 | `52ddf2022bb0` |
+| arm64-v8a | 29 | 双库 R8 | 36,749,520 | 5,139,276 | 44,965,603 | `332d5f7b643b` |
+| arm64-v8a | 29 | 共享库 R8 | 20,608,298 | 3,354,491 | 27,039,599 | `2a476bbe9326` |
+| arm64-v8a | 26 | 共享库 R8 | 20,451,257 | 3,354,491 | 25,475,992 | `87533a1f700a` |
+| armeabi-v7a | 29 | 双库 Debug | 44,988,634 | 5,388,357 | 77,277,405 | `9ae75e64c34c` |
+| armeabi-v7a | 26 | 双库 Debug | 32,396,463 | 5,388,357 | 48,274,212 | `6a9d9bc2691e` |
+| armeabi-v7a | 29 | 双库 R8 | 42,962,653 | 5,139,276 | 51,178,765 | `608764462939` |
+| armeabi-v7a | 29 | 共享库 R8 | 17,771,006 | 3,354,491 | 24,202,333 | `b2f7699994f9` |
+| armeabi-v7a | 26 | 共享库 R8 | 17,633,810 | 3,354,491 | 22,658,568 | `68af1f1e21f9` |
+| x86_64 | 29 | 双库 Debug | 59,129,705 | 5,388,357 | 91,418,406 | `172bd089d348` |
+| x86_64 | 26 | 双库 Debug | 41,900,299 | 5,388,357 | 57,777,990 | `3d1e405340d3` |
+| x86_64 | 29 | 双库 R8 | 54,175,498 | 5,139,276 | 62,391,542 | `6f9fdb7fed29` |
+| x86_64 | 29 | 共享库 R8 | 21,719,344 | 3,354,491 | 28,150,602 | `027dd422d7f8` |
+| x86_64 | 26 | 共享库 R8 | 21,557,229 | 3,354,491 | 26,581,926 | `0fd3a35f2fbe` |
+
+- 15 份样本均为单 ABI。API 29 各 7 个原生库，API 26 各 6 个。声明范围内缺少的必需导入共 0 个，编译版本未知的库共 0 个。逐包检查了 DEX、JNI、原始 Geo 摘要及原生段对齐。
+- 九份 R8 测量包均包含 `assets/dexopt/baseline.prof` 和 `baseline.profm`。同一最低 API 的 DEX 和两份 Profile 分别一致，签名块均为 8,192 字节。尚未验证安装后的编译状态或冷启动收益。
+- ARM64 同为 API 29 的两份 R8 样本相差 17,926,004 字节，涵盖共享库、内核编译参数及 Geo 压缩的共同变化。API 26 的 DEX 使用 ZIP 压缩，API 29 的 DEX 未压缩，还相差一份转发库，不能归因为同一优化。正式签名包及其体积目标仍待验证。
+- 另外构造三份清单为 API 26、使用原有高版本内核的反例，均被拒绝。三者均有高于 26 的 Android 编译标记，ARMv7 另有 PT_TLS。只看动态符号表时三份的必需导入均无缺失。
+- API 29 包若按更低平台检查，ARMv7 与 x86_64 备用库缺少 `__tls_get_addr@LIBC_Q`。ARM64 同样包含 ELF TLS，只看未定义符号时看不到这一点。
+
+### 早期 ARM64 体积对照
 
 先按上文第一条 `android_compact.py` 命令生成共享库，保留日常 Dev 原有的双库 AAR。Gradle 测量构建使用独立包名 `app.clashlite.android` 和调试证书，启用 R8 与资源压缩。它不能与正式版升级参数共用，不参与发布。两个变体输出文件同名，须立即另存。
 
@@ -40,7 +100,7 @@ foreach ($mode in 'twin', 'shared') {
     if ($LASTEXITCODE) { throw "Gradle failed ($mode)" }
     $saved = ".local/shared/$mode.apk"
     Copy-Item -LiteralPath $apk -Destination $saved
-    python -B scripts/android_audit.py --compose $saved
+    python -B scripts/android_audit.py --compose --declared-range $saved
     if ($LASTEXITCODE) { throw "Audit failed ($mode)" }
 }
 ```

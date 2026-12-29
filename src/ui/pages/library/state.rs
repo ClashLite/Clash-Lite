@@ -153,10 +153,10 @@ impl Editor {
         let Some(original) = self.hash.get_untracked() else {
             return false;
         };
-        let mut text = self.body.get_untracked().to_string();
-        if self.crlf.get_untracked() {
-            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
+        let text = clashlite::subscriptions::document::restore_newlines(
+            self.body.get_untracked().to_string(),
+            self.crlf.get_untracked(),
+        );
         clashlite::subscriptions::file_hash(&text) != original
     }
     /// Shows or hides where the open document differs from the source on disk. The
@@ -386,11 +386,7 @@ impl Editor {
         let token = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(clashlite::subscriptions::read_snapshot(&path).map(|s| {
-                let crlf = s.contains("\r\n");
-                let hash = clashlite::subscriptions::file_hash(&s);
-                (hash, if crlf { s.replace("\r\n", "\n") } else { s }, crlf)
-            }));
+            let _ = tx.send_blocking(clashlite::subscriptions::document::open(&path));
         });
         run_task(self.owner, async move {
             let deadline = rx.clone();

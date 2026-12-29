@@ -572,4 +572,27 @@
     <string name="mobile_quota_left">%1$s remaining</string>
     <string name="legacy_history_failed">Subscription history could not be imported. Retry, or import current profiles only. Skipped versions stay in the old data and will not appear here.</string>
     <string name="legacy_current_only">Import current profiles only</string>
+    <string name="document_title">Edit local config</string>
+    <string name="document_compare">Compare changes</string>
+    <string name="document_no_change">No configuration changes</string>
+    <string name="document_invalid">Cannot compare. Check both configurations.</string>
+    <string name="document_reload">Reload</string>
+    <string name="document_discard">Discard</string>
+    <string name="document_confirm_close">Discard unsaved changes?</string>
+    <string name="document_confirm_reload">Reloading discards unsaved changes</string>
+    <string name="document_save_copy">Save as</string>
+    <string name="document_changed">The source changed. Compare your edits, then save a copy or reload.</string>
+    <string name="document_session">The source changed. Edits cannot be reapplied automatically.</string>
+    <string name="document_limit">Content too long. Shorten this page or check the file size.</string>
+    <string name="document_next">Find next</string>
+    <string name="document_not_found">No matches</string>
+    <string name="document_code">Configuration</string>
+    <string name="document_too_large">Maximum bytes per page · %1$d</string>
+    <string name="document_no_reply">Unable to open local document</string>
+    <string name="document_effective">Effective configuration</string>
+    <string name="document_history">Version preview</string>
+    <string name="document_view">View configuration</string>
+    <string name="document_preview_error">Cannot prepare configuration preview</string>
+    <string name="document_redacted">Read only · Credentials hidden</string>
+    <string name="document_unconfirmed">The saved file has changed. Your draft is still open.</string>
 </resources>

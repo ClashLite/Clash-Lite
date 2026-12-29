@@ -8,8 +8,8 @@ import subprocess
 import tempfile
 import zipfile
 
-from android import parse_readelf_machine, parse_readelf_needed
-from android_compose import ABI, LIB, RUNTIME, check_alignment, check_runtime_symbols
+from android import parse_readelf_needed, validate_android_concord_elf
+from android_compose import ABI, LIB, RUNTIME, api_note, check_alignment, check_runtime_symbols, has_elf_tls
 
 TRIPLES = {"arm64-v8a": "aarch64-linux-android", "armeabi-v7a": "arm-linux-androideabi",
            "x86_64": "x86_64-linux-android"}
@@ -33,11 +33,6 @@ def symbols(table: str) -> tuple[set[str], set[str], set[str]]:
     if not (required or optional or exports):
         raise SystemExit("No readable dynamic symbols")
     return required, optional, exports
-
-
-def api_note(notes: str) -> int | None:
-    match = re.search(r"NT_ANDROID_TYPE_IDENT\s+description data:\s*((?:[\da-fA-F]{2}\s+){4})", notes)
-    return int.from_bytes(bytes.fromhex(match[1]), "little") if match else None
 
 
 def category(name: str) -> str:
@@ -108,6 +103,33 @@ def read(elf: Path, library: Path, *args: str) -> str:
     return subprocess.check_output([elf, "-W", *args, library], text=True)
 
 
+def ident_api(dump: str) -> int | None:
+    """Read the little-endian Android note when LLVM rejects its section alignment."""
+    if "Hex dump of section '.note.android.ident':" not in dump:
+        return None
+    content = bytearray()
+    start = None
+    for line in dump.splitlines():
+        words = line.split()
+        if not words or not re.fullmatch(r"0x[\da-fA-F]+", words[0]):
+            continue
+        offset = int(words[0], 16)
+        if start is None:
+            start = offset
+        if offset != start + len(content):
+            return None
+        for word in words[1:5]:
+            if not re.fullmatch(r"[\da-fA-F]{8}", word):
+                break
+            content.extend(bytes.fromhex(word))
+    if len(content) < 24 or content[12:20] != b"Android\0":
+        return None
+    name, size, kind = (int.from_bytes(content[i:i + 4], "little") for i in (0, 4, 8))
+    if (name, kind) != (8, 1) or size < 4 or len(content) != 20 + size:
+        return None
+    return int.from_bytes(content[20:24], "little") or None
+
+
 def inspect(apk: Path, elf: Path, *, compose: bool = True, sysroot: Path | None = None) -> dict:
     sysroot = sysroot or elf.parent.parent / "sysroot/usr/lib"
 
@@ -130,8 +152,8 @@ def inspect(apk: Path, elf: Path, *, compose: bool = True, sysroot: Path | None 
         digest = hashlib.file_digest(contents, "sha256").hexdigest()
     with zipfile.ZipFile(apk) as bundle, tempfile.TemporaryDirectory() as tmp:
         abis = {name.split("/")[1] for name in bundle.namelist() if name.startswith("lib/") and name.endswith(".so")}
-        if len(abis) != 1 or not abis <= TRIPLES.keys() or (compose and abis != {ABI}):
-            raise SystemExit("Expected one supported ABI (Compose requires arm64-v8a)")
+        if len(abis) != 1 or not abis <= TRIPLES.keys():
+            raise SystemExit("Expected one supported ABI")
         abi = abis.pop()
         sizes, native = inventory(bundle, size, abi, compose=compose)
         for name, item in sorted(native.items()):
@@ -139,10 +161,12 @@ def inspect(apk: Path, elf: Path, *, compose: bool = True, sysroot: Path | None 
             with bundle.open(item) as src, path.open("wb") as dest:
                 shutil.copyfileobj(src, dest)
             headers = read(elf, path, "-h", "-l", "-d", "-n")
-            if compose and parse_readelf_machine(headers) != "AArch64":
-                raise SystemExit(f"Unexpected machine: {name}")
             if compose:
+                validate_android_concord_elf(headers, abi)
                 check_alignment(headers, name)
+            level = api_note(headers)
+            if level is None and ".note.android.ident" in headers:
+                level = ident_api(read(elf, path, "-x", ".note.android.ident"))
             table = read(elf, path, "--dyn-syms")
             if compose and name == LIB:
                 check_runtime_symbols(table)
@@ -151,7 +175,8 @@ def inspect(apk: Path, elf: Path, *, compose: bool = True, sysroot: Path | None 
             libraries[name] = {
                 "bytes": item.file_size,
                 "packed_bytes": item.compress_size,
-                "build_api_note": api_note(headers),
+                "build_api_note": level,
+                "elf_tls": has_elf_tls(headers),
                 "needed": parse_readelf_needed(headers),
                 "required_imports": len(strong),
                 "optional_imports": len(weak),

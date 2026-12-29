@@ -222,6 +222,31 @@ fun LiteField(
     trailing: (@Composable RowScope.() -> Unit)? = null,
     update: (String) -> Unit
 ) {
+    FieldBody(value, label, error, search, minLines, maxLines, secret, icon, keyboard,
+        onCanvas, trailing, update = update)
+}
+
+// The same input skin with an explicit UTF-16 selection for document search.
+// Ordinary fields keep BasicTextField's built-in cursor and IME handling.
+@Composable
+internal fun LiteCodeField(value: TextFieldValue, label: String, readOnly: Boolean,
+                           onChange: (TextFieldValue) -> Unit) {
+    FieldBody(value.text, label, minLines = 5, maxLines = 12,
+        editor = CodeCursor(value, readOnly, onChange), update = {})
+}
+
+private class CodeCursor(val value: TextFieldValue, val readOnly: Boolean, val update: (TextFieldValue) -> Unit)
+
+@Composable
+private fun FieldBody(
+    value: String, label: String, error: Boolean = false, search: Boolean = false,
+    minLines: Int = 1, maxLines: Int = 1, secret: Boolean = false, icon: Int? = null,
+    keyboard: KeyboardType = KeyboardType.Text,
+    onCanvas: Boolean = false,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    editor: CodeCursor? = null,
+    update: (String) -> Unit
+) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val focus = LocalFocusManager.current
@@ -243,80 +268,87 @@ fun LiteField(
     }, tween(140), label = "field")
     val multi = maxLines > 1
     val hint = if (error) stringResource(R.string.invalid) else ""
-    BasicTextField(value, update, interactionSource = source, minLines = minLines, maxLines = maxLines,
-        singleLine = !multi, cursorBrush = SolidColor(accent),
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface, letterSpacing = 0.sp,
+    val style = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface, letterSpacing = 0.sp,
             fontSize = when { search -> 14.sp; multi -> 14.sp; else -> 15.sp },
             lineHeight = if (search) 20.sp else 21.sp,
-            fontFamily = if (multi) FontFamily.Monospace else FontFamily.Default),
-        keyboardOptions = KeyboardOptions(
+            fontFamily = if (multi) FontFamily.Monospace else FontFamily.Default)
+    val options = KeyboardOptions(
             keyboardType = if (secret) KeyboardType.Password else keyboard,
             autoCorrectEnabled = false,
-            imeAction = when { multi -> ImeAction.Default; search -> ImeAction.Search; else -> ImeAction.Done }),
-        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }, onSearch = { focus.clearFocus() }),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        modifier = Modifier.fillMaxWidth()
+            imeAction = when { multi -> ImeAction.Default; search -> ImeAction.Search; else -> ImeAction.Done })
+    val actions = KeyboardActions(onDone = { focus.clearFocus() }, onSearch = { focus.clearFocus() })
+    val transformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None
+    val modifier = Modifier.fillMaxWidth()
             .then(if (search) Modifier.searchKeyboard(source) else Modifier)
             .componentSurface(if (search) ComponentPart.Search else ComponentPart.Input, shape, fill,
                 source, active = focused, error = error) {
                 clip(shape).background(fill).border(1.25.dp, edge, shape)
             }
-            .semantics { if (error) this.error(hint) },
-        decorationBox = { input ->
-            if (search) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .padding(start = 15.dp, end = if (trailing != null) 4.dp else 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Glyph(R.drawable.ic_search_01, size = 18.dp,
-                        tint = if (focused) c.primary else c.onSurfaceVariant)
-                    Spacer(Modifier.width(9.dp))
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (value.isEmpty()) Text(
-                            label, color = c.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
+            .semantics { if (error) this.error(hint) }
+    val decoration: @Composable (@Composable () -> Unit) -> Unit = { input ->
+        if (search) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .padding(start = 15.dp, end = if (trailing != null) 4.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Glyph(R.drawable.ic_search_01, size = 18.dp,
+                    tint = if (focused) c.primary else c.onSurfaceVariant)
+                Spacer(Modifier.width(9.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(
+                        label, color = c.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    input()
+                }
+                if (value.isNotEmpty()) {
+                    val clearLabel = stringResource(R.string.clear_filter)
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape)
+                            .clickable(role = Role.Button) { update("") },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Glyph(R.drawable.ic_cancel_01, clearLabel, 16.dp, c.onSurfaceVariant)
+                    }
+                }
+                trailing?.invoke(this)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (icon != null) {
+                    Glyph(icon, size = 18.dp, tint = if (focused || error) accent else c.onSurfaceVariant)
+                    Spacer(Modifier.width(10.dp))
+                }
+                Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
+                    val floating = focused || value.isNotEmpty()
+                    if (floating) Text(
+                        label, color = if (error || focused) accent else c.onSurfaceVariant,
+                        fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium
+                    )
+                    Box {
+                        if (!floating && value.isEmpty()) Text(
+                            label, color = c.onSurfaceVariant, fontSize = 15.sp, lineHeight = 21.sp
                         )
                         input()
                     }
-                    if (value.isNotEmpty()) {
-                        val clearLabel = stringResource(R.string.clear_filter)
-                        Box(
-                            Modifier.size(38.dp).clip(CircleShape)
-                                .clickable(role = Role.Button) { update("") },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Glyph(R.drawable.ic_cancel_01, clearLabel, 16.dp, c.onSurfaceVariant)
-                        }
-                    }
-                    trailing?.invoke(this)
                 }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (icon != null) {
-                        Glyph(icon, size = 18.dp, tint = if (focused || error) accent else c.onSurfaceVariant)
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
-                        val floating = focused || value.isNotEmpty()
-                        if (floating) Text(
-                            label, color = if (error || focused) accent else c.onSurfaceVariant,
-                            fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium
-                        )
-                        Box {
-                            if (!floating && value.isEmpty()) Text(
-                                label, color = c.onSurfaceVariant, fontSize = 15.sp, lineHeight = 21.sp
-                            )
-                            input()
-                        }
-                    }
-                    trailing?.invoke(this)
-                }
+                trailing?.invoke(this)
             }
-        })
+        }
+    }
+    if (editor == null) {
+        BasicTextField(value, update, interactionSource = source, minLines = minLines, maxLines = maxLines,
+            singleLine = !multi, cursorBrush = SolidColor(accent), textStyle = style, keyboardOptions = options,
+            keyboardActions = actions, visualTransformation = transformation, modifier = modifier, decorationBox = decoration)
+    } else {
+        BasicTextField(editor.value, editor.update, readOnly = editor.readOnly, interactionSource = source,
+            minLines = minLines, maxLines = maxLines, cursorBrush = SolidColor(accent), textStyle = style,
+            keyboardOptions = options, keyboardActions = actions, modifier = modifier, decorationBox = decoration)
+    }
 }
 
 @Composable

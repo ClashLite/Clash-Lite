@@ -4,6 +4,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
 }
 
+// Keep one ABI in each APK. Other targets must not overwrite the ARM64
+// Dev APK or leave native objects in its generated source directory.
+val runtimeAbi = providers.gradleProperty("clashLiteAbi").getOrElse("arm64-v8a")
+require(runtimeAbi in setOf("arm64-v8a", "armeabi-v7a", "x86_64")) { "Unsupported ABI: $runtimeAbi" }
+if (runtimeAbi != "arm64-v8a") {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/abi/$runtimeAbi"))
+}
+val concordCli = providers.gradleProperty("clashLiteConcord").orNull?.let {
+    rootDir.parentFile.resolve(it).also { path ->
+        require(path.isFile && path.resolveSibling("libconcord.so").isFile) {
+            "Expected a Concord CLI and sibling libconcord.so for $runtimeAbi"
+        }
+    }
+}
+
 // Official identity is opt-in and never signs or installs anything. Only release
 // tasks exist in this configuration. The default build remains the independent Dev.
 val upgradeCode = providers.gradleProperty("clashLiteUpgradeCode").orNull?.toInt()?.also {
@@ -20,6 +35,7 @@ val measureDev = providers.gradleProperty("clashLiteMeasureDev").orNull?.toBoole
 val sharedCore = providers.gradleProperty("clashLiteSharedCore").orNull?.let {
     rootDir.parentFile.resolve(it).also { path -> require(path.isFile) { "Missing shared Concord input" } }
 }
+require(sharedCore == null || concordCli == null) { "Select one Concord source" }
 require(!measureDev || upgradeCode == null) { "Dev measurements cannot use the upgrade identity" }
 require(sharedCore == null || measureDev) { "Shared Concord requires -PclashLiteMeasureDev=true" }
 val clientVersion = rootDir.parentFile.resolve("Cargo.toml").readLines()
@@ -56,7 +72,7 @@ android {
     defaultConfig {
         applicationId = if (upgradeCode == null) "app.clashlite.android" else "app.clashlite"
         manifestPlaceholders["clashLiteLabel"] = if (upgradeCode == null) "ClashLite Dev" else "ClashLite"
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += runtimeAbi }
         minSdk = runtimeApi
         targetSdk = 36
         versionCode = upgradeCode ?: 5
@@ -120,10 +136,11 @@ dependencies {
 val prepareEngine by tasks.registering(Exec::class) {
     workingDir(rootDir.parentFile)
     commandLine(providers.gradleProperty("python").orElse("python").get(),
-        "scripts/android_compose.py", "--min-api", runtimeApi.toString(),
+        "scripts/android_compose.py", "--abi", runtimeAbi, "--min-api", runtimeApi.toString(),
         "--output", layout.buildDirectory.dir("generated/engine").get().asFile)
     if (upgradeCode != null) args("--upgrade-code", upgradeCode.toString())
     if (sharedCore != null) args("--shared-core", sharedCore)
+    if (concordCli != null) args("--concord", concordCli)
 }
 tasks.named("preBuild") { dependsOn(prepareEngine, androidNotices) }
 
@@ -133,6 +150,7 @@ val verifyDevRuntime by tasks.registering(Exec::class) {
     dependsOn("package$variantSuffix")
     workingDir(rootDir.parentFile)
     commandLine(providers.gradleProperty("python").orElse("python").get(), "scripts/android_compose.py",
+        "--abi", runtimeAbi, "--min-api", runtimeApi.toString(),
         "--output", layout.buildDirectory.dir("generated/engine").get().asFile,
         "--verify-apk", layout.buildDirectory.file("outputs/apk/$devVariant/app-$devVariant.apk").get().asFile)
 }

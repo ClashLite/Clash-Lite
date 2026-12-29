@@ -1,8 +1,9 @@
-"""Build the ARM64 Compose Dev runtime using the same prepared inputs as NSH."""
+"""Build a single-ABI Compose runtime using the same prepared inputs as NSH."""
 import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ import android_compact
 from android import (
     ABI_TARGETS, CONCORD_AAR, LAST_RELEASE_CODE, SHARED_JNI_SYMBOLS, ROOT,
     find_readelf, resolve_sdk_and_ndk, verify_concord_binary, package_runtime,
-    _read_geodata_lock, package_geodata_aar, sha256_file,
+    _read_geodata_lock, package_geodata_aar, sha256_file, validate_android_concord_elf,
 )
 
 ABI = "arm64-v8a"
@@ -41,20 +42,85 @@ def check_alignment(headers: str, name: str) -> None:
         raise SystemExit(f"{name} requires 16 KiB aligned ELF LOAD segments")
 
 
-def verify_packaged(output: Path, apk: Path) -> None:
+def api_note(notes: str) -> int | None:
+    match = re.search(r"NT_ANDROID_TYPE_IDENT\s+description data:\s*((?:[\da-fA-F]{2}\s+){4})", notes)
+    return int.from_bytes(bytes.fromhex(match[1]), "little") if match else None
+
+
+def has_elf_tls(headers: str) -> bool:
+    # AArch64 TLSDESC can have no undefined symbol. API 26-28 lack ELF TLS.
+    return any(line.split()[:1] == ["TLS"] for line in headers.splitlines())
+
+
+def check_elf(headers: str, name: str, abi: str, min_api: int) -> None:
+    validate_android_concord_elf(headers, abi)
+    check_alignment(headers, name)
+    if min_api < 29 and has_elf_tls(headers):
+        raise SystemExit(f"{name}: ELF TLS requires API 29 or newer")
+    level = api_note(headers)
+    if level is not None and level > min_api:
+        raise SystemExit(f"{name} built for API {level} exceeds minSdk {min_api}. Rebuild with the matching NDK target.")
+
+
+def check_payload(bundle: zipfile.ZipFile, min_api: int) -> None:
+    """Check the installed payload, including all secondary DEX files and bundled offline rules."""
+    entries = bundle.namelist()
+    dex = [name for name in entries if re.fullmatch(r"classes\d*\.dex", name)]
+    expected = {"classes.dex", *(f"classes{i}.dex" for i in range(2, len(dex) + 1))}
+    if len(dex) != len(expected) or set(dex) != expected:
+        raise SystemExit("Missing or duplicate DEX files")
+    versions = {b"035", b"037", b"038"}
+    if min_api >= 28:
+        versions.add(b"039")
+    for name in dex:
+        with bundle.open(name) as src:
+            if src.read(8) not in {b"dex\n" + v + b"\0" for v in versions}:
+                raise SystemExit(f"Invalid DEX version in {name} for minSdk {min_api}")
+
+    locked = _read_geodata_lock()
+    if not locked:
+        raise SystemExit("Missing Geo lock entries")
+    limit = 64 * 1024 * 1024
+    for name, digest in locked:
+        path = f"assets/geo/{name}"
+        if entries.count(path) != 1 or not 0 < bundle.getinfo(path).file_size <= limit:
+            raise SystemExit(f"Missing, duplicate or oversized Geo asset: {name}")
+        raw = bundle.read(path)
+        if raw.startswith(b"CLB1"):
+            length = int.from_bytes(raw[4:8], "big")
+            if not 0 < length <= limit:
+                raise SystemExit(f"Invalid compact Geo length: {name}")
+            import brotli  # Already required to generate the optional compact AAR.
+            try:
+                raw = brotli.decompress(raw[8:])
+            except brotli.error as exc:
+                raise SystemExit(f"Invalid compact Geo data: {name}") from exc
+            if len(raw) != length:
+                raise SystemExit(f"Truncated compact Geo data: {name}")
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise SystemExit(f"Geo digest differs from geodata.lock: {name}")
+
+
+def verify_packaged(output: Path, apk: Path, abi: str = ABI, min_api: int = 29) -> None:
     """AGP must not rewrite the binaries after Rust has pinned the engine digest."""
     with zipfile.ZipFile(apk) as bundle:
+        check_payload(bundle, min_api)
         entries = bundle.namelist()
+        native = [e for e in entries if e.startswith("lib/") and e.endswith(".so")]
+        if any(not e.startswith(f"lib/{abi}/") for e in native) or len(native) != len(set(native)):
+            raise SystemExit(f"Mixed or duplicate native entries, expected only {abi}")
+        if (f"lib/{abi}/libhev-socks5-tunnel.so" in native) != (min_api >= 29):
+            raise SystemExit(f"Unexpected tunnel relay selection for minSdk {min_api}")
         for name in RUNTIME:
-            member = f"lib/{ABI}/{name}"
+            member = f"lib/{abi}/{name}"
             if entries.count(member) != 1:
                 raise SystemExit(f"Expected one {member}")
-            with bundle.open(member) as f, (output / ABI / name).open("rb") as src:
+            with bundle.open(member) as f, (output / abi / name).open("rb") as src:
                 if hashlib.file_digest(f, "sha256").digest() != hashlib.file_digest(src, "sha256").digest():
                     raise SystemExit(f"Packaged binary changed after verification: {name}")
         if any(item.endswith("/libnsh.so") for item in entries):
             raise SystemExit("Unexpected NSH in the Compose package")
-    print(f"Verified {len(RUNTIME)} Android runtime libraries in {apk.name}")
+    print(f"Verified {len(RUNTIME)} {abi} runtime libraries in {apk.name}")
 
 
 def engine_environment(source: dict[str, str], upgrade_code: int | None) -> dict[str, str]:
@@ -64,10 +130,10 @@ def engine_environment(source: dict[str, str], upgrade_code: int | None) -> dict
     return {**source, "CLASHLITE_OFFICIAL_RELEASE": "1" if upgrade_code is not None else "0"}
 
 
-def engine_toolchain(tools: Path, min_api: int, upgrade_code: int | None) -> dict[str, str]:
+def engine_toolchain(tools: Path, min_api: int, upgrade_code: int | None, abi: str = ABI) -> dict[str, str]:
     if min_api != 29 and not (min_api == 26 and upgrade_code is None):
         raise SystemExit("Only the isolated Compose Dev supports the API 26 experiment")
-    target, prefix = ABI_TARGETS[ABI]
+    target, prefix = ABI_TARGETS[abi]
     key = target.replace("-", "_")
     suffix = ".cmd" if os.name == "nt" else ""
     compiler = tools / f"{prefix}{min_api}-clang{suffix}"
@@ -92,7 +158,15 @@ def compact_geo(output: Path) -> None:
     package_geodata_aar(directory, output, [name for name, _ in entries], compact=True)
 
 
-def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: int | None) -> Path:
+def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: int | None,
+                   abi: str = ABI, concord: Path | None = None) -> Path:
+    if concord is not None:
+        if shared is not None:
+            raise SystemExit("Select one Concord source")
+        # Never repack the default AAR just to switch the architecture.
+        archive = stage / "runtime.aar"
+        package_runtime(concord.resolve(strict=True), abi, ndk, out_aar=archive)
+        return archive
     if shared is None:
         return CONCORD_AAR
     if upgrade_code is not None:
@@ -100,32 +174,36 @@ def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: in
     # Reuse the NSH CLI launcher, JNI bridge and export checks. All generated
     # paths are private to this invocation. Never overwrite android/libs.
     linked = stage / "linked"
-    android_compact.link(shared.resolve(strict=True), linked, ABI, ndk)
+    android_compact.link(shared.resolve(strict=True), linked, abi, ndk)
     archive = stage / "shared.aar"
-    package_runtime(linked / "concord", ABI, ndk, out_aar=archive)
+    package_runtime(linked / "concord", abi, ndk, out_aar=archive)
     return archive
 
 
-def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shared: Path | None = None) -> None:
-    if shared is None and not CONCORD_AAR.is_file():
+def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shared: Path | None = None,
+          abi: str = ABI, concord: Path | None = None) -> None:
+    if shared is None and concord is None and not CONCORD_AAR.is_file():
         raise SystemExit("Prepare Concord, Geo and hev inputs with scripts/android.py prepare first")
     _, ndk = resolve_sdk_and_ndk()
     readelf = find_readelf(ndk)
     if readelf is None:
         raise SystemExit("Android NDK readelf required")
     tools = readelf.parent
-    target, prefix = ABI_TARGETS[ABI]
+    target, prefix = ABI_TARGETS[abi]
     suffix = ".exe" if os.name == "nt" else ""
-    compilers = engine_toolchain(tools, min_api, upgrade_code)
+    compilers = engine_toolchain(tools, min_api, upgrade_code, abi)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp)
-        archive = engine_archive(stage, ndk, shared, upgrade_code)
+        archive = engine_archive(stage, ndk, shared, upgrade_code, abi, concord)
         with zipfile.ZipFile(archive) as bundle:
             for lib in PREBUILT:
-                with bundle.open(f"jni/{ABI}/{lib}") as src, (stage / lib).open("wb") as dest:
+                entry = f"jni/{abi}/{lib}"
+                if bundle.namelist().count(entry) != 1:
+                    raise SystemExit(f"Missing or duplicate {entry}. Supply --concord for {abi}.")
+                with bundle.open(entry) as src, (stage / lib).open("wb") as dest:
                     shutil.copyfileobj(src, dest)
-                checksum = verify_concord_binary(stage / lib, ABI, ndk)
+                checksum = verify_concord_binary(stage / lib, abi, ndk)
                 if lib == "libconcord.so":
                     digest = checksum
         env = engine_environment(dict(os.environ), upgrade_code)
@@ -149,19 +227,22 @@ def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shar
             "-Wall", "-Wextra", "-Werror", "-Wl,-z,max-page-size=16384", "-Wl,-z,defs",
             "-DCLASHLITE_COMPOSE", ROOT / "android/native/enhance.c", "-ldl", "-o", stage / "libenhance.so",
         ], check=True)
-        (output / ABI).mkdir(exist_ok=True)
+        (output / abi).mkdir(exist_ok=True)
         for file in stage.glob("*.so"):
-            check_alignment(subprocess.check_output([readelf, "-lW", file], text=True), file.name)
+            headers = subprocess.check_output([readelf, "-h", "-lW", "-d", "-n", file], text=True)
+            check_elf(headers, file.name, abi, min_api)
         for file in stage.glob("*.so"):
-            file.replace(output / ABI / file.name)
+            file.replace(output / abi / file.name)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--abi", default=ABI, choices=tuple(ABI_TARGETS))
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--verify-apk", type=Path)
     actions.add_argument("--compact-geo", action="store_true", help="Write a separate AAR for Dev measurement")
+    actions.add_argument("--concord", type=Path, help="Target ABI CLI with sibling libconcord.so")
     actions.add_argument("--shared-core", type=Path, help="Trusted local CLI + JNI library from android_compact.py")
     parser.add_argument("--upgrade-code", type=int, help="Explicit official identity for an unsigned upgrade candidate")
     parser.add_argument("--min-api", type=int, choices=(26, 29), default=29)
@@ -171,6 +252,6 @@ if __name__ == "__main__":
             raise SystemExit("Geo experiment is limited to the isolated Dev")
         compact_geo(args.output)
     elif args.verify_apk:
-        verify_packaged(args.output, args.verify_apk)
+        verify_packaged(args.output, args.verify_apk, args.abi, args.min_api)
     else:
-        build(args.output, args.upgrade_code, args.min_api, args.shared_core)
+        build(args.output, args.upgrade_code, args.min_api, args.shared_core, args.abi, args.concord)
