@@ -1,0 +1,333 @@
+//! CPUI frontend: pure-CPU, animation-free counterpart of the NSH frontend.
+//! `run()` is selected by `main.rs` from `--ui`, the crash guard, or the
+//! saved `Preferences::ui_backend`.
+
+// Wave 2 page tracks consume the slots below; until then most shared
+// controls are intentionally not yet called from pages.
+#[allow(dead_code)]
+pub mod components;
+pub mod pages;
+#[cfg(feature = "ui-preview")]
+pub mod preview;
+pub mod shell;
+#[allow(dead_code)]
+pub mod shortcuts;
+#[allow(dead_code)]
+pub mod state;
+pub mod theme;
+pub mod toast;
+#[allow(dead_code)]
+pub mod tray;
+
+use clashlite::commands;
+use clashlite::preferences::{Change, Page, UiBackend};
+use clashlite::service::{Message, Status};
+use cpui::{App, AppControl, Options, Ui, Waker, Window};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+#[cfg(test)]
+mod tests;
+
+pub const APP_ID: &str = "app.clashlite.desktop";
+
+#[allow(dead_code)]
+pub struct CpuiApp {
+    pub status: Arc<Status>,
+    pub rev: u64,
+    pub page: Page,
+    pub settings_tab: usize,
+    pub sidebar_collapsed: bool,
+    pub drafts: state::Drafts,
+    pub toasts: Vec<toast::Toast>,
+    pub assets: components::IconCache,
+    pub tray: tray::TrayState,
+    pub shortcuts: shortcuts::ShortcutsState,
+    pub waker: Option<Waker>,
+    pub dir: PathBuf,
+    pub helper_mode: bool,
+    pub hide_requested: bool,
+    pub quit_requested: bool,
+    ever_had_window: bool,
+    first_frame_done: bool,
+    crash_guard_path: Option<PathBuf>,
+}
+
+impl CpuiApp {
+    pub fn new(dir: PathBuf, page: Page, visible: bool) -> Self {
+        let status = clashlite::session::status();
+        let mut app = Self::for_test_with_status(status);
+        app.dir = dir;
+        app.page = page;
+        let _ = visible;
+        #[cfg(target_os = "macos")]
+        {
+            app.helper_mode = clashlite::mac_lite::is_helper_process();
+        }
+        app
+    }
+
+    #[allow(dead_code)]
+    pub fn for_test() -> Self {
+        Self::for_test_with_status(Arc::new(Status::default()))
+    }
+
+    pub fn for_test_with_status(status: Arc<Status>) -> Self {
+        let ui_engine_index = match status.prefs.ui_backend {
+            UiBackend::Cpui => 1,
+            UiBackend::Nsh => 0,
+        };
+        Self {
+            page: status.prefs.page,
+            drafts: state::Drafts {
+                ui_engine_index,
+                ..state::Drafts::default()
+            },
+            status,
+            rev: 0,
+            settings_tab: 0,
+            sidebar_collapsed: false,
+            toasts: Vec::new(),
+            assets: components::IconCache::default(),
+            #[cfg(target_os = "macos")]
+            tray: tray::TrayState,
+            #[cfg(not(target_os = "macos"))]
+            tray: tray::TrayState::default(),
+            shortcuts: shortcuts::ShortcutsState::default(),
+            waker: None,
+            dir: PathBuf::from("."),
+            helper_mode: false,
+            hide_requested: false,
+            quit_requested: false,
+            ever_had_window: false,
+            first_frame_done: false,
+            crash_guard_path: None,
+        }
+    }
+
+    pub fn navigate(&mut self, page: Page) {
+        if self.page != page {
+            self.page = page;
+            clashlite::session::set_page(page);
+            clashlite::session::send(Message::Set(Change::Open(page)));
+        }
+    }
+
+    pub fn notify(&mut self, level: toast::ToastLevel, message: impl Into<String>) {
+        self.toasts
+            .push(toast::Toast::new(level, message, Instant::now()));
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+    }
+
+    fn sync_status(&mut self) {
+        let status = clashlite::session::status();
+        if !Arc::ptr_eq(&status, &self.status) {
+            self.status = status;
+            self.rev = self.rev.wrapping_add(1);
+        }
+        if let Some((level, message)) = clashlite::session::take_toast_event() {
+            let level = match level {
+                clashlite::session::ToastLevel::Success => toast::ToastLevel::Success,
+                clashlite::session::ToastLevel::Warn => toast::ToastLevel::Warn,
+                clashlite::session::ToastLevel::Error => toast::ToastLevel::Error,
+                _ => toast::ToastLevel::Info,
+            };
+            self.notify(level, message);
+        }
+    }
+
+    fn apply_shortcut(
+        &mut self,
+        action: clashlite::preferences::ShortcutAction,
+        app: &mut AppControl<'_>,
+    ) {
+        use clashlite::preferences::ShortcutAction;
+        match action {
+            ShortcutAction::Show => show_main_window(app, &self.status),
+            ShortcutAction::System => toggle_command("system", &self.status.clone()),
+            ShortcutAction::Tun => toggle_command("tun", &self.status.clone()),
+            ShortcutAction::NextMode => {
+                let modes = clashlite::proxy::ProxyMode::ALL;
+                let next = modes
+                    .iter()
+                    .position(|m| *m == self.status.mode)
+                    .map(|i| modes[(i + 1) % modes.len()]);
+                if let Some(mode) = next {
+                    clashlite::session::send(Message::Proxy(clashlite::proxy::Request::Mode(mode)));
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn toggle_command(key: &str, status: &Status) {
+    if let Some(msg) = commands::command(key, status) {
+        clashlite::session::send(msg);
+    }
+}
+
+fn show_main_window(app: &mut AppControl<'_>, status: &Status) {
+    if app.windows().contains(&Window::MAIN) {
+        app.focus_window(Window::MAIN);
+    } else {
+        app.open_window(
+            Window::MAIN,
+            window_options(status.prefs.dark, status.prefs.accent, true),
+        );
+    }
+}
+
+impl App for CpuiApp {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.hide_requested {
+            self.hide_requested = false;
+            ui.hide_window();
+            return;
+        }
+        toast::prune(&mut self.toasts, Instant::now());
+        let current = ui.theme();
+        let palette = theme::Palette::from_theme(&current, self.status.prefs.accent);
+        shell::render(ui, self, &palette);
+        if !self.first_frame_done {
+            self.first_frame_done = true;
+            if let Some(path) = self.crash_guard_path.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.waker.is_none() {
+            let waker = app.waker();
+            clashlite::session::set_ui_waker({
+                let waker = waker.clone();
+                move || waker.wake()
+            });
+            self.waker = Some(waker);
+        }
+        if !app.windows().is_empty() {
+            self.ever_had_window = true;
+        }
+        self.sync_status();
+        if app.reopened() {
+            show_main_window(app, &self.status.clone());
+        }
+        // Tray (Windows/Linux) and global shortcuts.
+        self.tray.sync(app, &self.status.clone());
+        if self.tray.handle_events(app, &self.status.clone()) {
+            self.quit_requested = true;
+            clashlite::session::send(Message::Quit);
+            app.quit();
+            return;
+        }
+        if let Some(waker) = self.waker.clone() {
+            let prefs = self.status.prefs;
+            self.shortcuts.sync(&prefs, &waker);
+        }
+        for action in self.shortcuts.take_actions() {
+            self.apply_shortcut(action, app);
+        }
+        if clashlite::session::quit_requested() {
+            self.quit_requested = true;
+            app.quit();
+            return;
+        }
+        if clashlite::session::take_local_quit() {
+            self.quit_requested = true;
+            if !self.helper_mode {
+                clashlite::session::send(Message::Quit);
+            }
+            app.quit();
+            return;
+        }
+        // No windows and no tray to raise one from: nothing keeps us alive.
+        // On Wayland the window is destroyed on close while the tray keeps
+        // the app resident, which is exactly the `tray.is_some()` case.
+        if app.windows().is_empty()
+            && self.ever_had_window
+            && !self.tray.is_some()
+            && !self.helper_mode
+        {
+            app.quit();
+        }
+    }
+
+    fn close_requested(&mut self, _window: Window) -> bool {
+        if self.helper_mode {
+            // macOS helper: exiting frees the window memory; the agent and
+            // its tray keep the service running.
+            self.quit_requested = true;
+            return true;
+        }
+        if self.tray.is_some() {
+            self.hide_requested = true;
+            false
+        } else {
+            true
+        }
+    }
+}
+
+pub fn window_options(dark: Option<bool>, accent: Option<u32>, visible: bool) -> Options {
+    Options {
+        title: "Clash Lite".to_owned(),
+        size: (1100.0, 720.0),
+        min_size: Some((
+            crate::ui_shared::tokens::MIN_WINDOW_WIDTH,
+            crate::ui_shared::tokens::MIN_WINDOW_HEIGHT,
+        )),
+        integrated_title_bar: true,
+        appearance: theme::appearance(dark),
+        themes: theme::build_themes(accent),
+        fonts: theme::fonts(),
+        app_id: Some(APP_ID.to_owned()),
+        visible,
+        ..Options::new("Clash Lite")
+    }
+}
+
+/// Runs the CPUI event loop. Returns an error string for `main` to print.
+pub fn run(dir: PathBuf, page: Page, visible: bool) -> Result<(), String> {
+    let mut app = CpuiApp::new(dir.clone(), page, visible);
+    if app.status.prefs.ui_backend == UiBackend::Cpui {
+        // Crash guard: a leftover marker at next launch means this frontend
+        // died before its first frame; `main` falls back to NSH then.
+        let marker = dir.join("cpui-pending");
+        let _ = std::fs::write(&marker, b"1");
+        app.crash_guard_path = Some(marker);
+    }
+    let options = window_options(app.status.prefs.dark, app.status.prefs.accent, visible);
+    let result = if visible {
+        cpui::run(options, app)
+    } else {
+        cpui::run_in_background(options, app)
+    };
+    result.map_err(|e| format!("cpui: {e}"))
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn status_phase_running_detected() {
+        let status = Status {
+            phase: clashlite::service::Phase::Running,
+            ..Status::default()
+        };
+        let app = CpuiApp::for_test_with_status(Arc::new(status));
+        assert_eq!(app.status.phase, clashlite::service::Phase::Running);
+        assert_eq!(app.drafts.ui_engine_index, 0);
+    }
+
+    #[test]
+    fn cpui_preference_selects_engine_index() {
+        let mut status = Status::default();
+        status.prefs.ui_backend = UiBackend::Cpui;
+        let app = CpuiApp::for_test_with_status(Arc::new(status));
+        assert_eq!(app.drafts.ui_engine_index, 1);
+    }
+}
