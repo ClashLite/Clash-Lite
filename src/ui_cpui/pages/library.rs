@@ -10,7 +10,7 @@ use crate::ui_cpui::toast::ToastLevel;
 use crate::ui_shared::tokens;
 use clashlite::service::{Message, Phase};
 use clashlite::subscriptions::{Card, FetchVia, Operation, Source};
-use cpui::{FileDialog, Sizing, Style, Ui};
+use cpui::{FileDialog, IconName, Sizing, Style, Ui};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -591,7 +591,12 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 ui.dropdown_menu(&new_resp)
                     .align(cpui::Align::End)
                     .children(|ui| {
-                        if ui.menu_item(f.local_file).disabled(!ready).clicked() {
+                        if ui
+                            .menu_item(f.local_file)
+                            .icon(IconName::Folder)
+                            .disabled(!ready)
+                            .clicked()
+                        {
                             ui.show_file_dialog(
                                 "library-local",
                                 FileDialog::open_file().title(f.pick_title.to_owned()),
@@ -599,13 +604,19 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         }
                         if ui
                             .menu_item(clashlite::i18n::t().studio.new_custom)
+                            .icon(IconName::FilePlus)
                             .disabled(!ready)
                             .clicked()
                         {
                             open_blank();
                             app.drafts.open_dialog("library-editor");
                         }
-                        if ui.menu_item(f.paste).disabled(!ready).clicked() {
+                        if ui
+                            .menu_item(f.paste)
+                            .icon(IconName::FileText)
+                            .disabled(!ready)
+                            .clicked()
+                        {
                             match ui.clipboard_text() {
                                 Some(text) if !text.trim().is_empty() => {
                                     open_blank();
@@ -619,13 +630,23 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             }
                         }
                         ui.menu_separator();
-                        if ui.menu_item(f.qr_import).disabled(!ready).clicked() {
+                        if ui
+                            .menu_item(f.qr_import)
+                            .icon(IconName::FileImage)
+                            .disabled(!ready)
+                            .clicked()
+                        {
                             ui.show_file_dialog(
                                 "library-qr-file",
                                 FileDialog::open_file().title(f.qr_pick_title.to_owned()),
                             );
                         }
-                        if ui.menu_item(f.qr_clipboard).disabled(!ready).clicked() {
+                        if ui
+                            .menu_item(f.qr_clipboard)
+                            .icon(IconName::Clipboard)
+                            .disabled(!ready)
+                            .clicked()
+                        {
                             match ui.clipboard_image() {
                                 Some(image) => match clashlite::qr::decode_bytes(image.png()) {
                                     Ok(payload) => apply_qr_payload(app, payload),
@@ -633,6 +654,14 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 },
                                 None => app.notify(ToastLevel::Warn, f.qr_clipboard_empty),
                             }
+                        }
+                        ui.menu_separator();
+                        if ui
+                            .menu_item(clashlite::i18n::t().studio.nodes)
+                            .icon(IconName::Layers)
+                            .clicked()
+                        {
+                            super::features::open(app, 2);
                         }
                     });
                 let remote_count = cards.iter().filter(|c| c.remote).count();
@@ -813,7 +842,9 @@ fn do_import(app: &mut CpuiApp) {
 /// Card secondary menu shared by the `...` trigger and the whole-card
 /// right-click menu (NSH `build_card_menu_items` + `menu_popup_style`:
 /// theme menu panel, `surface` fill, 1px `edge` border, hover-filled
-/// rows, a divider before the red remove item at the end).
+/// rows, a divider before the red remove item at the end). A separator is
+/// emitted only immediately before a section that actually renders an
+/// item (`need_sep` guard), so two never stack and none trails.
 fn card_menu_items(
     ui: &mut Ui<'_>,
     app: &mut CpuiApp,
@@ -823,9 +854,13 @@ fn card_menu_items(
     total_cards: usize,
 ) {
     let f = &clashlite::i18n::t().files;
+    // A separator is owed before the second section; the edit-item guard
+    // below pays it (and clears the flag) only when that item renders.
+    let mut need_sep = true;
     if !card.active
         && ui
             .menu_item(clashlite::i18n::t().common.switch)
+            .icon(IconName::Power)
             .disabled(!ready)
             .clicked()
     {
@@ -833,6 +868,7 @@ fn card_menu_items(
     }
     if ui
         .menu_item(clashlite::i18n::t().common.update)
+        .icon(IconName::Refresh)
         .disabled(!ready)
         .clicked()
     {
@@ -840,6 +876,7 @@ fn card_menu_items(
     }
     if ui
         .menu_item(f.manage_subscription)
+        .icon(IconName::Settings)
         .disabled(!ready)
         .clicked()
     {
@@ -847,38 +884,112 @@ fn card_menu_items(
         open_manage(card);
         app.drafts.open_dialog("library-manage");
     }
-    if ui.menu_item(f.check_title).clicked() {
+    if ui
+        .menu_item(f.check_title)
+        .icon(IconName::ShieldCheck)
+        .clicked()
+    {
         start_check(card.id, card.name.clone(), None);
     }
-    if ui.menu_item(f.history_title).clicked() {
+    if ui
+        .menu_item(f.history_title)
+        .icon(IconName::History)
+        .clicked()
+    {
         start_history(card.id, card.name.clone());
     }
-    ui.menu_separator();
-    if card.local.is_some() && ui.menu_item(f.edit_file).disabled(!ready).clicked() {
-        open_editor(card);
-        app.drafts.open_dialog("library-editor");
+    // Second section: local-file edit (only when the card has one), then
+    // enhance and copy-custom, which NSH always renders.
+    if card.local.is_some() {
+        if need_sep {
+            ui.menu_separator();
+            need_sep = false;
+        }
+        if ui
+            .menu_item(f.edit_file)
+            .icon(IconName::Edit)
+            .disabled(!ready)
+            .clicked()
+        {
+            open_editor(card);
+            app.drafts.open_dialog("library-editor");
+        }
     }
-    if total_cards > 1 {
+    if need_sep {
         ui.menu_separator();
-        if idx > 0 && ui.menu_item(f.pin_top).disabled(!ready).clicked() {
+    }
+    let applied = card
+        .draft
+        .as_ref()
+        .is_some_and(|(key, _)| key.starts_with("enhanced:"));
+    let enhance_label = if applied {
+        clashlite::features::enhance::i18n::tr("enhance.ui.open_applied")
+    } else {
+        clashlite::i18n::t().studio.enhance
+    };
+    if ui
+        .menu_item(enhance_label)
+        .icon(IconName::Sparkle)
+        .clicked()
+    {
+        super::features::open(app, 0);
+    }
+    if ui
+        .menu_item(clashlite::i18n::t().studio.copy_custom)
+        .icon(IconName::Copy)
+        .disabled(!ready)
+        .clicked()
+    {
+        super::features::open(app, 2);
+    }
+    // Reorder section: only when it renders at least one item.
+    need_sep = true;
+    if total_cards > 1 && (idx > 0 || idx + 1 < total_cards) {
+        if need_sep {
+            ui.menu_separator();
+        }
+        if idx > 0
+            && ui
+                .menu_item(f.pin_top)
+                .icon(IconName::Pin)
+                .disabled(!ready)
+                .clicked()
+        {
             submit(Operation::Reorder { id: card.id, to: 0 });
         }
-        if idx > 0 && ui.menu_item(f.move_up).disabled(!ready).clicked() {
+        if idx > 0
+            && ui
+                .menu_item(f.move_up)
+                .icon(IconName::ArrowUp)
+                .disabled(!ready)
+                .clicked()
+        {
             submit(Operation::Reorder {
                 id: card.id,
                 to: idx - 1,
             });
         }
-        if idx + 1 < total_cards && ui.menu_item(f.move_down).disabled(!ready).clicked() {
+        if idx + 1 < total_cards
+            && ui
+                .menu_item(f.move_down)
+                .icon(IconName::ArrowDown)
+                .disabled(!ready)
+                .clicked()
+        {
             submit(Operation::Reorder {
                 id: card.id,
                 to: idx + 1,
             });
         }
     }
-    ui.menu_separator();
+    // Remove always renders, so its divider is always due here.
+    need_sep = true;
+    if need_sep {
+        ui.menu_separator();
+    }
     if ui
         .menu_item(clashlite::i18n::t().common.remove)
+        .icon(IconName::Trash)
         .disabled(!ready)
         .danger()
         .clicked()
@@ -1074,7 +1185,7 @@ fn render_card(
             }
         });
         if quota.has_details() {
-            render_quota(ui, pal, &quota);
+            render_quota(ui, app, pal, &quota);
         }
     });
     if let Some(resp) = &card_resp {
@@ -1084,49 +1195,72 @@ fn render_card(
     }
 }
 
-fn render_quota(ui: &mut Ui<'_>, pal: &Palette, q: &Quota) {
+/// NSH `quota_body`: bottom-aligned stats row (12px gap) with a bold
+/// remaining figure, a spacer pushing the calendar expiry to the right
+/// edge, then a thin bar filled by the *remaining* ratio 10px below,
+/// carrying used/percent in its tooltip (no inline usage or `%` line).
+fn render_quota(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, q: &Quota) {
     let f = &clashlite::i18n::t().files;
-    ui.column().gap(4.0).children(|ui| {
-        ui.row().gap(8.0).items_end().children(|ui| {
-            if q.total > 0 {
-                let (num, unit) = split_metric(bytes(q.remain));
-                let suffix = if unit.is_empty() {
-                    f.remaining_unit_suffix.to_owned()
-                } else {
-                    format!("{unit} {}", f.remaining_unit_suffix)
-                };
-                ui.text(num)
-                    .text_size(tokens::TEXT_PAGE)
-                    .font_semibold()
-                    .text_color(if q.near_limit { pal.warn } else { pal.ink });
-                ui.text(suffix)
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-                ui.text(f.usage(bytes(q.used), bytes(q.total)).to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            } else if q.used > 0 {
-                ui.text(f.used(bytes(q.used)).to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            }
-            if let Some(date) = &q.expiry {
-                let label = if q.expired {
-                    f.expired(date.clone())
-                } else {
-                    f.expires(date.clone())
-                };
-                ui.text(label.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(if q.expired { pal.danger } else { pal.muted });
-            }
-        });
+    let has_left = q.total > 0 || q.used > 0;
+    ui.column().gap(0.0).children(|ui| {
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(12.0)
+            .items_end()
+            .children(|ui| {
+                if q.total > 0 {
+                    let (num, unit) = split_metric(bytes(q.remain));
+                    let suffix = if unit.is_empty() {
+                        f.remaining_unit_suffix.to_owned()
+                    } else {
+                        format!("{unit} {}", f.remaining_unit_suffix)
+                    };
+                    ui.row().gap(6.0).items_end().children(|ui| {
+                        ui.text(num)
+                            .text_size(tokens::TEXT_PAGE)
+                            .font_bold()
+                            .text_color(if q.near_limit { pal.warn } else { pal.ink });
+                        ui.text(suffix)
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted);
+                    });
+                } else if q.used > 0 {
+                    ui.text(f.used(bytes(q.used)).to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                }
+                if has_left && q.expiry.is_some() {
+                    ui.spacer();
+                }
+                if let Some(date) = &q.expiry {
+                    let color = if q.expired { pal.danger } else { pal.muted };
+                    let label = if q.expired {
+                        f.expired(date.clone())
+                    } else {
+                        f.expires(date.clone())
+                    };
+                    ui.row().gap(6.0).items_center().children(|ui| {
+                        if let Some(bitmap) = app.assets.bitmap(
+                            "calendar",
+                            include_str!("../../../assets/ui/calendar.svg"),
+                            28,
+                            Some(color),
+                        ) {
+                            ui.image(&bitmap).size(14.0, 14.0).alt(label.clone());
+                        }
+                        ui.text(label)
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(color);
+                    });
+                }
+            });
         if q.total > 0 {
-            let frac = (q.used as f64 / q.total as f64).clamp(0.0, 1.0);
-            let _ = ui.progress(frac);
-            ui.text(format!("{}%", q.percent))
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.muted);
+            let ratio = (q.remain as f64 / q.total as f64).clamp(0.0, 1.0);
+            let tip = f.usage_tooltip(bytes(q.total), bytes(q.used), q.percent, bytes(q.remain));
+            ui.container(Style::column().w(Sizing::FILL).pt(10.0))
+                .children(|ui| {
+                    let _ = ui.progress(ratio).tooltip(tip);
+                });
         }
     });
 }

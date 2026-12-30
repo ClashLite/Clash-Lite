@@ -16,7 +16,9 @@ use crate::ui_shared::tokens;
 use clashlite::preferences::{Change, Page};
 use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
 use clashlite::service::{Message, Phase, Status};
-use cpui::{Color, FillRule, Path, Rect, Response, Sizing, StrokeStyle, Style, Ui};
+use cpui::{
+    Color, CursorIcon, FillRule, LineCap, Path, Rect, Response, Sizing, StrokeStyle, Style, Ui,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -1174,10 +1176,15 @@ fn group_keycap(
             gt.node_count(g.members.len())
         )
     };
+    // NSH keycap tones: stamp (chosen) / rim (unchosen) micro-indicator.
+    // `pal.edge` is near-invisible in dark mode, so pin the exact NSH
+    // 11x2 top-left dash colors: 0x84bdfd/0x1c67ca chosen, 0x464d59/0xd7dce4 idle.
+    let stamp = Color::hex(if pal.dark { 0x84bdfd } else { 0x1c67ca });
+    let rim = Color::hex(if pal.dark { 0x464d59 } else { 0xd7dce4 });
     let tint = if chosen { pal.accent } else { pal.muted };
     let icon = app.assets.bitmap(&g.name, keycap_icon(g), 32, Some(tint));
     let cap = Style::row()
-        .gap(6.0)
+        .gap(8.0)
         .items_center()
         .justify_center()
         .rounded(tokens::SUBCARD_RADIUS)
@@ -1211,20 +1218,19 @@ fn group_keycap(
                 .w(11.0)
                 .h(2.0)
                 .rounded(3.0)
-                .bg(if chosen { pal.accent } else { pal.edge }),
+                .bg(if chosen { stamp } else { rim }),
         )
         .children(|_| {});
         if let Some(bitmap) = &icon {
             ui.image(bitmap).size(16.0, 16.0).alt(g.name.clone());
         }
         {
-            let text = ui
-                .text(g.name.clone())
+            // NSH keycap label is Medium in both states (chosen MEDIUM,
+            // idle `weight_medium()`).
+            ui.text(g.name.clone())
                 .text_size(tokens::TEXT_BODY)
-                .text_color(if chosen { pal.accent } else { pal.ink });
-            if chosen {
-                text.font_medium();
-            }
+                .text_color(if chosen { pal.accent } else { pal.ink })
+                .font_medium();
         }
         let resp = c::overlay_response(ui, &g.name, true, Some(tip.clone()));
         response = Some(resp);
@@ -1553,9 +1559,11 @@ fn group_board(
             }
         });
     } else if expanded {
-        let names: Vec<String> = members.iter().map(|n| (*n).clone()).collect();
-        let row_count = names.len().div_ceil(fit_cols);
-        let list_height = (win_h - 420.0).clamp(240.0, 900.0);
+        // NSH expanded view uses `ListViewport::Parent`: rows flow into the
+        // outer page scroll, so expanding never shrinks the visible area
+        // into a cramped inner box. Render directly into this column;
+        // only huge groups (>120 rows) fall back to a virtualized list,
+        // and then in a generous box taller than the collapsed page.
         let ctx = NodeCtx {
             group_name: g_name.clone(),
             group_now: group.now.clone(),
@@ -1564,36 +1572,63 @@ fn group_board(
             status: s.clone(),
             chains: chains.clone(),
         };
-        let names_ref: &Vec<String> = &names;
-        let app_ref: &mut CpuiApp = app;
-        ui.list(row_count)
-            .estimated_row_height(if list_view { 48.0 } else { 68.0 })
-            .h(list_height)
-            .show(|ui, row| {
-                let start = row * fit_cols;
-                let Some(chunk) = names_ref.get(start..(start + fit_cols).min(names_ref.len()))
-                else {
-                    return;
-                };
-                if list_view {
-                    let n = &chunk[0];
-                    ui.container(Style::column().w(Sizing::FILL).pb(6.0))
-                        .children(|ui| {
-                            node_row(ui, app_ref, pal, &ctx, n, running);
-                        });
-                } else {
-                    ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
-                        for n in chunk {
-                            ui.container(Style::column().fill()).children(|ui| {
-                                node_card(ui, app_ref, pal, &ctx, n, running);
+        let row_count = members.len().div_ceil(fit_cols);
+        if row_count > 120 {
+            let names: Vec<String> = members.iter().map(|n| (*n).clone()).collect();
+            let list_height = (win_h - 320.0).clamp(560.0, 1200.0);
+            let names_ref: &Vec<String> = &names;
+            let app_ref: &mut CpuiApp = app;
+            ui.list(row_count)
+                .estimated_row_height(if list_view { 48.0 } else { 68.0 })
+                .h(list_height)
+                .show(|ui, row| {
+                    let start = row * fit_cols;
+                    let Some(chunk) = names_ref.get(start..(start + fit_cols).min(names_ref.len()))
+                    else {
+                        return;
+                    };
+                    if list_view {
+                        let n = &chunk[0];
+                        ui.container(Style::column().w(Sizing::FILL).pb(6.0))
+                            .children(|ui| {
+                                node_row(ui, app_ref, pal, &ctx, n, running);
                             });
-                        }
-                        for _ in chunk.len()..fit_cols {
-                            ui.container(Style::column().fill()).children(|_| {});
-                        }
-                    });
+                    } else {
+                        ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
+                            for n in chunk {
+                                ui.container(Style::column().fill()).children(|ui| {
+                                    node_card(ui, app_ref, pal, &ctx, n, running);
+                                });
+                            }
+                            for _ in chunk.len()..fit_cols {
+                                ui.container(Style::column().fill()).children(|_| {});
+                            }
+                        });
+                    }
+                });
+        } else if list_view {
+            ui.column().w(Sizing::FILL).gap(6.0).children(|ui| {
+                for n in members.iter() {
+                    node_row(ui, app, pal, &ctx, n, running);
                 }
             });
+        } else {
+            let mut at = 0;
+            while at < members.len() {
+                let chunk = &members[at..(at + fit_cols).min(members.len())];
+                ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
+                    for n in chunk {
+                        ui.container(Style::column().fill()).children(|ui| {
+                            node_card(ui, app, pal, &ctx, n, running);
+                        });
+                    }
+                    for _ in chunk.len()..fit_cols {
+                        ui.container(Style::column().fill()).children(|_| {});
+                    }
+                });
+                at += fit_cols;
+            }
+        }
     } else if list_view {
         ui.column().w(Sizing::FILL).gap(6.0).children(|ui| {
             let ctx = NodeCtx {
@@ -1643,7 +1678,7 @@ fn group_board(
 
     if more {
         let label = if expanded { gt.collapse } else { gt.expand };
-        if c::compact(ui, label, true) {
+        if expand_toggle_button(ui, pal, label) {
             with_groups(|state| toggle_set(&mut state.expanded, &g_name));
         }
     }
@@ -1713,6 +1748,39 @@ fn content_width(ui: &Ui<'_>, app: &CpuiApp) -> f32 {
     // Shell content is capped at CONTENT_MAX_WIDTH inside 16px padding, so
     // wider windows must not inflate the column count past visible width.
     (win_w - sidebar_w - 32.0).clamp(200.0, tokens::CONTENT_MAX_WIDTH)
+}
+
+/// Show-all / collapse toggle for the node grid (NSH `compact` -> `action`:
+/// `BTN_H` tall, CONTROL_RADIUS, `control` fill, 1px `edge` border,
+/// TEXT_SMALL Medium ink label). Wider padding than the shared small
+/// `compact` button so the target is easy to hit under the card grid.
+fn expand_toggle_button(ui: &mut Ui<'_>, pal: &Palette, label: &str) -> bool {
+    let mut clicked = false;
+    c::hover_fill_look(
+        ui.container(
+            Style::row()
+                .h(tokens::BTN_H)
+                .px(16.0)
+                .items_center()
+                .justify_center()
+                .rounded(tokens::CONTROL_RADIUS)
+                .bg(pal.control)
+                .border(1.0, pal.edge),
+        ),
+        pal,
+    )
+    .children(|ui| {
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .font_medium()
+            .text_color(pal.ink);
+        let resp = c::overlay_response(ui, label, true, None);
+        if resp.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
+        clicked = resp.clicked();
+    });
+    clicked
 }
 
 fn clear_filters(group_name: &str) {
@@ -1991,27 +2059,31 @@ fn node_card(
                 }
                 name_response = Some(resp);
             });
-            // Bottom: kind / chain tag / UDP + favorite + delay badge.
+            // Bottom (NSH node card): meta row with 6px gaps flexes against
+            // favorite + delay badge in an 8px-gap outer row, so the star
+            // and badge keep the same column as list rows.
             ui.row()
                 .w(Sizing::FILL)
-                .gap(6.0)
+                .gap(8.0)
                 .items_center()
                 .children(|ui| {
-                    ui.text(kind.clone())
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.muted);
-                    if is_chain {
-                        c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
-                    }
-                    if udp {
-                        ui.text("UDP".to_owned())
+                    ui.row().gap(6.0).items_center().children(|ui| {
+                        ui.text(kind.clone())
                             .text_size(tokens::TEXT_CAPTION)
                             .text_color(pal.muted);
-                    } else if is_chain {
-                        ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.muted);
-                    }
+                        if is_chain {
+                            c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
+                        }
+                        if udp {
+                            ui.text("UDP".to_owned())
+                                .text_size(tokens::TEXT_CAPTION)
+                                .text_color(pal.muted);
+                        } else if is_chain {
+                            ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
+                                .text_size(tokens::TEXT_CAPTION)
+                                .text_color(pal.muted);
+                        }
+                    });
                     ui.spacer();
                     fav_button(ui, app, pal, ctx, n);
                     delay_badge(ui, pal, ctx, n, running);
@@ -2111,21 +2183,25 @@ fn node_row(
                 }
                 name_response = Some(resp);
                 ui.spacer();
-                ui.text(kind.clone())
-                    .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.muted);
-                if is_chain {
-                    c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
-                }
-                if udp {
-                    ui.text("UDP".to_owned())
+                // NSH list row meta group: 8px gaps inside the group, the
+                // outer row's 10px gaps separate it from favorite/badge.
+                ui.row().gap(8.0).items_center().children(|ui| {
+                    ui.text(kind.clone())
                         .text_size(tokens::TEXT_CAPTION)
                         .text_color(pal.muted);
-                } else if is_chain {
-                    ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.muted);
-                }
+                    if is_chain {
+                        c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
+                    }
+                    if udp {
+                        ui.text("UDP".to_owned())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.muted);
+                    } else if is_chain {
+                        ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.muted);
+                    }
+                });
                 fav_button(ui, app, pal, ctx, n);
                 delay_badge(ui, pal, ctx, n, running);
             });
@@ -2168,18 +2244,26 @@ fn fav_button(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, ctx: &NodeCtx, 
         Some(tint),
     );
     let mut clicked = false;
-    c::hover_fill_look(
-        ui.container(
-            Style::row()
-                .w(22.0)
-                .h(22.0)
-                .items_center()
-                .justify_center()
-                .rounded(tokens::CHIP_RADIUS),
-        ),
-        pal,
-    )
-    .children(|ui| {
+    // NSH `icon_button` favorite: selected (filled star) carries the
+    // selected fill + edge; idle is bare until hover_fill on hover.
+    let mut fav_style = Style::row()
+        .w(22.0)
+        .h(22.0)
+        .items_center()
+        .justify_center()
+        .rounded(tokens::CHIP_RADIUS);
+    if is_fav {
+        fav_style = fav_style
+            .bg(pal.selected_fill)
+            .border(1.0, pal.selected_edge);
+    }
+    let container = ui.container(fav_style);
+    let container = if is_fav {
+        c::hover_look(container, pal.selected_fill, Some(tokens::PRESSED_OPACITY))
+    } else {
+        c::hover_fill_look(container, pal)
+    };
+    container.children(|ui| {
         if let Some(bitmap) = &bitmap {
             ui.image(bitmap)
                 .size(14.0, 14.0)
@@ -2201,13 +2285,10 @@ fn delay_badge(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str, running: 
     let ms = ctx.snapshot.nodes.get(n).and_then(|v| v.delay);
     let pending = is_probe_pending(busy, group_testing, ms);
     let can_probe = running && !any_testing;
-    let label = if pending {
-        clashlite::i18n::t().probes.testing.to_owned()
-    } else {
-        format_delay(ms)
-    };
     let color = delay_color(pal, ms);
-    // NSH delay badge: hover paints ink at 18/255 alpha.
+    // NSH delay badge (`DELAY_BADGE_WIDTH` 72 + 6px padding in every state,
+    // hover paints ink at 18/255 alpha): fixed width keeps the sibling
+    // favorite star in one column, including while testing.
     let container = ui.container(
         Style::row()
             .w(72.0)
@@ -2227,11 +2308,42 @@ fn delay_badge(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str, running: 
         container
     };
     container.children(|ui| {
-        ui.text(label)
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(color)
-            .font_medium()
-            .tabular_nums(true);
+        if pending {
+            // 12px accent spinner (NSH LOADER `animate_spin`): keep the
+            // frame loop alive while probing, then draw a rotating 270°
+            // round-cap arc on a 12x12 canvas instead of 'testing' text.
+            ui.request_repaint();
+            let accent = pal.accent;
+            let elapsed_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() % 1000)
+                .unwrap_or(0) as f32;
+            let phase = elapsed_ms * (std::f32::consts::TAU / 1000.0);
+            let start = phase - std::f32::consts::FRAC_PI_2;
+            ui.canvas(12.0, 12.0).paint(move |p| {
+                let (cx, cy, r) = (6.0_f32, 6.0_f32, 4.2_f32);
+                let span = std::f32::consts::TAU * 0.75;
+                let steps = 24;
+                let mut path = Path::new();
+                for i in 0..=steps {
+                    let a = start + span * i as f32 / steps as f32;
+                    let (sin, cos) = a.sin_cos();
+                    let (x, y) = (cx + r * cos, cy + r * sin);
+                    if i == 0 {
+                        path.move_to(x, y);
+                    } else {
+                        path.line_to(x, y);
+                    }
+                }
+                p.stroke_path(&path, StrokeStyle::new(1.6).cap(LineCap::Round), accent);
+            });
+        } else {
+            ui.text(format_delay(ms))
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(color)
+                .font_medium()
+                .tabular_nums(true);
+        }
         if overlay_click(ui, gt.test_delay, can_probe && !pending) {
             clashlite::session::send(Message::Proxy(Request::NodeDelay(n.to_owned())));
         }

@@ -607,12 +607,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             .children(|_| {});
         });
 
-    // The page renders inside the shell's scroll column, whose height is
-    // content-sized, so a fill-sized middle would collapse. Size the middle
-    // from the window instead (the groups/rules list pattern) so the footer
-    // stays pinned at the bottom of the viewport like NSH's flex_1 scroll.
-    let (_, win_h) = ui.window_size();
-    let list_h = (win_h - 204.0).clamp(180.0, 1200.0);
+    // The shell renders Logs in a fixed full-height column (no page
+    // scroll), so the list simply fills the space left between the pinned
+    // header/tab bar above and the footer below, at any window height.
     if rows.is_empty() {
         let msg = if core && app.status.phase != Phase::Running {
             l.not_running.to_owned()
@@ -622,7 +619,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         ui.container(
             Style::column()
                 .w(Sizing::FILL)
-                .h(list_h)
+                .h_fill()
                 .items_center()
                 .justify_center()
                 .gap(12.0),
@@ -651,7 +648,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let copy_label = clashlite::i18n::t().common.copy;
     ui.list(display_rc.len())
         .estimated_row_height(42.0)
-        .h(list_h)
+        .h_fill()
         .show(|ui: &mut Ui<'_>, row: usize| {
             let Some(&(index, start, count, open)) = display_data.get(row) else {
                 return;

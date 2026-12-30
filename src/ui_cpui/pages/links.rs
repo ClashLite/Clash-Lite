@@ -9,7 +9,10 @@ use crate::ui_cpui::toast::ToastLevel;
 use crate::ui_shared::tokens;
 use clashlite::connections::Flow;
 use clashlite::service::{Message, Phase};
-use cpui::{Color, Sizing, Style, Ui};
+use cpui::{
+    Color, ColorStop, FillRule, GradientShape, LineCap, LineJoin, Path, Rect, Sizing, StrokeStyle,
+    Style, Ui,
+};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -191,34 +194,74 @@ fn spark_panel(
                         .font_semibold()
                         .tabular_nums(true);
                     if !unit.is_empty() {
-                        ui.text(unit)
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.muted)
-                            .font_medium();
+                        // NSH lifts the unit 2px off the row's bottom edge
+                        // so it sits on the big number's baseline.
+                        ui.container(Style::row().pb(2.0)).children(|ui| {
+                            ui.text(unit)
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.muted)
+                                .font_medium();
+                        });
                     }
                 });
             });
             ui.spacer();
             ui.canvas(chart_w, 44.0).paint(move |p| {
                 let (w, h) = p.size();
-                if w <= 0.0 || h <= 0.0 || values.len() < 2 {
+                if w <= 0.0 || h <= 0.0 {
                     return;
                 }
-                let max = values.iter().copied().max().unwrap_or(1).max(1) as f32;
-                let point = |i: usize, v: u64| {
-                    let x = w * i as f32 / (values.len() - 1) as f32;
-                    let y = h - 2.0 - (v as f32 / max) * (h - 6.0);
-                    (x, y)
+                // NSH `sparkline_drawing`: one polyline on a baseline 4px
+                // above the bottom (33px amplitude in the 44px canvas),
+                // filled to the bottom edge with a downward-fading
+                // gradient. Empty/single input draws the flat baseline.
+                let base = h - 4.0;
+                let amp = (h - 11.0).max(0.0);
+                let peak = values.iter().copied().max().unwrap_or(0).max(1) as f32;
+                let points: Vec<(f32, f32)> = if values.len() < 2 {
+                    vec![(0.0, base), (w, base)]
+                } else {
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            (
+                                w * i as f32 / (values.len() - 1) as f32,
+                                base - *v as f32 / peak * amp,
+                            )
+                        })
+                        .collect()
                 };
-                for i in 1..values.len() {
-                    let (x0, y0) = point(i - 1, values[i - 1]);
-                    let (x1, y1) = point(i, values[i]);
-                    p.rect(
-                        cpui::Rect::new(x0, y0, (x1 - x0).max(1.0), h - y0),
-                        color.alpha(0.16),
-                    );
-                    p.line((x0, y0), (x1, y1), 1.5, color);
+                let mut stroke = Path::new();
+                let mut area = Path::new();
+                for (idx, &(x, y)) in points.iter().enumerate() {
+                    if idx == 0 {
+                        stroke.move_to(x, y);
+                        area.move_to(x, y);
+                    } else {
+                        stroke.line_to(x, y);
+                        area.line_to(x, y);
+                    }
                 }
+                area.line_to(w, h).line_to(0.0, h).close();
+                let fade = [
+                    ColorStop::new(color.alpha(0.28), 0.0),
+                    ColorStop::new(color.alpha(0.0), 1.0),
+                ];
+                p.fill_path_gradient(
+                    &area,
+                    FillRule::NonZero,
+                    GradientShape::Linear(180.0),
+                    &fade,
+                    Rect::new(0.0, 0.0, w, h),
+                );
+                p.stroke_path(
+                    &stroke,
+                    StrokeStyle::new(1.6)
+                        .cap(LineCap::Round)
+                        .join(LineJoin::Round),
+                    color,
+                );
             });
         });
 }
@@ -285,6 +328,7 @@ fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sort_header(
     ui: &mut Ui<'_>,
     pal: &Palette,
@@ -293,6 +337,7 @@ fn sort_header(
     key: usize,
     sort: usize,
     desc: bool,
+    width: f32,
 ) -> bool {
     let active = sort == key;
     // NSH header sort arrow: chevron-down when descending, arrow-up when
@@ -320,7 +365,7 @@ fn sort_header(
     c::hover_fill_look(
         ui.container(
             Style::row()
-                .w(88.0)
+                .w(width)
                 .h(20.0)
                 .items_center()
                 .justify_end()
@@ -356,6 +401,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let content_w = win_w - sidebar_w;
     let wide = content_w >= 1010.0;
     let extreme = content_w < 600.0;
+    // NSH column widths, shared verbatim by the header row and the body
+    // rows so every column (and the trailing action) lines up exactly:
+    // metric cells are 88px, the narrow speed/sort cell is 98px, and the
+    // trailing cell is a fixed slot holding the row's close button.
+    let metric_width = 88.0;
+    let speed_width = if wide || extreme { metric_width } else { 98.0 };
+    let trailing_width = 32.0;
 
     // Snapshot (frozen while paused).
     let snapshot: Arc<Vec<Arc<Flow>>> = if app.drafts.flows_paused {
@@ -494,7 +546,16 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     (3, l.down_speed),
                     (4, l.up_speed),
                 ] {
-                    if sort_header(ui, pal, &mut app.assets, label, key, sort, desc) {
+                    if sort_header(
+                        ui,
+                        pal,
+                        &mut app.assets,
+                        label,
+                        key,
+                        sort,
+                        desc,
+                        metric_width,
+                    ) {
                         with_state(|s| {
                             let next = next_sort((s.sort, s.desc), key);
                             s.sort = next.0;
@@ -521,7 +582,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 c::hover_fill_look(
                     ui.container(
                         Style::row()
-                            .w(98.0)
+                            .w(speed_width)
                             .h(20.0)
                             .items_center()
                             .justify_center()
@@ -571,7 +632,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         });
                 }
             }
-            ui.container(Style::row().w(16.0)).children(|_| {});
+            ui.container(Style::row().w(trailing_width))
+                .children(|_| {});
         });
 
         if !running || flows.is_empty() {
@@ -716,32 +778,47 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                     },
                                 ),
                             ] {
-                                ui.container(Style::row().w(88.0).items_center().justify_end())
-                                    .children(|ui| {
-                                        ui.text(text)
-                                            .text_size(tokens::TEXT_SMALL)
-                                            .tabular_nums(true)
-                                            .text_color(color);
-                                    });
+                                ui.container(
+                                    Style::row().w(metric_width).items_center().justify_end(),
+                                )
+                                .children(|ui| {
+                                    ui.text(text)
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .tabular_nums(true)
+                                        .text_color(color);
+                                });
                             }
                         } else if !extreme {
-                            ui.text(format!(
-                                "↓ {}  ↑ {}",
-                                rate(flow.download_rate),
-                                rate(flow.upload_rate)
-                            ))
-                            .text_size(tokens::TEXT_SMALL)
-                            .tabular_nums(true)
-                            .text_color(pal.muted);
+                            // Same fixed cell as the header's sort slot,
+                            // content right-aligned like NSH's speed cell.
+                            ui.container(Style::row().w(speed_width).items_center().justify_end())
+                                .children(|ui| {
+                                    ui.text(format!(
+                                        "↓ {}  ↑ {}",
+                                        rate(flow.download_rate),
+                                        rate(flow.upload_rate)
+                                    ))
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .tabular_nums(true)
+                                    .text_color(pal.muted);
+                                });
                         }
                         if c::overlay_click(ui, l.open_detail, true) {
                             app.drafts.selected_flow = Some(flow.id.clone());
                         }
-                        if c::icon_button(ui, pal, "✕", l.close, running, false) {
-                            clashlite::session::send(Message::CloseConnections(Some(
-                                flow.id.clone(),
-                            )));
-                        }
+                        ui.container(
+                            Style::row()
+                                .w(trailing_width)
+                                .items_center()
+                                .justify_center(),
+                        )
+                        .children(|ui| {
+                            if c::icon_button(ui, pal, "✕", l.close, running, false) {
+                                clashlite::session::send(Message::CloseConnections(Some(
+                                    flow.id.clone(),
+                                )));
+                            }
+                        });
                     });
                 });
         }

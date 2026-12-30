@@ -1108,46 +1108,30 @@ fn render_smart(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Card) 
             });
             c::divider(ui, pal);
             with_state(|s| {
-                let _ = c::switch(ui, pal, tr.apps, &mut s.smart_apps, ready);
+                let _ = c::switch_tile(ui, pal, tr.apps, tr.apps_hint, &mut s.smart_apps, ready);
             });
-            ui.text(tr.apps_hint.to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.muted);
+            c::divider(ui, pal);
+            let prefer_hint = if with_state(|s| s.smart_prefer) {
+                tr.prefer_hint
+            } else {
+                tr.priority
+            };
+            with_state(|s| {
+                let _ = c::switch_tile(ui, pal, tr.prefer, prefer_hint, &mut s.smart_prefer, ready);
+            });
+            c::divider(ui, pal);
+            let dns_hint = if dns_override {
+                tr.dns_override
+            } else {
+                tr.dns_hint
+            };
+            with_state(|s| {
+                let _ = c::switch_tile(ui, pal, tr.dns, dns_hint, &mut s.smart_dns, ready);
+            });
             c::divider(ui, pal);
             with_state(|s| {
-                let _ = c::switch(ui, pal, tr.prefer, &mut s.smart_prefer, ready);
+                let _ = c::switch_tile(ui, pal, tr.auto, tr.auto_hint, &mut s.smart_auto, ready);
             });
-            ui.text(
-                if with_state(|s| s.smart_prefer) {
-                    tr.prefer_hint
-                } else {
-                    tr.priority
-                }
-                .to_owned(),
-            )
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(pal.muted);
-            c::divider(ui, pal);
-            with_state(|s| {
-                let _ = c::switch(ui, pal, tr.dns, &mut s.smart_dns, ready);
-            });
-            ui.text(
-                if dns_override {
-                    tr.dns_override
-                } else {
-                    tr.dns_hint
-                }
-                .to_owned(),
-            )
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(pal.muted);
-            c::divider(ui, pal);
-            with_state(|s| {
-                let _ = c::switch(ui, pal, tr.auto, &mut s.smart_auto, ready);
-            });
-            ui.text(tr.auto_hint.to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.muted);
         }
 
         if changed {

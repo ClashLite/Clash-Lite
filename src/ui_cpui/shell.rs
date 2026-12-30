@@ -107,11 +107,32 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .border(1.0, pal.edge),
                     )
                     .children(|ui| {
-                        ui.scroll().fill().children(|ui| {
+                        // Logs pins its header, tabs, list, and footer to
+                        // the viewport (NSH flex column), so it renders in
+                        // a fixed full-height column instead of the shared
+                        // page scroll; every other page scrolls as one
+                        // column. The padding and max-width column below
+                        // are the same either way, with a fill height on
+                        // Logs so the list can take the remaining space.
+                        let logs = app.page == Page::Logs;
+                        let outer = if logs {
+                            ui.container(Style::column().w(Sizing::FILL).h(Sizing::FILL))
+                        } else {
+                            ui.scroll().fill()
+                        };
+                        outer.children(|ui| {
                             // NSH shell padding: px_5/pt_4/pb_5; Settings
                             // manages its own px(20) header/scroll/footer.
                             let pad = if app.page == Page::Settings {
                                 Style::row().w(Sizing::FILL).justify_center().p(0.0)
+                            } else if logs {
+                                Style::row()
+                                    .w(Sizing::FILL)
+                                    .h(Sizing::FILL)
+                                    .justify_center()
+                                    .px(20.0)
+                                    .pt(16.0)
+                                    .pb(20.0)
                             } else {
                                 Style::row()
                                     .w(Sizing::FILL)
@@ -123,6 +144,12 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             ui.container(pad).children(|ui| {
                                 let col = if app.page == Page::Settings {
                                     Style::column().w(Sizing::FILL).gap(0.0)
+                                } else if logs {
+                                    Style::column()
+                                        .w(Sizing::FILL)
+                                        .h(Sizing::FILL)
+                                        .max_w(tokens::CONTENT_MAX_WIDTH)
+                                        .gap(12.0)
                                 } else {
                                     Style::column()
                                         .w(Sizing::FILL)
