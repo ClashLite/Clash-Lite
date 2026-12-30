@@ -377,21 +377,30 @@ fn tool_row(
     c::divider(ui, pal);
     ui.container(Style::column().w(Sizing::FILL))
         .children(|ui| {
-            ui.container(
-                Style::row()
-                    .w(Sizing::FILL)
-                    .h(49.0)
-                    .gap(12.0)
-                    .items_center(),
+            // Full-row hover fill (NSH `tool_row` button hover) with the
+            // row label, muted summary, and chevron at the right edge.
+            c::hover_fill_look(
+                ui.container(
+                    Style::row()
+                        .w(Sizing::FILL)
+                        .h(49.0)
+                        .gap(12.0)
+                        .items_center(),
+                ),
+                pal,
             )
             .children(|ui| {
                 if let Some(bitmap) = &bitmap {
                     ui.image(bitmap).size(16.0, 16.0).alt(heading.to_owned());
                 }
-                ui.text(heading.to_owned())
-                    .text_size(tokens::TEXT_BODY)
-                    .font_semibold()
-                    .text_color(if open { pal.accent } else { pal.ink });
+                if open {
+                    ui.text(heading.to_owned())
+                        .text_size(tokens::TEXT_BODY)
+                        .font_semibold()
+                        .text_color(pal.accent);
+                } else {
+                    c::row_label(ui, pal, heading);
+                }
                 ui.spacer();
                 ui.text(summary.to_owned())
                     .text_size(tokens::TEXT_SMALL)
@@ -450,10 +459,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .pt(12.0)
         .pb(8.0)
         .children(|ui| {
-            ui.text(p.sites.to_owned())
-                .text_size(tokens::TEXT_PAGE)
-                .font_semibold()
-                .text_color(pal.ink);
+            c::page_title(ui, pal, p.sites);
             ui.container(Style::column().w(1.0).h(14.0).bg(pal.edge))
                 .children(|_| {});
             ui.text(scope_label.to_owned())
@@ -858,10 +864,14 @@ fn render_tile(
     } else {
         MARKS[index].2
     };
+    // NSH keycap edges: neutral cap edge normally, soft red/amber tints
+    // for failed/refused outcomes.
     let border = match &result {
-        Some(Err(_)) => pal.danger,
-        Some(Ok(m)) if m.code >= 400 => pal.warn,
-        _ => pal.edge,
+        Some(Err(_)) => Color::hex(tokens::Tone::new(0x784846, 0xedc6c3).pick(pal.dark)),
+        Some(Ok(m)) if m.code >= 400 => {
+            Color::hex(tokens::Tone::new(0x745939, 0xedd5b0).pick(pal.dark))
+        }
+        _ => Color::hex(tokens::Tone::new(0x383e47, 0xdee2e8).pick(pal.dark)),
     };
     let enabled = ready && !busy;
     // NSH site tile: hover lifts the border to `cap_edge_hover`
@@ -873,7 +883,11 @@ fn render_tile(
             .p(16.0)
             .gap(12.0)
             .rounded(tokens::CARD_RADIUS)
-            .bg(pal.surface)
+            .bg(if pal.dark {
+                pal.surface_alt
+            } else {
+                pal.surface
+            })
             .border(1.0, border),
     );
     let container = if enabled {
@@ -932,10 +946,7 @@ fn render_tile(
                         });
                     }
                 });
-            ui.text(name.to_owned())
-                .text_size(tokens::TEXT_BODY)
-                .font_semibold()
-                .text_color(pal.ink);
+            c::row_label(ui, pal, name);
             ui.text(status_label)
                 .text_size(tokens::TEXT_SMALL)
                 .font_medium()
