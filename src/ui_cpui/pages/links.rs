@@ -1,13 +1,649 @@
+//! Live connections: traffic summary, search + route filters, virtual list
+//! with 600/1010 breakpoints, per-row disconnect, detail dialog.
+//! Static counterpart of `src/ui/pages/links.rs` + `detail.rs`.
+
 use crate::ui_cpui::CpuiApp;
+use crate::ui_cpui::components as c;
 use crate::ui_cpui::theme::Palette;
-use cpui::Ui;
+use crate::ui_cpui::toast::ToastLevel;
+use crate::ui_shared::tokens;
+use clashlite::connections::Flow;
+use clashlite::service::{Message, Phase};
+use cpui::{Color, Sizing, Style, Ui};
+use std::cell::RefCell;
+use std::sync::Arc;
+
+#[derive(Default)]
+struct LinksState {
+    close_all_confirm: bool,
+    frozen: Option<Vec<Flow>>,
+    sort: usize, // 0 default, 1 down, 2 up, 3 down-rate, 4 up-rate
+    desc: bool,
+}
+
+thread_local! {
+    static STATE: RefCell<LinksState> = RefCell::new(LinksState::default());
+}
+
+fn with_state<R>(f: impl FnOnce(&mut LinksState) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+pub fn bytes(n: u64) -> String {
+    match n {
+        0..=1023 => format!("{n} B"),
+        1024..=1048575 => format!("{:.1} KiB", n as f64 / 1024.),
+        1048576..=1073741823 => format!("{:.1} MiB", n as f64 / 1048576.),
+        _ => format!("{:.2} GiB", n as f64 / 1073741824.),
+    }
+}
+
+fn rate(n: Option<u64>) -> String {
+    match n {
+        None | Some(0) => "—".into(),
+        Some(v) if v < 1024 => format!("{v} B/s"),
+        Some(v) => clashlite::bandwidth::speed(v),
+    }
+}
+
+fn exit_node(chain: &str) -> &str {
+    chain
+        .rsplit(" → ")
+        .next()
+        .map_or(chain, str::trim)
+        .trim_matches(|c| c == ' ' || c == '\t')
+}
+
+fn is_direct(chain: &str) -> bool {
+    exit_node(chain).eq_ignore_ascii_case("DIRECT")
+}
+
+fn matches_flow(flow: &Flow, q: &str) -> bool {
+    [
+        flow.process.as_str(),
+        flow.host.as_str(),
+        flow.ip.as_str(),
+        flow.chain.as_str(),
+        flow.rule.as_str(),
+    ]
+    .iter()
+    .any(|v| v.to_lowercase().contains(q))
+}
+
+fn matches_route(flow: &Flow, route: &str) -> bool {
+    match route {
+        "proxy" => !is_direct(&flow.chain),
+        "direct" => is_direct(&flow.chain),
+        _ => true,
+    }
+}
+
+fn metric(flow: &Flow, index: usize) -> u64 {
+    match index {
+        1 => flow.down,
+        2 => flow.up,
+        3 => flow.download_rate.unwrap_or_default(),
+        4 => flow.upload_rate.unwrap_or_default(),
+        _ => 0,
+    }
+}
+
+fn display_host(host: &str) -> &str {
+    // Strip a trailing default :80/:443 outside brackets, like NSH.
+    if let Some(rest) = host.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let suffix = &rest[end + 1..];
+            if let Some(port) = suffix.strip_prefix(':')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (port == "80" || port == "443")
+            {
+                return &host[..host.len() - suffix.len()];
+            }
+        }
+        return host;
+    }
+    if host.matches(':').count() == 1
+        && let Some((name, port)) = host.split_once(':')
+        && !name.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && (port == "80" || port == "443")
+    {
+        return name;
+    }
+    host
+}
+
+fn middle_ellipsis(path: &str, max_chars: usize) -> String {
+    if path.chars().count() <= max_chars || max_chars < 8 {
+        return path.to_owned();
+    }
+    let sep = if path.contains('\\') && !path.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let parts: Vec<&str> = path.split(sep).collect();
+    if parts.len() >= 4 {
+        let sep_str = sep.to_string();
+        let lead = if parts[0].is_empty() { 3 } else { 2 }.min(parts.len() - 2);
+        let tail = parts.len() - lead;
+        let candidate = format!(
+            "{}{}{}{}",
+            parts[..lead].join(&sep_str),
+            sep_str,
+            "…",
+            parts[parts.len() - tail.min(2)..].join(&sep_str)
+        );
+        if candidate.chars().count() <= max_chars {
+            return candidate;
+        }
+    }
+    let budget = max_chars.saturating_sub(1);
+    let head_len = budget / 2;
+    let tail_len = budget - head_len;
+    let head: String = path.chars().take(head_len).collect();
+    let tail: String = path
+        .chars()
+        .rev()
+        .take(tail_len)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{head}…{tail}")
+}
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
-    super::placeholder(
-        ui,
-        app,
-        pal,
-        clashlite::i18n::t().pages.links,
-        "links: Wave 2 slot",
-    );
+    let strings = clashlite::i18n::t();
+    let l = &strings.links;
+    let running = app.status.phase == Phase::Running;
+    let (win_w, _) = ui.window_size();
+    let wide = win_w >= 1010.0;
+    let extreme = win_w < 600.0;
+
+    ui.heading(strings.pages.links.to_owned());
+
+    // Snapshot (frozen while paused).
+    let snapshot: Arc<Vec<Arc<Flow>>> = if app.drafts.flows_paused {
+        let frozen = with_state(|s| s.frozen.clone());
+        match frozen {
+            Some(fl) => Arc::new(fl.into_iter().map(Arc::new).collect()),
+            None => clashlite::session::flows().0,
+        }
+    } else {
+        clashlite::session::flows().0
+    };
+    let (.., flow_error) = clashlite::session::flows();
+    let total = snapshot.len();
+    let q = app.drafts.links_search.trim().to_lowercase();
+    let route = app.drafts.links_protocol.clone();
+    let (sort, desc) = with_state(|s| (s.sort, s.desc));
+    let mut flows: Vec<Flow> = snapshot.iter().map(|f| (**f).clone()).collect();
+    flows.retain(|f| (q.is_empty() || matches_flow(f, &q)) && matches_route(f, &route));
+    if sort != 0 {
+        flows.sort_by_key(|f| metric(f, sort));
+        if desc {
+            flows.reverse();
+        }
+    }
+    let shown = flows.len();
+    let total_down: u64 = flows.iter().map(|f| f.down).sum();
+    let total_up: u64 = flows.iter().map(|f| f.up).sum();
+
+    // Summary line.
+    ui.row().gap(12.0).items_center().children(|ui| {
+        let label = if !route.is_empty() || !q.is_empty() {
+            l.count_filtered(shown, total)
+        } else {
+            l.count(total)
+        };
+        ui.text(label)
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(pal.muted);
+        ui.text(format!("↓ {}  ↑ {}", bytes(total_down), bytes(total_up)))
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(pal.ink);
+        if let Some(samples) = Some(app.status.samples.clone()) {
+            let _ = samples;
+        }
+        if let Some(r) = &app.status.rate {
+            ui.text(format!("↓ {}  ↑ {}", rate(Some(r.down)), rate(Some(r.up))))
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        }
+    });
+
+    // Toolbar: search, route chips, sort cycle, pause/resume, close-all.
+    c::toolbar(ui, pal, |ui| {
+        ui.row().gap(8.0).items_center().children(|ui| {
+            c::search_field(ui, pal, &mut app.drafts.links_search, l.search);
+            for (key, label) in [
+                ("", l.filter_all),
+                ("proxy", l.filter_proxy),
+                ("direct", l.filter_direct),
+            ] {
+                if c::filter_chip(ui, pal, label, route == key, true) {
+                    app.drafts.links_protocol = key.to_owned();
+                }
+            }
+            // Sort cycle button: default -> down -> up -> down-rate -> up-rate.
+            let sort_label = match sort {
+                1 => l.download,
+                2 => l.upload,
+                3 => l.down_speed,
+                4 => l.up_speed,
+                _ => l.sort_default,
+            };
+            if c::compact(ui, sort_label, true) {
+                with_state(|s| {
+                    if s.sort == 0 {
+                        s.sort = 1;
+                        s.desc = true;
+                    } else if s.sort >= 4 {
+                        s.sort = 0;
+                    } else {
+                        s.sort += 1;
+                    }
+                });
+            }
+            let paused = app.drafts.flows_paused;
+            if c::compact(ui, if paused { l.resume } else { l.pause }, running) {
+                app.drafts.flows_paused = !paused;
+                if app.drafts.flows_paused {
+                    let cur = clashlite::session::flows().0;
+                    with_state(|s| s.frozen = Some(cur.iter().map(|f| (**f).clone()).collect()));
+                } else {
+                    with_state(|s| s.frozen = None);
+                }
+            }
+            if c::danger_action(ui, l.close_all, running) {
+                with_state(|s| s.close_all_confirm = true);
+            }
+        });
+    });
+
+    // Table header (columns follow the 600/1010 breakpoints).
+    let header_bg = pal.surface_alt;
+    ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .h(36.0)
+            .px(12.0)
+            .gap(8.0)
+            .items_center()
+            .bg(header_bg)
+            .rounded(tokens::CONTROL_RADIUS),
+    )
+    .children(|ui| {
+        ui.text(l.target_process.to_owned())
+            .text_size(tokens::TEXT_CAPTION)
+            .text_color(pal.muted);
+        if !extreme {
+            let label = if wide { l.exit } else { l.exit_rule };
+            ui.text(label.to_owned())
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(pal.muted);
+        }
+        if wide {
+            for label in [l.rule, l.download, l.upload, l.down_speed, l.up_speed] {
+                ui.text(label.to_owned())
+                    .text_size(tokens::TEXT_CAPTION)
+                    .text_color(pal.muted);
+            }
+        } else if !extreme {
+            ui.text(l.down_speed.to_owned())
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(pal.muted);
+        }
+    });
+
+    if !running {
+        c::card(ui, pal, |ui| {
+            ui.text(l.not_running.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        });
+    } else if flows.is_empty() {
+        let reason = if let Some(e) = &flow_error {
+            e.clone()
+        } else if total > 0 {
+            l.no_match.to_owned()
+        } else {
+            l.none.to_owned()
+        };
+        c::card(ui, pal, |ui| {
+            ui.text(reason)
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        });
+    } else {
+        let flows = std::rc::Rc::new(flows);
+        let row_flows = flows.clone();
+        let selected_id = app.drafts.selected_flow.clone();
+        ui.list(flows.len())
+            .row_height(if extreme { 52.0 } else { 56.0 })
+            .h(420.0)
+            .show(|ui: &mut Ui<'_>, row: usize| {
+                let Some(flow) = row_flows.get(row) else {
+                    return;
+                };
+                let flow = flow.clone();
+                let direct = is_direct(&flow.chain);
+                let exit = exit_node(&flow.chain).to_owned();
+                let exit_label = if direct {
+                    l.direct.to_owned()
+                } else if exit.is_empty() {
+                    "—".into()
+                } else {
+                    exit
+                };
+                let host = display_host(&flow.host).to_owned();
+                let proc = if flow.process.is_empty() {
+                    "—".into()
+                } else {
+                    flow.process.clone()
+                };
+                let second = if extreme {
+                    format!("{proc} · {exit_label}")
+                } else {
+                    [proc.clone(), flow.network.clone()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                };
+                let is_sel = selected_id.as_deref() == Some(flow.id.as_str());
+                let bg: Color = if is_sel {
+                    pal.selected_fill
+                } else {
+                    pal.surface
+                };
+                ui.container(
+                    Style::row()
+                        .w(Sizing::FILL)
+                        .h(if extreme { 52.0 } else { 56.0 })
+                        .px(12.0)
+                        .gap(8.0)
+                        .items_center()
+                        .bg(bg)
+                        .rounded(tokens::CONTROL_RADIUS),
+                )
+                .children(|ui| {
+                    ui.column().gap(1.0).children(|ui| {
+                        if ui
+                            .button(host.clone())
+                            .ghost()
+                            .small()
+                            .aria_label(l.open_detail.to_owned())
+                            .clicked()
+                        {
+                            app.drafts.selected_flow = Some(flow.id.clone());
+                        }
+                        ui.text(second)
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.muted);
+                    });
+                    if !extreme {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(exit_label.clone())
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.ink);
+                            if !wide {
+                                ui.text(flow.rule.clone())
+                                    .text_size(tokens::TEXT_CAPTION)
+                                    .text_color(pal.muted);
+                            }
+                        });
+                    }
+                    if wide {
+                        ui.text(flow.rule.clone())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted);
+                        ui.text(bytes(flow.down))
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.ink);
+                        ui.text(bytes(flow.up))
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.ink);
+                        ui.text(rate(flow.download_rate))
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(if flow.download_rate.unwrap_or(0) > 0 {
+                                pal.upload_tint
+                            } else {
+                                pal.muted
+                            });
+                        ui.text(rate(flow.upload_rate))
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(if flow.upload_rate.unwrap_or(0) > 0 {
+                                pal.mint
+                            } else {
+                                pal.muted
+                            });
+                    } else if !extreme {
+                        ui.text(format!(
+                            "↓ {}  ↑ {}",
+                            rate(flow.download_rate),
+                            rate(flow.upload_rate)
+                        ))
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                    }
+                    if c::icon_button(ui, pal, "✕", l.close, running, false) {
+                        clashlite::session::send(Message::CloseConnections(Some(flow.id.clone())));
+                    }
+                });
+            });
+    }
+
+    // Close-all confirmation.
+    if with_state(|s| s.close_all_confirm) {
+        c::modal_shell(
+            ui,
+            pal,
+            l.close_all,
+            |ui| {
+                ui.text(l.close_all.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+            },
+            |ui| {
+                c::dialog_footer(ui, pal, |ui| {
+                    if c::action(ui, strings.common.cancel, true) {
+                        with_state(|s| s.close_all_confirm = false);
+                    }
+                    if c::danger_action(ui, l.confirm_close_all, running) {
+                        with_state(|s| s.close_all_confirm = false);
+                        clashlite::session::send(Message::CloseConnections(None));
+                    }
+                });
+            },
+        );
+    }
+
+    // Detail dialog for the selected flow.
+    if let Some(id) = &app.drafts.selected_flow
+        && let Some(flow) = clashlite::session::flows()
+            .0
+            .iter()
+            .find(|f| &f.id == id)
+            .cloned()
+    {
+        render_detail(ui, app, pal, &flow, running);
+    }
+}
+
+fn copy_row(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, label: &str, value: &str) {
+    let l = &clashlite::i18n::t().links;
+    ui.row().gap(8.0).items_center().children(|ui| {
+        c::b4_info_row(ui, pal, label, value);
+        if c::compact(ui, "⧉", !value.is_empty()) {
+            ui.copy_text(value.to_owned());
+            app.notify(ToastLevel::Success, l.copied);
+        }
+    });
+}
+
+fn render_detail(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, flow: &Flow, running: bool) {
+    let l = &clashlite::i18n::t().links;
+    let direct = is_direct(&flow.chain);
+    let exit = exit_node(&flow.chain);
+    ui.container(
+        Style::column()
+            .w(Sizing::FILL)
+            .max_w(560.0)
+            .p(20.0)
+            .gap(16.0)
+            .rounded(tokens::CARD_RADIUS)
+            .bg(pal.surface)
+            .border(1.0, pal.edge),
+    )
+    .children(|ui| {
+        ui.heading(l.detail_title.to_owned());
+        {
+            // Destination + process.
+            ui.column().gap(2.0).children(|ui| {
+                ui.text(display_host(&flow.host).to_owned())
+                    .text_size(tokens::TEXT_TITLE)
+                    .font_semibold()
+                    .text_color(pal.ink);
+                let sub = [flow.process.clone(), flow.network.clone()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if !sub.is_empty() {
+                    ui.text(sub)
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                }
+            });
+            c::divider(ui, pal);
+            copy_row(ui, app, pal, l.host, &flow.host);
+            c::b4_info_row(ui, pal, l.matched_rule, &flow.rule);
+            ui.row().gap(6.0).children(|ui| {
+                if c::compact(ui, l.copy_rule, !flow.rule.is_empty()) {
+                    ui.copy_text(flow.rule.clone());
+                    app.notify(ToastLevel::Success, l.copied);
+                }
+                if c::compact(ui, l.copy_host, !flow.host.is_empty()) {
+                    ui.copy_text(flow.host.clone());
+                    app.notify(ToastLevel::Success, l.copied);
+                }
+            });
+            // Chain hops.
+            ui.text(l.chain_title.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+            ui.row().gap(6.0).items_center().children(|ui| {
+                ui.text(l.local_device.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.ink);
+                for hop in flow.chain.split(" → ") {
+                    let hop = hop.trim();
+                    if hop.is_empty() {
+                        continue;
+                    }
+                    ui.text("→".to_owned()).text_color(pal.muted);
+                    let label = if direct && hop.eq_ignore_ascii_case("DIRECT") {
+                        l.direct.to_owned()
+                    } else {
+                        hop.to_owned()
+                    };
+                    let _ = exit;
+                    c::tag(ui, pal, &label, pal.accent);
+                }
+            });
+            c::divider(ui, pal);
+            copy_row(ui, app, pal, l.ip, &flow.ip);
+            copy_row(ui, app, pal, l.source, &flow.source);
+            copy_row(ui, app, pal, l.inbound, &flow.inbound);
+            c::b4_info_row(ui, pal, l.started, &flow.start);
+            copy_row(ui, app, pal, l.process, &flow.process);
+            copy_row(ui, app, pal, l.path, &middle_ellipsis(&flow.path, 64));
+            c::b4_info_row(ui, pal, l.download, &bytes(flow.down));
+            c::b4_info_row(ui, pal, l.upload, &bytes(flow.up));
+            c::b4_info_row(ui, pal, l.down_speed, &rate(flow.download_rate));
+            c::b4_info_row(ui, pal, l.up_speed, &rate(flow.upload_rate));
+            // Rule shortcuts.
+            ui.row().gap(6.0).children(|ui| {
+                if c::compact(ui, l.rule_by_host, !flow.host.is_empty()) {
+                    app.drafts.rules_search = display_host(&flow.host).to_owned();
+                    app.drafts.selected_flow = None;
+                    app.navigate(clashlite::preferences::Page::Rules);
+                }
+                if c::compact(ui, l.rule_by_process, !flow.process.is_empty()) {
+                    app.drafts.rules_search = flow.process.clone();
+                    app.drafts.selected_flow = None;
+                    app.navigate(clashlite::preferences::Page::Rules);
+                }
+            });
+        }
+        c::dialog_footer(ui, pal, |ui| {
+            if c::danger_action(ui, l.close, running && !flow.id.is_empty()) {
+                if flow.id.is_empty() {
+                    app.notify(ToastLevel::Warn, l.connection_closed_hint);
+                } else {
+                    clashlite::session::send(Message::CloseConnections(Some(flow.id.clone())));
+                    app.drafts.selected_flow = None;
+                }
+            }
+            if c::primary_action(ui, clashlite::i18n::t().common.close, true) {
+                app.drafts.selected_flow = None;
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui_test::{Harness, Role};
+
+    fn flow(id: &str, chain: &str) -> Flow {
+        Flow {
+            id: id.into(),
+            host: "example.com:443".into(),
+            ip: "93.184.216.34".into(),
+            network: "tcp".into(),
+            process: "browser".into(),
+            path: "/Applications/browser".into(),
+            chain: chain.into(),
+            rule: "MATCH,Proxy".into(),
+            down: 2048,
+            up: 1024,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn exit_and_direct_helpers() {
+        assert!(is_direct("DIRECT"));
+        assert!(is_direct("Group → DIRECT"));
+        assert!(!is_direct("Group → Node"));
+        assert_eq!(exit_node("Group → Node"), "Node");
+        assert_eq!(display_host("example.com:443"), "example.com");
+        assert_eq!(display_host("example.com:8443"), "example.com:8443");
+    }
+
+    #[test]
+    fn route_and_search_filter() {
+        let f = flow("1", "Group → Node");
+        assert!(matches_route(&f, "proxy"));
+        assert!(!matches_route(&f, "direct"));
+        assert!(matches_flow(&f, "browser"));
+        assert!(!matches_flow(&f, "zzz"));
+    }
+
+    #[test]
+    fn links_page_renders_toolbar() {
+        let mut h = Harness::new(CpuiApp::for_test());
+        h.app.page = clashlite::preferences::Page::Links;
+        h.frame();
+        let l = &clashlite::i18n::t().links;
+        assert!(
+            h.find(Role::Button, l.pause).is_some() || h.find(Role::Button, l.resume).is_some()
+        );
+        assert!(h.find(Role::Button, l.close_all).is_some());
+        assert!(h.find(Role::Button, l.filter_proxy).is_some());
+    }
 }
