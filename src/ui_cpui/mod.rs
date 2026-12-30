@@ -54,6 +54,9 @@ pub struct CpuiApp {
     pub quit_requested: bool,
     ever_had_window: bool,
     first_frame_done: bool,
+    last_visible: Option<bool>,
+    last_library_busy: bool,
+    last_save_failed: bool,
     crash_guard_path: Option<PathBuf>,
 }
 
@@ -63,12 +66,16 @@ impl CpuiApp {
         let mut app = Self::for_test_with_status(status);
         app.dir = dir;
         app.page = page;
+        clashlite::session::VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
+        clashlite::session::set_page(page);
+        #[cfg(target_os = "macos")]
+        clashlite::mac_lite::client_visible(visible, page);
+        app.last_visible = Some(visible);
         // Apply saved language immediately so CPUI renders in the chosen locale.
         apply_language(app.status.prefs.language);
         // A live CPUI window is running CPUI even when launched via `--ui cpui`
         // while the saved preference is still NSH.
         app.drafts.ui_engine_index = 1;
-        let _ = visible;
         #[cfg(target_os = "macos")]
         {
             // Every macOS window process attaches to `clashlite-agent`.
@@ -112,6 +119,9 @@ impl CpuiApp {
             quit_requested: false,
             ever_had_window: false,
             first_frame_done: false,
+            last_visible: None,
+            last_library_busy: false,
+            last_save_failed: false,
             crash_guard_path: None,
         }
     }
@@ -120,6 +130,11 @@ impl CpuiApp {
         if self.page != page {
             self.page = page;
             clashlite::session::set_page(page);
+            #[cfg(target_os = "macos")]
+            {
+                let vis = clashlite::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
+                clashlite::mac_lite::client_visible(vis, page);
+            }
             clashlite::session::send(Message::Set(Change::Open(page)));
         }
     }
@@ -136,9 +151,25 @@ impl CpuiApp {
         let status = clashlite::session::status();
         if !Arc::ptr_eq(&status, &self.status) {
             let lang_changed = status.prefs.language != self.status.prefs.language;
+            let library_started = status.library.busy
+                && status.library.refreshing.is_none()
+                && !self.last_library_busy
+                && !status.library.automatic
+                && !self.preview;
+            let save_failed_now = status.save_failed && !self.last_save_failed;
+            self.last_library_busy = status.library.busy;
+            self.last_save_failed = status.save_failed;
             self.status = status;
             if lang_changed {
                 apply_language(self.status.prefs.language);
+            }
+            if library_started {
+                self.notify(toast::ToastLevel::Info, clashlite::i18n::t().files.applying);
+            } else if save_failed_now {
+                self.notify(
+                    toast::ToastLevel::Error,
+                    clashlite::i18n::t().shell.settings_save_failed,
+                );
             }
             self.rev = self.rev.wrapping_add(1);
         }
@@ -237,6 +268,13 @@ impl App for CpuiApp {
         }
         if !app.windows().is_empty() {
             self.ever_had_window = true;
+        }
+        let is_visible = !app.windows().is_empty();
+        if self.last_visible != Some(is_visible) {
+            self.last_visible = Some(is_visible);
+            clashlite::session::VISIBLE.store(is_visible, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(target_os = "macos")]
+            clashlite::mac_lite::client_visible(is_visible, self.page);
         }
         self.sync_status();
         if app.reopened() {
