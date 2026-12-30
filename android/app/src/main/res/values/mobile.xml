@@ -127,11 +127,19 @@
     <string name="mobile_connection_error">Connection list unavailable</string>
     <string name="node_more_actions">More node actions</string>
     <string name="mobile_feeds_title">Proxy and rule providers</string>
-    <string name="mobile_feed_empty">Empty</string>
     <string name="mobile_group_empty">No nodes in this group. Check providers and filters.</string>
-    <string name="mobile_feed_proxy">Proxies</string>
-    <string name="mobile_feed_rule">Rules</string>
-    <string name="mobile_feed_problem">No data from this source. Check its download route and filters, then retry.</string>
+    <string name="mobile_feed_proxy">Proxy provider</string>
+    <string name="mobile_feed_rule">Subscription rule set</string>
+    <string name="mobile_feed_custom">Custom rule set</string>
+    <string name="mobile_feed_risk">Empty rule sets cannot match. Traffic may use another route.</string>
+    <string name="mobile_feed_problem">No nodes. Check the source and its filters.</string>
+    <string name="mobile_feed_reload">Reload list</string>
+    <string name="mobile_feed_delete">Delete rule set</string>
+    <string name="mobile_feed_confirm">Remove “%1$s” from this profile? Your nodes and other rules will be kept.</string>
+    <plurals name="mobile_feed_rules">
+        <item quantity="one">%1$d rule</item>
+        <item quantity="other">%1$d rules</item>
+    </plurals>
     <string name="mobile_feed_success">Source updated</string>
     <string name="mobile_read_failed">Unable to load sources</string>
     <string name="mobile_qr_invalid">No supported QR code found in this image</string>

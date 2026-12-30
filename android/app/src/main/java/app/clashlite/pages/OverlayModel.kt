@@ -130,6 +130,9 @@ internal fun overlayScope(section: OverlaySection, selected: Int) = when {
     else -> "hop"
 }
 
+internal fun overlayRemoval(section: OverlaySection, index: Int): JSONObject =
+    JSONObject().put("edit", "delete").put("section", section.code).put("index", index)
+
 internal enum class EditResult { Waiting, Saved, Failed, Changed }
 
 internal fun editResult(expected: Long, current: Long, busy: Boolean, success: Boolean): EditResult = when {

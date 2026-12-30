@@ -231,15 +231,14 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
             ConfirmActions(tr(R.string.cancel), tr(R.string.remove), { deleting = false },
                 enabled = !locked && editing.canDelete(section)) {
                 deleting = false
-                apply(editing.version, JSONObject().put("edit", "delete")
-                    .put("section", section.code).put("index", editing.index))
+                apply(editing.version, overlayRemoval(section, editing.index))
             }
         }
     }
 }
 
 @Composable
-private fun ConfirmActions(cancel: String, confirm: String, dismiss: () -> Unit,
+internal fun ConfirmActions(cancel: String, confirm: String, dismiss: () -> Unit,
                            enabled: Boolean = true, submit: () -> Unit) {
     DialogFooter(fullWidth = true) {
         DialogAction(dismiss, tone = Tone.Plain) { Text(cancel) }

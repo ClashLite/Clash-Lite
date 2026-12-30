@@ -71,7 +71,10 @@ internal fun rememberRouteSave(client: ServiceClient, opened: Long, close: () ->
                 // Send exactly the revision that was validated when rendering the button.
                 val previous = state.results
                 try {
-                    if (client.request(op, "version" to previous, *fields)?.optBoolean("accepted") == true) waiting = previous
+                    // 覆写与普通分流使用同一份保存回执，覆写的版本号位于 command 内。
+                    val result = if (op == "overlay") client.overlay(state.id, "apply", "version" to previous, *fields)
+                        else client.request(op, "version" to previous, *fields)
+                    if (result?.optBoolean("accepted") == true) waiting = previous
                 } finally { submitting = false }
             }
         }

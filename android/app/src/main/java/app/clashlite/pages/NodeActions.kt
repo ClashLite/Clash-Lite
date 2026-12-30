@@ -70,7 +70,7 @@ internal fun NodeOverflow(
                 }
                 if (sources != null) {
                     LiteMenuDivider()
-                    LiteMenuAction(R.drawable.ic_rss, tr(R.string.mobile_feeds_title), danger = sources.problem) {
+                    LiteMenuAction(R.drawable.ic_rss, tr(R.string.mobile_feeds_title)) {
                         open = false
                         sources.open()
                     }

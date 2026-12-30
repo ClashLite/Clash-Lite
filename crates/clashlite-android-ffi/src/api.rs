@@ -575,6 +575,10 @@ fn site_key(value: String, deleting: bool) -> Result<String> {
 }
 
 fn require_active(s: &Status, id: &str) -> Result<u64> {
+    Ok(active_card(s, id)?.id)
+}
+
+fn active_card<'a>(s: &'a Status, id: &str) -> Result<&'a Card> {
     if s.phase != Phase::Running {
         return Err("offline");
     }
@@ -582,11 +586,29 @@ fn require_active(s: &Status, id: &str) -> Result<u64> {
     if !profile.active {
         return Err("profile");
     }
-    Ok(profile.id)
+    Ok(profile)
 }
 
-fn provider_page(list: &[clashlite::proxy::Provider], offset: usize) -> Value {
-    let mut result = page(list.iter(), offset);
+fn provider_page(
+    list: &[clashlite::proxy::Provider],
+    offset: usize,
+    routes: &clashlite::routing::Routes,
+) -> Value {
+    let mut result = projected_page(list.iter(), offset, |provider| {
+        let mut row = json!(provider);
+        // 内核列表包含订阅原文及同名节点源。只能按类型、精确名称回到自定义规则集，不能用展示行号删除。
+        if provider.kind == clashlite::proxy::ProviderKind::Rule
+            && provider.vehicle == "HTTP"
+            && let Some(index) = routes
+                .rule_sets
+                .iter()
+                .position(|s| s.name == provider.name)
+        {
+            row["set_index"] = index.into();
+            row["in_use"] = overlays::set_in_use(&routes.custom, &provider.name).into();
+        }
+        row
+    });
     result["warning"] = clashlite::proxy::Provider::warning(list).into();
     result["empty"] = list.iter().filter(|p| p.empty_remote()).count().into();
     result
@@ -1333,12 +1355,14 @@ fn dispatch(call: Call) -> Result<Value> {
             Ok(page)
         }
         Call::Providers { id, offset } => {
-            require_active(&s, &id)?;
+            let profile = active_card(&s, &id)?;
             let view = session::provider_view();
             let mut result = provider_page(
                 view.rows.as_deref().map(Vec::as_slice).unwrap_or_default(),
                 offset,
+                &profile.routes,
             );
+            result["version"] = library_version.into();
             let progress = view.progress;
             let (kind, name) = progress.busy.unzip();
             result["pending"] = (view.rows.is_none() && progress.error.is_none()).into();
@@ -2538,13 +2562,14 @@ mod tests {
         sources[2].vehicle = "File".into();
         sources[50].count = 0;
         sources[50].kind = ProviderKind::Rule;
-        let result = provider_page(&sources, 0);
+        let routes = Default::default();
+        let result = provider_page(&sources, 0, &routes);
         assert_eq!(result["count"], 53);
         assert_eq!(result["rows"].as_array().unwrap().len(), PAGE_SIZE);
         assert_eq!(result["empty"], 1);
         assert!(result["warning"].is_string());
-        assert!(provider_page(&sources[..50], 0)["warning"].is_null());
-        let second = provider_page(&sources, PAGE_SIZE);
+        assert!(provider_page(&sources[..50], 0, &routes)["warning"].is_null());
+        let second = provider_page(&sources, PAGE_SIZE, &routes);
         assert_eq!(second["rows"][2]["kind"], "Rule");
         assert_eq!(second["rows"][2]["name"], "50");
     }

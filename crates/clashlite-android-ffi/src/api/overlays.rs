@@ -64,6 +64,12 @@ pub(super) enum Command {
     },
 }
 
+pub(super) fn set_in_use(rules: &[routing::Custom], name: &str) -> bool {
+    rules
+        .iter()
+        .any(|r| r.kind == "RULE-SET" && r.value == name)
+}
+
 fn missing_groups(status: &Status) -> &'static str {
     match status.phase {
         Phase::Running | Phase::Starting => "busy",

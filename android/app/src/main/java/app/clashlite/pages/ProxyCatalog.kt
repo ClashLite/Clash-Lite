@@ -118,7 +118,7 @@ internal fun compactProxyRow(widthDp: Float, fontScale: Float) =
     widthDp - 108f < 196f * fontScale.coerceAtLeast(1f)
 
 @Composable
-private fun ProxyGlyph(icon: Int) {
+internal fun ProxyGlyph(icon: Int) {
     Box(Modifier.size(38.dp).background(palette.surfaceContainerLow, RoundedCornerShape(13.dp)),
         contentAlignment = Alignment.Center) {
         Glyph(icon, size = 19.dp)

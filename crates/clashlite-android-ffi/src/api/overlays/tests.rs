@@ -207,6 +207,47 @@ fn rename_reorders_deletes_and_protected_targets_are_transactional() {
 }
 
 #[test]
+fn provider_removal_uses_the_custom_set_index_without_exposing_its_url() {
+    use clashlite::proxy::{Provider, ProviderKind};
+    let mut p = card_with_overlays();
+    let mut other = p.routes.rule_sets[0].clone();
+    other.name = "Other".into();
+    p.routes.rule_sets.insert(0, other);
+    let source = |name: &str, kind| Provider {
+        name: name.into(),
+        kind,
+        vehicle: "HTTP".into(),
+        count: 0,
+        updated: String::new(),
+    };
+    let providers = [
+        source("Demo", ProviderKind::Proxy),
+        source("demo", ProviderKind::Rule),
+        source("from-yaml", ProviderKind::Rule),
+        source("Demo", ProviderKind::Rule),
+    ];
+    let page = super::super::provider_page(&providers, 0, &p.routes);
+    assert!(!page.to_string().contains("hidden"));
+    for i in 0..3 {
+        assert!(page["rows"][i]["set_index"].is_null());
+    }
+    let row = &page["rows"][3];
+    assert_eq!(row["set_index"], 1);
+    assert_eq!(row["in_use"], false);
+    let delete = json!({"edit":"delete","section":"set","index":row["set_index"]});
+    let after = change(&p, delete.clone()).unwrap();
+    assert_eq!(after.routes.rule_sets.len(), 1);
+    assert_eq!(after.routes.rule_sets[0].name, "Other");
+    assert_eq!(after.routes.custom, p.routes.custom);
+    assert_eq!(after.routes.groups, p.routes.groups);
+    assert_eq!(refused(&after, delete.clone()), Issue::Code("stale"));
+    let referenced = change(&p, json!({"edit":"append","input":"RULE-SET,Demo,DIRECT"})).unwrap();
+    let page = super::super::provider_page(&providers, 3, &referenced.routes);
+    assert_eq!(page["rows"][0]["in_use"], true);
+    assert_eq!(refused(&referenced, delete), Issue::Code("overlay_used"));
+}
+
+#[test]
 fn provider_validation_atomic_batch_and_static_match_priority() {
     let p = card_with_overlays();
     assert_eq!(

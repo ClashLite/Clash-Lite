@@ -187,10 +187,7 @@ pub(super) fn prepare(
             }
             Section::Set => {
                 let set = remove(&mut rule_sets, index)?;
-                if rules
-                    .iter()
-                    .any(|r| r.kind == "RULE-SET" && r.value == set.name)
-                {
+                if super::set_in_use(&rules, &set.name) {
                     return Err(USED);
                 }
             }
