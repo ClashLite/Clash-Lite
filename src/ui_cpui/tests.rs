@@ -329,18 +329,15 @@ fn library_new_opens_editor_and_escape_closes() {
     let s = clashlite::i18n::t();
     harness.click(Role::Button, s.pages.files);
     harness.frame();
-    // The split "+" button (new subscription) opens the editor dialog.
-    let plus = harness
-        .all(Role::Button)
-        .into_iter()
-        .find(|e| e.name() == Some(s.files.new_menu))
-        .expect("split new button renders")
-        .center();
-    harness.click_at(plus);
+    // The compact "+v" button opens the secondary import menu; choosing
+    // "new custom" opens the editor dialog.
+    harness.click(Role::Button, s.files.new_menu);
+    harness.frame();
+    harness.click(Role::MenuItem, s.studio.new_custom);
     harness.frame();
     assert!(
         harness.app.drafts.dialog_open("library-editor"),
-        "editor dialog opens from the + button: {:?}",
+        "editor dialog opens from the +v menu: {:?}",
         harness.app.drafts.dialog
     );
     // Escape closes the top dialog (shell-level handler).
