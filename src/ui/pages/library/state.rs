@@ -1,4 +1,17 @@
 use super::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingCardOp {
+    Update,
+    Select,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct CardError {
+    pub(super) is_switch: bool,
+    pub(super) message: String,
+}
 
 #[cfg(any(target_os = "android", test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,6 +71,10 @@ pub(in crate::ui) struct Editor {
     pub(super) path: Signal<Option<std::path::PathBuf>>,
     /// `Err` when the source and the document cannot be compared.
     pub(super) compare: Signal<Option<std::result::Result<Vec<String>, ()>>>,
+    /// Card-scoped operation currently in flight (`(kind, card_id, results_at_submit)`).
+    pub(super) pending_op: Signal<Option<(PendingCardOp, u64, u64)>>,
+    /// Per-card last failure reported by the service, cleared on next success or removal.
+    pub(super) card_errors: Signal<HashMap<u64, CardError>>,
 }
 impl Editor {
     pub(in crate::ui) fn new() -> Self {
@@ -104,6 +121,16 @@ impl Editor {
             merge_open: signal(false),
             merge_name: signal(String::new()),
             merge_ids: signal(Vec::new()),
+            pending_op: signal(None),
+            card_errors: signal(HashMap::new()),
+        }
+    }
+    pub(super) fn begin_card_op(self, kind: PendingCardOp, id: u64) {
+        self.pending_op
+            .set(Some((kind, id, session::library_results())));
+        let mut errors = self.card_errors.get_untracked();
+        if errors.remove(&id).is_some() {
+            self.card_errors.set(errors);
         }
     }
     /// `finished` is how many library operations the service has answered so far
@@ -125,6 +152,58 @@ impl Editor {
             {
                 url.set(String::new());
             }
+        }
+        let mut errors = self.card_errors.get_untracked();
+        let mut errors_changed = false;
+        if let Some((kind, id, results)) = self.pending_op.get_untracked()
+            && finished != results
+        {
+            self.pending_op.set(None);
+            match &status.library.result {
+                Some(Err(msg)) => {
+                    errors.insert(
+                        id,
+                        CardError {
+                            is_switch: kind == PendingCardOp::Select,
+                            message: msg.clone(),
+                        },
+                    );
+                    errors_changed = true;
+                }
+                Some(Ok(_)) => {
+                    if errors.remove(&id).is_some() {
+                        errors_changed = true;
+                    }
+                }
+                None => {}
+            }
+        }
+        if !status.library.busy
+            && let Some(batch) = &status.library.updates
+        {
+            for &id in &batch.updated {
+                if errors.remove(&id).is_some() {
+                    errors_changed = true;
+                }
+            }
+            for (id, reason) in &batch.failed {
+                let entry = CardError {
+                    is_switch: false,
+                    message: reason.clone(),
+                };
+                if errors.get(id) != Some(&entry) {
+                    errors.insert(*id, entry);
+                    errors_changed = true;
+                }
+            }
+        }
+        let prev_len = errors.len();
+        errors.retain(|id, _| status.library.cards.iter().any(|c| c.id == *id));
+        if errors.len() != prev_len {
+            errors_changed = true;
+        }
+        if errors_changed {
+            self.card_errors.set(errors);
         }
         if self.saving.get_untracked()
             && !status.library.busy

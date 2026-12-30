@@ -38,6 +38,11 @@ pub(super) const BTN_H: f32 = if cfg!(target_os = "android") {
 } else {
     32.
 };
+pub(super) const TAP_H: f32 = if cfg!(target_os = "android") {
+    42.
+} else {
+    36.
+};
 pub(super) const CHIP_RADIUS: f32 = 6.;
 pub(super) const CONTROL_RADIUS: f32 = if cfg!(target_os = "android") { 10. } else { 8. };
 pub(super) const SUBCARD_RADIUS: f32 = if cfg!(target_os = "android") {
@@ -88,11 +93,13 @@ pub(super) const TEXT_TITLE: f32 = if cfg!(target_os = "android") {
 } else {
     15.
 };
+pub(super) const TEXT_CARD_TITLE: f32 = 16.5;
 pub(super) const TEXT_PAGE: f32 = if cfg!(target_os = "android") {
     21.
 } else {
     20.
 };
+pub(super) const TEXT_METRIC: f32 = 22.;
 
 /// Font weights tuned per platform UI font: macOS and Windows use the original
 /// weights; Linux steps down one notch for MiSans VF.
@@ -191,6 +198,42 @@ pub(super) fn primary_fill() -> AdaptiveColor {
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
         None => tone(0x1f87f5, 0x1677e6),
     }
+}
+#[cfg(not(target_os = "android"))]
+pub(super) fn primary_hover() -> AdaptiveColor {
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(rgb, 0xffffff, 0.18),
+            blend_rgb(rgb, 0x000000, 0.12),
+        ),
+        None => tone(0x3695f8, 0x1266c7),
+    }
+}
+#[cfg(target_os = "android")]
+pub(super) fn primary_hover() -> AdaptiveColor {
+    if let Some(rgb) = custom_accent() {
+        return fixed(blend_rgb(rgb, 0, 0.12));
+    }
+    tone(0x3695f8, 0x1266c7)
+}
+pub(super) fn active_card_edge() -> AdaptiveColor {
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(0x1d1f23, rgb, 0.45),
+            blend_rgb(0xffffff, rgb, 0.48),
+        ),
+        None => tone(0x426da0, 0x80b6fc),
+    }
+}
+pub(super) fn progress_track() -> AdaptiveColor {
+    tone(0x353943, 0xe9ecf1)
+}
+pub(super) fn progress_muted_fill() -> AdaptiveColor {
+    tone(0x8092aa, 0x96a8be)
+}
+/// Subtle neutral fill for secondary action buttons placed inside a card surface.
+pub(super) fn card_action_fill() -> AdaptiveColor {
+    tone(0x24262b, 0xf7f8fa)
 }
 pub(super) fn upload_tint() -> AdaptiveColor {
     tone(0x66c2e8, 0x0a789c)
@@ -955,15 +998,6 @@ pub(super) fn action_icon(
     }
 }
 
-fn primary_hover() -> AdaptiveColor {
-    if cfg!(target_os = "android")
-        && let Some(rgb) = custom_accent()
-    {
-        return fixed(blend_rgb(rgb, 0, 0.12));
-    }
-    tone(0x3695f8, 0x1266c7)
-}
-
 pub(super) fn primary_action(
     label: &str,
     enabled: bool,
@@ -1059,6 +1093,73 @@ pub(super) fn ghost_action(
     }
     b.cursor_pointer()
         .hover(move |s| s.bg(hover).text_color(ink()))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+/// Low-emphasis icon + text toolbar button with transparent resting background.
+pub(super) fn ghost_icon_action(
+    label: &str,
+    icon: &'static str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .text_color(muted())
+        .text_size(px(TEXT_SMALL))
+        .transition()
+        .duration(MOTION_FAST)
+        .child(svg(cached_svg(icon)).w(px(15.)).h(px(15.)))
+        .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
+    if !enabled {
+        return b.opacity(DISABLED_OPACITY);
+    }
+    b.cursor_pointer()
+        .hover(move |s| s.bg(hover).text_color(ink()))
+        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+}
+
+/// Surface-backed secondary toolbar button with a leading icon.
+pub(super) fn surface_icon_action(
+    label: impl Into<String>,
+    icon: &'static str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let hover = hover_fill();
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .px(px(12.))
+        .h(px(BTN_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(surface())
+        .text_color(ink())
+        .text_size(px(TEXT_SMALL))
+        .transition()
+        .duration(MOTION_FAST)
+        .child(svg(cached_svg(icon)).w(px(15.)).h(px(15.)))
+        .child(text(label.into()).font_weight(FontWeight::MEDIUM));
+    if !enabled {
+        return b.opacity(DISABLED_OPACITY);
+    }
+    b.cursor_pointer()
+        .hover(move |s| s.bg(hover))
         .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
 }
 

@@ -13,41 +13,137 @@ use history::History;
 use quota::{QuotaView, interval, quota_body, remove_hint};
 pub(in crate::ui) use quota::{age, profile_columns, usage_line};
 pub(in crate::ui) use state::Editor;
-use state::{paste_clipboard_link, paste_qr, pick, pick_qr, submit};
+use state::{PendingCardOp, paste_clipboard_link, paste_qr, pick, pick_qr, submit};
 
-const ICON_MORE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/><circle cx="5" cy="12" r="1.6" fill="currentColor"/></svg>"#;
-
-fn card_switch_button(enabled: bool, id: u64) -> nsh_base::ButtonElement {
+fn card_update_button(
+    enabled: bool,
+    updating: bool,
+    retry: bool,
+    id: u64,
+    card_name: &str,
+    e: Editor,
+) -> nsh_base::ButtonElement {
+    let f = &t().files;
     let hover = hover_fill();
+    let label = if updating {
+        f.updating
+    } else if retry {
+        f.retry_update
+    } else {
+        f.update_subscription
+    };
     button()
-        .h(px(28.))
+        .test_id(&format!("library-update-{id}"))
+        .accessibility_label(format!("{label} {card_name}"))
+        .disabled(!enabled)
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(TAP_H))
         .px(px(12.))
         .rounded(px(CONTROL_RADIUS))
         .border_1()
         .border_color(edge())
-        .bg(control())
+        .bg(card_action_fill())
         .flex_row()
         .items_center()
         .justify_center()
-        .accessibility_label(t().common.switch)
-        .disabled(!enabled)
-        .when(!enabled, |b| b.opacity(DISABLED_OPACITY))
+        .when(!enabled && !updating, |b| b.opacity(DISABLED_OPACITY))
+        .when(updating, |b| b.opacity(0.85))
         .when(enabled, move |b| {
             pressable(b)
                 .hover(move |s| s.bg(hover))
                 .transition()
                 .duration(MOTION_FAST)
         })
-        .on_press(move || submit(Operation::Select(id)))
+        .on_press(move || {
+            e.begin_card_op(PendingCardOp::Update, id);
+            submit(Operation::Update(id));
+        })
         .child(
-            text(t().common.switch)
-                .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::MEDIUM)
+            text(label)
+                .number_of_lines(1)
+                .text_size(px(TEXT_BODY))
+                .font_weight(weight_medium())
+                .text_color(ink()),
+        )
+}
+
+fn card_use_button(
+    enabled: bool,
+    switching: bool,
+    id: u64,
+    card_name: &str,
+    e: Editor,
+) -> nsh_base::ButtonElement {
+    let f = &t().files;
+    let fill = primary_fill();
+    let hover = primary_hover();
+    let label = if switching { f.switching } else { f.switch_use };
+    button()
+        .test_id(&format!("library-switch-{id}"))
+        .accessibility_label(format!("{label} {card_name}"))
+        .disabled(!enabled)
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(TAP_H))
+        .px(px(12.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(fill)
+        .bg(fill)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .when(!enabled && !switching, |b| b.opacity(DISABLED_OPACITY))
+        .when(switching, |b| b.opacity(0.85))
+        .when(enabled, move |b| {
+            pressable(b)
+                .hover(move |s| s.bg(hover).border_color(hover))
+                .transition()
+                .duration(MOTION_FAST)
+        })
+        .on_press(move || {
+            e.begin_card_op(PendingCardOp::Select, id);
+            submit(Operation::Select(id));
+        })
+        .child(
+            text(label)
+                .number_of_lines(1)
+                .text_size(px(TEXT_BODY))
+                .font_weight(weight_medium())
+                .text_color(on_primary()),
+        )
+}
+
+fn card_active_status(id: u64) -> View {
+    let f = &t().files;
+    view()
+        .test_id(&format!("library-card-active-{id}"))
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(TAP_H))
+        .px(px(12.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgba(0))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(
+            text(f.in_use)
+                .number_of_lines(1)
+                .text_size(px(TEXT_BODY))
+                .font_weight(weight_medium())
                 .text_color(accent()),
         )
 }
 
-fn card_refresh_button(enabled: bool, refreshing: Option<u64>, id: u64) -> nsh_base::ButtonElement {
+fn mobile_card_refresh_button(
+    enabled: bool,
+    refreshing: Option<u64>,
+    id: u64,
+    e: Editor,
+) -> nsh_base::ButtonElement {
     let hover = hover_fill();
     let spinning = refreshing == Some(id);
     let fg = if spinning { accent() } else { muted() };
@@ -70,15 +166,16 @@ fn card_refresh_button(enabled: bool, refreshing: Option<u64>, id: u64) -> nsh_b
                 .transition()
                 .duration(MOTION_FAST)
         })
-        .on_press(move || submit(Operation::Update(id)))
+        .on_press(move || {
+            e.begin_card_op(PendingCardOp::Update, id);
+            submit(Operation::Update(id));
+        })
         .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(REFRESH))
+            svg(cached_svg(REFRESH))
                 .w(px(15.))
                 .h(px(15.))
                 .text_color(fg)
-                .when(spinning, |s| {
-                    s.test_id(&format!("library-spinner-{id}")).animate_spin()
-                }),
+                .when(spinning, |s| s.animate_spin()),
         )
 }
 
@@ -100,47 +197,44 @@ pub(in crate::ui) fn header_controls(
         let f = &t().files;
         let remote_count = s.library.cards.iter().filter(|c| c.remote).count();
         let batch_running = s.library.busy && s.library.updates.is_some();
-        let global_enhance = chip_action(
-            t().studio.enhance_global,
-            Some(SLIDERS),
-            false,
-            true,
-            move || {
+        let global_enhance =
+            ghost_icon_action(t().studio.enhance_global, SLIDERS, true, move || {
                 crate::ui::features::enhance::open(None);
                 selected.set(Some(crate::ui::features::Tab::Enhance));
-            },
-        );
+            });
         view()
             .flex_row()
             .flex_wrap()
-            .gap_2()
+            .gap(px(4.))
             .items_center()
             .child(global_enhance)
             .when(s.library.cards.len() >= 2, |v| {
                 let open = e.merge_open.get();
-                v.child(
-                    compact(f.merge_title, ready, move || {
-                        if open {
-                            e.merge_ids.set(Vec::new());
-                            e.merge_name.set(String::new());
-                        }
-                        e.merge_open.set(!open);
-                    })
-                    .when(s.library.refreshing.is_some(), |b| b.opacity(1.)),
-                )
+                v.child(ghost_icon_action(f.merge_title, LAYERS, ready, move || {
+                    if open {
+                        e.merge_ids.set(Vec::new());
+                        e.merge_name.set(String::new());
+                    }
+                    e.merge_open.set(!open);
+                }))
             })
             .when(remote_count >= 2 && !batch_running, |v| {
-                v.child(
-                    compact(f.update_all, ready, move || submit(Operation::UpdateAll))
-                        .when(s.library.refreshing.is_some(), |b| b.opacity(1.)),
-                )
+                v.child(view().pl(px(8.)).child(surface_icon_action(
+                    f.update_all,
+                    REFRESH,
+                    ready,
+                    move || submit(Operation::UpdateAll),
+                )))
             })
             .when(batch_running, |v| {
-                v.child(compact(f.batch_cancel, !s.library.cancelling, || {
-                    session::send(Message::CancelUpdates)
-                }))
+                v.child(view().pl(px(8.)).child(surface_icon_action(
+                    f.batch_cancel,
+                    WIN_CLOSE,
+                    !s.library.cancelling,
+                    || session::send(Message::CancelUpdates),
+                )))
                 .when(s.library.cancelling, |v| {
-                    v.child(subtle(f.batch_cancelling))
+                    v.child(view().pl(px(6.)).child(subtle(f.batch_cancelling)))
                 })
             })
     })
@@ -253,11 +347,9 @@ pub(in crate::ui) fn files_layout(
         submit(op);
     };
     let hover = hover_fill();
-    let primary_hover = tone(0x3695f8, 0x1266c7);
-    let fill = primary_fill();
     let paste_button = icon_button(
         CLIPBOARD,
-        24.,
+        28.,
         15.,
         ready,
         false,
@@ -269,29 +361,27 @@ pub(in crate::ui) fn files_layout(
     .tooltip(icon_tooltip(f.paste));
     let import_button = button()
         .test_id("library-import")
-        .accessibility_label(f.import)
-        .tooltip(icon_tooltip(f.import))
+        .accessibility_label(f.add_subscription)
         .disabled(!ready)
-        .w(px(36.))
-        .h(px(BTN_H))
+        .h_full()
+        .px(px(12.))
         .rounded(px(CONTROL_RADIUS))
+        .flex_row()
         .items_center()
         .justify_center()
-        .border_1()
-        .border_color(fill)
-        .bg(fill)
-        .text_color(on_primary())
-        .when(!ready && refreshing.is_none(), |b| {
-            b.opacity(DISABLED_OPACITY)
-        })
-        .when(ready, move |b| {
-            pressable(b).hover(move |s| s.bg(primary_hover).border_color(primary_hover))
-        })
+        .gap(px(6.))
+        .bg(rgba(0))
+        .text_color(ink())
+        .when(!ready, |b| b.opacity(DISABLED_OPACITY))
+        .when(ready, move |b| pressable(b).hover(move |s| s.bg(hover)))
         .on_press(do_import)
+        .child(symbol(PLUS, 15., ink()))
         .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(DOWNLOAD))
-                .w(px(16.))
-                .h(px(16.)),
+            text(f.add_subscription)
+                .number_of_lines(1)
+                .text_size(px(TEXT_BODY))
+                .font_weight(weight_medium())
+                .text_color(ink()),
         );
     let new_menu = nsh_base::menu()
         .align(nsh_core::overlay::Align::End)
@@ -301,30 +391,25 @@ pub(in crate::ui) fn files_layout(
             view()
                 .test_id("library-new-menu")
                 .accessible(true)
-                .tooltip(icon_tooltip(f.new_menu))
+                .tooltip(icon_tooltip(f.more_import_methods))
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
-                .h(px(BTN_H))
-                .px(px(12.))
+                .w(px(34.))
+                .h(px(TAP_H - 2.))
                 .rounded(px(CONTROL_RADIUS))
-                .border_1()
-                .border_color(edge())
-                .bg(control())
                 .cursor_pointer()
                 .transition()
                 .duration(MOTION_FAST)
                 .hover(move |s| s.bg(hover))
-                .child(symbol(PLUS, 15., ink()))
                 .child(
-                    svg(nsh_core::element::ImageSrc::svg_markup(ARROW_DOWN))
-                        .w(px(13.))
-                        .h(px(13.))
+                    svg(cached_svg(ARROW_DOWN))
+                        .w(px(14.))
+                        .h(px(14.))
                         .text_color(muted()),
                 ),
         )
-        .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., true))
+        .popup_style(|s| menu_popup_style(s, 168., CONTROL_RADIUS, 4., true))
         .popup_starting_style(|s| menu_starting_style(s, true))
         .popup_ending_style(|s| menu_ending_style(s, true))
         .child(menu_item_icon(
@@ -355,11 +440,22 @@ pub(in crate::ui) fn files_layout(
                 selected.set(Some(crate::ui::features::Tab::Nodes))
             },
         ));
+    let split_add = view()
+        .h(px(TAP_H))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(surface())
+        .flex_row()
+        .items_center()
+        .child(import_button)
+        .child(view().w(px(1.)).h(px(16.)).bg(edge()))
+        .child(new_menu);
     let url_shake = feedback::field_shake_motion(i.feedback, "library-url");
     let link_input = view()
         .relative()
         .flex_1()
-        .min_w(px(if mobile { 0. } else { 200. }))
+        .min_w(px(if mobile { 0. } else { 160. }))
         .bind_motion(&url_shake)
         .child(dynamic(move || {
             let warned = i.feedback.is_field_warn("library-url");
@@ -377,7 +473,7 @@ pub(in crate::ui) fn files_layout(
         .child(
             view()
                 .w_full()
-                .h(px(BTN_H))
+                .h(px(TAP_H))
                 .pl(px(12.))
                 .pr(px(4.))
                 .rounded(px(CONTROL_RADIUS))
@@ -395,7 +491,7 @@ pub(in crate::ui) fn files_layout(
                         edge()
                     }
                 })
-                .bg(control())
+                .bg(surface())
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -423,7 +519,7 @@ pub(in crate::ui) fn files_layout(
                         .placeholder(f.paste_link)
                         .flex_1()
                         .min_w(px(0.))
-                        .h(px(BTN_H - 2.))
+                        .h(px(TAP_H - 2.))
                         .bg(rgba(0)),
                 )
                 .child(dynamic(move || {
@@ -431,7 +527,7 @@ pub(in crate::ui) fn files_layout(
                         v.child(
                             icon_button(
                                 WIN_CLOSE,
-                                24.,
+                                26.,
                                 12.,
                                 true,
                                 false,
@@ -455,8 +551,7 @@ pub(in crate::ui) fn files_layout(
                     .gap_2()
                     .items_center()
                     .child(link_input)
-                    .child(import_button)
-                    .child(new_menu),
+                    .child(split_add),
             ),
         ))
         // The card removed last can be put back until the next change replaces content.
@@ -701,14 +796,16 @@ pub(in crate::ui) fn files_layout(
                 if !active && !mobile {
                     items.push(
                         menu_item_icon(Some(SORT), t().common.switch, ready, move || {
-                            submit(Operation::Select(id))
+                            e.begin_card_op(PendingCardOp::Select, id);
+                            submit(Operation::Select(id));
                         })
                         .into_element(),
                     );
                 }
                 items.push(
                     menu_item_icon(Some(REFRESH), t().common.update, ready, move || {
-                        submit(Operation::Update(id))
+                        e.begin_card_op(PendingCardOp::Update, id);
+                        submit(Operation::Update(id));
                     })
                     .into_element(),
                 );
@@ -813,43 +910,29 @@ pub(in crate::ui) fn files_layout(
         };
         let nodes_text = nodes.map_or_else(String::new, |n| f.nodes(n));
         let age_text = age(p.updated);
+        let pending = e.pending_op.get();
+        let card_errors = e.card_errors.get();
+        let card_error = card_errors.get(&id).cloned();
+        let is_updating = s.library.busy
+            && (refreshing == Some(id)
+                || matches!(pending, Some((PendingCardOp::Update, pid, _)) if pid == id));
+        let is_switching =
+            s.library.busy && matches!(pending, Some((PendingCardOp::Select, pid, _)) if pid == id);
+        let retry_update = card_error.as_ref().is_some_and(|err| !err.is_switch);
+
         let mut meta_parts = Vec::new();
         if !nodes_text.is_empty() {
             meta_parts.push(nodes_text);
         }
-        if !age_text.is_empty() {
-            meta_parts.push(age_text);
+        if card_error.is_none() && !age_text.is_empty() {
+            meta_parts.push(age_text.clone());
         }
         if has_patch {
             meta_parts.push(f.patch_active.to_owned());
         }
-        if let Some(m) = minutes {
-            meta_parts.push(f.auto_every(m));
-        }
 
-        let active_badge = || {
-            view()
-                .flex_shrink(0.)
-                .flex_row()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    view()
-                        .w(px(16.))
-                        .h(px(16.))
-                        .rounded(px(PILL_RADIUS))
-                        .bg(accent())
-                        .items_center()
-                        .justify_center()
-                        .child(symbol(CHECK, 10., on_primary())),
-                )
-                .child(
-                    text(f.in_use)
-                        .text_size(px(TEXT_SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(accent()),
-                )
-        };
+        let title_color = if p.active { accent() } else { ink() };
+        let title_hover = accent();
         let switch = mobile && !p.active;
         let card_label = if switch {
             t().common.switch
@@ -858,11 +941,16 @@ pub(in crate::ui) fn files_layout(
         };
         let open_card = move || {
             if switch {
-                submit(Operation::Select(id))
+                e.begin_card_op(PendingCardOp::Select, id);
+                submit(Operation::Select(id));
             } else {
-                e.manage(id)
+                e.manage(id);
             }
         };
+        let expiring_soon = p
+            .usage
+            .and_then(|u| u.expire)
+            .is_some_and(|ts| ts > now && ts.saturating_sub(now) <= 7 * 86_400);
         let title_trigger = button()
             .when(mobile, |b| b.overflow_hidden())
             .test_id(&format!("library-card-title-{id}"))
@@ -871,20 +959,23 @@ pub(in crate::ui) fn files_layout(
             .flex_1()
             .min_w(px(0.))
             .disabled(!ready)
-            .when(ready, |b| b.cursor_pointer())
+            .when(ready, move |b| {
+                b.cursor_pointer()
+                    .transition()
+                    .duration(MOTION_FAST)
+                    .hover(move |s| s.text_color(title_hover))
+            })
             .on_press(open_card)
             .flex_row()
             .items_center()
-            .gap(px(8.))
             .child(
                 text(name.clone())
                     .min_w(px(0.))
-                    .text_size(px(TEXT_TITLE))
+                    .text_size(px(TEXT_CARD_TITLE))
                     .font_weight(crate::ui::components::weight_semibold())
-                    .text_color(ink())
+                    .text_color(title_color)
                     .number_of_lines(1),
-            )
-            .when(p.active && !mobile, |v| v.child(active_badge()));
+            );
 
         let menu_hover = hover_fill();
         let more_trigger = nsh_base::menu()
@@ -894,8 +985,10 @@ pub(in crate::ui) fn files_layout(
             .trigger(
                 view()
                     .test_id(&format!("library-card-menu-{id}"))
-                    .w(px(28.))
-                    .h(px(28.))
+                    .accessible(true)
+                    .px(px(8.))
+                    .py(px(4.))
+                    .mr(px(-8.))
                     .rounded(px(CONTROL_RADIUS))
                     .items_center()
                     .justify_center()
@@ -904,9 +997,10 @@ pub(in crate::ui) fn files_layout(
                     .duration(MOTION_FAST)
                     .hover(move |s| s.bg(menu_hover))
                     .child(
-                        svg(nsh_core::element::ImageSrc::svg_markup(ICON_MORE))
-                            .w(px(15.))
-                            .h(px(15.))
+                        text(f.more)
+                            .number_of_lines(1)
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(weight_medium())
                             .text_color(muted()),
                     ),
             )
@@ -919,14 +1013,56 @@ pub(in crate::ui) fn files_layout(
             .when(mobile, |v| v.pointer_events(PointerEvents::BoxNone))
             .w_full()
             .flex_row()
-            .items_center()
-            .gap_2()
+            .items_start()
+            .justify_between()
+            .gap_3()
             .child(title_trigger)
-            .when(!p.active && !mobile, |v| {
-                v.child(card_switch_button(ready, id))
+            .when(mobile, |v| {
+                v.child(mobile_card_refresh_button(ready, refreshing, id, e))
             })
-            .child(card_refresh_button(ready, refreshing, id))
             .child(more_trigger);
+
+        let meta_row = view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .when(!meta_parts.is_empty(), |v| {
+                v.child(
+                    text(meta_parts.join(" · "))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(muted())
+                        .number_of_lines(1),
+                )
+            })
+            .when_some(card_error, |v, err| {
+                let short = if err.is_switch {
+                    f.switch_failed_short
+                } else {
+                    f.update_failed_short
+                };
+                let tip = if age_text.is_empty() {
+                    err.message
+                } else {
+                    format!("{} ({age_text})", err.message)
+                };
+                v.when(!meta_parts.is_empty(), |v| {
+                    v.child(text("·").text_size(px(TEXT_SMALL)).text_color(muted()))
+                })
+                .child(
+                    view()
+                        .test_id(&format!("library-card-error-{id}"))
+                        .tooltip(icon_tooltip(tip))
+                        .child(
+                            text(short)
+                                .text_size(px(TEXT_SMALL))
+                                .font_weight(weight_medium())
+                                .text_color(danger_color())
+                                .number_of_lines(1),
+                        ),
+                )
+            });
 
         let body_trigger = button()
             .test_id(&format!("library-card-body-{id}"))
@@ -936,35 +1072,38 @@ pub(in crate::ui) fn files_layout(
             .flex_col()
             .items_start()
             .justify_between()
-            .gap(px(12.))
+            .pt(px(4.))
+            .pb(px(20.))
+            .gap(px(16.))
             .disabled(!ready)
             .when(ready, |b| b.cursor_pointer())
             .on_press(open_card)
-            .when(
-                !meta_parts.is_empty() || (p.active && mobile && !quota.has_details()),
-                |v| {
-                    let meta = text(meta_parts.join("  ·  "))
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(muted())
-                        .number_of_lines(1);
-                    if p.active && mobile && !quota.has_details() {
-                        v.child(
-                            view()
-                                .w_full()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(view().flex_1().min_w(px(0.)).overflow_hidden().child(meta))
-                                .child(active_badge()),
-                        )
-                    } else {
-                        v.child(meta)
-                    }
-                },
-            )
-            .when(quota.has_details(), |v| v.child(quota_body(&quota)))
-            .when(mobile && p.active && quota.has_details(), |v| {
-                v.child(view().w_full().items_end().child(active_badge()))
+            .child(meta_row)
+            .child(quota_body(
+                &quota,
+                p.active,
+                minutes,
+                p.remote,
+                expiring_soon,
+            ));
+
+        let actions_row = view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(card_update_button(
+                ready,
+                is_updating,
+                retry_update,
+                id,
+                &name,
+                e,
+            ))
+            .child(if p.active {
+                card_active_status(id).into_element()
+            } else {
+                card_use_button(ready, is_switching, id, &name, e).into_element()
             });
 
         let card_inner = view()
@@ -972,10 +1111,12 @@ pub(in crate::ui) fn files_layout(
             .w_full()
             .flex_1()
             .p_4()
-            .gap(px(4.))
+            .flex_col()
             .child(header_row)
-            .child(body_trigger);
+            .child(body_trigger)
+            .when(!mobile, |v| v.child(actions_row));
 
+        let card_border = if p.active { active_card_edge() } else { edge() };
         let row_key = format!("lib:{id}");
         let card_el = nsh_base::context_menu()
             .margin(px(8.))
@@ -986,7 +1127,7 @@ pub(in crate::ui) fn files_layout(
                     .min_w(px(0.))
                     .rounded(px(CARD_RADIUS))
                     .border_1()
-                    .border_color(edge())
+                    .border_color(card_border)
                     .bg({
                         let row_key = row_key.clone();
                         move || {
@@ -1625,30 +1766,42 @@ fn android_picker_retry_keeps_action_and_cancel_does_not_retry() {
 }
 
 #[test]
-fn refresh_spinner_tracks_only_the_requested_card() {
+fn card_update_button_tracks_only_the_requested_card() {
     #[component]
     fn RefreshPreview() -> impl IntoElement {
         let busy = signal(Some(2_u64));
+        let e = Editor::new();
         view()
             .child(dynamic(move || {
                 let id = busy.get();
                 view()
-                    .child(card_refresh_button(id.is_none(), id, 1))
-                    .child(card_refresh_button(id.is_none(), id, 2).test_id("remote"))
+                    .flex_row()
+                    .gap_2()
+                    .child(card_update_button(
+                        id.is_none(),
+                        id == Some(1),
+                        false,
+                        1,
+                        "A",
+                        e,
+                    ))
+                    .child(
+                        card_update_button(id.is_none(), id == Some(2), false, 2, "B", e)
+                            .test_id("remote"),
+                    )
             }))
             .child(action("next", true, move || busy.set(Some(1))))
             .child(action("done", true, move || busy.set(None)))
     }
     let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RefreshPreview>());
     let mut app = nsh_testing::Headless::start(config).unwrap();
-    let timeout = std::time::Duration::from_secs(2);
-    app.wait_for("id:library-spinner-2").unwrap();
+    let f = &t().files;
+    app.wait_for(f.updating).unwrap();
     assert!(app.press("id:remote").is_err());
     app.press("next").unwrap();
-    app.wait_for("id:library-spinner-1").unwrap();
-    app.wait_for_gone("id:library-spinner-2", timeout).unwrap();
+    app.wait_for(f.updating).unwrap();
     app.press("done").unwrap();
-    app.wait_for_gone("id:library-spinner-1", timeout).unwrap();
+    app.wait_for(f.update_subscription).unwrap();
     app.wait_for("id:remote").unwrap();
 }
 

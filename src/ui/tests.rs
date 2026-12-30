@@ -5125,3 +5125,382 @@ fn mobile_library_batch_and_merge_controls_follow_the_catalog() {
     assert!(!app.shows(f.update_all));
     session::note_status((*initial).clone());
 }
+
+#[test]
+fn library_redesign_aligns_buttons_and_switches_columns_by_viewport_width() {
+    use clashlite::subscriptions::{Card, FetchVia, Usage};
+    let _session = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let now = clashlite::subscriptions::now();
+    let gib = 1024_u64 * 1024 * 1024;
+    let mut state = initial.as_ref().clone();
+    state.phase = Phase::Running;
+    state.library.busy = false;
+    state.library.refreshing = None;
+    state.library.result = None;
+    state.library.updates = None;
+    state.library.cards = vec![
+        Card {
+            id: 1,
+            name: "Alpine Network".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "https://example.invalid/alpine".into(),
+            local: None,
+            active: true,
+            updated: now.saturating_sub(36 * 60),
+            remote: true,
+            nodes: Some(48),
+            usage: Some(Usage {
+                upload: 45 * gib,
+                download: 80 * gib,
+                total: 512 * gib,
+                expire: Some(now + 90 * 86_400),
+            }),
+            routes: Default::default(),
+            interval: Some(1440),
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+        Card {
+            id: 2,
+            name: "Pacific Cloud · International Premium Network 备用线路超长名称".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "merged.yaml".into(),
+            local: None,
+            active: false,
+            updated: now.saturating_sub(42 * 60),
+            remote: false,
+            nodes: Some(144),
+            usage: None,
+            routes: Default::default(),
+            interval: None,
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+    ];
+    session::note_status(state.clone());
+
+    #[component]
+    fn LibraryResponsivePreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let tab = signal(None);
+        view()
+            .size_full()
+            .bg(backdrop())
+            .p_5()
+            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                let w = (frame.size.width.0 - 40.).clamp(0., CONTENT_MAX_WIDTH) as usize;
+                let cols = pages::profile_columns(w);
+                if cols != i.profile_cols.get_untracked() {
+                    i.profile_cols.set(cols);
+                }
+            })
+            .child(dynamic(move || {
+                let _ = i.profile_cols.get();
+                pages::files(i, tab)
+            }))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryResponsivePreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+
+    for width in [1100., 860.] {
+        app.set_viewport(nsh_core::Size::new(px(width), px(760.)))
+            .unwrap();
+        app.wait_for("id:library-card-1").unwrap();
+        app.wait_for("id:library-card-2").unwrap();
+        app.settle();
+
+        let c1 = app
+            .screen()
+            .layout("id:library-card-1")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let c2 = app
+            .screen()
+            .layout("id:library-card-2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(
+            (c1.origin.y.0 - c2.origin.y.0).abs() <= 1.5,
+            "expected 2 columns at width={width}: y1={} y2={}",
+            c1.origin.y.0,
+            c2.origin.y.0
+        );
+        assert!(
+            (c1.size.width.0 - c2.size.width.0).abs() <= 1.5,
+            "unequal sibling card widths at {width}: {} vs {}",
+            c1.size.width.0,
+            c2.size.width.0
+        );
+        assert!(
+            (c1.size.height.0 - c2.size.height.0).abs() <= 1.5,
+            "unequal sibling card heights at {width}: {} vs {}",
+            c1.size.height.0,
+            c2.size.height.0
+        );
+
+        let u1 = app
+            .screen()
+            .layout("id:library-update-1")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let a1 = app
+            .screen()
+            .layout("id:library-card-active-1")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let u2 = app
+            .screen()
+            .layout("id:library-update-2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let s2 = app
+            .screen()
+            .layout("id:library-switch-2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        for (label, b) in [("u1", u1), ("a1", a1), ("u2", u2), ("s2", s2)] {
+            assert!(
+                (b.size.height.0 - 36.).abs() <= 1.5,
+                "{label} height expected ~36px at {width}, got {}",
+                b.size.height.0
+            );
+        }
+        assert!(
+            (u1.size.width.0 - a1.size.width.0).abs() <= 1.5,
+            "card 1 action slots unequal at {width}: {} vs {}",
+            u1.size.width.0,
+            a1.size.width.0
+        );
+        assert!(
+            (u2.size.width.0 - s2.size.width.0).abs() <= 1.5,
+            "card 2 action slots unequal at {width}: {} vs {}",
+            u2.size.width.0,
+            s2.size.width.0
+        );
+        assert!(
+            (u1.origin.y.0 - u2.origin.y.0).abs() <= 1.5,
+            "bottom action rows misaligned across siblings at {width}: {} vs {}",
+            u1.origin.y.0,
+            u2.origin.y.0
+        );
+    }
+
+    // Narrow viewport (640px) stacks into 1 column cleanly.
+    app.set_viewport(nsh_core::Size::new(px(640.), px(760.)))
+        .unwrap();
+    app.settle();
+    let c1 = app
+        .screen()
+        .layout("id:library-card-1")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let c2 = app
+        .screen()
+        .layout("id:library-card-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        c2.origin.y.0 >= c1.origin.y.0 + c1.size.height.0 - 1.5,
+        "expected single column at width=640: c1={c1:?} c2={c2:?}"
+    );
+
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn library_card_update_switch_failure_and_retry_follow_service_results() {
+    use clashlite::subscriptions::{Card, FetchVia};
+    let _session = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let now = clashlite::subscriptions::now();
+    let mut state = initial.as_ref().clone();
+    state.phase = Phase::Running;
+    state.library.busy = false;
+    state.library.refreshing = None;
+    state.library.result = None;
+    state.library.updates = None;
+    state.library.cards = vec![
+        Card {
+            id: 1,
+            name: "Alpine Network".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "https://example.invalid/alpine".into(),
+            local: None,
+            active: true,
+            updated: now.saturating_sub(300),
+            remote: true,
+            nodes: Some(48),
+            usage: None,
+            routes: Default::default(),
+            interval: Some(1440),
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+        Card {
+            id: 2,
+            name: "Pacific Cloud".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "https://example.invalid/pacific".into(),
+            local: None,
+            active: false,
+            updated: now.saturating_sub(600),
+            remote: true,
+            nodes: Some(96),
+            usage: None,
+            routes: Default::default(),
+            interval: None,
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+    ];
+    session::note_status(state.clone());
+
+    #[component]
+    fn LibraryStatePreview() -> impl IntoElement {
+        let rev = signal(0_u64);
+        let i = Inputs::new();
+        let tab = signal(None);
+        view()
+            .size_full()
+            .p_5()
+            .child(
+                button()
+                    .test_id("sync-status")
+                    .on_press(move || rev.update(|v| *v += 1))
+                    .child(text("sync")),
+            )
+            .child(dynamic(move || {
+                let _ = rev.get();
+                let status = session::status();
+                i.files.complete(i.url, &status, session::library_results());
+                pages::files(i, tab)
+            }))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryStatePreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(760.)))
+        .unwrap();
+    app.wait_for("id:library-update-2").unwrap();
+    app.wait_for("id:library-switch-2").unwrap();
+    app.wait_for("id:library-card-active-1").unwrap();
+
+    let f = &t().files;
+    let before_update_bounds = app
+        .screen()
+        .layout("id:library-update-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
+
+    // 1. Click Update on card 2 -> sends Update(2), shows "更新中" in-place with same size.
+    rx.try_iter().for_each(drop);
+    app.press("id:library-update-2").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, Message::Subscription(Operation::Update(2)))),
+        "expected Operation::Update(2), got {} messages",
+        msgs.len()
+    );
+    state.library.busy = true;
+    state.library.refreshing = Some(2);
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for(f.updating).unwrap();
+    let during_update_bounds = app
+        .screen()
+        .layout("id:library-update-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        (before_update_bounds.size.width.0 - during_update_bounds.size.width.0).abs() <= 1.5
+            && (before_update_bounds.size.height.0 - during_update_bounds.size.height.0).abs()
+                <= 1.5,
+        "update button size shifted while busy"
+    );
+
+    // 2. Service reports update failure -> shows inline error + "重试更新" button.
+    state.library.busy = false;
+    state.library.refreshing = None;
+    state.library.result = Some(Err("timeout".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for("id:library-card-error-2").unwrap();
+    app.wait_for(f.retry_update).unwrap();
+
+    // 3. Click Retry -> succeeds, clears error, restores "更新订阅".
+    app.press("id:library-update-2").unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Message::Subscription(Operation::Update(2)))
+    ));
+    state.library.result = Some(Ok("updated".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for_gone("id:library-card-error-2", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // 4. Click Switch on card 2 -> shows "切换中"; if service fails, card 1 stays active.
+    app.press("id:library-switch-2").unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Message::Subscription(Operation::Select(2)))
+    ));
+    state.library.busy = true;
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for(f.switching).unwrap();
+
+    state.library.busy = false;
+    state.library.result = Some(Err("switch failed".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for("id:library-card-error-2").unwrap();
+    app.wait_for("id:library-card-active-1").unwrap();
+
+    // 5. Switch succeeds -> card 2 becomes active ("正在使用"), card 1 gets switch button.
+    app.press("id:library-switch-2").unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Message::Subscription(Operation::Select(2)))
+    ));
+    state.library.cards[0].active = false;
+    state.library.cards[1].active = true;
+    state.library.result = Some(Ok("switched".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for("id:library-card-active-2").unwrap();
+    app.wait_for("id:library-switch-1").unwrap();
+
+    session::note_status(initial.as_ref().clone());
+}
