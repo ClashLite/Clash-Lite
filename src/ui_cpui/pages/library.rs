@@ -49,9 +49,6 @@ struct LibState {
     check_name: String,
     check_text: String,
     check_running: bool,
-    // Backup restore pending path + include-links toggle.
-    backup_restore: Option<PathBuf>,
-    backup_links: bool,
     // Merge picker.
     merge_open: bool,
     merge_name: String,
@@ -387,67 +384,192 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let cards = status.library.cards.clone();
     let now = clashlite::subscriptions::now();
 
-    ui.heading(strings.pages.files.to_owned());
-
-    // ---- Toolbar: link field, paste, import, local file, QR, blank, update-all, backup.
-    c::toolbar(ui, pal, |ui| {
-        ui.row().gap(8.0).items_center().children(|ui| {
-            // Masked link field.
-            let _ = c::masked_field(ui, pal, &mut app.drafts.subscription_url, f.paste_link);
-            if c::compact(ui, f.paste, ready) {
-                if let Some(text) = ui.clipboard_text() {
-                    let trimmed = text.trim().to_owned();
-                    if trimmed.is_empty() {
-                        app.notify(ToastLevel::Warn, f.clipboard_empty);
-                    } else {
-                        app.drafts.subscription_url = trimmed;
+    // Header: title + extensions entry (leads to Settings > Advanced enhance).
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(8.0)
+        .items_center()
+        .children(|ui| {
+            ui.heading(strings.pages.files.to_owned());
+            ui.spacer();
+            let ext_label = strings.studio.enhance_global;
+            match app.assets.bitmap(
+                "layers",
+                include_str!("../../../assets/ui/layers.svg"),
+                32,
+                Some(pal.muted),
+            ) {
+                Some(bitmap) => {
+                    if ui
+                        .button(ext_label.to_owned())
+                        .outline()
+                        .icon(&bitmap)
+                        .aria_label(ext_label.to_owned())
+                        .clicked()
+                    {
+                        app.settings_tab = 4;
+                        app.navigate(clashlite::preferences::Page::Settings);
                     }
-                } else {
-                    app.notify(ToastLevel::Warn, f.clipboard_empty);
                 }
-            }
-            if c::primary_action(ui, f.import, ready) {
-                do_import(app);
-            }
-            if c::action(ui, f.local_file, ready) {
-                ui.show_file_dialog(
-                    "library-local",
-                    FileDialog::open_file().title(f.pick_title.to_owned()),
-                );
-            }
-            if c::action(ui, f.qr_import, ready) {
-                ui.show_file_dialog(
-                    "library-qr-file",
-                    FileDialog::open_file().title(f.qr_pick_title.to_owned()),
-                );
-            }
-            if c::action(ui, f.qr_clipboard, ready) {
-                match ui.clipboard_image() {
-                    Some(image) => match clashlite::qr::decode_bytes(image.png()) {
-                        Ok(payload) => apply_qr_payload(app, payload),
-                        Err(e) => app.notify(ToastLevel::Warn, e),
-                    },
-                    None => app.notify(ToastLevel::Warn, f.qr_clipboard_empty),
+                None => {
+                    if c::action(ui, ext_label, true) {
+                        app.settings_tab = 4;
+                        app.navigate(clashlite::preferences::Page::Settings);
+                    }
                 }
-            }
-            if c::action(ui, "＋", ready) {
-                open_blank();
-                app.drafts.open_dialog("library-editor");
-            }
-            let remote_count = cards.iter().filter(|c| c.remote).count();
-            if remote_count >= 2 && c::compact(ui, f.update_all, ready) {
-                submit(Operation::UpdateAll);
-            }
-            if status.library.busy
-                && status.library.updates.is_some()
-                && c::compact(ui, f.batch_cancel, !status.library.cancelling)
-            {
-                clashlite::session::send(Message::CancelUpdates);
-            }
-            if cards.len() >= 2 && c::compact(ui, f.merge_title, ready) {
-                with_state(|s| s.merge_open = !s.merge_open);
             }
         });
+
+    // ---- Toolbar: link field box, paste icon, import icon, split "+" menu.
+    ui.column().w(Sizing::FILL).gap(8.0).children(|ui| {
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .children(|ui| {
+                // Link field with clipboard paste icon button.
+                if let Some(bitmap) = app.assets.bitmap(
+                    "link",
+                    include_str!("../../../assets/ui/link.svg"),
+                    32,
+                    Some(pal.muted),
+                ) {
+                    ui.image(&bitmap)
+                        .size(16.0, 16.0)
+                        .alt(f.paste_link.to_owned());
+                }
+                let _ = c::masked_field(ui, pal, &mut app.drafts.subscription_url, f.paste_link);
+                if let Some(bitmap) = app.assets.bitmap(
+                    "clipboard",
+                    include_str!("../../../assets/ui/clipboard.svg"),
+                    32,
+                    Some(pal.muted),
+                ) {
+                    if ui
+                        .button(f.paste.to_owned())
+                        .ghost()
+                        .small()
+                        .icon(&bitmap)
+                        .icon_only()
+                        .disabled(!ready)
+                        .aria_label(f.paste.to_owned())
+                        .tooltip(f.paste.to_owned())
+                        .clicked()
+                    {
+                        if let Some(text) = ui.clipboard_text() {
+                            let trimmed = text.trim().to_owned();
+                            if trimmed.is_empty() {
+                                app.notify(ToastLevel::Warn, f.clipboard_empty);
+                            } else {
+                                app.drafts.subscription_url = trimmed;
+                            }
+                        } else {
+                            app.notify(ToastLevel::Warn, f.clipboard_empty);
+                        }
+                    }
+                }
+                // Import (primary download icon).
+                match app.assets.bitmap(
+                    "download",
+                    include_str!("../../../assets/ui/download.svg"),
+                    32,
+                    Some(pal.on_primary),
+                ) {
+                    Some(bitmap) => {
+                        if ui
+                            .button(f.import.to_owned())
+                            .primary()
+                            .icon(&bitmap)
+                            .icon_only()
+                            .disabled(!ready)
+                            .aria_label(f.import.to_owned())
+                            .tooltip(f.import.to_owned())
+                            .clicked()
+                        {
+                            do_import(app);
+                        }
+                    }
+                    None => {
+                        if c::primary_action(ui, f.import, ready) {
+                            do_import(app);
+                        }
+                    }
+                }
+                // Split "+" : blank config + chevron menu (local file / QR).
+                let plus_resp = match app.assets.bitmap(
+                    "plus",
+                    include_str!("../../../assets/ui/plus.svg"),
+                    32,
+                    Some(pal.ink),
+                ) {
+                    Some(bitmap) => ui
+                        .button("＋")
+                        .outline()
+                        .icon(&bitmap)
+                        .icon_only()
+                        .disabled(!ready)
+                        .aria_label("＋".to_owned())
+                        .tooltip("＋")
+                        .response(),
+                    None => ui.button("＋").outline().disabled(!ready).response(),
+                };
+                if plus_resp.clicked() {
+                    open_blank();
+                    app.drafts.open_dialog("library-editor");
+                }
+                let chev_resp = match app.assets.bitmap(
+                    "chevron-down",
+                    include_str!("../../../assets/ui/chevron-down.svg"),
+                    32,
+                    Some(pal.muted),
+                ) {
+                    Some(bitmap) => ui
+                        .button("⌄")
+                        .outline()
+                        .icon(&bitmap)
+                        .icon_only()
+                        .disabled(!ready)
+                        .tooltip(f.local_file.to_owned())
+                        .response(),
+                    None => ui.button("⌄").outline().disabled(!ready).response(),
+                };
+                ui.dropdown_menu(&chev_resp).children(|ui| {
+                    if ui.menu_item(f.local_file).disabled(!ready).clicked() {
+                        ui.show_file_dialog(
+                            "library-local",
+                            FileDialog::open_file().title(f.pick_title.to_owned()),
+                        );
+                    }
+                    if ui.menu_item(f.qr_import).disabled(!ready).clicked() {
+                        ui.show_file_dialog(
+                            "library-qr-file",
+                            FileDialog::open_file().title(f.qr_pick_title.to_owned()),
+                        );
+                    }
+                    if ui.menu_item(f.qr_clipboard).disabled(!ready).clicked() {
+                        match ui.clipboard_image() {
+                            Some(image) => match clashlite::qr::decode_bytes(image.png()) {
+                                Ok(payload) => apply_qr_payload(app, payload),
+                                Err(e) => app.notify(ToastLevel::Warn, e),
+                            },
+                            None => app.notify(ToastLevel::Warn, f.qr_clipboard_empty),
+                        }
+                    }
+                });
+                let remote_count = cards.iter().filter(|c| c.remote).count();
+                if remote_count >= 2 && c::compact(ui, f.update_all, ready) {
+                    submit(Operation::UpdateAll);
+                }
+                if status.library.busy
+                    && status.library.updates.is_some()
+                    && c::compact(ui, f.batch_cancel, !status.library.cancelling)
+                {
+                    clashlite::session::send(Message::CancelUpdates);
+                }
+                if cards.len() >= 2 && c::compact(ui, f.merge_title, ready) {
+                    with_state(|s| s.merge_open = !s.merge_open);
+                }
+            });
         // File dialog results (this frame).
         if let Some(paths) = ui
             .file_dialog_result("library-local")
@@ -557,9 +679,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         }
     }
 
-    // Backup controls row.
-    render_backup(ui, app, pal, ready);
-
     // Dialogs.
     render_manage_dialog(ui, app, pal, &cards, ready);
     render_remove_confirm(ui, app, pal, &cards, ready, &status);
@@ -608,16 +727,19 @@ fn render_card(
     let f = &clashlite::i18n::t().files;
     let quota = Quota::from_usage(card.usage, now);
     let selected = app.drafts.selected_subscription == Some(card.id);
-    let bg = if card.active || selected {
-        pal.selected_fill
-    } else {
-        pal.surface
-    };
-    let border = if card.active || selected {
+    let bg = pal.surface;
+    let border = if selected {
         pal.selected_edge
     } else {
         pal.edge
     };
+    let idx = app
+        .status
+        .library
+        .cards
+        .iter()
+        .position(|c| c.id == card.id)
+        .unwrap_or(0);
     let spinning = refreshing == Some(card.id);
 
     let mut meta_parts: Vec<String> = Vec::new();
@@ -633,39 +755,145 @@ fn render_card(
     }
 
     c::card_tinted(ui, pal, bg, border, |ui| {
-        // Header: title (opens manage), active badge, switch, refresh, menu actions row.
-        ui.row().gap(8.0).items_center().children(|ui| {
-            let mut title_clicked = false;
-            ui.container(Style::row().fill().gap(8.0).items_center())
-                .children(|ui| {
-                    title_clicked = ui
-                        .button(card.name.clone())
-                        .ghost()
-                        .aria_label(format!("{} · {}", card.name, f.manage_subscription))
-                        .tooltip(card.name.clone())
-                        .disabled(!ready)
-                        .clicked();
+        // Header: name (opens manage), active mark, refresh icon, overflow menu.
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                ui.row().gap(8.0).items_center().children(|ui| {
+                    ui.container(Style::row().items_center()).children(|ui| {
+                        ui.text(card.name.clone())
+                            .text_size(tokens::TEXT_BODY)
+                            .text_color(pal.ink)
+                            .font_semibold();
+                        let mut clicked = false;
+                        ui.container(Style::default().absolute().inset(0.0))
+                            .children(|ui| {
+                                clicked = ui
+                                    .button("")
+                                    .ghost()
+                                    .w(Sizing::FILL)
+                                    .disabled(!ready)
+                                    .aria_label(format!(
+                                        "{} · {}",
+                                        card.name, f.manage_subscription
+                                    ))
+                                    .tooltip(card.name.clone())
+                                    .clicked();
+                            });
+                        if clicked {
+                            app.drafts.selected_subscription = Some(card.id);
+                            open_manage(card);
+                            app.drafts.open_dialog("library-manage");
+                        }
+                    });
                     if card.active {
-                        c::status_badge(ui, pal, f.in_use, pal.accent, true);
+                        ui.row().gap(4.0).items_center().children(|ui| {
+                            ui.text("✓".to_owned())
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.accent)
+                                .font_bold();
+                            ui.text(f.in_use.to_owned())
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.accent)
+                                .font_medium();
+                        });
                     }
                 });
-            if title_clicked {
-                app.drafts.selected_subscription = Some(card.id);
-                open_manage(card);
-                app.drafts.open_dialog("library-manage");
-            }
-            if !card.active && c::compact(ui, clashlite::i18n::t().common.switch, ready) {
-                submit(Operation::Select(card.id));
-            }
-            let update_label = if spinning {
-                format!("{} …", clashlite::i18n::t().common.update)
-            } else {
-                clashlite::i18n::t().common.update.to_owned()
-            };
-            if c::icon_button(ui, pal, "↻", &update_label, ready, spinning) {
-                submit(Operation::Update(card.id));
-            }
-        });
+                ui.row().gap(4.0).items_center().children(|ui| {
+                    let update_label = clashlite::i18n::t().common.update;
+                    match app.assets.bitmap(
+                        "refresh",
+                        include_str!("../../../assets/ui/refresh.svg"),
+                        32,
+                        Some(if spinning { pal.accent } else { pal.muted }),
+                    ) {
+                        Some(bitmap) => {
+                            if ui
+                                .button(update_label.to_owned())
+                                .ghost()
+                                .small()
+                                .icon(&bitmap)
+                                .icon_only()
+                                .disabled(!ready)
+                                .aria_label(update_label.to_owned())
+                                .tooltip(update_label.to_owned())
+                                .clicked()
+                            {
+                                submit(Operation::Update(card.id));
+                            }
+                        }
+                        None => {
+                            if c::icon_button(ui, pal, "↻", update_label, ready, spinning) {
+                                submit(Operation::Update(card.id));
+                            }
+                        }
+                    }
+                    let more_resp = ui.button("•••").ghost().small().response();
+                    ui.dropdown_menu(&more_resp).children(|ui| {
+                        if !card.active
+                            && ui
+                                .menu_item(clashlite::i18n::t().common.switch)
+                                .disabled(!ready)
+                                .clicked()
+                        {
+                            submit(Operation::Select(card.id));
+                        }
+                        if ui
+                            .menu_item(f.manage_subscription)
+                            .disabled(!ready)
+                            .clicked()
+                        {
+                            app.drafts.selected_subscription = Some(card.id);
+                            open_manage(card);
+                            app.drafts.open_dialog("library-manage");
+                        }
+                        if ui.menu_item(f.check_title).clicked() {
+                            start_check(card.id, card.name.clone(), None);
+                        }
+                        if ui.menu_item(f.history_title).clicked() {
+                            start_history(card.id, card.name.clone());
+                        }
+                        if card.local.is_some()
+                            && ui.menu_item(f.edit_file).disabled(!ready).clicked()
+                        {
+                            open_editor(card);
+                            app.drafts.open_dialog("library-editor");
+                        }
+                        if idx > 0 || idx + 1 < total_cards {
+                            ui.menu_separator();
+                            if idx > 0 && ui.menu_item(f.pin_top).disabled(!ready).clicked() {
+                                submit(Operation::Reorder { id: card.id, to: 0 });
+                            }
+                            if idx > 0 && ui.menu_item(f.move_up).disabled(!ready).clicked() {
+                                submit(Operation::Reorder {
+                                    id: card.id,
+                                    to: idx - 1,
+                                });
+                            }
+                            if idx + 1 < total_cards
+                                && ui.menu_item(f.move_down).disabled(!ready).clicked()
+                            {
+                                submit(Operation::Reorder {
+                                    id: card.id,
+                                    to: idx + 1,
+                                });
+                            }
+                        }
+                        ui.menu_separator();
+                        if ui
+                            .menu_item(clashlite::i18n::t().common.remove)
+                            .disabled(!ready)
+                            .danger()
+                            .clicked()
+                        {
+                            with_state(|s| s.confirm_remove = Some(card.id));
+                        }
+                    });
+                });
+            });
         if !meta_parts.is_empty() {
             ui.text(meta_parts.join("  ·  "))
                 .text_size(tokens::TEXT_SMALL)
@@ -674,61 +902,7 @@ fn render_card(
         if quota.has_details() {
             render_quota(ui, pal, &quota);
         }
-        // Action row mirroring the NSH context / overflow menu.
-        ui.row().gap(6.0).children(|ui| {
-            if c::compact(ui, f.manage_subscription, ready) {
-                app.drafts.selected_subscription = Some(card.id);
-                open_manage(card);
-                app.drafts.open_dialog("library-manage");
-            }
-            if c::compact(ui, f.check_title, true) {
-                start_check(card.id, card.name.clone(), None);
-            }
-            if c::compact(ui, f.history_title, true) {
-                start_history(card.id, card.name.clone());
-            }
-            if card.local.is_some() && c::compact(ui, f.edit_file, ready) {
-                open_editor(card);
-                app.drafts.open_dialog("library-editor");
-            }
-            if total_cards > 1 {
-                let pos = 0usize; // reorder handled below via index lookup in parent order
-                let _ = pos;
-            }
-            if c::danger_action(ui, clashlite::i18n::t().common.remove, ready) {
-                with_state(|s| s.confirm_remove = Some(card.id));
-            }
-        });
     });
-    // Reorder controls need the card's index; render a second row when applicable.
-    if total_cards > 1 {
-        let idx = app
-            .status
-            .library
-            .cards
-            .iter()
-            .position(|c| c.id == card.id)
-            .unwrap_or(0);
-        ui.row().gap(6.0).children(|ui| {
-            if idx > 0 {
-                if c::compact(ui, f.pin_top, ready) {
-                    submit(Operation::Reorder { id: card.id, to: 0 });
-                }
-                if c::compact(ui, f.move_up, ready) {
-                    submit(Operation::Reorder {
-                        id: card.id,
-                        to: idx - 1,
-                    });
-                }
-            }
-            if idx + 1 < total_cards && c::compact(ui, f.move_down, ready) {
-                submit(Operation::Reorder {
-                    id: card.id,
-                    to: idx + 1,
-                });
-            }
-        });
-    }
 }
 
 fn render_quota(ui: &mut Ui<'_>, pal: &Palette, q: &Quota) {
@@ -840,74 +1014,6 @@ fn render_merge(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, cards: &[Card
                 let _ = app;
             }
         });
-    });
-}
-
-fn render_backup(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, ready: bool) {
-    let b = &clashlite::i18n::t().files.backup;
-    let restore_path = with_state(|s| s.backup_restore.clone());
-    c::card(ui, pal, |ui| {
-        c::section_header(ui, pal, b.title, None, |_| {});
-        ui.text(b.hint.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        with_state(|s| {
-            let _ = c::switch(ui, pal, b.links, &mut s.backup_links, ready);
-        });
-        ui.row().gap(8.0).children(|ui| {
-            if c::action(ui, b.export, ready) {
-                ui.show_file_dialog(
-                    "library-backup-export",
-                    FileDialog::save_file()
-                        .title(b.export_title.to_owned())
-                        .file_name("clash-lite-backup.json".to_owned()),
-                );
-            }
-            if c::action(ui, b.restore, ready) {
-                ui.show_file_dialog(
-                    "library-backup-restore",
-                    FileDialog::open_file().title(b.restore_title.to_owned()),
-                );
-            }
-        });
-        if let Some(paths) = ui
-            .file_dialog_result("library-backup-export")
-            .map(<[PathBuf]>::to_vec)
-            && let Some(mut path) = paths.into_iter().next()
-        {
-            if path.extension().is_none() {
-                path.set_extension("json");
-            }
-            let links = with_state(|s| s.backup_links);
-            clashlite::session::send(Message::Backup { path, links });
-        }
-        if let Some(paths) = ui
-            .file_dialog_result("library-backup-restore")
-            .map(<[PathBuf]>::to_vec)
-            && let Some(path) = paths.into_iter().next()
-        {
-            with_state(|s| s.backup_restore = Some(path));
-        }
-        if let Some(path) = &restore_path {
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            ui.text(b.restore_confirm(name))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.warn);
-            ui.row().gap(8.0).justify_end().children(|ui| {
-                if c::action(ui, clashlite::i18n::t().common.cancel, true) {
-                    with_state(|s| s.backup_restore = None);
-                }
-                if c::danger_action(ui, b.restore_apply, ready) {
-                    let p = with_state(|s| s.backup_restore.take()).unwrap_or_default();
-                    clashlite::session::send(Message::Restore(p));
-                }
-            });
-        }
-        let _ = app;
     });
 }
 
@@ -1522,7 +1628,7 @@ mod tests {
 
     #[test]
     fn library_renders_card_quota_and_toolbar() {
-        let h = harness_with_card();
+        let mut h = harness_with_card();
         let manage = format!(
             "demo-sub · {}",
             clashlite::i18n::t().files.manage_subscription
@@ -1532,12 +1638,14 @@ mod tests {
             h.find(Role::Button, clashlite::i18n::t().files.import)
                 .is_some()
         );
+        // Local-file / QR actions live in the split "+" chevron menu.
+        h.click(Role::Button, "⌄");
         assert!(
-            h.find(Role::Button, clashlite::i18n::t().files.local_file)
+            h.find(Role::MenuItem, clashlite::i18n::t().files.local_file)
                 .is_some()
         );
         assert!(
-            h.find(Role::Button, clashlite::i18n::t().files.qr_clipboard)
+            h.find(Role::MenuItem, clashlite::i18n::t().files.qr_clipboard)
                 .is_some()
         );
     }
