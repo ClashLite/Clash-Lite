@@ -34,6 +34,7 @@
 - **代理组·复用地区统计**：Windows、macOS 和 Linux 在同一节点快照内搜索或调整布局时复用地区数量，更新快照后重新统计。
 - **启动·去重偏好读取并增加分段计时**：macOS 启动阶段只读取一次 `files.json` 偏好配置并复用于静默启动与初始页选择，同时提供按需开启的 `CLASH_LITE_STARTUP_TRACE` 分段耗时日志（默认关闭，无行为变化）。
 - **构建·统一 resvg 至 0.51**：国旗与站点图标改用与 NSH 相同的 `resvg 0.51.0` / `usvg 0.51.0`，移除重复的 `0.48.1` 依赖，国旗与站点图标渲染回归通过（全平台）。
+- **构建·升级 NSH 至 0.12.0**：NSH 锁定提交由 `e89cf5ff` 升级至 `48db4e03`（`0.12.0`），`Cargo.lock` 同步刷新并清除旧版条目；`vendor/nsh-platform-windows` 变基至新版上游，保留空闲设备释放与动画节流补丁，解决 `animation.rs` 与 `surface.rs` 合并冲突并补齐 `UI_ViewManagement` 与 `Win32_UI_TextServices` 特性（全平台；Windows 后端未在本机 macOS 编译）。
 
 ## v0.6.1-fix - 2026-12-27
 
