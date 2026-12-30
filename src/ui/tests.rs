@@ -1053,6 +1053,19 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                     .map(|node| node.id)
                     .collect::<std::collections::HashSet<_>>()
             };
+            let chart_id = |app: &nsh_testing::Headless| {
+                let nodes = app.screen().layout_nodes();
+                let chart = nodes
+                    .iter()
+                    .find(|node| node.test_id.as_deref() == Some("home-traffic-chart"))
+                    .unwrap();
+                nodes
+                    .iter()
+                    .find(|node| node.parent == chart.id && node.kind == nsh_core::ViewKind::Canvas)
+                    .unwrap()
+                    .id
+            };
+            let mounted_chart = chart_id(&app);
             let mounted = full_size_nodes(&app);
             assert!(!mounted.is_empty());
             for n in 1..=2 {
@@ -1067,6 +1080,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
                 assert_eq!(full_size_nodes(&app), mounted);
+                assert_eq!(chart_id(&app), mounted_chart);
             }
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen()
