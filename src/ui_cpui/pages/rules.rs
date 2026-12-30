@@ -123,8 +123,10 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.smart.title,
     ];
     c::page_title(ui, pal, strings.pages.rules);
-    c::segmented_bar(ui, pal, r.title, &mut with_state(|s| s.tab), &tabs);
-    let tab = with_state(|s| s.tab);
+    let mut tab = with_state(|s| s.tab);
+    if c::segmented_bar(ui, pal, r.title, &mut tab, &tabs) {
+        with_state(|s| s.tab = tab);
+    }
 
     let Some(card) = active_card(app) else {
         // NSH `no_subscription`: centered column (72px top / 48px bottom

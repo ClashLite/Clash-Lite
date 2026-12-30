@@ -164,20 +164,19 @@ pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.studio.migration,
     ];
     c::overlay_panel(ui, pal, 860.0, |ui| {
-        // No title here: each editor renders its own heading below.
         ui.row()
             .w(Sizing::FILL)
-            .gap(8.0)
+            .gap(12.0)
             .items_center()
-            .justify_end()
+            .justify_between()
             .children(|ui| {
-                if c::icon_button(ui, pal, "✕", strings.common.close, true, false) {
+                if c::segmented_bar(ui, pal, strings.settings.tab_advanced, &mut tab, &labels) {
+                    with_state(|s| s.tab = tab);
+                }
+                if c::close_button(ui, pal, strings.common.close) {
                     app.drafts.close_dialog();
                 }
             });
-        if c::segmented_bar(ui, pal, strings.settings.tab_advanced, &mut tab, &labels) {
-            with_state(|s| s.tab = tab);
-        }
         match tab {
             0 => enhance::render(ui, app, pal),
             1 => network::render(ui, app, pal),

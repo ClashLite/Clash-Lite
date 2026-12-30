@@ -752,7 +752,7 @@ fn empty_jump_card(
         Some(tokens::PRESSED_OPACITY),
     )
     .children(|ui| {
-        ui.container(Style::column().fill().gap(12.0))
+        ui.container(Style::column().fill().justify_center().gap(10.0))
             .children(|ui| {
                 ui.text(strings.groups.empty_title.to_owned())
                     .text_size(tokens::TEXT_TITLE)
@@ -774,7 +774,9 @@ fn empty_jump_card(
                 });
             });
         let svg = sleeping_cat_svg(pal.dark);
-        c::svg_icon(ui, &mut app.assets, "home-cat", &svg, 178, None);
+        if let Some(bitmap) = app.assets.bitmap_rect("home-cat", &svg, 356, 152, None) {
+            ui.image(&bitmap).size(178.0, 76.0).alt(String::new());
+        }
         clicked = c::overlay_click(ui, strings.common.import_subscription, true);
     });
     if clicked {

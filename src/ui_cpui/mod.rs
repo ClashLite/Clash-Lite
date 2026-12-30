@@ -63,6 +63,8 @@ impl CpuiApp {
         let mut app = Self::for_test_with_status(status);
         app.dir = dir;
         app.page = page;
+        // Apply saved language immediately so CPUI renders in the chosen locale.
+        apply_language(app.status.prefs.language);
         // A live CPUI window is running CPUI even when launched via `--ui cpui`
         // while the saved preference is still NSH.
         app.drafts.ui_engine_index = 1;
@@ -133,7 +135,11 @@ impl CpuiApp {
     fn sync_status(&mut self) {
         let status = clashlite::session::status();
         if !Arc::ptr_eq(&status, &self.status) {
+            let lang_changed = status.prefs.language != self.status.prefs.language;
             self.status = status;
+            if lang_changed {
+                apply_language(self.status.prefs.language);
+            }
             self.rev = self.rev.wrapping_add(1);
         }
         if let Some((level, message)) = clashlite::session::take_toast_event() {
@@ -169,6 +175,19 @@ impl CpuiApp {
             }
         }
     }
+}
+
+fn apply_language(lang: clashlite::i18n::Language) {
+    let mut system = Vec::new();
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.split('.').next().unwrap_or("").replace('_', "-");
+            if !trimmed.is_empty() && trimmed != "C" && trimmed != "POSIX" {
+                system.push(trimmed);
+            }
+        }
+    }
+    let _ = clashlite::i18n::apply(lang, system.iter().map(String::as_str));
 }
 
 pub(crate) fn toggle_command(key: &str, status: &Status) {

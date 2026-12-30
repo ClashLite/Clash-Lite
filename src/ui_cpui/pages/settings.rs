@@ -1226,7 +1226,7 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
                         let selected = current == *value;
                         let markup = theme_preview_markup(*value, accent_rgb);
                         let key = format!("theme-preview-{i}-{accent_rgb:06x}");
-                        let bitmap = app.assets.bitmap(&key, &markup, 360, None);
+                        let bitmap = app.assets.bitmap_rect(&key, &markup, 360, 184, None);
                         let mut clicked = false;
                         c::hover_fill_look(
                             ui.container(
@@ -1486,7 +1486,17 @@ fn login_plist() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_in_app_bundle() -> bool {
+    std::env::current_exe()
+        .ok()
+        .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+#[cfg(target_os = "macos")]
 fn login_enabled() -> Option<bool> {
+    if !macos_in_app_bundle() {
+        return None;
+    }
     login_plist().map(|p| p.is_file())
 }
 
@@ -1522,6 +1532,9 @@ fn login_enabled() -> Option<bool> {
 fn set_login(on: bool) -> bool {
     #[cfg(target_os = "macos")]
     {
+        if !macos_in_app_bundle() {
+            return false;
+        }
         let Some(plist) = login_plist() else {
             return false;
         };
@@ -1539,15 +1552,7 @@ fn set_login(on: bool) -> bool {
             if std::fs::write(&plist, body).is_err() {
                 return false;
             }
-            let _ = std::process::Command::new("/bin/launchctl")
-                .args(["load", "-w"])
-                .arg(&plist)
-                .status();
         } else {
-            let _ = std::process::Command::new("/bin/launchctl")
-                .args(["unload", "-w"])
-                .arg(&plist)
-                .status();
             let _ = std::fs::remove_file(&plist);
         }
         login_enabled() == Some(on)

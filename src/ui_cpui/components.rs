@@ -15,7 +15,7 @@ fn col(rgb: u32) -> Color {
 /// Rgba cache for SVG icons/flags, backed by `ui_shared::raster`'s LRU.
 #[derive(Default)]
 pub struct IconCache {
-    map: HashMap<(String, u32, [u8; 4]), Bitmap>,
+    map: HashMap<(String, u32, u32, [u8; 4]), Bitmap>,
 }
 
 impl IconCache {
@@ -26,6 +26,17 @@ impl IconCache {
         size_px: u32,
         tint: Option<Color>,
     ) -> Option<Bitmap> {
+        self.bitmap_rect(key, svg, size_px, size_px, tint)
+    }
+
+    pub fn bitmap_rect(
+        &mut self,
+        key: &str,
+        svg: &str,
+        w_px: u32,
+        h_px: u32,
+        tint: Option<Color>,
+    ) -> Option<Bitmap> {
         let tint8 = tint.map(|c| {
             [
                 (c.r * 255.0).round() as u8,
@@ -34,11 +45,11 @@ impl IconCache {
                 (c.a * 255.0).round() as u8,
             ]
         });
-        let cache_key = (key.to_owned(), size_px, tint8.unwrap_or([0, 0, 0, 255]));
+        let cache_key = (key.to_owned(), w_px, h_px, tint8.unwrap_or([0, 0, 0, 255]));
         if let Some(bitmap) = self.map.get(&cache_key) {
             return Some(bitmap.clone());
         }
-        let buffer = crate::ui_shared::raster::rasterize_svg(key, svg, size_px, size_px, tint8)?;
+        let buffer = crate::ui_shared::raster::rasterize_svg(key, svg, w_px, h_px, tint8)?;
         let bitmap = Bitmap::from_rgba(buffer.width, buffer.height, buffer.bytes.clone())?;
         self.map.insert(cache_key, bitmap.clone());
         Some(bitmap)
@@ -422,6 +433,33 @@ pub fn icon_button(
         button.ghost()
     };
     button.small().clicked()
+}
+
+/// Crisp 28×28 modal close button with clear border and ink glyph.
+pub fn close_button(ui: &mut Ui<'_>, pal: &Palette, label: &str) -> bool {
+    let mut clicked = false;
+    hover_fill_look(
+        ui.container(
+            Style::row()
+                .w(28.0)
+                .h(28.0)
+                .rounded(tokens::CONTROL_RADIUS)
+                .bg(pal.control)
+                .border(1.0, pal.edge)
+                .items_center()
+                .justify_center(),
+        ),
+        pal,
+    )
+    .children(|ui| {
+        ui.text("✕".to_owned())
+            .text_size(13.0)
+            .font_weight(weight_medium())
+            .text_color(pal.ink);
+        clicked =
+            overlay_button(ui, label, true, Some(label.to_owned()), None, None, None).clicked();
+    });
+    clicked
 }
 
 pub fn filter_chip(
