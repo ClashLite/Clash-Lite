@@ -468,6 +468,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 )
         };
         view()
+            .test_id("links-traffic")
             .flex_row()
             .items_center()
             .gap(px(if extreme { 12. } else { 24. }))
@@ -533,11 +534,12 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         )
         .into_element()
     });
-    view()
+    // Keep modal placeholders outside the gapped content column so hidden overlays
+    // never contribute phantom vertical gaps above the rate chart.
+    let content = view()
         .flex_1()
+        .min_h(px(0.))
         .gap_4()
-        .child(details)
-        .child(close_all_popup)
         .child(traffic)
         .child(tools)
         .child(dynamic(move || {
@@ -890,7 +892,13 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 body = body.child(rows);
             }
             table.child(body.child(message))
-        }))
+        }));
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .child(content)
+        .child(details)
+        .child(close_all_popup)
 }
 /// A header cycles through descending, ascending and the core's own order.
 fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {
@@ -1381,6 +1389,44 @@ fn cached_view_reuses_unchanged_result_and_resorts_on_rate_change() {
 #[cfg(test)]
 mod pause_tests {
     use super::*;
+
+    #[test]
+    fn hidden_modals_add_no_top_gap_above_traffic_chart() {
+        #[component]
+        fn LinksTopPreview() -> impl IntoElement {
+            let i = Inputs::new();
+            view()
+                .test_id("links-host")
+                .size_full()
+                .child(links(i, signal(Page::Links)))
+        }
+        let _guard = crate::ui::tests::preview_session();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LinksTopPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(1000.), px(700.)))
+            .unwrap();
+        app.wait_for("id:links-traffic").unwrap();
+        let host = app
+            .screen()
+            .layout("id:links-host")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let traffic = app
+            .screen()
+            .layout("id:links-traffic")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let top_gap = traffic.origin.y.0 - host.origin.y.0;
+        assert!(
+            top_gap <= 2.,
+            "hidden modals added phantom top gap above traffic chart: {top_gap}px"
+        );
+    }
 
     #[component]
     fn TrafficPreview() -> impl IntoElement {

@@ -1150,7 +1150,7 @@ pub(super) fn page_content(
         let frame = view()
             .flex_1()
             .px(px(pad_x))
-            .pt_3()
+            .pt(px(if cfg!(target_os = "android") { 12. } else { 4. }))
             .pb(px(if cfg!(target_os = "android") {
                 14.
             } else {
