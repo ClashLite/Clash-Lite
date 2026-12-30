@@ -21,8 +21,16 @@ struct LogsState {
     frozen_events: Option<Arc<VecDeque<(u64, String, String)>>>,
     frozen_core: Option<Arc<VecDeque<Entry>>>,
     page_limit: usize, // 0 => LOG_PAGE rows shown
+    /// Start row index of the expanded duplicate run (NSH `log_expanded`
+    /// keyed by run head id); `None` collapses every run to one row.
     expanded: Option<usize>,
+    /// Core level checklist mask (NSH `log_core_levels`): bits for
+    /// DEBUG/INFO/WARN/ERROR, defaulting to INFO|WARN|ERROR.
+    core_mask: u8,
 }
+
+const CORE_LEVELS: [&str; 4] = ["DEBUG", "INFO", "WARN", "ERROR"];
+const ALL_CORE_LEVELS: u8 = 0b1111;
 
 impl Default for LogsState {
     fn default() -> Self {
@@ -33,8 +41,79 @@ impl Default for LogsState {
             frozen_core: None,
             page_limit: 0,
             expanded: None,
+            core_mask: 0b1110,
         }
     }
+}
+
+fn core_level_bit(level: &str) -> u8 {
+    match level {
+        "DEBUG" => 1 << 0,
+        "INFO" => 1 << 1,
+        "WARN" => 1 << 2,
+        "ERROR" => 1 << 3,
+        _ => 0,
+    }
+}
+
+/// Checklist trigger label (NSH `core_level_label`): all levels shows the
+/// `全部级别` label, none shows an em dash, otherwise the picked levels
+/// joined with ` · ` (default mask: `INFO · WARN · ERROR`).
+fn core_level_label(mask: u8, all_label: &str) -> String {
+    if mask & ALL_CORE_LEVELS == ALL_CORE_LEVELS {
+        return all_label.to_owned();
+    }
+    let picked: Vec<&str> = CORE_LEVELS
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| mask & (1 << idx) != 0)
+        .map(|(_, &name)| name)
+        .collect();
+    if picked.is_empty() {
+        "—".to_owned()
+    } else {
+        picked.join(" · ")
+    }
+}
+
+/// One visible row after collapsing consecutive duplicates (same level and
+/// message): the run head carries the run `count`; when the run is open
+/// the remaining rows follow with `count == 1`.
+struct DisplayRow {
+    index: usize,
+    start: usize,
+    count: usize,
+    open: bool,
+}
+
+fn display_rows(rows: &[(u64, String, String)], expanded: Option<usize>) -> Vec<DisplayRow> {
+    let mut visible = Vec::with_capacity(rows.len());
+    let mut start = 0;
+    while start < rows.len() {
+        let mut end = start + 1;
+        while end < rows.len() && rows[end].1 == rows[start].1 && rows[end].2 == rows[start].2 {
+            end += 1;
+        }
+        let open = expanded == Some(start);
+        visible.push(DisplayRow {
+            index: start,
+            start,
+            count: end - start,
+            open,
+        });
+        if open {
+            for index in start + 1..end {
+                visible.push(DisplayRow {
+                    index,
+                    start,
+                    count: 1,
+                    open: true,
+                });
+            }
+        }
+        start = end;
+    }
+    visible
 }
 
 thread_local! {
@@ -44,20 +123,13 @@ thread_local! {
 const ICON_CORE_LOGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>"##;
 const ICON_APP_EVENTS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6q5 0 5 5v8q0 5-5 5H9q-5 0-5-5V8q0-5 5-5Z"/><path d="M8 9h8M8 12.5h8M8 16h5"/></svg>"##;
 const ICON_FILTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h6M15 8h6"/><circle cx="12" cy="8" r="2.5"/><path d="M3 16h10M19 16h2"/><circle cx="16" cy="16" r="2.5"/></svg>"##;
+const ICON_PAUSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14"/></svg>"##;
+const ICON_RESUME: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l12 8-12 8Z"/></svg>"##;
+const ICON_EXPORT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7.5 11.5 12 16l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>"##;
+const ICON_CLEAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 2 1h8q2 0 2-1l1-14M10 10v7M14 10v7"/></svg>"##;
 
 fn with_state<R>(f: impl FnOnce(&mut LogsState) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
-}
-
-fn stamp(time: u64) -> String {
-    let (y, m, d) = clashlite::logs::civil((time / 86400) as i64);
-    let s = time % 86400;
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
-        s / 3600,
-        (s / 60) % 60,
-        s % 60
-    )
 }
 
 fn time_only(time: u64) -> String {
@@ -77,19 +149,16 @@ fn level_color(pal: &Palette, level: &str) -> Color {
 /// core entries use the badge, matching NSH.
 fn collect_rows(app: &CpuiApp) -> (Vec<(u64, String, String)>, usize) {
     let paused = app.drafts.logs_paused;
-    let (core, ascending) = with_state(|s| (s.core, s.ascending));
+    let (core, ascending, core_mask) = with_state(|s| (s.core, s.ascending, s.core_mask));
     let level_idx = app.drafts.logs_level;
     let q = app.drafts.logs_search.trim().to_lowercase();
     let limit = LOG_PAGE * (with_state(|s| s.page_limit) + 1);
+    // Core logs filter by the level checklist mask; app events keep the
+    // single-select level (NSH splits the two exactly this way).
     let wanted: Option<&'static str> = match (core, level_idx) {
-        (true, 1) => Some("DEBUG"),
-        (true, 2) => Some("INFO"),
-        (true, 3) => Some("WARN"),
-        (true, 4) => Some("ERROR"),
         (false, 1) => Some("INFO"),
         (false, 2) => Some("WARN"),
-        (false, 3) => Some("ERROR"),
-        (false, 4) => Some("ERROR"),
+        (false, 3) | (false, 4) => Some("ERROR"),
         _ => None,
     };
     let mut total = 0usize;
@@ -99,7 +168,11 @@ fn collect_rows(app: &CpuiApp) -> (Vec<(u64, String, String)>, usize) {
                 text: &str,
                 total: &mut usize,
                 rows: &mut Vec<(u64, String, String)>| {
-        if wanted.is_some_and(|w| w != badge) {
+        if core {
+            if core_mask & core_level_bit(&badge) == 0 {
+                return;
+            }
+        } else if wanted.is_some_and(|w| w != badge) {
             return;
         }
         if !q.is_empty() && !text.to_lowercase().contains(&q) {
@@ -155,8 +228,12 @@ fn collect_rows(app: &CpuiApp) -> (Vec<(u64, String, String)>, usize) {
 }
 
 /// Synthetic core logs mirroring the NSH preview fixture (`ui/preview.rs`).
+/// The session buffers are newest-first (`push_front` per entry), so the
+/// fixture is built in reverse: `demo-15` lands at the head, exactly like
+/// NSH seeding through `note_core_logs`.
 fn preview_core_logs() -> VecDeque<Entry> {
     (0..32)
+        .rev()
         .map(|n| Entry {
             time: 1_700_000_000 + n,
             level: match n % 8 {
@@ -173,6 +250,51 @@ fn export_text(rows: &[(u64, String, String)]) -> String {
     clashlite::logs::export(rows.iter().map(|(t, l, m)| (*t, l.as_str(), m.as_str())))
 }
 
+/// NSH `chip_action`: a 28px 999px pill capsule with a leading icon,
+/// control fill, 1px edge border, and TEXT_SMALL Medium muted label
+/// (hover fills `hover_fill` and inks the label).
+fn pill_action(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    assets: &mut c::IconCache,
+    key: &str,
+    svg: &str,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    let bitmap = assets.bitmap(key, svg, 28, Some(pal.muted));
+    let mut style = Style::row()
+        .h(28.0)
+        .px(12.0)
+        .gap(4.0)
+        .rounded(tokens::PILL_RADIUS)
+        .bg(pal.control)
+        .border(1.0, pal.edge)
+        .items_center()
+        .justify_center();
+    if !enabled {
+        style = style.opacity(tokens::DISABLED_OPACITY);
+    }
+    let container = ui.container(style);
+    let container = if enabled {
+        c::hover_fill_look(container, pal)
+    } else {
+        container
+    };
+    let mut clicked = false;
+    container.children(|ui| {
+        if let Some(bitmap) = &bitmap {
+            ui.image(bitmap).size(14.0, 14.0).alt(label.to_owned());
+        }
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(pal.muted)
+            .font_medium();
+        clicked = c::overlay_click(ui, label, enabled);
+    });
+    clicked
+}
+
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let l = &strings.logs;
@@ -180,24 +302,25 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let paused = app.drafts.logs_paused;
     let (rows, total) = collect_rows(app);
     let shown = rows.len();
-    let count_label = if core {
-        l.core_count(total).to_owned()
-    } else {
-        l.session_count(l.session.to_owned(), total).to_owned()
-    };
 
-    // Header: title + count subtitle, pause/export/clear, search (NSH layout).
+    // Header: page title only (no count subtitle), then the pill-capsule
+    // pause/export/clear actions and the search box (NSH layout).
     ui.row()
         .w(Sizing::FILL)
-        .gap(8.0)
+        .gap(4.0)
         .items_center()
         .children(|ui| {
-            ui.heading(strings.pages.logs.to_owned());
-            ui.text(count_label.clone())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
+            c::page_title(ui, pal, strings.pages.logs);
             ui.spacer();
-            if c::compact(ui, if paused { l.resume } else { l.pause }, true) {
+            if pill_action(
+                ui,
+                pal,
+                &mut app.assets,
+                if paused { "logs-resume" } else { "logs-pause" },
+                if paused { ICON_RESUME } else { ICON_PAUSE },
+                if paused { l.resume } else { l.pause },
+                true,
+            ) {
                 app.drafts.logs_paused = !paused;
                 if app.drafts.logs_paused {
                     with_state(|s| {
@@ -211,7 +334,15 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     });
                 }
             }
-            if c::compact(ui, l.export, true) {
+            if pill_action(
+                ui,
+                pal,
+                &mut app.assets,
+                "logs-export",
+                ICON_EXPORT,
+                l.export,
+                true,
+            ) {
                 ui.show_file_dialog(
                     "logs-export",
                     FileDialog::save_file()
@@ -219,7 +350,15 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         .file_name("clash-lite-logs.txt".to_owned()),
                 );
             }
-            if c::compact(ui, l.clear, true) {
+            if pill_action(
+                ui,
+                pal,
+                &mut app.assets,
+                "logs-clear",
+                ICON_CLEAR,
+                l.clear,
+                true,
+            ) {
                 clashlite::session::clear();
                 with_state(|s| {
                     s.page_limit = 0;
@@ -230,8 +369,38 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 app.drafts.logs_paused = false;
                 app.notify(ToastLevel::Success, l.clear);
             }
-            ui.container(Style::row().w(200.0)).children(|ui| {
-                c::search_field(ui, pal, &mut app.drafts.logs_search, l.search);
+            // Search box (NSH): 210px bordered box, magnifier inside the
+            // left border, unframed input filling the rest.
+            let search_icon = app.assets.bitmap(
+                "search",
+                include_str!("../../../assets/ui/search.svg"),
+                30,
+                Some(pal.muted),
+            );
+            ui.container(
+                Style::row()
+                    .w(210.0)
+                    .h(32.0)
+                    .ml(10.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .rounded(tokens::CONTROL_RADIUS)
+                    .bg(pal.surface)
+                    .border(1.0, pal.edge)
+                    .items_center(),
+            )
+            .children(|ui| {
+                if let Some(bitmap) = &search_icon {
+                    ui.image(bitmap).size(15.0, 15.0).alt(l.search.to_owned());
+                }
+                ui.container(Style::row().fill()).children(|ui| {
+                    let _ = ui
+                        .text_input(&mut app.drafts.logs_search)
+                        .placeholder(l.search.to_owned())
+                        .unframed()
+                        .w(Sizing::FILL)
+                        .changed();
+                });
             });
         });
     if let Some(paths) = ui
@@ -267,27 +436,20 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     } else {
         widths[0] + 25.0
     };
-    let level_options: Vec<(usize, String)> = if core {
-        vec![
-            (0, l.all_levels.to_owned()),
-            (1, "DEBUG".to_owned()),
-            (2, "INFO".to_owned()),
-            (3, "WARN".to_owned()),
-            (4, "ERROR".to_owned()),
-        ]
+    let core_mask = with_state(|s| s.core_mask);
+    let level_options: Vec<(usize, &str)> =
+        vec![(0, l.all_levels), (1, "INFO"), (2, "WARN"), (3, "ERROR")];
+    // Core trigger summarizes the checklist mask (`INFO · WARN · ERROR`
+    // by default); app events show the single selected level.
+    let level_label = if core {
+        core_level_label(core_mask, l.all_levels)
     } else {
-        vec![
-            (0, l.all_levels.to_owned()),
-            (1, "INFO".to_owned()),
-            (2, "WARN".to_owned()),
-            (3, "ERROR".to_owned()),
-        ]
+        level_options
+            .iter()
+            .find(|(idx, _)| *idx == app.drafts.logs_level)
+            .map(|(_, label)| (*label).to_owned())
+            .unwrap_or_else(|| l.all_levels.to_owned())
     };
-    let level_label = level_options
-        .iter()
-        .find(|(idx, _)| *idx == app.drafts.logs_level)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| l.all_levels.to_owned());
     ui.container(Style::column().w(Sizing::FILL).h(42.0))
         .children(|ui| {
             ui.row()
@@ -320,6 +482,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             clicked = c::overlay_click(ui, label, true);
                         });
                         if clicked {
+                            if !*value {
+                                app.drafts.logs_level = 0;
+                            }
                             with_state(|s| {
                                 s.core = *value;
                                 s.page_limit = 0;
@@ -328,16 +493,23 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         }
                     }
                     ui.spacer();
-                    // Level dropdown trigger + menu.
+                    // Level dropdown trigger (NSH `logs-level-trigger`):
+                    // 30px tall, filter icon + label + chevron, opening
+                    // the secondary checklist (core) or single-select
+                    // (app events) menu.
                     let filter_icon =
                         app.assets
-                            .bitmap("logs-filter", ICON_FILTER, 32, Some(pal.muted));
+                            .bitmap("logs-filter", ICON_FILTER, 30, Some(pal.muted));
                     let chev_icon = app.assets.bitmap(
                         "chevron-down",
                         include_str!("../../../assets/ui/chevron-down.svg"),
-                        32,
+                        24,
                         Some(pal.muted),
                     );
+                    // The trigger is a real ghost button (the dropdown
+                    // framework anchors on its response rect); at the
+                    // small size it carries the filter icon, the mask
+                    // summary label, and the chevron.
                     let mut trigger = ui
                         .button(level_label.clone())
                         .ghost()
@@ -350,21 +522,65 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     if let Some(bitmap) = &chev_icon {
                         trigger = trigger.icon_end(bitmap);
                     }
-                    let resp = trigger.response();
-                    ui.dropdown_menu(&resp).children(|ui| {
-                        for (idx, label) in &level_options {
-                            let is_active = app.drafts.logs_level == *idx;
-                            let text = if is_active {
-                                format!("✓ {label}")
-                            } else {
-                                label.clone()
-                            };
-                            if ui.menu_item(text).clicked() {
-                                app.drafts.logs_level = *idx;
-                                with_state(|s| s.page_limit = 0);
-                            }
-                        }
-                    });
+                    let level_resp = trigger.response();
+                    {
+                        ui.dropdown_menu(&level_resp)
+                            .align(cpui::Align::End)
+                            .children(|ui| {
+                                if core {
+                                    // Checklist: checked levels carry a
+                                    // `✓` prefix (the framework's checked
+                                    // rows do not open in a dropdown_menu);
+                                    // picking an item closes the menu, so
+                                    // reopen to toggle another level.
+                                    let all_on = core_mask & ALL_CORE_LEVELS == ALL_CORE_LEVELS;
+                                    let all_text = if all_on {
+                                        format!("✓ {}", l.all_levels)
+                                    } else {
+                                        l.all_levels.to_owned()
+                                    };
+                                    if ui.menu_item(all_text).clicked() {
+                                        with_state(|s| {
+                                            s.core_mask = if all_on { 0 } else { ALL_CORE_LEVELS };
+                                            s.page_limit = 0;
+                                            s.expanded = None;
+                                        });
+                                    }
+                                    ui.menu_separator();
+                                    for (idx, lvl) in CORE_LEVELS.iter().enumerate() {
+                                        let bit = 1u8 << idx;
+                                        let text = if core_mask & bit != 0 {
+                                            format!("✓ {lvl}")
+                                        } else {
+                                            (*lvl).to_owned()
+                                        };
+                                        if ui.menu_item(text).clicked() {
+                                            with_state(|s| {
+                                                s.core_mask ^= bit;
+                                                s.page_limit = 0;
+                                                s.expanded = None;
+                                            });
+                                        }
+                                    }
+                                } else {
+                                    for (idx, label) in &level_options {
+                                        let is_active = app.drafts.logs_level == *idx;
+                                        let text = if is_active {
+                                            format!("✓ {label}")
+                                        } else {
+                                            (*label).to_owned()
+                                        };
+                                        if ui.menu_item(text).clicked() {
+                                            app.drafts.logs_level = *idx;
+                                            with_state(|s| {
+                                                s.page_limit = 0;
+                                                s.expanded = None;
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                    }
                 });
             // Hairline under the tab bar (NSH border_b), accent pill above it.
             ui.container(
@@ -395,7 +611,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     // from the window instead (the groups/rules list pattern) so the footer
     // stays pinned at the bottom of the viewport like NSH's flex_1 scroll.
     let (_, win_h) = ui.window_size();
-    let list_h = (win_h - 228.0).clamp(220.0, 1200.0);
+    let list_h = (win_h - 204.0).clamp(180.0, 1200.0);
     if rows.is_empty() {
         let msg = if core && app.status.phase != Phase::Running {
             l.not_running.to_owned()
@@ -415,60 +631,141 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 .text_size(tokens::TEXT_BODY)
                 .text_color(pal.muted);
         });
-        bottom_bar(ui, app, pal, core, ascending, paused, total);
+        bottom_bar(ui, app, pal, core, ascending, paused, total, 0);
         return;
     }
 
-    let rows_rc = std::rc::Rc::new(rows);
+    // Collapse consecutive duplicate messages (NSH `repeat_runs`): the run
+    // head shows one row with a `×N >` chip; expanding reveals the rest.
     let expanded = with_state(|s| s.expanded);
+    let display: Vec<(usize, usize, usize, bool)> = display_rows(&rows, expanded)
+        .iter()
+        .map(|d| (d.index, d.start, d.count, d.open))
+        .collect();
+    let hidden = rows.len() - display.len();
+    let rows_rc = std::rc::Rc::new(rows);
+    let display_rc = std::rc::Rc::new(display);
     let row_data = rows_rc.clone();
-    ui.list(rows_rc.len())
-        .row_height(28.0)
+    let display_data = display_rc.clone();
+    let copy_label = clashlite::i18n::t().common.copy;
+    ui.list(display_rc.len())
+        .estimated_row_height(42.0)
         .h(list_h)
         .show(|ui: &mut Ui<'_>, row: usize| {
-            let Some((time, level, msg)) = row_data.get(row) else {
+            let Some(&(index, start, count, open)) = display_data.get(row) else {
+                return;
+            };
+            let Some((time, level, msg)) = row_data.get(index) else {
                 return;
             };
             let color = level_color(pal, level);
-            let is_open = expanded == Some(row);
-            c::hover_fill_look(
-                ui.container(
-                    Style::row()
-                        .w(Sizing::FILL)
-                        .h(28.0)
-                        .px(12.0)
-                        .gap(8.0)
-                        .items_center()
-                        .bg(pal.surface)
-                        .rounded(tokens::CHIP_RADIUS),
-                ),
-                pal,
-            )
-            .children(|ui| {
-                c::status_dot(ui, color, 6.0);
-                ui.text(time_only(*time))
-                    .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.muted)
-                    .mono();
-                c::tag(ui, pal, level, color);
-                let text = if is_open {
-                    msg.clone()
-                } else {
-                    msg.chars().take(140).collect::<String>()
-                };
-                ui.text(text)
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink)
-                    .mono();
-                ui.spacer();
-                if c::compact(ui, "⧉", true) {
-                    ui.copy_text(format!("{} {} {}", stamp(*time), level, msg));
-                    app.notify(ToastLevel::Success, clashlite::i18n::t().groups.copied);
-                }
-                if c::compact(ui, if is_open { "▴" } else { "▾" }, true) {
-                    with_state(|s| s.expanded = if is_open { None } else { Some(row) });
-                }
-            });
+            let is_last = row + 1 == display_data.len();
+            // NSH row (~41px min, 1px bottom divider): muted mono clock,
+            // 5px level dot + level in its semantic color (no pill box),
+            // then the proportional ink message. Clicking copies the line;
+            // the only trailing control is the `×N >` chip on duplicates.
+            ui.container(Style::column().w(Sizing::FILL))
+                .children(|ui| {
+                    c::hover_fill_look(
+                        ui.container(
+                            Style::row()
+                                .w(Sizing::FILL)
+                                .min_h(41.0)
+                                .py(8.0)
+                                .px(16.0)
+                                .gap(16.0)
+                                .items_center()
+                                .bg(pal.surface),
+                        ),
+                        pal,
+                    )
+                    .children(|ui| {
+                        ui.container(Style::row().w(67.0)).children(|ui| {
+                            ui.text(time_only(*time))
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.muted)
+                                .mono();
+                        });
+                        ui.container(Style::row().w(58.0).gap(8.0).items_center())
+                            .children(|ui| {
+                                c::status_dot(ui, color, 5.0);
+                                ui.text(level.clone())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(color)
+                                    .font_medium()
+                                    .mono();
+                            });
+                        ui.container(Style::row().fill()).children(|ui| {
+                            let text = if open {
+                                msg.clone()
+                            } else {
+                                msg.chars().take(140).collect::<String>()
+                            };
+                            ui.text(text)
+                                .text_size(tokens::TEXT_BODY)
+                                .text_color(pal.ink);
+                        });
+                        if c::overlay_click(ui, copy_label, true) {
+                            ui.copy_text(format!("{} {} {}", time_only(*time), level, msg));
+                            app.notify(ToastLevel::Success, clashlite::i18n::t().groups.copied);
+                        }
+                        if count > 1 {
+                            let chev = app.assets.bitmap(
+                                if open {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                if open {
+                                    include_str!("../../../assets/ui/chevron-down.svg")
+                                } else {
+                                    include_str!("../../../assets/ui/chevron-right.svg")
+                                },
+                                24,
+                                Some(pal.muted),
+                            );
+                            let mut chip_clicked = false;
+                            ui.container(
+                                Style::row()
+                                    .h(24.0)
+                                    .px(8.0)
+                                    .gap(4.0)
+                                    .rounded(tokens::CHIP_RADIUS)
+                                    .bg(pal.control)
+                                    .items_center()
+                                    .justify_center(),
+                            )
+                            .children(|ui| {
+                                ui.text(format!("×{count}"))
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.muted);
+                                match &chev {
+                                    Some(bitmap) => {
+                                        ui.image(bitmap).size(12.0, 12.0).alt("×".to_owned());
+                                    }
+                                    None => {
+                                        ui.text(if open {
+                                            "⌄".to_owned()
+                                        } else {
+                                            "›".to_owned()
+                                        })
+                                        .text_size(11.0)
+                                        .text_color(pal.muted);
+                                    }
+                                }
+                                chip_clicked = c::overlay_click(ui, &format!("×{count}"), true);
+                            });
+                            if chip_clicked {
+                                with_state(|s| {
+                                    s.expanded = if open { None } else { Some(start) };
+                                });
+                            }
+                        }
+                    });
+                    if !is_last {
+                        c::divider(ui, pal);
+                    }
+                });
         });
 
     if total > shown {
@@ -483,18 +780,20 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         });
     }
 
-    bottom_bar(ui, app, pal, core, ascending, paused, total);
+    bottom_bar(ui, app, pal, core, ascending, paused, total, hidden);
     let _ = Level::Info;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bottom_bar(
     ui: &mut Ui<'_>,
-    app: &CpuiApp,
+    app: &mut CpuiApp,
     pal: &Palette,
     core: bool,
     ascending: bool,
     paused: bool,
     total: usize,
+    hidden: usize,
 ) {
     let l = &clashlite::i18n::t().logs;
     // NSH footer: status dot + label, hairline, count, spacer, order toggle.
@@ -517,12 +816,29 @@ fn bottom_bar(
                 .text_color(pal.muted);
             ui.container(Style::row().w(1.0).h(11.0).bg(pal.edge))
                 .children(|_| {});
-            ui.text(l.count(total))
+            let count_text = if hidden > 0 {
+                format!("{} · {}", l.count(total), l.folded(hidden))
+            } else {
+                l.count(total)
+            };
+            ui.text(count_text)
                 .text_size(tokens::TEXT_CAPTION)
                 .text_color(pal.muted);
             ui.spacer();
-            if c::compact(ui, if ascending { l.oldest } else { l.newest }, true) {
-                with_state(|s| s.ascending = !s.ascending);
+            if pill_action(
+                ui,
+                pal,
+                &mut app.assets,
+                "arrow-up-down",
+                include_str!("../../../assets/ui/arrow-up-down.svg"),
+                if ascending { l.oldest } else { l.newest },
+                true,
+            ) {
+                with_state(|s| {
+                    s.ascending = !s.ascending;
+                    s.page_limit = 0;
+                    s.expanded = None;
+                });
             }
         });
     let _ = Level::Info;
@@ -537,7 +853,6 @@ mod tests {
     fn stamp_format() {
         assert_eq!(time_only(0), "00:00:00");
         assert_eq!(time_only(3661), "01:01:01");
-        assert!(stamp(0).starts_with("1970-01-01"));
     }
 
     #[test]
@@ -556,23 +871,59 @@ mod tests {
         let l = &clashlite::i18n::t().logs;
         assert!(h.find(Role::Button, l.app_events).is_some());
         assert!(h.find(Role::Button, l.core_logs).is_some());
-        assert!(h.find(Role::Button, l.all_levels).is_some());
+        // Default core checklist mask: INFO · WARN · ERROR.
+        assert!(h.find(Role::Button, "INFO · WARN · ERROR").is_some());
         assert!(h.find(Role::Button, l.pause).is_some());
+        assert!(h.find(Role::Button, l.export).is_some());
+        assert!(h.find(Role::Button, l.clear).is_some());
     }
 
     #[test]
-    fn level_filter_selects_error_rows() {
+    fn level_checklist_toggles_mask_and_all() {
         let mut h = Harness::new(CpuiApp::for_test());
         h.app.page = clashlite::preferences::Page::Logs;
         h.frame();
         let l = &clashlite::i18n::t().logs;
-        // Level dropdown trigger (named by the current level) opens the menu.
-        h.click(Role::Button, l.all_levels);
-        h.click(Role::MenuItem, "ERROR");
-        assert_eq!(h.app.drafts.logs_level, 4);
-        // Back to all levels via the trigger (now named ERROR) + menu item.
+        // Checklist trigger opens the menu; toggling INFO then WARN off
+        // (reopening between picks) leaves only ERROR.
+        h.click(Role::Button, "INFO · WARN · ERROR");
+        h.click(Role::MenuItem, "✓ INFO");
+        h.click(Role::Button, "WARN · ERROR");
+        h.click(Role::MenuItem, "✓ WARN");
+        assert_eq!(with_state(|s| s.core_mask), 0b1000);
+        // `全部级别` selects every level from any partial mask.
         h.click(Role::Button, "ERROR");
         h.click(Role::MenuItem, l.all_levels);
-        assert_eq!(h.app.drafts.logs_level, 0);
+        assert_eq!(with_state(|s| s.core_mask), ALL_CORE_LEVELS);
+        assert_eq!(
+            core_level_label(ALL_CORE_LEVELS, l.all_levels),
+            l.all_levels
+        );
+        assert_eq!(core_level_label(0, l.all_levels), "—");
+    }
+
+    #[test]
+    fn duplicate_runs_collapse_and_expand() {
+        let rows: Vec<(u64, String, String)> = vec![
+            (3, "INFO".into(), "same".into()),
+            (2, "INFO".into(), "same".into()),
+            (1, "WARN".into(), "other".into()),
+        ];
+        let collapsed = display_rows(&rows, None);
+        assert_eq!(collapsed.len(), 2);
+        assert_eq!(collapsed[0].count, 2);
+        assert!(!collapsed[0].open);
+        let expanded = display_rows(&rows, Some(0));
+        assert_eq!(expanded.len(), 3);
+        assert!(expanded[0].open);
+        assert_eq!(expanded[1].index, 1);
+        assert_eq!(expanded[1].count, 1);
+    }
+
+    #[test]
+    fn preview_logs_are_newest_first() {
+        let entries = preview_core_logs();
+        assert!(entries[0].text.contains("demo-15"));
+        assert!(entries[0].time > entries[1].time);
     }
 }

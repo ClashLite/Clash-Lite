@@ -287,12 +287,34 @@ fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {
 fn sort_header(
     ui: &mut Ui<'_>,
     pal: &Palette,
+    assets: &mut c::IconCache,
     label: &str,
     key: usize,
     sort: usize,
     desc: bool,
 ) -> bool {
     let active = sort == key;
+    // NSH header sort arrow: chevron-down when descending, arrow-up when
+    // ascending (12px SVGs in accent), absent on inactive columns.
+    let arrow = if active {
+        if desc {
+            assets.bitmap(
+                "chevron-down",
+                include_str!("../../../assets/ui/chevron-down.svg"),
+                24,
+                Some(pal.accent),
+            )
+        } else {
+            assets.bitmap(
+                "arrow-up",
+                include_str!("../../../assets/ui/arrow-up.svg"),
+                24,
+                Some(pal.accent),
+            )
+        }
+    } else {
+        None
+    };
     let mut clicked = false;
     c::hover_fill_look(
         ui.container(
@@ -310,14 +332,8 @@ fn sort_header(
         ui.text(label.to_owned())
             .text_size(tokens::TEXT_CAPTION)
             .text_color(if active { pal.accent } else { pal.muted });
-        if active {
-            ui.text(if desc {
-                "↓".to_owned()
-            } else {
-                "↑".to_owned()
-            })
-            .text_size(11.0)
-            .text_color(pal.accent);
+        if let Some(bitmap) = &arrow {
+            ui.image(bitmap).size(12.0, 12.0).alt(label.to_owned());
         }
         clicked = c::overlay_click(ui, label, true);
     });
@@ -365,13 +381,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     }
     let shown = flows.len();
 
-    // Header: title + count subtitle (left), pause / close-all (right).
+    // Header: page title + count subtitle (left), pause / close-all (right).
     ui.row()
         .w(Sizing::FILL)
         .gap(8.0)
         .items_center()
         .children(|ui| {
-            ui.heading(strings.pages.links.to_owned());
+            c::page_title(ui, pal, strings.pages.links);
             let label = if !route.is_empty() || !q.is_empty() {
                 l.count_filtered(shown, total)
             } else {
@@ -431,6 +447,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         });
 
     // Table card: sortable header + body (empty state or virtual list).
+    // The body fills the remaining viewport height: window height minus
+    // the 40px title bar, 16px top/bottom content padding, the 32px
+    // header row, 44px traffic panels, 32px tools row, three 12px page
+    // gaps, and the 36px table header. (The shell scrolls as one column,
+    // so a plain fill height would collapse; sizing from the window is
+    // the groups/rules list pattern.)
+    let table_body_h = (win_h - 252.0).clamp(160.0, 1400.0);
     ui.container(
         Style::column()
             .w(Sizing::FILL)
@@ -475,7 +498,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     (3, l.down_speed),
                     (4, l.up_speed),
                 ] {
-                    if sort_header(ui, pal, label, key, sort, desc) {
+                    if sort_header(ui, pal, &mut app.assets, label, key, sort, desc) {
                         with_state(|s| {
                             let next = next_sort((s.sort, s.desc), key);
                             s.sort = next.0;
@@ -484,12 +507,21 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     }
                 }
             } else if !extreme {
+                // Sort dropdown (NSH `sort_mode` slot): current mode label
+                // + chevron-down, opening the crisp secondary menu with
+                // the three sort modes as checked items.
                 let mode_label = match (sort, desc) {
                     (3, true) => l.sort_down_first,
                     (4, true) => l.sort_up_first,
                     _ => l.sort_default,
                 };
-                let mut mode_clicked = false;
+                let chev_icon = app.assets.bitmap(
+                    "chevron-down",
+                    include_str!("../../../assets/ui/chevron-down.svg"),
+                    24,
+                    Some(pal.muted),
+                );
+                let mut sort_resp = None;
                 c::hover_fill_look(
                     ui.container(
                         Style::row()
@@ -506,21 +538,41 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     ui.text(mode_label.to_owned())
                         .text_size(tokens::TEXT_CAPTION)
                         .text_color(pal.muted);
-                    ui.text("↓".to_owned())
-                        .text_size(11.0)
-                        .text_color(pal.muted);
-                    mode_clicked = c::overlay_click(ui, mode_label, true);
+                    match &chev_icon {
+                        Some(bitmap) => {
+                            ui.image(bitmap).size(12.0, 12.0).alt(mode_label.to_owned());
+                        }
+                        None => {
+                            ui.text("⌄".to_owned())
+                                .text_size(11.0)
+                                .text_color(pal.muted);
+                        }
+                    }
+                    sort_resp = Some(c::overlay_response(ui, mode_label, true, None));
                 });
-                if mode_clicked {
-                    with_state(|s| {
-                        let next = match (s.sort, s.desc) {
-                            (3, true) => (4, true),
-                            (4, true) => (0, true),
-                            _ => (3, true),
-                        };
-                        s.sort = next.0;
-                        s.desc = next.1;
-                    });
+                if let Some(resp) = &sort_resp {
+                    ui.dropdown_menu(resp)
+                        .align(cpui::Align::End)
+                        .children(|ui| {
+                            for (value, label) in [
+                                ((0usize, true), l.sort_default),
+                                ((3, true), l.sort_down_first),
+                                ((4, true), l.sort_up_first),
+                            ] {
+                                let checked = (sort, desc) == value || (value.0 == 0 && sort == 0);
+                                let text = if checked {
+                                    format!("✓ {label}")
+                                } else {
+                                    (*label).to_owned()
+                                };
+                                if ui.menu_item(text).clicked() {
+                                    with_state(|s| {
+                                        s.sort = value.0;
+                                        s.desc = value.1;
+                                    });
+                                }
+                            }
+                        });
                 }
             }
             ui.container(Style::row().w(16.0)).children(|_| {});
@@ -539,7 +591,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             ui.container(
                 Style::column()
                     .w(Sizing::FILL)
-                    .h(320.0)
+                    .h(table_body_h)
                     .items_center()
                     .justify_center()
                     .gap(12.0),
@@ -548,14 +600,14 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 if let Some(bitmap) = app.assets.bitmap(
                     "link",
                     include_str!("../../../assets/ui/link.svg"),
-                    72,
+                    40,
                     Some(pal.muted),
                 ) {
-                    ui.image(&bitmap).size(36.0, 36.0).alt(reason.clone());
+                    ui.image(&bitmap).size(20.0, 20.0).alt(reason.clone());
                 }
                 ui.text(reason)
                     .text_size(tokens::TEXT_BODY)
-                    .text_color(pal.ink);
+                    .text_color(pal.muted);
             });
         } else {
             let flows = std::rc::Rc::new(flows);
@@ -563,7 +615,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             let selected_id = app.drafts.selected_flow.clone();
             ui.list(flows.len())
                 .row_height(if extreme { 52.0 } else { 56.0 })
-                .h((win_h - 430.0).clamp(220.0, 900.0))
+                .h(table_body_h)
                 .show(|ui: &mut Ui<'_>, row: usize| {
                     let Some(flow) = row_flows.get(row) else {
                         return;
@@ -749,18 +801,20 @@ fn render_detail(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, flow: &Flow,
     let l = &clashlite::i18n::t().links;
     let direct = is_direct(&flow.chain);
     let exit = exit_node(&flow.chain);
+    // NSH detail modal shell: 600px max width, 16px radius, 22px padding,
+    // 18px section gaps, surface fill with a 1px edge border.
     ui.container(
         Style::column()
             .w(Sizing::FILL)
-            .max_w(560.0)
-            .p(20.0)
-            .gap(16.0)
-            .rounded(tokens::CARD_RADIUS)
+            .max_w(600.0)
+            .p(22.0)
+            .gap(18.0)
+            .rounded(16.0)
             .bg(pal.surface)
             .border(1.0, pal.edge),
     )
     .children(|ui| {
-        ui.heading(l.detail_title.to_owned());
+        c::card_title(ui, pal, l.detail_title);
         {
             // Destination + process.
             ui.column().gap(2.0).children(|ui| {
@@ -826,33 +880,119 @@ fn render_detail(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, flow: &Flow,
             c::b4_info_row(ui, pal, l.upload, &bytes(flow.up));
             c::b4_info_row(ui, pal, l.down_speed, &rate(flow.download_rate));
             c::b4_info_row(ui, pal, l.up_speed, &rate(flow.upload_rate));
-            // Rule shortcuts.
-            ui.row().gap(6.0).children(|ui| {
-                if c::compact(ui, l.rule_by_host, !flow.host.is_empty()) {
-                    app.drafts.rules_search = display_host(&flow.host).to_owned();
-                    app.drafts.selected_flow = None;
-                    app.navigate(clashlite::preferences::Page::Rules);
-                }
-                if c::compact(ui, l.rule_by_process, !flow.process.is_empty()) {
-                    app.drafts.rules_search = flow.process.clone();
-                    app.drafts.selected_flow = None;
-                    app.navigate(clashlite::preferences::Page::Rules);
-                }
-            });
         }
-        c::dialog_footer(ui, pal, |ui| {
-            if c::danger_action(ui, l.close, running && !flow.id.is_empty()) {
-                if flow.id.is_empty() {
-                    app.notify(ToastLevel::Warn, l.connection_closed_hint);
-                } else {
-                    clashlite::session::send(Message::CloseConnections(Some(flow.id.clone())));
-                    app.drafts.selected_flow = None;
+        // Footer (NSH `flow-detail`): disconnect on the left, the primary
+        // `新建规则` dropdown on the right opening the secondary menu with
+        // the domain / process rule items (icon + title + subtitle).
+        let domain = clashlite::routing::domain(display_host(&flow.host));
+        let has_rule_target = domain.is_some() || !flow.process.is_empty();
+        let chev_icon = app.assets.bitmap(
+            "chevron-down",
+            include_str!("../../../assets/ui/chevron-down.svg"),
+            28,
+            Some(pal.on_primary),
+        );
+        let earth_icon = app.assets.bitmap(
+            "earth",
+            include_str!("../../../assets/ui/earth.svg"),
+            30,
+            Some(pal.muted),
+        );
+        let app_icon = app.assets.bitmap(
+            "app-window",
+            include_str!("../../../assets/ui/app-window.svg"),
+            30,
+            Some(pal.muted),
+        );
+        let mut rule_resp: Option<cpui::Response> = None;
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(12.0)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                if c::danger_action(ui, l.close, running && !flow.id.is_empty()) {
+                    if flow.id.is_empty() {
+                        app.notify(ToastLevel::Warn, l.connection_closed_hint);
+                    } else {
+                        clashlite::session::send(Message::CloseConnections(Some(flow.id.clone())));
+                        app.drafts.selected_flow = None;
+                    }
                 }
-            }
-            if c::primary_action(ui, clashlite::i18n::t().common.close, true) {
-                app.drafts.selected_flow = None;
-            }
-        });
+                ui.row().gap(8.0).items_center().children(|ui| {
+                    let mut trigger = ui.container(
+                        Style::row()
+                            .h(34.0)
+                            .px(14.0)
+                            .gap(8.0)
+                            .rounded(tokens::CONTROL_RADIUS)
+                            .bg(pal.primary_fill)
+                            .items_center()
+                            .justify_center(),
+                    );
+                    if has_rule_target {
+                        trigger =
+                            c::hover_look(trigger, pal.accent_hover, Some(tokens::PRESSED_OPACITY));
+                    }
+                    trigger.children(|ui| {
+                        ui.text(l.new_rule.to_owned())
+                            .text_size(tokens::TEXT_BODY)
+                            .text_color(pal.on_primary)
+                            .font_medium();
+                        match &chev_icon {
+                            Some(bitmap) => {
+                                ui.image(bitmap).size(14.0, 14.0).alt(l.new_rule.to_owned());
+                            }
+                            None => {
+                                ui.text("⌄".to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.on_primary);
+                            }
+                        }
+                        rule_resp =
+                            Some(c::overlay_response(ui, l.new_rule, has_rule_target, None));
+                    });
+                    if c::primary_action(ui, clashlite::i18n::t().common.close, true) {
+                        app.drafts.selected_flow = None;
+                    }
+                });
+            });
+        if let Some(resp) = &rule_resp {
+            ui.dropdown_menu(resp)
+                .align(cpui::Align::End)
+                .children(|ui| {
+                    let mut domain_item = ui
+                        .menu_item(l.new_rule_domain_title)
+                        .disabled(domain.is_none());
+                    if let Some(bitmap) = &earth_icon {
+                        domain_item = domain_item.icon(bitmap);
+                    }
+                    if let Some(d) = &domain {
+                        domain_item = domain_item.description(d.clone());
+                    }
+                    if domain_item.clicked()
+                        && let Some(d) = &domain
+                    {
+                        app.drafts.rules_search = d.clone();
+                        app.drafts.selected_flow = None;
+                        app.navigate(clashlite::preferences::Page::Rules);
+                    }
+                    let mut proc_item = ui
+                        .menu_item(l.new_rule_process_title)
+                        .disabled(flow.process.is_empty());
+                    if let Some(bitmap) = &app_icon {
+                        proc_item = proc_item.icon(bitmap);
+                    }
+                    if !flow.process.is_empty() {
+                        proc_item = proc_item.description(flow.process.clone());
+                    }
+                    if proc_item.clicked() {
+                        app.drafts.rules_search = flow.process.clone();
+                        app.drafts.selected_flow = None;
+                        app.navigate(clashlite::preferences::Page::Rules);
+                    }
+                });
+        }
     });
 }
 

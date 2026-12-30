@@ -122,12 +122,32 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.custom.sets_title,
         strings.smart.title,
     ];
-    ui.heading(strings.pages.rules.to_owned());
+    c::page_title(ui, pal, strings.pages.rules);
     c::segmented_bar(ui, pal, r.title, &mut with_state(|s| s.tab), &tabs);
     let tab = with_state(|s| s.tab);
 
     let Some(card) = active_card(app) else {
-        c::card(ui, pal, |ui| {
+        // NSH `no_subscription`: centered column (72px top / 48px bottom
+        // padding) with the semibold title, muted subtitle, and a quiet
+        // accent import action with a right arrow — no card frame.
+        let import_label = strings.common.import_subscription;
+        let arrow_icon = app.assets.bitmap(
+            "arrow-right",
+            include_str!("../../../assets/ui/arrow-right.svg"),
+            30,
+            Some(pal.accent),
+        );
+        let mut import_clicked = false;
+        ui.container(
+            Style::column()
+                .w(Sizing::FILL)
+                .pt(72.0)
+                .pb(48.0)
+                .gap(8.0)
+                .items_center()
+                .justify_center(),
+        )
+        .children(|ui| {
             ui.text(r.empty_title.to_owned())
                 .text_size(tokens::TEXT_TITLE)
                 .font_semibold()
@@ -135,10 +155,43 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             ui.text(r.empty.to_owned())
                 .text_size(tokens::TEXT_SMALL)
                 .text_color(pal.muted);
-            if c::primary_action(ui, strings.common.import_subscription, true) {
-                app.navigate(clashlite::preferences::Page::Files);
-            }
+            c::hover_look(
+                ui.container(
+                    Style::row()
+                        .mt(12.0)
+                        .px(12.0)
+                        .py(8.0)
+                        .gap(6.0)
+                        .rounded(tokens::CONTROL_RADIUS)
+                        .items_center()
+                        .justify_center(),
+                ),
+                pal.accent.alpha(0.06),
+                Some(tokens::PRESSED_OPACITY),
+            )
+            .children(|ui| {
+                ui.text(import_label.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.accent)
+                    .font_medium();
+                match &arrow_icon {
+                    Some(bitmap) => {
+                        ui.image(bitmap)
+                            .size(15.0, 15.0)
+                            .alt(import_label.to_owned());
+                    }
+                    None => {
+                        ui.text("→".to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.accent);
+                    }
+                }
+                import_clicked = c::overlay_click(ui, import_label, true);
+            });
         });
+        if import_clicked {
+            app.navigate(clashlite::preferences::Page::Files);
+        }
         return;
     };
 
@@ -250,12 +303,50 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
             .gap(8.0)
             .items_center()
             .children(|ui| {
-                ui.text(r.title.to_owned())
-                    .text_size(tokens::TEXT_TITLE)
-                    .font_semibold()
-                    .text_color(pal.ink);
-                // NSH: "+" hugs the title with a pale-blue fill.
-                let open_editor = |ui: &mut Ui<'_>| {
+                c::card_title(ui, pal, r.title);
+                // NSH `add_button`: a soft-blue 28x28 square hugging the
+                // title (selected fill at rest, deep pale-blue on hover)
+                // carrying a 16px accent plus glyph.
+                let plus_icon = app.assets.bitmap(
+                    "plus",
+                    include_str!("../../../assets/ui/plus.svg"),
+                    32,
+                    Some(pal.accent),
+                );
+                let mut plus_clicked = false;
+                let container = ui.container(
+                    Style::row()
+                        .w(28.0)
+                        .h(28.0)
+                        .rounded(tokens::CHIP_RADIUS)
+                        .bg(pal.selected_fill)
+                        .items_center()
+                        .justify_center(),
+                );
+                let container = if ready {
+                    c::hover_look(
+                        container,
+                        Color::hex(tokens::Tone::new(0x263a54, 0xd8eaff).pick(pal.dark)),
+                        Some(tokens::PRESSED_OPACITY),
+                    )
+                } else {
+                    container
+                };
+                container.children(|ui| {
+                    match &plus_icon {
+                        Some(bitmap) => {
+                            ui.image(bitmap).size(16.0, 16.0).alt(r.add.to_owned());
+                        }
+                        None => {
+                            ui.text("+".to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .text_color(pal.accent)
+                                .font_bold();
+                        }
+                    }
+                    plus_clicked = c::overlay_click(ui, r.add, ready);
+                });
+                if plus_clicked {
                     let q = app.drafts.rules_search.trim().to_owned();
                     with_state(|s| {
                         s.editor_open = true;
@@ -266,54 +357,6 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
                         s.retarget = None;
                         s.notice.clear();
                     });
-                    let _ = ui;
-                };
-                match app.assets.bitmap(
-                    "plus",
-                    include_str!("../../../assets/ui/plus.svg"),
-                    32,
-                    Some(pal.ink),
-                ) {
-                    Some(bitmap) => {
-                        let mut plus_clicked = false;
-                        // NSH `add_button`: selected fill at rest, hover
-                        // tone(0x263a54 dark, 0xd8eaff light).
-                        let container = ui.container(
-                            Style::row()
-                                .rounded(tokens::CONTROL_RADIUS)
-                                .bg(pal.selected_fill)
-                                .border(1.0, pal.selected_edge),
-                        );
-                        let container = if ready {
-                            c::hover_look(
-                                container,
-                                Color::hex(tokens::Tone::new(0x263a54, 0xd8eaff).pick(pal.dark)),
-                                Some(tokens::PRESSED_OPACITY),
-                            )
-                        } else {
-                            container
-                        };
-                        container.children(|ui| {
-                            plus_clicked = ui
-                                .button(r.add.to_owned())
-                                .link()
-                                .small()
-                                .icon(&bitmap)
-                                .icon_only()
-                                .disabled(!ready)
-                                .aria_label(r.add.to_owned())
-                                .tooltip(r.add.to_owned())
-                                .clicked();
-                        });
-                        if plus_clicked {
-                            open_editor(ui);
-                        }
-                    }
-                    None => {
-                        if c::action(ui, r.add, ready) {
-                            open_editor(ui);
-                        }
-                    }
                 }
             });
 
@@ -341,11 +384,13 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
                     .map(|(i, l)| (i, (*l).to_owned()))
                     .collect();
                 let mut type_idx = filter_keys.iter().position(|k| *k == filter).unwrap_or(0);
-                if c::dropdown(ui, pal, r.title, &mut type_idx, &type_opts) {
+                // NSH type dropdown: 124px wide, 32px tall like the search
+                // field and the refresh / pick-app buttons beside it.
+                if c::dropdown_w(ui, pal, r.title, &mut type_idx, &type_opts, 124.0) {
                     app.drafts.rules_type =
                         filter_keys.get(type_idx).copied().unwrap_or("").to_owned();
                 }
-                if c::compact(ui, strings.common.refresh, ready) {
+                if c::action(ui, strings.common.refresh, ready) {
                     clashlite::session::send(Message::ReadRules);
                 }
                 if c::action(ui, r.pick_app, ready) {
