@@ -508,11 +508,31 @@ fn finished_library_operation(old: &Status, new: &Status) -> bool {
         && (old.library.busy || old.library.result != new.library.result)
 }
 
+// Catalog metadata (including a different subscription's timer) must not
+// invalidate the running groups, live flows or the paused connection list.
+// The legacy yaml field is a display name when a profile is active.
+fn runtime_changed(previous: &Status, next: &Status) -> bool {
+    let before = previous.library.cards.iter().find(|p| p.active);
+    let after = next.library.cards.iter().find(|p| p.active);
+    match (before, after) {
+        (Some(a), Some(b)) => {
+            a.id != b.id
+                || a.updated != b.updated
+                || a.nodes != b.nodes
+                || a.routes != b.routes
+                || a.draft != b.draft
+                || a.local != b.local
+                || a.origin != b.origin
+        }
+        (None, None) => previous.yaml != next.yaml,
+        _ => true,
+    }
+}
+
 pub fn note_status(mut status: Status) {
     let mut state = state().lock().expect("session");
     use crate::preferences::Page;
-    let changed =
-        status.library.cards != state.status.library.cards || status.yaml != state.status.yaml;
+    let changed = runtime_changed(&state.status, &status);
     if changed || state.status.phase != status.phase {
         PAUSED.store(false, Ordering::Relaxed);
         state.groups = None;
@@ -609,7 +629,9 @@ pub fn note_status(mut status: Status) {
         && let Some(tx) = &state.tx
     {
         if changed && matches!(state.page, Page::Rules | Page::Proxy | Page::Test) {
-            let _ = tx.send(Message::Proxy(crate::proxy::Request::Refresh));
+            if status.phase != Phase::Running {
+                let _ = tx.send(Message::Proxy(crate::proxy::Request::Refresh));
+            }
             if state.page == Page::Rules {
                 let _ = tx.send(Message::ReadRules);
             }
@@ -643,7 +665,9 @@ pub fn note_status(mut status: Status) {
             }
         }
     }
-    if status.phase == Phase::Running && !state.saw_running {
+    // Also rebuild the compact exit used by Home and notifications when
+    // the active profile is replaced without a phase transition.
+    if status.phase == Phase::Running && (!state.saw_running || changed) {
         state.saw_running = true;
         let refresh = Message::Proxy(crate::proxy::Request::Refresh);
         if let Some(tx) = state.tx.clone() {

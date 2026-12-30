@@ -98,7 +98,7 @@ internal fun SettingAction(
 @Composable
 internal fun SettingSelect(
     title: String, labels: List<String>, selected: Int, enabled: Boolean = true,
-    detail: String? = null, marks: List<Pair<Int, Boolean>?>? = null, choose: (Int) -> Unit
+    detail: String? = null, marks: List<ChoiceMark?>? = null, choose: (Int) -> Unit
 ) {
     var open by remember(enabled) { mutableStateOf(false) }
     SettingRow(title, detail) {

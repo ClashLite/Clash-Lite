@@ -98,7 +98,8 @@ internal fun NodeFilters(
                 codes.map { if (it.isBlank()) other else displayRegion(it, locale) }
             }
             SettingSelect(tr(R.string.node_country), listOf(tr(R.string.all)) + names,
-                countries.indexOf(filter.country).coerceAtLeast(0)) {
+                countries.indexOf(filter.country).coerceAtLeast(0),
+                marks = countries.map { it?.let(ChoiceMark::Region) }) {
                 update(filter.copy(country = countries[it]))
             }
         }
@@ -147,7 +148,9 @@ internal fun NodeActions(
             SettingRow(tr(R.string.node_protocol)) { StatusTag(nodeDetails(node.kind, node.udp)) }
             if (node.region.isNotEmpty()) {
                 SettingDivider()
-                SettingRow(tr(R.string.node_country), displayRegion(node.region, locale)) { RegionBadge(node.region) }
+                SettingRow(tr(R.string.node_country), displayRegion(node.region, locale)) {
+                    RegionBadge(node.region, describe = false)
+                }
             }
             SettingDivider()
             SettingRow(tr(R.string.node_latency)) {

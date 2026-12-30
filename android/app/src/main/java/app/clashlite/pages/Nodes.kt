@@ -249,7 +249,15 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                     Caption(tr(R.string.mobile_current))
                     Spacer(Modifier.width(8.dp))
                     val exit = currentExit(state.node, active.exit)
-                    Text(exit.ifBlank { tr(if (active.selectable || active.empty) R.string.mobile_no_exit else R.string.mobile_auto_exit) },
+                    val code = if (state.node.isNotBlank()) state.region
+                        else active.rows.firstOrNull { it.name == exit }?.region.orEmpty()
+                    if (exit.isNotEmpty() && flagResource(code) != null) {
+                        RegionBadge(code, 17.dp)
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(flaggedNodeLabel(exit, code).ifBlank {
+                        tr(if (active.selectable || active.empty) R.string.mobile_no_exit else R.string.mobile_auto_exit)
+                    },
                         Modifier.weight(1f), color = if (exit.isNotBlank()) palette.onPrimaryContainer else palette.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, fontSize = 13.sp, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(8.dp))
@@ -286,7 +294,7 @@ private fun NodeName(node: Server, modifier: Modifier = Modifier, maxLines: Int 
                 Glyph(R.drawable.ic_favorite, tr(R.string.node_flags), 14.dp, palette.onPrimaryContainer)
                 Spacer(Modifier.width(4.dp))
             }
-            Text(node.name, fontSize = 14.sp, lineHeight = 19.sp,
+            Text(flaggedNodeLabel(node.name, node.region), fontSize = 14.sp, lineHeight = 19.sp,
                 color = if (node.selected) palette.onPrimaryContainer else palette.onSurface,
                 fontWeight = if (node.selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = maxLines, overflow = TextOverflow.Ellipsis)

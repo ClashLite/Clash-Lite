@@ -49,7 +49,26 @@ val androidNotices by tasks.registering(Sync::class) {
         from("../../third_party") { include("Concord-LICENSE.txt", "Concord-THIRD_PARTY_NOTICES.md") }
         from("../../assets/ui") { include("LICENSE-lucide.txt") }
         from("../../assets/marks") { include("LICENSE-devicon.txt") }
+        from("../../assets/flags") { include("LICENSE-flag-icons.txt") }
     }
+}
+
+// Render the existing 4:3 desktop flags on the build host. R references keep
+// resources shrink-safe without reflective lookups or SVG code on the phone.
+val regionAssets = layout.buildDirectory.dir("generated/regionAssets")
+val androidFlags by tasks.registering(Exec::class) {
+    workingDir(rootDir.parentFile)
+    inputs.files("../../Cargo.lock", "../../crates/clashlite-regions/Cargo.toml",
+        "../../crates/clashlite-regions/examples/android_flags.rs")
+    inputs.dir("../../assets/flags")
+    outputs.dir(regionAssets)
+    // Keep previously generated aliases out of incremental builds after deduplication.
+    doFirst {
+        regionAssets.get().dir("res/drawable-nodpi").asFileTree
+            .matching { include("region_flag_??.png") }.forEach { check(it.delete()) }
+    }
+    commandLine("cargo", "run", "--quiet", "--locked", "-p", "clashlite-regions",
+        "--example", "android_flags", "--", regionAssets.get().asFile)
 }
 
 val compactGeo by tasks.registering(Exec::class) {
@@ -83,6 +102,8 @@ android {
     }
     sourceSets.getByName("main") {
         java.srcDir("../java/src")
+        java.srcDir(regionAssets.map { it.dir("java") })
+        res.srcDir(regionAssets.map { it.dir("res") })
         assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets"))
         res.srcDir("../res")
         jniLibs.srcDir(layout.buildDirectory.dir("generated/engine"))
@@ -142,7 +163,7 @@ val prepareEngine by tasks.registering(Exec::class) {
     if (sharedCore != null) args("--shared-core", sharedCore)
     if (concordCli != null) args("--concord", concordCli)
 }
-tasks.named("preBuild") { dependsOn(prepareEngine, androidNotices) }
+tasks.named("preBuild") { dependsOn(prepareEngine, androidNotices, androidFlags) }
 
 val devVariant = if (measureDev) "measure" else "debug"
 val variantSuffix = devVariant.replaceFirstChar { it.uppercase() }

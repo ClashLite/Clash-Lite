@@ -513,6 +513,9 @@ dependencies = [
 [[package]]
 name = "clashlite-regions"
 version = "0.6.2"
+dependencies = [
+ "resvg 0.48.1",
+]
 
 [[package]]
 name = "clashlite-yaml"

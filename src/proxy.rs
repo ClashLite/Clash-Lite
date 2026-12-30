@@ -738,7 +738,11 @@ impl Controller {
                 count,
             )),
             Some(code) => Err(format_diag(
-                crate::i18n::t().proxy.not_applied,
+                match op {
+                    "node_delay" => crate::i18n::t().proxy.diag_node_failed,
+                    "delay" => crate::i18n::t().proxy.diag_group_failed,
+                    _ => crate::i18n::t().proxy.not_applied,
+                },
                 op,
                 "http_status",
                 started.elapsed(),

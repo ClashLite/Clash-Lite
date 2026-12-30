@@ -205,7 +205,7 @@ private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
     val direct = state.mode == "direct"
     val label = when {
         direct -> tr(R.string.direct)
-        state.node.isNotBlank() -> state.node
+        state.node.isNotBlank() -> flaggedNodeLabel(state.node, state.region)
         else -> tr(R.string.mobile_select_exit)
     }
     val fill = palette.homeNodeFill

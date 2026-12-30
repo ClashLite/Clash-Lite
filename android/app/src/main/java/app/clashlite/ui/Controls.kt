@@ -593,25 +593,43 @@ internal fun ValueTag(label: String, tone: TagTone = TagTone.Accent, arrow: Int?
     }
 }
 
-@Composable
-internal fun RegionBadge(code: String) {
-    if (code.length != 2 || code.any { it !in 'A'..'Z' }) {
-        Glyph(R.drawable.ic_globe_02, size = 18.dp, tint = palette.onPrimaryContainer)
-        return
-    }
-    Box(Modifier.size(32.dp, 24.dp).background(
-        if (palette.isDark) palette.surfaceContainer else Color(0xffedf2f7), RoundedCornerShape(7.dp)),
-        contentAlignment = Alignment.Center) {
-        Text(code, color = if (palette.isDark) palette.onSurface else Color(0xff334155),
-            fontSize = 10.5.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
+// 仅去掉卡片已经绘制的前缀旗帜，原名仍用于搜索、选中、复制和发送给内核。
+internal fun flaggedNodeLabel(name: String, code: String): String {
+    if (name.length < 4 || !name.first().isHighSurrogate() || flagResource(code) == null) return name
+    val first = 0x1f1e6 + (code[0] - 'A')
+    val second = 0x1f1e6 + (code[1] - 'A')
+    if (name.codePointAt(0) != first || name.codePointAt(2) != second) return name
+    return name.substring(4).trimStart().ifBlank { name }
 }
 
 @Composable
-internal fun SelectMark(mark: Pair<Int, Boolean>, tint: Color) {
-    val (id, monochrome) = mark
-    if (monochrome) Glyph(id, size = 16.dp, tint = tint)
-    else Image(painterResource(id), null, Modifier.size(16.dp))
+internal fun RegionBadge(code: String, width: Dp = 24.dp, describe: Boolean = true) {
+    val flag = flagResource(code)
+    if (flag == null) {
+        Glyph(R.drawable.ic_globe_02, size = 18.dp, tint = palette.onPrimaryContainer)
+        return
+    }
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    val name = if (describe) remember(code, locale) {
+        java.util.Locale.Builder().setRegion(code).build().getDisplayCountry(locale)
+    } else null
+    val shape = RoundedCornerShape(width / 6)
+    Image(painterResource(flag), name, Modifier.size(width, width * .75f).clip(shape)
+        .border(Dp.Hairline, palette.onSurface.copy(alpha = .12f), shape))
+}
+
+sealed interface ChoiceMark {
+    data class Icon(val id: Int, val monochrome: Boolean = false) : ChoiceMark
+    data class Region(val code: String) : ChoiceMark
+}
+
+@Composable
+internal fun SelectMark(mark: ChoiceMark, tint: Color) {
+    when (mark) {
+        is ChoiceMark.Region -> RegionBadge(mark.code, 18.dp, describe = false)
+        is ChoiceMark.Icon -> if (mark.monochrome) Glyph(mark.id, size = 16.dp, tint = tint)
+            else Image(painterResource(mark.id), null, Modifier.size(16.dp))
+    }
 }
 
 // 控件和状态标签使用相同的强调色。极浅或极深的自定义色只调整文字对比度。
@@ -638,7 +656,7 @@ internal fun ColorScheme.selectColors(enabled: Boolean, highlighted: Boolean): P
 @Composable
 internal fun SelectTrigger(
     label: String, expanded: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true,
-    fill: Boolean = false, mark: Pair<Int, Boolean>? = null, onClick: () -> Unit
+    fill: Boolean = false, mark: ChoiceMark? = null, onClick: () -> Unit
 ) {
     val angle by animateFloatAsState(if (expanded) 180f else 0f, label = "select")
     val source = remember { MutableInteractionSource() }

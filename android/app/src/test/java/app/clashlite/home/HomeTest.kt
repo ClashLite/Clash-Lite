@@ -7,11 +7,27 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import app.clashlite.ui.flagResource
+import app.clashlite.ui.flaggedNodeLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeTest {
+    @Test fun everyMapRegionHasABundledFlagAndUnknownRegionsStayNeutral() {
+        assertEquals(emptySet<String>(), regionCenters.keys.filter { flagResource(it) == null }.toSet())
+        for (code in listOf("", "XX", "ZZ", "jp", "JPN", " 🇯🇵")) assertEquals(null, flagResource(code))
+    }
+
+    @Test fun nodeLabelDoesNotRepeatAnAlreadyDrawnFlag() {
+        assertEquals("东京 01", flaggedNodeLabel("🇯🇵 东京 01", "JP"))
+        assertEquals("东京 🇯🇵", flaggedNodeLabel("东京 🇯🇵", "JP"))
+        assertEquals("🇯🇵", flaggedNodeLabel("🇯🇵", "JP"))
+        assertEquals("🇯🇵 东京", flaggedNodeLabel("🇯🇵 东京", ""))
+        assertEquals("🇯🇵 东京", flaggedNodeLabel("🇯🇵 东京", "HK"))
+        assertEquals("🚀 自动", flaggedNodeLabel("🚀 自动", "JP"))
+    }
+
     @Test fun hideDropsPlaintextBeforeTheNextFrameAndIgnoresLateReplies() {
         val view = ExitState()
         val stars = "203.0.***.***"

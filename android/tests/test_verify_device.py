@@ -26,6 +26,9 @@ class DeviceVerifier(unittest.TestCase):
             self.assertEqual(groups[0]["type"], "load-balance")
             self.assertEqual(groups[1]["proxies"][0], "WebExit")
             self.assertEqual(len(groups[1]["proxies"]), total)
+            if total == 1200:
+                self.assertEqual(groups[1]["proxies"][3], "🇯🇵 日本 QA-0004")
+                self.assertEqual(nodes[3]["name"], groups[1]["proxies"][3])
             self.assertIn("  - MATCH,REJECT", lines)
         with self.assertRaises(ValueError):
             node_matrix(1000000)

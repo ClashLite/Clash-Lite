@@ -15,11 +15,11 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 // 跟随 Rust ProbeTarget 的稳定 ID，顺序、名称和超时值仍由服务提供。
-internal fun probeMark(id: String): Pair<Int, Boolean>? = when (id) {
-    "google" -> R.drawable.mark_google to false
-    "cloudflare" -> R.drawable.mark_cloudflare to false
-    "apple" -> R.drawable.mark_apple to true
-    "microsoft" -> R.drawable.mark_microsoft to false
+internal fun probeMark(id: String): ChoiceMark.Icon? = when (id) {
+    "google" -> ChoiceMark.Icon(R.drawable.mark_google)
+    "cloudflare" -> ChoiceMark.Icon(R.drawable.mark_cloudflare)
+    "apple" -> ChoiceMark.Icon(R.drawable.mark_apple, monochrome = true)
+    "microsoft" -> ChoiceMark.Icon(R.drawable.mark_microsoft)
     else -> null
 }
 
@@ -33,8 +33,10 @@ internal fun TestPage(client: ServiceClient, bottom: Dp) {
     }
     val tools = rememberNetworkTools(client)
     Feed(bottom) {
-        options?.let { data ->
-            item("probe-options") { ProbeOptions(client, data) }
+        // Inserting an item above the first visible key makes LazyColumn keep
+        // the status card at the top, hiding the probe options on first entry.
+        item("probe-options") {
+            options?.let { ProbeOptions(client, it) } ?: Spacer(Modifier.height(1.dp))
         }
         item("check") {
             SectionPanel(R.drawable.ic_activity, tr(R.string.mobile_status)) {

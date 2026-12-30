@@ -101,8 +101,8 @@ impl Drop for Health {
     }
 }
 
-fn probe(peer: &TcpListener) -> TcpStream {
-    let mut socket = receive(peer);
+fn tunnel_request(peer: &TcpListener) -> TcpStream {
+    let socket = receive(peer);
     let mut headers = BufReader::new(&socket).lines();
     let request = headers.next().unwrap().unwrap();
     assert!(
@@ -111,6 +111,12 @@ fn probe(peer: &TcpListener) -> TcpStream {
         "{request}"
     );
     assert!(headers.any(|line| line.unwrap().is_empty()));
+    drop(headers);
+    socket
+}
+
+fn probe(peer: &TcpListener) -> TcpStream {
+    let mut socket = tunnel_request(peer);
     socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
     let mut headers = BufReader::new(&socket).lines();
     let method = headers.next().unwrap().unwrap();
@@ -177,6 +183,26 @@ fn setup() {
                 s["probe"] == target && s["timeout"] == timeout
             });
         }
+    }
+}
+
+// Reload from the same file a process restart would read. In-memory badges
+// alone cannot catch a throttled write that stopped at the first progress tick.
+fn saved_delays(dir: &std::path::Path, id: &Value, names: &[&str]) {
+    let now = clashlite::subscriptions::now();
+    let mut cache = clashlite::delay_cache::DelayCache::load(dir, now);
+    let mut restored = (*session::groups().unwrap()).clone();
+    for row in restored.nodes.values_mut() {
+        row.delay = None;
+    }
+    let profile = id.as_str().unwrap().parse().unwrap();
+    let _ = cache.sync(profile, &mut restored, now, true);
+    for name in names {
+        assert_eq!(
+            restored.nodes[*name].delay,
+            node(name)["delay"].as_u64(),
+            "missing final result for {name}"
+        );
     }
 }
 
@@ -284,6 +310,7 @@ rules:
     until("single probe result", |s| {
         s["testing_node"].is_null() && node(A)["delay"].as_u64().is_some_and(|d| d > 0)
     });
+    saved_delays(temp.path(), id, &[A]);
     call(batch.clone());
     thread::scope(|scope| {
         let first = scope.spawn(|| respond(probe(&a), 280));
@@ -301,6 +328,7 @@ rules:
         node(B)["delay"],
         node(C)["delay"]
     );
+    saved_delays(temp.path(), id, &[A, B, C]);
     assert_eq!(node(C)["delay"], 0);
     assert!(node(B)["delay"].as_u64().unwrap() > 0);
     assert!(node(A)["delay"].as_u64().unwrap() > node(B)["delay"].as_u64().unwrap());
@@ -351,6 +379,21 @@ rules:
     let after = page(GROUP);
     eprintln!("selection after batch cancellation: {}", after["current"]);
     round_trip(port, &origin, &a, 152);
+    call(single(C));
+    let mut denied = tunnel_request(&c);
+    until("single refusal active", |s| s["testing_node"] == C);
+    denied
+        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    drop(denied);
+    let failure = until("probe refused", |s| s["testing"] == false);
+    assert_eq!(failure["notice_level"], 4);
+    assert_eq!(
+        failure["notice"],
+        clashlite::i18n::t().proxy.diag_node_failed
+    );
+    assert_eq!(node(C)["delay"], 0);
+    assert_eq!(members(json!({"hide":true})), [A, B]);
     call(single(C));
     let hung = probe(&c);
     until("single timeout active", |s| s["testing_node"] == C);

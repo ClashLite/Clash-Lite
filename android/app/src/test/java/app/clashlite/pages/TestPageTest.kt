@@ -1,6 +1,7 @@
 package app.clashlite.pages
 
 import app.clashlite.R
+import app.clashlite.ui.ChoiceMark
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -13,10 +14,10 @@ class TestPageTest {
     }
 
     @Test fun endpointMarksFollowIdsAcrossReorderingAndUnknownTargets() {
-        assertEquals(R.drawable.mark_microsoft to false, probeMark("microsoft"))
-        assertEquals(R.drawable.mark_google to false, probeMark("google"))
-        assertEquals(R.drawable.mark_apple to true, probeMark("apple"))
-        assertEquals(R.drawable.mark_cloudflare to false, probeMark("cloudflare"))
+        assertEquals(ChoiceMark.Icon(R.drawable.mark_microsoft), probeMark("microsoft"))
+        assertEquals(ChoiceMark.Icon(R.drawable.mark_google), probeMark("google"))
+        assertEquals(ChoiceMark.Icon(R.drawable.mark_apple, monochrome = true), probeMark("apple"))
+        assertEquals(ChoiceMark.Icon(R.drawable.mark_cloudflare), probeMark("cloudflare"))
         assertNull(probeMark("unknown"))
     }
 

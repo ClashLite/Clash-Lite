@@ -30,7 +30,8 @@ internal fun LicenseSheet(close: () -> Unit) {
         NoticeEntry("rqrr · quirc", "MIT + ISC", "rqrr.txt"),
         NoticeEntry("HevSocks5Tunnel · Hugeicons", "MIT", "icons-tunnel.txt"),
         NoticeEntry("Lucide", "ISC", "LICENSE-lucide.txt"),
-        NoticeEntry("Devicon", "MIT", "LICENSE-devicon.txt")
+        NoticeEntry("Devicon", "MIT", "LICENSE-devicon.txt"),
+        NoticeEntry("flag-icons", "MIT", "LICENSE-flag-icons.txt")
     )
     var opened by remember { mutableStateOf<NoticeEntry?>(null) }
     val item = opened

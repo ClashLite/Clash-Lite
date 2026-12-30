@@ -170,6 +170,25 @@ fn compose_session() {
         s["mode"] == "rule" && s["node"] == "qa-b"
     });
     round_trip(port, &direct, &b, 95);
+    // The scheduler can change another subscription while only Home is visible.
+    call(json!({"op":"open","page":"Home"}));
+    for (id, name, mark) in [(&other, "qa-other", 164), (&first, "qa-primary", 165)] {
+        let generation = common::revision();
+        call(json!({"op":"rename","revision":generation,"id":id,"name":name}));
+        let state = until("rename on home", |state| {
+            state["busy"] == false && state["results"] != generation
+        });
+        assert_eq!(state["last_ok"], true);
+        assert_eq!(state["active"], first);
+        assert_eq!(state["phase"], "running");
+        round_trip(port, &direct, &b, mark);
+        let shown = call(json!({"op":"status"}));
+        assert_eq!(
+            shown["node"], "qa-b",
+            "a metadata update must not discard the active exit"
+        );
+        assert_eq!(shown["group"], "Proxy");
+    }
     for (id, group, node, count, exit, mark) in [
         (&other, "Alternate", "qa-a", 0, &a, 96),
         (&first, "Proxy", "qa-b", 1, &b, 97),

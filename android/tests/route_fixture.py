@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 import json
 import re
 from pathlib import Path
+from socket import create_connection
 from ipaddress import ip_address
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseRequestHandler, StreamRequestHandler
@@ -18,7 +19,10 @@ def node_matrix(count):
     regions = ("香港", "日本", "新加坡", "美国", "德国", "英国")
     for index in range(count - len(names)):
         suffix = " · Long node name 跨行显示与搜索 0123456789" if index % 7 == 0 else ""
-        names.append(f"{regions[index % len(regions)]} QA-{index + 3:04}{suffix}")
+        # A real name may already start with a flag. Display it once but keep
+        # the full identifier when selecting it or storing a favorite.
+        prefix = "🇯🇵 " if index == 1 and count == 1200 else ""
+        names.append(f"{prefix}{regions[index % len(regions)]} QA-{index + 3:04}{suffix}")
     proxies = [{"name": name, "type": "http", "server": "127.0.0.1",
                 "port": 19280 if i == 4 else 19281 + i % 2} for i, name in enumerate(names)]
     # Port 19280 refuses probe requests. One timeout should be filterable after a test.
@@ -149,8 +153,42 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def answer_chain(self):
+        """A closed AppExit → WebExit check. Neither address comes from the caller."""
+        self.send_response(200)
+        self.end_headers()
+        if self.rfile.readline(256).split()[:2] != [b"CONNECT", b"one.test:443"]:
+            return
+        for _ in range(16):
+            line = self.rfile.readline(4096)
+            if line == b"\r\n":
+                break
+            if not line or not line.endswith(b"\r\n"):
+                return
+        else:
+            return
+        # Reconstruct the sole legal request instead of relaying any client data.
+        with create_connection(("127.0.0.1", 19282), timeout=4) as peer, peer.makefile("rb") as stream:
+            peer.sendall(b"CONNECT one.test:443 HTTP/1.0\r\nHost: one.test:443\r\n\r\n")
+            if stream.readline(256).split()[1:2] != [b"200"]:
+                return
+            for _ in range(16):
+                if stream.readline(4096) == b"\r\n":
+                    break
+            else:
+                return
+            self.send_response(200)
+            self.end_headers()
+            if self.rfile.read(1) == b"A":
+                peer.sendall(b"A")
+                if stream.read(1) == bytes([91]):
+                    self.wfile.write(bytes([91]))
+                    print("chain AppExit WebExit one.test 91", flush=True)
+
     def do_CONNECT(self):
         marker = {19281: 90, 19282: 91}.get(self.server.server_port)
+        if marker == 90 and self.path == "127.0.0.1:19282":
+            return self.answer_chain()
         if marker and self.path == "www.msftconnecttest.com:80":
             self.send_response(200)
             self.end_headers()

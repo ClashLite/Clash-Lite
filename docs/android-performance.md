@@ -158,16 +158,30 @@ python scripts/android_metrics.py capture --serial SERIAL --seconds 30
 
 ## 服务进程边界
 
-当前 Activity 与 VpnService 共用进程。隧道描述符、受保护套接字、UID 查询、服务状态及通知回调均在这个进程中传递。普通配置使用 CLI 和 hev，应用规则或启用 DNS 的配置把系统 TUN 交给移动内核。进后台时停止界面采样，启动阶段的唤醒锁最多持有 30 秒，建立成功或清理时立即释放。保留前台服务的通知更新。
+Compose Dev 由主进程绘制页面，服务进程 `:vpn` 运行 `CoreService`、系统 VPN、通知和磁贴。旧 NSH 对照版的单进程结论单列。测试前用 [应用清单](../android/app/src/main/AndroidManifest.xml) 和设备上的进程名核对构建路径。
 
-只在清单增加 `:vpn` 会让 JNI 回调进入另一份进程状态，界面看不到真实隧道，旧描述符编号也无法跨进程使用。若实测划掉界面后图形资源未回收，先在独立 Dev 变体分离服务，按以下边界逐项验收。
-
-- 服务独占系统 TUN、Concord、规则、解析器、应用归属回调、连接计数和通知。服务入口不得初始化 NSH 窗口或 UI 线程。界面进程只保留页面和编辑草稿。
-- 使用应用内非导出的 Binder 接口传递版本化命令和小型状态快照。以连接代号丢弃过期回调。只传配置标识，不通过 Binder 复制整份 YAML、Geo 或节点列表。确需跨进程传文件时通过 ParcelFileDescriptor 传递所有权。
-- 界面解绑后停止 UI 事件和流量采样。重新绑定先拉快照，再按序号补更新。界面进程被回收时，两个探针应保持各自出口。服务进程死亡时停止显示已连接，按系统授权与用户选择恢复。
-- 同一设备对比拆分前后的 UI、VPN、CLI 合计 PSS 和冷启动时间。单列私有脏页和共享库占比，检查文件映射是否重复。仅有前台进程 PSS 降低不能证明总内存下降。拆分是否启用取决于重连、分流、耗电及总内存实测。
+- 主进程通过 [ServiceClient](../android/app/src/main/java/app/clashlite/android/ServiceClient.kt) 绑定非导出的 [CoreService](../android/app/src/main/java/app/clashlite/android/CoreService.kt)。核对调用 UID、绑定代次和分页版本。整组节点按 48 项分页。二维码扫描单独传递有限尺寸的亮度数据。
+- 服务加载 Rust，持有控制器、系统 TUN、套接字保护和应用归属回调。内核按当前路径在服务进程内运行或另启 CLI。记录同一 UID 下主进程、服务、CLI 和临时工作进程的 PSS，分项比较 Java、Native Heap、Graphics 及共享库。
+- 解绑后停止界面采样。共享会话在挂起时忽略迟到的连接、规则和节点源结果，保留通知所需的分组。运行 `cargo test --locked -p clashlite --lib mobile_background_discards` 复核内存中的 1,200 条连接和规则。图形资源与总内存另用设备实测。
+- 回收主进程前后分别从两个 QA 应用验证出口，重绑后核对新快照、通知、内核实例和 TUN。服务进程退出、系统撤销授权和主动断开分别记录，排查界面显示断开但系统仍有隧道的情况。
 
 ## 滚动
+
+### Compose 双列分页样本
+
+2026-12-30，M261DB，Android 17，ARM64，独立 Debug `b3914f21`。仅两个 QA 应用接入 Dev VPN。使用本机 `/matrix-1200.yaml`，先切换到第二个组，部分测速后取消。逐次执行列表滚动和“查看更多”，每页 48 条。25 个计数快照均保留当前节点。1,152 条时有一次未取得有效界面快照，确认仍停在原页后重试，最后看到第 1,200 个节点。切到倒数第二个节点后，两个 QA 应用的首域名回包都从 91 变成 90。
+
+| 列表已加载 | UI PSS（KiB） | VPN PSS（KiB） | 两进程合计（KiB） |
+| --- | ---: | ---: | ---: |
+| 48 | 132,692 | 84,880 | 217,572 |
+| 240 | 137,352 | 81,451 | 218,803 |
+| 624 | 147,373 | 81,602 | 228,975 |
+| 960 | 142,239 | 81,193 | 223,432 |
+| 1,200 | 146,273 | 81,357 | 227,630 |
+
+开始滚动时只清零独立 Dev 的 `gfxinfo` 计数。系统报告 6,498 帧、336 帧卡顿（5.17%），帧耗时 P50 为 14 ms、P95 为 48 ms、P99 为 61 ms。采样包含逐页加载、停顿和自动化操作。内存高于目标。该样本用于复现与优化，R06 和 R07 仍需优化构建、相同设备及连续手势的独立复测。证据保存在本地 `.local/v34/m80-*.log` 和 m81。
+
+### 连续滚动复测
 
 ```powershell
 python scripts/android_metrics.py fixture 120 | Set-Content -Encoding ascii .local/nodes120.yaml
@@ -179,9 +193,3 @@ python scripts/android_metrics.py frames .local/single.trace --processor PATH_TO
 使用支持 [FrameTimeline](https://perfetto.dev/docs/data-sources/frametimeline) 的设备和本地 Perfetto 工具。导入对应合成文件，展开 QA 组，先预热一次，再分别测单列与双列。每组以相同的距离和速度连续往返滑动，记录操作时间和刷新率，每轮使用不同的 trace 路径。文件可能含其他应用的图层名，只在本地保留。
 
 通过 Dev 进程或图层关联 SurfaceFlinger 显示帧，按显示令牌合并重复图层。首尾呈现时间之差用于计算平均帧率，P95 使用相邻呈现间隔的最近秩。滑动停顿会拉低平均值。缓冲堆积、呈现迟到和应用错过截止时间分列，帧标记可能重叠。无有效帧时测量失败。
-
-## 后台服务边界
-
-当前 Activity 和 VpnService 同进程。普通代理另启 CLI，按应用识别时用进程内 Concord。界面退后台后由服务维护通知速率，界面可见性由 UiLifecycle 回传。停止显示后，已发出的连接、规则和节点源查询仍可能返回。回调在写入界面缓存前检查挂起状态，保留通知需要的分组。恢复时重新同步页面，不在后台排队重绘。运行 `cargo test --locked -p clashlite --lib mobile_background_discards` 可验证 1,200 条连接和规则在停止、迟到回调、恢复三个阶段的行为。这个测试不测量图形资源和进程 PSS。
-
-若后台合计 PSS 超标，先比较 Java、Native Heap、Graphics、共享库及子进程分项。拆出 :vpn 时，服务应成为唯一配置写入方及内核持有者。界面只保留 Binder 代理，重连后先读带代次的状态快照，再订阅增量。大配置通过私有文件描述符传输，界面退出时解除监听，通知和磁贴继续发往服务。只改 Manifest 进程名会让 JNI 单例分离，可能重复启动内核。拆分前后均需复测首次授权、断线重连、系统撤销、杀界面、通知操作和规则重载。

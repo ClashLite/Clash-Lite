@@ -194,6 +194,20 @@ pub fn sync(profile_id: u64, snap: &mut crate::proxy::Snapshot, now: u64, hydrat
         Ok(mut guard) => guard.sync(profile_id, snap, now, hydrate),
         Err(_) => None,
     };
+    persist(pending);
+}
+
+/// The last snapshot can arrive well inside the progress write throttle.
+/// Commit it before reporting completion, even if no more snapshots follow.
+pub(crate) fn finish_probe() {
+    let pending = global()
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.take_pending_write(true));
+    persist(pending);
+}
+
+fn persist(pending: Option<(PathBuf, Vec<u8>)>) {
     if let Some((path, bytes)) = pending
         && write_atomic(&path, &bytes).is_err()
         && let Ok(mut guard) = global().lock()

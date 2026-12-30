@@ -108,7 +108,7 @@ internal fun ScopeSelector(client: ServiceClient, model: AppScopeState) {
     Box(Modifier.widthIn(max = 184.dp)) {
         SelectTrigger(label, expanded, enabled = !model.saving && (selection != null || model.failed),
             modifier = Modifier.semantics { contentDescription = "$purpose · $label" },
-            mark = R.drawable.ic_shield to true) {
+            mark = ChoiceMark.Icon(R.drawable.ic_shield, monochrome = true)) {
             when {
                 model.failed -> model.reload++
                 client.state.scopeLocked -> client.say(context.getString(R.string.mobile_scope_hint))

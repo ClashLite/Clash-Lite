@@ -241,6 +241,8 @@
     "diag_read": "Failed to read the local control interface response. Refresh and try again.",
     "diag_parse": "The control interface returned data in an invalid format. Refresh and try again.",
     "diag_auth": "Authentication with the local control interface failed. Restart the proxy service.",
+    "diag_node_failed": "Node test failed. Check the node or test URL.",
+    "diag_group_failed": "Group test failed. Check the nodes or test URL.",
     "diag_node_timeout": "This node timed out. Check the node or your network.",
     "diag_group_timeout": "Every node in the group timed out. Check the nodes or the network."
   },

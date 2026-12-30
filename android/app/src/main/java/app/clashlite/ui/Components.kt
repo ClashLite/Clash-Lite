@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -24,7 +26,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -286,7 +290,7 @@ fun LitePopupMenu(
 fun LiteMenuOption(
     label: String,
     selected: Boolean,
-    mark: Pair<Int, Boolean>? = null,
+    mark: ChoiceMark? = null,
     editSelected: String? = null,
     onClick: () -> Unit
 ) {
@@ -457,14 +461,39 @@ internal fun PageHeader(page: Page, actions: @Composable RowScope.() -> Unit = {
 
 @Composable
 internal fun PageHeader(title: Int, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    val label = stringResource(title)
+    val style = LocalTextStyle.current.copy(color = LocalContentColor.current, fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp, lineHeight = 27.sp, letterSpacing = (-.4).sp)
+    val minimum = rememberTextMeasurer().measure(label, style, maxLines = 1, softWrap = false).size.width
+    // Preserve full touch targets. Only move tools below the heading when the
+    // translated title cannot fit at the minimum font size, including font scale.
+    Layout(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), content = {
         Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
-        Spacer(Modifier.width(9.dp))
-        Text(stringResource(title), fontWeight = FontWeight.SemiBold,
-            fontSize = 21.sp, lineHeight = 27.sp, letterSpacing = (-.4).sp,
-            modifier = Modifier.weight(1f).semantics { heading() },
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        actions()
+        BasicText(label, Modifier.semantics { heading() }, style = style,
+            autoSize = TextAutoSize.StepBased(18.sp, 21.sp, .5.sp),
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+            content = actions)
+    }) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val logo = children[0].measure(loose)
+        val tools = children[2].measure(loose)
+        val width = constraints.maxWidth
+        val leading = logo.width + 8.dp.roundToPx()
+        val available = (width - leading).coerceAtLeast(0)
+        val stacked = headerNeedsSecondRow(available, minimum, tools.width)
+        val textWidth = if (stacked) available else (available - tools.width).coerceAtLeast(0)
+        val heading = children[1].measure(loose.copy(maxWidth = textWidth))
+        val line = maxOf(logo.height, heading.height)
+        val height = constraints.constrainHeight(if (stacked) line + tools.height else maxOf(line, tools.height))
+        layout(width, height) {
+            val center = (if (stacked) height - tools.height else height) / 2
+            logo.placeRelative(0, center - logo.height / 2)
+            heading.placeRelative(leading, center - heading.height / 2)
+            tools.placeRelative(width - tools.width, if (stacked) height - tools.height else (height - tools.height) / 2)
+        }
     }
 }
+
+internal fun headerNeedsSecondRow(available: Int, minimumTitle: Int, tools: Int): Boolean =
+    tools > 0 && minimumTitle > available - tools

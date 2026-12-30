@@ -162,7 +162,7 @@ internal fun ExitMap(state: Overview, view: ExitState, mapWidth: Dp) {
     val country = view.result?.text("country")?.takeIf { it.isNotBlank() } ?: state.region
     val locale = LocalConfiguration.current.locales[0]
     val label = remember(locale, country) {
-        if (countryFlag(country).isNotBlank()) Locale.Builder().setRegion(country).build().getDisplayCountry(locale) else ""
+        if (flagResource(country) != null) Locale.Builder().setRegion(country).build().getDisplayCountry(locale) else ""
     }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(Modifier.widthIn(max = mapWidth)) { RegionMap(country, label, state.connected) }

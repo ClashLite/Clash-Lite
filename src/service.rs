@@ -929,6 +929,7 @@ fn serve_with_geo(
                                 .apply(crate::proxy::Request::Refresh, &mut c.mode),
                         );
                     }
+                    crate::delay_cache::finish_probe();
                     view.delay_group = None;
                     view.delay_node = None;
                     if let Err(error) = result {
@@ -2027,6 +2028,7 @@ fn serve_with_geo(
                                         .apply(crate::proxy::Request::Refresh, &mut c.mode),
                                 );
                             }
+                            crate::delay_cache::finish_probe();
                             publish(&view, pending.is_some(), &updater);
                         }
                         continue;
