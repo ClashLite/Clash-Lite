@@ -62,6 +62,22 @@ impl ToastLevel {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProviderProgress {
+    pub busy: Option<(crate::proxy::ProviderKind, String)>,
+    pub error: Option<String>,
+    /// The id is issued when the request is accepted and returned on completion.
+    /// Idle after a profile change never acknowledges a previous request.
+    pub ticket: Option<u64>,
+}
+
+pub struct ProviderView {
+    pub rows: Option<Arc<Vec<crate::proxy::Provider>>>,
+    pub revision: u64,
+    pub progress: ProviderProgress,
+}
+
+#[derive(Default)]
 struct State {
     page: crate::preferences::Page,
     tx: Option<Sender<Message>>,
@@ -76,7 +92,7 @@ struct State {
     groups: Option<Arc<Snapshot>>,
     providers: Option<Arc<Vec<crate::proxy::Provider>>>,
     providers_requested: bool,
-    provider_busy: Option<String>,
+    provider_progress: ProviderProgress,
     rules: Arc<RuleList>,
     route_targets: Arc<Vec<(String, bool)>>,
     error: Option<String>,
@@ -97,30 +113,8 @@ fn state() -> &'static Mutex<State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
     STATE.get_or_init(|| {
         Mutex::new(State {
-            page: Default::default(),
-            tx: None,
-            pending: Vec::new(),
-            status: Arc::default(),
-            toast: None,
-            library_results: 0,
-            groups: None,
-            providers: None,
-            providers_requested: false,
-            provider_busy: None,
-            rules: Arc::default(),
-            route_targets: Arc::default(),
-            error: None,
-            events: Arc::default(),
-            core_logs: Arc::default(),
-            quiet: 0,
-            last: None,
-            flows: Arc::default(),
-            flow_error: None,
             awaiting_profile: true,
-            saw_running: false,
-            saw_prompt: false,
-            local_once: false,
-            dir: PathBuf::new(),
+            ..Default::default()
         })
     })
 }
@@ -397,6 +391,9 @@ impl State {
         self.route_targets = Arc::default();
         self.providers = None;
         self.providers_requested = false;
+        if self.provider_progress.busy.is_none() {
+            self.provider_progress = ProviderProgress::default();
+        }
     }
 }
 
@@ -434,6 +431,16 @@ fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'
             None if new.notice == new.network_error || new.save_failed => ToastLevel::Error,
             None => ToastLevel::Info,
         };
+        // The log keeps the complete diagnostic. A probe toast only needs
+        // the localized summary, without controller timings and status codes.
+        if level == ToastLevel::Error
+            && (old.delay_node.is_some() || old.delay_group.is_some())
+            && let Some((summary, details)) = msg.rsplit_once(['(', '（'])
+            && (details.starts_with("op=node_delay stage=")
+                || details.starts_with("op=delay stage="))
+        {
+            return Some((level, summary.trim_end()));
+        }
         return Some((level, msg));
     }
     if !new.library.busy
@@ -511,7 +518,7 @@ pub fn note_status(mut status: Status) {
         state.groups = None;
         state.providers = None;
         state.providers_requested = false;
-        state.provider_busy = None;
+        state.provider_progress = ProviderProgress::default();
         state.flows = Arc::default();
         FLOWS_DIRTY.store(true, Ordering::Release);
         state.last = None;
@@ -802,12 +809,27 @@ impl State {
     fn apply_groups(&mut self, reply: crate::proxy::Reply) {
         match reply {
             Ok(mut snap) => {
-                self.error = None;
-                if let Some(providers) = snap.providers.take() {
-                    self.providers = Some(Arc::new(providers));
-                    self.provider_busy = None;
+                if snap.is_provider_reply() {
+                    // Listing and updating are independent of group, test and rule
+                    // reads. Only an update response can finish an update ticket.
+                    if snap.provider_update {
+                        self.provider_progress.busy = None;
+                    } else if self.provider_progress.busy.is_some() {
+                        return;
+                    } else {
+                        self.provider_progress.ticket = None;
+                    }
+                    if let Some(providers) = snap.providers.take() {
+                        self.providers = Some(Arc::new(providers));
+                    }
+                    if let Some(error) = &snap.provider_error {
+                        self.log("WARN", error.clone());
+                    }
+                    self.provider_progress.error = snap.provider_error;
+                    self.providers_requested = true;
                     bump(&CH_PROVIDERS);
                 } else {
+                    self.error = None;
                     // The delay cache is synced by `note_groups` before the
                     // session lock is taken, so lock-held code never serializes
                     // or waits on filesystem I/O here.
@@ -818,9 +840,7 @@ impl State {
             Err(e) => {
                 self.log("WARN", e.clone());
                 self.error = Some(e);
-                self.provider_busy = None;
                 bump(&CH_GROUPS);
-                bump(&CH_PROVIDERS);
             }
         }
     }
@@ -886,7 +906,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             // `delay_cache::sync`).
             let mut reply = reply;
             if let Ok(snap) = &mut reply
-                && snap.providers.is_none()
+                && !snap.is_provider_reply()
             {
                 let cur = status();
                 if let Some(active_id) = cur.library.cards.iter().find(|c| c.active).map(|c| c.id) {
@@ -898,9 +918,9 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             }
             let mut state = state().lock().unwrap();
             if MOBILE_SUSPENDED.load(Ordering::Acquire)
-                && reply.as_ref().is_ok_and(|s| s.providers.is_some())
+                && reply.as_ref().is_ok_and(|s| s.is_provider_reply())
             {
-                state.provider_busy = None;
+                state.provider_progress = ProviderProgress::default();
                 return;
             }
             state.apply_groups(reply);
@@ -911,37 +931,52 @@ pub fn note_groups(reply: crate::proxy::Reply) {
         poke();
     }
 }
-/// The list is read once per running core; returns `None` until it arrives.
-pub fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
+/// Read source rows and their operation status under one lock. Reads can
+/// trigger a cold list lookup, never an update of a remote source.
+pub fn provider_view() -> ProviderView {
     let mut s = state().lock().unwrap();
-    let mut request = false;
-    if !MOBILE_SUSPENDED.load(Ordering::Acquire)
+    let request = !MOBILE_SUSPENDED.load(Ordering::Acquire)
         && s.providers.is_none()
         && !s.providers_requested
-        && s.status.phase == Phase::Running
-    {
+        && s.provider_progress.busy.is_none()
+        && s.status.phase == Phase::Running;
+    if request {
         s.providers_requested = true;
         bump(&CH_PROVIDERS);
-        request = true;
     }
-    let result = s.providers.clone();
+    let view = ProviderView {
+        rows: s.providers.clone(),
+        progress: s.provider_progress.clone(),
+        revision: providers_rev(),
+    };
     drop(s);
     if request {
         send(Message::Proxy(crate::proxy::Request::Providers));
     }
-    result
+    view
 }
+
+pub fn providers() -> Option<Arc<Vec<crate::proxy::Provider>>> {
+    provider_view().rows
+}
+
 pub fn reload_providers() {
     let mut s = state().lock().unwrap();
+    if s.provider_progress.busy.is_some() {
+        return;
+    }
     s.providers = None;
     s.providers_requested = false;
-    drop(s);
+    s.provider_progress = ProviderProgress::default();
     bump(&CH_PROVIDERS);
+    drop(s);
     poke();
 }
-pub fn provider_busy() -> Option<String> {
-    state().lock().unwrap().provider_busy.clone()
+
+pub fn provider_progress() -> ProviderProgress {
+    state().lock().unwrap().provider_progress.clone()
 }
+
 /// Identity of the providers snapshot for change detection without cloning it.
 pub fn providers_ptr() -> usize {
     state()
@@ -952,18 +987,52 @@ pub fn providers_ptr() -> usize {
         .map_or(0, |p| std::sync::Arc::as_ptr(p) as usize)
 }
 pub fn update_provider(kind: crate::proxy::ProviderKind, name: String) {
-    let mut s = state().lock().unwrap();
-    if s.provider_busy.is_some() {
-        return;
-    }
-    s.provider_busy = Some(name.clone());
-    drop(s);
-    bump(&CH_PROVIDERS);
-    send(Message::Proxy(crate::proxy::Request::UpdateProvider(
-        kind, name,
-    )));
-    poke();
+    let _ = begin_provider_update(None, kind, name);
 }
+
+/// Re-check identity at acceptance. A previous profile may have had an HTTP
+/// source with precisely the same name.
+pub fn begin_provider_update(
+    profile: Option<u64>,
+    kind: crate::proxy::ProviderKind,
+    name: String,
+) -> Option<u64> {
+    let mut s = state().lock().unwrap();
+    if s.provider_progress.busy.is_some()
+        || s.status.phase != Phase::Running
+        || s.status.library.busy
+        || profile.is_some_and(|id| {
+            !s.status
+                .library
+                .cards
+                .iter()
+                .any(|c| c.active && c.id == id)
+        })
+        || !s
+            .providers
+            .as_ref()?
+            .iter()
+            .any(|p| p.kind == kind && p.name == name && p.vehicle == "HTTP")
+    {
+        return None;
+    }
+    bump(&CH_PROVIDERS);
+    let ticket = providers_rev();
+    s.provider_progress = ProviderProgress {
+        busy: Some((kind, name.clone())),
+        error: None,
+        ticket: Some(ticket),
+    };
+    drop(s);
+    let request = crate::proxy::Request::UpdateProvider(kind, name);
+    send(match profile {
+        Some(id) => Message::ProfileProxy(id, request),
+        None => Message::Proxy(request),
+    });
+    poke();
+    Some(ticket)
+}
+
 fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
     // Most samples keep the previous order. Index only on the first mismatch.
     let mut index = None;
@@ -1079,6 +1148,36 @@ fn every_finished_library_operation_counts_once_including_repeats() {
 }
 
 #[test]
+fn probe_toast_keeps_the_summary_and_preserves_unrelated_notices() {
+    let old = Status {
+        delay_node: Some("synthetic".into()),
+        ..Default::default()
+    };
+    for (detail, expected) in [
+        (
+            "Timeout (op=node_delay stage=http_status elapsed=2001ms status=504)",
+            "Timeout",
+        ),
+        ("超时（op=delay stage=read_timeout elapsed=2001ms）", "超时"),
+        ("Try again (offline)", "Try again (offline)"),
+    ] {
+        let failed = Status {
+            notice: Some(detail.to_owned()),
+            notice_success: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            completion_event(&old, &failed),
+            Some((ToastLevel::Error, expected))
+        );
+        assert_eq!(
+            completion_event(&Status::default(), &failed),
+            Some((ToastLevel::Error, detail))
+        );
+    }
+}
+
+#[test]
 fn repair_result_is_the_only_completion_of_its_publish() {
     let text = crate::i18n::t()
         .service
@@ -1162,33 +1261,55 @@ fn completion_keeps_speed_progress_inline() {
 }
 
 #[test]
-fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
+fn provider_failures_and_group_refreshes_keep_their_own_status() {
+    use crate::proxy::ProviderKind;
     let mut s = State {
-        page: Default::default(),
-        tx: None,
-        pending: Vec::new(),
-        status: Arc::default(),
-        toast: None,
-        library_results: 0,
-        groups: None,
-        providers: None,
-        providers_requested: false,
-        provider_busy: None,
-        rules: Arc::default(),
-        route_targets: Arc::default(),
-        error: None,
-        events: Arc::default(),
-        core_logs: Arc::default(),
-        quiet: 0,
-        last: None,
-        flows: Arc::default(),
-        flow_error: None,
-        awaiting_profile: false,
-        saw_running: false,
-        saw_prompt: false,
-        local_once: false,
-        dir: PathBuf::new(),
+        providers: Some(Arc::new(vec![crate::proxy::Provider {
+            kind: ProviderKind::Rule,
+            name: "example".into(),
+            count: 7,
+            vehicle: "HTTP".into(),
+            updated: String::new(),
+        }])),
+        provider_progress: ProviderProgress {
+            busy: Some((ProviderKind::Rule, "example".into())),
+            ticket: Some(42),
+            error: None,
+        },
+        ..Default::default()
     };
+    s.apply_groups(Err("group request".into()));
+    assert!(s.provider_progress.busy.is_some());
+    let list = || {
+        Ok(Snapshot {
+            providers: Some(vec![]),
+            ..Default::default()
+        })
+    };
+    s.apply_groups(list());
+    assert!(s.provider_progress.busy.is_some());
+    assert_eq!(s.providers.as_ref().unwrap()[0].count, 7);
+    s.apply_groups(Ok(Snapshot {
+        provider_update: true,
+        provider_error: Some("source request".into()),
+        ..Default::default()
+    }));
+    assert_eq!(s.error.as_deref(), Some("group request"));
+    assert!(s.provider_progress.busy.is_none());
+    assert_eq!(s.provider_progress.ticket, Some(42));
+    assert_eq!(s.providers.as_ref().unwrap()[0].count, 7);
+    s.apply_groups(Ok(Snapshot::default()));
+    assert!(s.error.is_none());
+    assert_eq!(s.provider_progress.error.as_deref(), Some("source request"));
+    s.apply_groups(list());
+    assert!(s.provider_progress.error.is_none());
+    assert!(s.provider_progress.ticket.is_none());
+    assert!(s.providers.unwrap().is_empty());
+}
+
+#[test]
+fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
+    let mut s = State::default();
     let mut initial = Snapshot {
         mode: crate::proxy::ProxyMode::Rule,
         ..Default::default()
@@ -1220,32 +1341,7 @@ fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
 
 #[test]
 fn shared_snapshots_are_unchanged_by_later_updates() {
-    let mut s = State {
-        page: Default::default(),
-        tx: None,
-        pending: Vec::new(),
-        status: Arc::default(),
-        toast: None,
-        library_results: 0,
-        groups: None,
-        providers: None,
-        providers_requested: false,
-        provider_busy: None,
-        rules: Arc::default(),
-        route_targets: Arc::default(),
-        error: None,
-        events: Arc::default(),
-        core_logs: Arc::default(),
-        quiet: 0,
-        last: None,
-        flows: Arc::default(),
-        flow_error: None,
-        awaiting_profile: false,
-        saw_running: false,
-        saw_prompt: false,
-        local_once: false,
-        dir: PathBuf::new(),
-    };
+    let mut s = State::default();
     let mut initial = Snapshot {
         mode: crate::proxy::ProxyMode::Rule,
         ..Default::default()
@@ -1310,7 +1406,7 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
             updated: String::new(),
         }])),
         providers_requested: true,
-        provider_busy: None,
+        provider_progress: ProviderProgress::default(),
         rules: Arc::new(RuleList::new(vec![crate::routing::Rule {
             scope: String::new(),
             index: 1,
@@ -1381,7 +1477,7 @@ fn mobile_background_discards_late_page_replies_until_resume() {
     {
         let mut s = state().lock().unwrap();
         Arc::make_mut(&mut s.status).phase = Phase::Running;
-        s.provider_busy = Some("fixture".into());
+        s.provider_progress.busy = Some((crate::proxy::ProviderKind::Proxy, "fixture".into()));
     }
     let deliver = || {
         note_flows((0, Ok(vec![Flow::default(); 1200])));
@@ -1418,7 +1514,7 @@ fn mobile_background_discards_late_page_replies_until_resume() {
         assert!(s.flows.is_empty(), "late connections refilled the cache");
         assert!(s.rules.items.is_empty(), "late rules refilled the cache");
         assert!(s.providers.is_none(), "late providers refilled the cache");
-        assert!(s.provider_busy.is_none());
+        assert!(s.provider_progress.busy.is_none());
     }
     assert!(providers().is_none());
     assert!(!state().lock().unwrap().providers_requested);
@@ -1823,6 +1919,10 @@ pub(crate) struct ProvidersMsg {
     providers: Option<Vec<crate::proxy::Provider>>,
     requested: bool,
     busy: Option<String>,
+    #[serde(default)]
+    kind: Option<crate::proxy::ProviderKind>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[cfg(target_os = "macos")]
@@ -1902,7 +2002,13 @@ pub(crate) fn providers_channel() -> ProvidersMsg {
     ProvidersMsg {
         providers: state.providers.as_deref().cloned(),
         requested: state.providers_requested,
-        busy: state.provider_busy.clone(),
+        busy: state
+            .provider_progress
+            .busy
+            .as_ref()
+            .map(|(_, name)| name.clone()),
+        kind: state.provider_progress.busy.as_ref().map(|(kind, _)| *kind),
+        error: state.provider_progress.error.clone(),
     }
 }
 
@@ -2008,7 +2114,13 @@ pub(crate) fn apply_remote_providers(msg: ProvidersMsg) {
     let mut state = state().lock().expect("session");
     state.providers = msg.providers.map(Arc::new);
     state.providers_requested = msg.requested;
-    state.provider_busy = msg.busy;
+    state.provider_progress = ProviderProgress {
+        busy: msg
+            .busy
+            .map(|name| (msg.kind.unwrap_or(crate::proxy::ProviderKind::Proxy), name)),
+        error: msg.error,
+        ticket: None,
+    };
     drop(state);
     wake_ui();
 }

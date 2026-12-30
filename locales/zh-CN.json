@@ -241,6 +241,7 @@
     "diag_read": "读取本地控制接口响应失败，请刷新重试。",
     "diag_parse": "控制接口返回数据格式无效，请刷新重试。",
     "diag_auth": "本地控制接口鉴权失败，请重启代理服务。",
+    "diag_node_timeout": "节点测速超时，请检查节点或网络。",
     "diag_group_timeout": "组内节点测速全部超时，请检查节点或网络。"
   },
   "network": {
@@ -1452,6 +1453,7 @@
     "reload": "刷新列表",
     "proxy_provider": "节点源",
     "rule_provider": "规则集",
+    "empty_rule_notice": "有规则集为空，相关流量可能改走其他出口。请检查来源并重试。",
     "node_count": "{n} 个节点",
     "rule_count": "{n} 条规则",
     "retry_provider": "重试",

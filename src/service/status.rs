@@ -289,6 +289,10 @@ pub enum Message {
 
     #[serde(skip)]
     Prepared(crate::subscriptions::Prepared),
+    /// In-process mobile actions carry the profile seen by the user through
+    /// to the service queue, even if another request changes profiles first.
+    #[serde(skip)]
+    ProfileProxy(u64, crate::proxy::Request),
     Proxy(crate::proxy::Request),
     Run(Action),
     Pick(PathBuf),

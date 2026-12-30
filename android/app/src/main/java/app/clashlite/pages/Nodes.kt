@@ -181,7 +181,7 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                 if (!actionAllowed()) return
                 val notice = active.noticeFor(client.state, client.ready, node)
                 if (notice != null) client.say(context.getString(notice))
-                else client.send("select", "group" to active.group, "node" to node.name) {
+                else client.send("select", "id" to state.id, "group" to active.group, "node" to node.name) {
                     pending = NodeChange(active.group, if (active.automatic) R.string.node_pinned_hint
                         else R.string.mobile_node_changed, selected = node.name)
                 }
@@ -263,16 +263,17 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
 @Composable
 internal fun PingButton(client: ServiceClient, group: String, node: String? = null, requireVpn: Boolean = true) {
     val context = LocalContext.current
+    val id = client.state.id
     val testing = client.state.testing
     val enabled = client.ready && !client.state.bandwidth && (testing || (!client.state.busy && group.isNotEmpty()))
     val label = tr(if (testing) R.string.cancel else R.string.ping)
     IconTool(R.drawable.ic_flash, label, enabled, loading = testing) {
         val notice = if (requireVpn) client.state.nodeEntryNotice(client.ready) else null
         when {
-            client.state.testing -> client.send("cancel_delay")
+            client.state.testing -> client.send("cancel_delay", "id" to id)
             notice != null -> client.say(context.getString(notice))
-            node != null -> client.send("delay_node", "node" to node)
-            else -> client.send("delay", "group" to group)
+            node != null -> client.send("delay_node", "id" to id, "node" to node)
+            else -> client.send("delay", "id" to id, "group" to group)
         }
     }
 }
@@ -309,7 +310,7 @@ private fun NodeCard(client: ServiceClient, node: Server, compact: Boolean, sele
         ) {
             val notice = client.state.nodeEntryNotice(client.ready)
             if (notice != null) client.say(context.getString(notice))
-            else client.send("delay_node", "node" to node.name)
+            else client.send("delay_node", "id" to state.id, "node" to node.name)
         }
             .heightIn(min = 38.dp).padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -444,7 +445,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
                     .clickable(enabled = enabled, role = Role.Button) {
                         val notice = page.noticeFor(client.state, client.ready, node)
                         if (notice != null) client.say(context.getString(notice))
-                        else client.send("select", "group" to page.group, "node" to node.name) {
+                        else client.send("select", "id" to state.id, "group" to page.group, "node" to node.name) {
                             target = node.name
                         }
                     }.heightIn(min = 46.dp).padding(vertical = 6.dp, horizontal = 12.dp),

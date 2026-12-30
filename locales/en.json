@@ -241,6 +241,7 @@
     "diag_read": "Failed to read the local control interface response. Refresh and try again.",
     "diag_parse": "The control interface returned data in an invalid format. Refresh and try again.",
     "diag_auth": "Authentication with the local control interface failed. Restart the proxy service.",
+    "diag_node_timeout": "This node timed out. Check the node or your network.",
     "diag_group_timeout": "Every node in the group timed out. Check the nodes or the network."
   },
   "network": {
@@ -1452,6 +1453,7 @@
     "reload": "Refresh list",
     "proxy_provider": "Node source",
     "rule_provider": "Rule set",
+    "empty_rule_notice": "A rule set is empty. Traffic may take a different route. Check the source and retry.",
     "node_count": "Nodes: {n}",
     "rule_count": "Rules: {n}",
     "retry_provider": "Retry",

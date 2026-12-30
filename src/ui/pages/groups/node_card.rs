@@ -327,10 +327,6 @@ pub(super) fn providers_card() -> Option<AnyElement> {
     provider_panel(&session::providers()?, false, session::update_provider)
 }
 
-fn unavailable(p: &clashlite::proxy::Provider) -> bool {
-    p.vehicle == "HTTP" && p.count == 0
-}
-
 pub(super) fn mobile_provider_list(content: View, running: bool) -> View {
     let Some(list) = running.then(session::providers).flatten() else {
         return content;
@@ -346,7 +342,7 @@ fn with_providers(
     let Some(panel) = provider_panel(list, true, update) else {
         return content;
     };
-    if list.iter().any(unavailable) {
+    if list.iter().any(clashlite::proxy::Provider::empty_remote) {
         view().w_full().gap_2().child(panel).child(content)
     } else {
         content.child(panel)
@@ -363,7 +359,7 @@ fn provider_panel(
     if list.is_empty() {
         return None;
     }
-    let busy = session::provider_busy();
+    let busy = session::provider_progress().busy;
     let mut body = view().gap_2().child(
         view()
             .flex_row()
@@ -377,11 +373,14 @@ fn provider_panel(
                 session::reload_providers,
             )),
     );
+    if let Some(notice) = clashlite::proxy::Provider::warning(list) {
+        body = body.child(warning(notice));
+    }
     // Keep empty remote sources reachable even when the node grid is long.
     for p in list
         .iter()
-        .filter(|p| mobile && unavailable(p))
-        .chain(list.iter().filter(|p| !mobile || !unavailable(p)))
+        .filter(|p| mobile && p.empty_remote())
+        .chain(list.iter().filter(|p| !mobile || !p.empty_remote()))
     {
         let kind = match p.kind {
             ProviderKind::Proxy => gt.proxy_provider,
@@ -396,7 +395,9 @@ fn provider_panel(
         } else {
             gt.updated(&p.updated)
         };
-        let updating = busy.as_deref() == Some(p.name.as_str());
+        let updating = busy
+            .as_ref()
+            .is_some_and(|(kind, name)| *kind == p.kind && *name == p.name);
         let remote = p.vehicle == "HTTP";
         let (k, name) = (p.kind, p.name.clone());
         if mobile {
@@ -415,7 +416,7 @@ fn provider_panel(
                             .child(text(name).number_of_lines(1).flex_1().min_w(px(0.)))
                             .when(remote, |v| {
                                 v.child(task_action(
-                                    if unavailable(p) {
+                                    if p.empty_remote() {
                                         gt.retry_provider
                                     } else {
                                         t().common.update
@@ -427,7 +428,7 @@ fn provider_panel(
                                 ))
                             }),
                     )
-                    .child(if unavailable(p) {
+                    .child(if p.empty_remote() {
                         text(t().proxy.provider_empty(kind))
                             .text_size(px(TEXT_SMALL))
                             .text_color(warn_color())

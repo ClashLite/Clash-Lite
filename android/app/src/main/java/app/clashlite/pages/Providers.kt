@@ -22,9 +22,21 @@ private data class FeedRow(
     val key get() = "$kind:$name"
 }
 
+internal enum class FeedOutcome { Waiting, Success, Failure, Stale }
+
+internal data class FeedRequest(val key: String, val ticket: Long = 0) {
+    fun outcome(receipt: Long, busy: String, error: String): FeedOutcome = when {
+        ticket == 0L -> FeedOutcome.Waiting
+        receipt != ticket || (busy.isNotEmpty() && busy != key) -> FeedOutcome.Stale
+        busy.isNotEmpty() -> FeedOutcome.Waiting
+        error.isNotEmpty() -> FeedOutcome.Failure
+        else -> FeedOutcome.Success
+    }
+}
+
 private data class FeedList(
     val rows: List<FeedRow> = emptyList(), val count: Int = 0, val empty: Int = 0,
-    val busy: String = "", val error: String = ""
+    val busy: String = "", val error: String = "", val ticket: Long = 0, val warning: String = ""
 )
 
 private suspend fun readFeeds(client: ServiceClient, id: String, pages: Int): FeedList? {
@@ -33,6 +45,7 @@ private suspend fun readFeeds(client: ServiceClient, id: String, pages: Int): Fe
     for (i in 0 until pages) {
         val response = client.request("providers", "id" to id, "offset" to rows.size) ?: return null
         if (response.optBoolean("pending") && response.text("error").isEmpty()) return null
+        if (page != null && page.optLong("revision") != response.optLong("revision")) return null
         page = response
         val chunk = response.array("rows").objects()
         for (row in chunk) rows.add(FeedRow(row.text("kind"), row.text("name"),
@@ -41,7 +54,8 @@ private suspend fun readFeeds(client: ServiceClient, id: String, pages: Int): Fe
     }
     return page?.let {
         FeedList(rows.distinctBy(FeedRow::key), it.optInt("count"), it.optInt("empty"),
-            it.text("busy"), it.text("error"))
+            it.text("busy").takeIf(String::isNotBlank)?.let { name -> "${it.text("busy_kind")}:$name" }.orEmpty(),
+            it.text("error"), it.optLong("ticket"), it.text("warning"))
     }
 }
 
@@ -49,28 +63,40 @@ private suspend fun readFeeds(client: ServiceClient, id: String, pages: Int): Fe
 internal fun ProviderButton(client: ServiceClient) {
     val state = client.state
     val id = state.id
-    var feeds by remember(id) { mutableStateOf(FeedList()) }
+    val scope = rememberCoroutineScope()
+    var feeds by remember(id, client.generation) { mutableStateOf(FeedList()) }
     var pages by remember(id) { mutableIntStateOf(1) }
     var opened by rememberSaveable(id) { mutableStateOf(false) }
-    var pending by remember(id) { mutableStateOf<String?>(null) }
+    var pending by remember(id, client.generation) { mutableStateOf<FeedRequest?>(null) }
     var reload by remember(id) { mutableIntStateOf(0) }
     val failed = tr(R.string.mobile_read_failed)
     val completed = tr(R.string.mobile_feed_success)
-    LaunchedEffect(client.ready, id, state.providersRevision, pages, reload) {
-        if (!client.ready || id.isBlank() || state.phase != "running") return@LaunchedEffect
+    val stale = tr(R.string.profile_stale)
+    LaunchedEffect(client.ready, client.generation, state.phase, id, state.providersRevision, pages, reload) {
+        if (!client.ready || id.isBlank() || state.phase != "running") {
+            pending = null
+            feeds = FeedList()
+            opened = false
+            return@LaunchedEffect
+        }
         val next = readFeeds(client, id, pages)
         if (next == null) {
             // The first lookup starts an asynchronous read. A new revision restarts this effect.
             delay(6000)
-            feeds = feeds.copy(error = failed)
+            if (pending != null) client.problem(failed)
+            feeds = feeds.copy(error = failed, busy = "")
             pending = null
             return@LaunchedEffect
         }
-        if (pending != null && next.busy.isEmpty()) {
-            if (next.error.isEmpty()) client.success(completed) else client.problem(next.error)
-            pending = null
-        }
         feeds = next
+        val current = pending ?: return@LaunchedEffect
+        when (current.outcome(next.ticket, next.busy, next.error)) {
+            FeedOutcome.Waiting -> return@LaunchedEffect
+            FeedOutcome.Stale -> client.problem(stale)
+            FeedOutcome.Success -> client.success(completed)
+            FeedOutcome.Failure -> client.problem(next.error)
+        }
+        pending = null
     }
     if (feeds.count > 0 || feeds.error.isNotBlank()) {
         val problem = feeds.empty > 0 || feeds.error.isNotBlank()
@@ -86,16 +112,26 @@ internal fun ProviderButton(client: ServiceClient) {
             client.send("reload_providers", "id" to id) { reload++ }
         }
     }) {
-        if (feeds.error.isNotBlank()) Caption(feeds.error, palette.error)
+        if (feeds.warning.isNotBlank()) Caption(feeds.warning, palette.error)
+        else if (feeds.error.isNotBlank()) Caption(feeds.error, palette.error)
         else if (feeds.empty > 0) Caption(tr(R.string.mobile_feed_problem), palette.onSurfaceVariant)
         if (feeds.rows.isEmpty() && feeds.error.isEmpty()) Caption(tr(R.string.mobile_loading))
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
             itemsIndexed(feeds.rows, key = { _, row -> row.key }) { index, row ->
                 if (index != 0) SettingDivider()
-                FeedItem(row, locked, pending?.let { row.key == it } ?: (row.name == feeds.busy)) {
-                    client.send("update_provider", "id" to id, "kind" to row.kind, "name" to row.name) {
-                        pending = row.key
-                        reload++
+                FeedItem(row, locked, row.key == (pending?.key ?: feeds.busy)) {
+                    if (!locked && pending == null) {
+                        val issued = FeedRequest(row.key)
+                        pending = issued
+                        scope.launch {
+                            val receipt = client.request("update_provider", "id" to id, "kind" to row.kind,
+                                "name" to row.name)
+                            if (pending !== issued) return@launch
+                            val ticket = receipt?.optLong("ticket") ?: 0L
+                            pending = if (ticket > 0) issued.copy(ticket = ticket) else null
+                            if (receipt != null && ticket == 0L) client.problem(failed)
+                            reload++
+                        }
                     }
                 }
             }

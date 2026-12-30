@@ -627,24 +627,27 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         .when(cfg!(target_os = "android"), |v| {
             v.child(view().mb_3().child(header_controls(i, i.proxy_rev)))
         });
+    let alert = |message: String| {
+        view()
+            .when(cfg!(target_os = "android"), |v| v.mb_3())
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(with_alpha(danger_color(), 22))
+            .child(view().flex_1().child(warning(message)))
+    };
+    if let Some(error) = session::provider_progress().error {
+        out = out.child(alert(error).child(compact(gt.reload, true, session::reload_providers)));
+    }
     if let Some(e) = session::error() {
         let stale = session::groups_stale();
-        let banner = if stale { t().groups.stale(e) } else { e };
-        out = out.child(
-            view()
-                .when(cfg!(target_os = "android"), |v| v.mb_3())
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .rounded(px(CONTROL_RADIUS))
-                .bg(with_alpha(danger_color(), 22))
-                .child(view().flex_1().child(warning(banner)))
-                .when(stale, |v| {
-                    v.child(compact(t().common.refresh, true, || refresh(Page::Proxy)))
-                }),
-        );
+        let banner = if stale { gt.stale(e) } else { e };
+        out = out.child(alert(banner).when(stale, |v| {
+            v.child(compact(t().common.refresh, true, || refresh(Page::Proxy)))
+        }));
     }
 
     #[cfg(target_os = "android")]

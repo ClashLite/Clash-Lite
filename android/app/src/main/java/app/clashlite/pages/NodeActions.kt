@@ -134,6 +134,7 @@ internal fun NodeActions(
     client: ServiceClient, page: Members, node: Server, close: () -> Unit,
     select: () -> Unit, addGroup: () -> Unit, favorite: () -> Unit
 ) {
+    val profileId = client.state.id
     val context = LocalContext.current
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     var details by remember { mutableStateOf(false) }
@@ -160,7 +161,7 @@ internal fun NodeActions(
             if (!client.state.testing) {
                 SheetAction(R.drawable.ic_flash, tr(R.string.ping)) {
                     close()
-                    client.send("delay_node", "node" to node.name)
+                    client.send("delay_node", "id" to profileId, "node" to node.name)
                 }
                 SettingDivider()
             }

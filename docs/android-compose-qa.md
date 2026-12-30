@@ -129,6 +129,11 @@
 | [ ] | M13 · 删除与匹配真机 | Dev，合成分组与引用 | 先查看影响数量再取消，网站引用时不可删除。解除后删除入口分组，立即预览匹配，核对剩余规则的真实出口 |
 | [x] | M01、M10、M13、M14 · 出口矩阵 | Windows x64，`m14-flow9.log` 至 `m14-flow12.log`，Dev 126d16f4 | [25 条实收连接](#分流与连接矩阵)连续 4 轮通过。两次双跳逐一校验 A 到 B 的目的地址与双向字节。ARM64 Dev 编译、127 项 JVM 通过，Lint 0 错误、19 条警告。实际 VPN 与手机对话框单列 |
 | [x] | M01–M19 · 分流调整后复跑 | Windows x64，`suite-mobile6.log`、`gate-21.log` | 14 组共 53 项通过，含分流矩阵、编辑、启动恢复、升级迁移和后台刷新。仓库门禁通过，含共享库 518 项、桌面 231 项、Android 接口 90 项。手机和系统相关步骤单列 |
+| [x] | M07、M13 · 更新结果 | `m07-providers-red3.log`、`m07-providers-invalid2.log`、`m07-providers-retry2.log` | 先复现刷新分组清掉下载错误，以及页面报 1 条但内核已改走备用出口。修复后确认同名来源按类型和请求编号结算。错误与更新后的实际条数同时返回，切换订阅清除旧结果。详见[请求及回包](#来源更新与节点测速) |
+| [x] | M04、M13 · 测速与取消 | `m13-probes-red3.log` 至 `m13-probes-red5.log`、`m13-probes-green3.log` | 先复现测速结果覆盖新选择、超时仍显示为未测、重复点击被受理。修复后用 3 个回环测速端及独立健康检查复核自动组、筛选、重复请求、取消、切换及超时通知。单项失败日志有状态码，界面只显示摘要 |
+| [x] | M13 · 重名订阅切换 | `m13-same-red.log`、`m13-probes-green4.log` 至 `green6`、`m13-same-queue1.log` | 先复现旧页面的选择直接改变新订阅的同名节点和回包。修复后命令入口和后台队列均核对订阅。三次复测和单独的过期队列验证通过 |
+| [ ] | M07、M13 · 真机同名来源 | 两个同名来源分别挂在节点和规则入口，使用合成代理和可切换的本地 HTTP 响应 | 操作中只允许对应一行显示加载。503 后分组刷新不报成功，清空规则集应展示 0 和分流风险，恢复有效内容后核对两路真实回包。切订阅后旧结果不能弹出 |
+| [x] | M04、M07、M13 · 节点回归 | Windows x64，`suite-mobile7.log`、`suite-mobile7q.log`、`gate-22.log`、`dev52.log` | 16 组 55 项本机测试通过，加入队列订阅检查后再跑 11 组移动服务均通过。共享库 521、桌面 231、移动接口 90、JVM 129 通过。ARM64 Dev `0e56e521`，Lint 0 错误、19 警告。未装机 |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -268,6 +273,10 @@ cargo test --locked -p clashlite-android-ffi --test mobile_dns -- mobile_dns --i
 if ($LASTEXITCODE) { throw "mobile_dns" }
 cargo test --locked -p clashlite-android-ffi --test mobile_routing -- mobile_routing --ignored --exact --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw "mobile_routing" }
+cargo test --locked -p clashlite-android-ffi --test mobile_providers -- mobile_providers --ignored --exact --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_providers" }
+cargo test --locked -p clashlite-android-ffi --test mobile_probes -- mobile_probes --ignored --exact --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_probes" }
 cargo test --locked -p clashlite --lib -- subscriptions::tests::live_android_import_survives_picked_cache_removal --exact --ignored
 if ($LASTEXITCODE) { throw "picked document" }
 cargo test --locked -p clashlite-android-ffi --test mobile_library -- --ignored --test-threads=1 --nocapture
@@ -290,6 +299,26 @@ if ($LASTEXITCODE) { throw "mobile_library" }
 | 129、130 | 关闭智能分流 | B / B |
 | 131–133 | [分组改名、批量导入、排序、撤销排序](../crates/clashlite-android-ffi/tests/mobile_routing/edits.rs) | A → B，仅 B，A → B。校验首跳只能转发给合成的 B，非法第二跳和错误第三行不保存 |
 | 135、134 | 网站引用阻止删除。解除后删除入口分组，最后移除备用规则 | 删除确认影响 1 条规则和 1 条链。先仅 B，再回到原订阅 A。静态预览与真实出口一致 |
+
+#### 来源更新与节点测速
+
+[来源更新](../crates/clashlite-android-ffi/tests/mobile_providers.rs)使用两个同名 HTTP 来源。节点和规则请求分别计数，响应端只接收自己的回环请求。配置明确指定回环地址直连，避免更新请求先被合成出口截获。每次按类型、名称和编号核对受理、忙碌、完成及出错状态。以下结果只对应锁定的 Concord 和合成样本。
+
+| 标记 | 操作 | 实际出口及反馈 |
+| --- | --- | --- |
+| 142、136、137 | 回环 DNS、命中规则集、未命中规则集 | 直连、固定节点、来源旧节点 |
+| 138、146 | 节点源 503、误返 HTML、空节点列表 | 报错，分组刷新无法清除失败。回读仍有 1 个节点，旧出口可用 |
+| 139 | 换为两个新节点 | 老成员不可选，选新成员后实际数据到达新出口 |
+| 144、145 | 规则集 503 | 旧匹配仍在，固定节点与新节点分别回包 |
+| 147、148 | 损坏的 YAML 和空规则列表均返回 200 | 内核实际变成 0 条，流量走后续 MATCH。立即显示 0、更新失败及出口可能变化的警告。手动重读与本次回执一致 |
+| 140、141、143 | 恢复成匹配另一域名的规则集，再切换到普通订阅 | 新节点与固定节点分别回包。恢复后警告消失，切换后没有残余来源、旧错误或旧请求编号 |
+
+[节点测速](../crates/clashlite-android-ffi/tests/mobile_probes.rs)通过相同的移动端接口读取节点、地区、固定目标和延迟。只保存并回读四种预设与四种超时的组合。实际探测使用 HTTP 预设，域名交给回环代理，代理不转发。自动组健康检查用独立响应端。先分别验证自动选择和故障转移可固定、解除及负载均衡拒绝手选，再检验三节点排序、置顶与隐藏超时。
+
+- 149、150 验证受控 DNS 和初始出口。单测一个节点后取消，换到另一个节点，旧响应到达后 151 仍走新节点。
+- 整组测速中改选。只释放一个响应，核对选中项。取消后释放余下响应，152 和选中项保持一致。
+- 另导入同名分组和节点、端口相反的订阅。拒绝旧订阅的选择、收藏、测速和取消。在共享队列中再放入旧的选择、收藏和取消，使用同队列读取链接作为同步点。新订阅的测速可完成，153 仍是新订阅的初始出口，使用新编号切换后 154 才改变。
+- 保持连接不回包直到内核确实超时。检查 0、隐藏筛选、失败级别、精简提示及应用日志中保留的 504。允许的订阅和节点必须匹配，重复请求应返回忙碌。
 
 #### 网络配置与 DNS
 

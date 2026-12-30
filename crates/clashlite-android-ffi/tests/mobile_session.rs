@@ -139,7 +139,7 @@ fn compose_session() {
     assert_eq!(page["count"], 2);
     assert_eq!(page["current"], "qa-a");
     round_trip(port, &direct, &a, 90);
-    call(json!({"op":"select","group":"Proxy","node":"qa-b"}));
+    call(json!({"op":"select","id":first,"group":"Proxy","node":"qa-b"}));
     until("selected", |s| s["node"] == "qa-b");
     round_trip(port, &direct, &b, 91);
     call(json!({"op":"mode","mode":"direct"}));
@@ -162,7 +162,7 @@ fn compose_session() {
             && call(json!({"op":"nodes","group":"GLOBAL","search":"","offset":0}))["group"]
                 == "GLOBAL"
     });
-    call(json!({"op":"select","group":"GLOBAL","node":"qa-a"}));
+    call(json!({"op":"select","id":first,"group":"GLOBAL","node":"qa-a"}));
     until("global selected", |s| s["node"] == "qa-a");
     round_trip(port, &direct, &a, 94);
     call(json!({"op":"mode","mode":"rule"}));

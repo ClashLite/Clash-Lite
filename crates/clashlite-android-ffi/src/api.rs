@@ -313,6 +313,7 @@ enum Call {
     Stop {},
     Refresh {},
     Select {
+        id: String,
         group: String,
         node: String,
     },
@@ -327,12 +328,16 @@ enum Call {
         enabled: bool,
     },
     Delay {
+        id: String,
         group: String,
     },
     DelayNode {
+        id: String,
         node: String,
     },
-    CancelDelay {},
+    CancelDelay {
+        id: String,
+    },
     Mode {
         mode: ProxyMode,
     },
@@ -490,23 +495,21 @@ fn site_key(value: String, deleting: bool) -> Result<String> {
     clashlite::routing::domain(&value).ok_or("invalid_domain")
 }
 
-fn require_active(s: &Status, id: &str) -> Result<()> {
+fn require_active(s: &Status, id: &str) -> Result<u64> {
     if s.phase != Phase::Running {
         return Err("offline");
     }
-    if !card(s, id)?.active {
+    let profile = card(s, id)?;
+    if !profile.active {
         return Err("profile");
     }
-    Ok(())
+    Ok(profile.id)
 }
 
 fn provider_page(list: &[clashlite::proxy::Provider], offset: usize) -> Value {
     let mut result = page(list.iter(), offset);
-    result["empty"] = list
-        .iter()
-        .filter(|p| p.vehicle == "HTTP" && p.count == 0)
-        .count()
-        .into();
+    result["warning"] = clashlite::proxy::Provider::warning(list).into();
+    result["empty"] = list.iter().filter(|p| p.empty_remote()).count().into();
     result
 }
 
@@ -855,6 +858,7 @@ fn dispatch(call: Call) -> Result<Value> {
         }
         Ok(send(Message::Subscription(op)))
     };
+    let for_profile = |id, request| Ok(send(Message::ProfileProxy(id, request)));
     let proxy = |op| {
         if s.phase != Phase::Running {
             return Err("offline");
@@ -1170,28 +1174,32 @@ fn dispatch(call: Call) -> Result<Value> {
         }
         Call::Providers { id, offset } => {
             require_active(&s, &id)?;
-            let providers = session::providers();
-            let busy = session::provider_busy();
+            let view = session::provider_view();
             let mut result = provider_page(
-                providers.as_deref().map(Vec::as_slice).unwrap_or_default(),
+                view.rows.as_deref().map(Vec::as_slice).unwrap_or_default(),
                 offset,
             );
-            result["pending"] = providers.is_none().into();
-            result["busy"] = busy.into();
-            result["error"] = session::error().into();
+            let progress = view.progress;
+            let (kind, name) = progress.busy.unzip();
+            result["pending"] = (view.rows.is_none() && progress.error.is_none()).into();
+            result["revision"] = view.revision.into();
+            result["busy"] = name.into();
+            result["busy_kind"] = json!(kind);
+            result["ticket"] = progress.ticket.into();
+            result["error"] = progress.error.into();
             Ok(result)
         }
         Call::ReloadProviders { id } => {
             require_active(&s, &id)?;
-            if session::provider_busy().is_some() {
+            if session::provider_progress().busy.is_some() {
                 return Err("busy");
             }
             session::reload_providers();
             Ok(json!({}))
         }
         Call::UpdateProvider { id, kind, name } => {
-            require_active(&s, &id)?;
-            if session::provider_busy().is_some() || s.library.busy {
+            let profile = require_active(&s, &id)?;
+            if session::provider_progress().busy.is_some() || s.library.busy {
                 return Err("busy");
             }
             let list = session::providers().ok_or("busy")?;
@@ -1201,8 +1209,8 @@ fn dispatch(call: Call) -> Result<Value> {
             {
                 return Err("invalid");
             }
-            session::update_provider(kind, name);
-            Ok(json!({}))
+            let ticket = session::begin_provider_update(Some(profile), kind, name).ok_or("busy")?;
+            Ok(json!({"ticket":ticket}))
         }
         Call::NodeGroups { offset } => {
             let (groups, revision) = session::groups_view();
@@ -1402,7 +1410,11 @@ fn dispatch(call: Call) -> Result<Value> {
                 proxy(Request::Refresh)
             }
         }
-        Call::Select { group, node } => {
+        Call::Select { id, group, node } => {
+            let profile = require_active(&s, &id)?;
+            if s.library.busy {
+                return Err("busy");
+            }
             let snapshot = session::groups().ok_or("offline")?;
             if !has_member(&snapshot, &group, &node)
                 || !snapshot
@@ -1412,15 +1424,15 @@ fn dispatch(call: Call) -> Result<Value> {
             {
                 return Err("invalid");
             }
-            proxy(Request::Select(group, node))
+            for_profile(profile, Request::Select(group, node))
         }
         Call::Unpin { id, group } => {
-            require_active(&s, &id)?;
+            let profile = require_active(&s, &id)?;
             if s.library.busy || !can_unpin(session::groups().as_deref().ok_or("offline")?, &group)
             {
                 return Err("busy");
             }
-            proxy(Request::Unpin(group))
+            for_profile(profile, Request::Unpin(group))
         }
         Call::Favorite {
             id,
@@ -1428,7 +1440,7 @@ fn dispatch(call: Call) -> Result<Value> {
             node,
             enabled,
         } => {
-            require_active(&s, &id)?;
+            let profile = require_active(&s, &id)?;
             let snapshot = session::groups().ok_or("offline")?;
             if s.library.busy || !has_member(&snapshot, &group, &node) {
                 return Err("busy");
@@ -1436,12 +1448,33 @@ fn dispatch(call: Call) -> Result<Value> {
             if s.favorites.contains(&node) == enabled {
                 return Ok(json!({}));
             }
-            proxy(Request::ToggleFavorite(node))
+            for_profile(profile, Request::ToggleFavorite(node))
         }
-        Call::Delay { .. } | Call::DelayNode { .. } if s.bandwidth.running => Err("busy"),
-        Call::Delay { group } => proxy(Request::Delay(group)),
-        Call::DelayNode { node } => proxy(Request::NodeDelay(node)),
-        Call::CancelDelay {} => proxy(Request::CancelDelay),
+        Call::Delay { .. } | Call::DelayNode { .. } if s.testing() || s.library.busy => Err("busy"),
+        Call::Delay { id, group } => {
+            let profile = require_active(&s, &id)?;
+            let current = session::groups().ok_or("offline")?;
+            if !current.groups.iter().any(|g| {
+                g.name == group
+                    && g.shown(current.mode)
+                    && g.members.iter().any(|n| !placeholder(&current, n))
+            }) {
+                return Err("invalid");
+            }
+            for_profile(profile, Request::Delay(group))
+        }
+        Call::DelayNode { id, node } => {
+            let profile = require_active(&s, &id)?;
+            let current = session::groups().ok_or("offline")?;
+            if !current.nodes.contains_key(&node) || placeholder(&current, &node) {
+                return Err("invalid");
+            }
+            for_profile(profile, Request::NodeDelay(node))
+        }
+        Call::CancelDelay { id } => {
+            let profile = require_active(&s, &id)?;
+            for_profile(profile, Request::CancelDelay)
+        }
         Call::Mode { mode } => proxy(Request::Mode(mode)),
         Call::Enhance {
             profile,
@@ -2281,6 +2314,8 @@ mod tests {
         assert_eq!(result["count"], 53);
         assert_eq!(result["rows"].as_array().unwrap().len(), PAGE_SIZE);
         assert_eq!(result["empty"], 1);
+        assert!(result["warning"].is_string());
+        assert!(provider_page(&sources[..50], 0)["warning"].is_null());
         let second = provider_page(&sources, PAGE_SIZE);
         assert_eq!(second["rows"][2]["kind"], "Rule");
         assert_eq!(second["rows"][2]["name"], "50");

@@ -87,6 +87,18 @@ pub struct Provider {
     pub count: usize,
     pub updated: String,
 }
+impl Provider {
+    pub fn empty_remote(&self) -> bool {
+        self.vehicle == "HTTP" && self.count == 0
+    }
+
+    pub fn warning(list: &[Provider]) -> Option<&'static str> {
+        list.iter()
+            .any(|source| source.kind == ProviderKind::Rule && source.empty_remote())
+            .then(|| crate::i18n::t().groups.empty_rule_notice)
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Node {
     pub kind: String,
@@ -117,6 +129,12 @@ pub struct Snapshot {
     pub rules: Option<Vec<crate::routing::Rule>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<Vec<Provider>>,
+    // Service-only metadata. A failed provider operation must never be
+    // mistaken for a failed proxy-group read (or cleared by a successful one).
+    #[serde(skip)]
+    pub provider_error: Option<String>,
+    #[serde(skip)]
+    pub provider_update: bool,
     pub groups: Vec<Group>,
     /// The controller may keep a manual pin while routing through a healthy
     /// fallback. Keep the preference distinct from Group::now (live traffic).
@@ -125,6 +143,12 @@ pub struct Snapshot {
     pub nodes: BTreeMap<String, Node>,
     pub mode: ProxyMode,
 }
+impl Snapshot {
+    pub(crate) fn is_provider_reply(&self) -> bool {
+        self.providers.is_some() || self.provider_error.is_some()
+    }
+}
+
 /// Display path for the current mode. Keep a bounded partial path even if a
 /// malformed profile contains a circular group reference.
 pub fn exit_node(snapshot: &Snapshot, mode: ProxyMode) -> Option<(Vec<String>, String)> {
@@ -702,7 +726,11 @@ impl Controller {
                 count,
             )),
             Some(504) => Err(format_diag(
-                crate::i18n::t().proxy.diag_group_timeout,
+                if op == "node_delay" {
+                    crate::i18n::t().proxy.diag_node_timeout
+                } else {
+                    crate::i18n::t().proxy.diag_group_timeout
+                },
                 op,
                 "http_status",
                 started.elapsed(),
@@ -846,6 +874,16 @@ impl Controller {
     }
     /// Asks the core to download one provider again. The core verifies the content.
     pub fn update_provider(&self, kind: ProviderKind, name: &str) -> Reply {
+        let mut reply = self.refresh_provider(kind, name)?;
+        match reply.provider_error.take() {
+            Some(error) => Err(error),
+            None => Ok(reply),
+        }
+    }
+
+    /// The controller can accept a response yet install an empty rule set.
+    /// Report the issue and actual counts together instead of presenting stale rules.
+    pub(crate) fn refresh_provider(&self, kind: ProviderKind, name: &str) -> Reply {
         self.call_with_timeout(
             "provider_update",
             "PUT",
@@ -863,13 +901,13 @@ impl Controller {
                 _ => text.provider_update_failed(kind.label()),
             }
         })?;
-        let snapshot = self.providers()?;
+        let mut snapshot = self.providers()?;
         let provider = snapshot
             .providers
             .as_ref()
             .and_then(|items| items.iter().find(|p| p.kind == kind && p.name == name));
         if provider.is_none_or(|p| p.count == 0) {
-            return Err(crate::i18n::t().proxy.provider_empty(kind.label()));
+            snapshot.provider_error = Some(crate::i18n::t().proxy.provider_empty(kind.label()));
         }
         Ok(snapshot)
     }

@@ -74,6 +74,8 @@ SERVICE = {
     "mobile_network": "mobile_network",
     "mobile_dns": "mobile_dns",
     "mobile_routing": "mobile_routing",
+    "mobile_providers": "mobile_providers",
+    "mobile_probes": "mobile_probes",
     "mobile_document": "mobile_document",
     "mobile_check": "mobile_check",
     "mobile_enhance": "mobile_enhance",

@@ -598,7 +598,6 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         epoch: epoch1,
         rx,
         cancel: cancel.clone(),
-        snapshot: None,
     });
     tx.send(DelayUpdate::Done(Err("old-kernel-error".into())))
         .unwrap();
@@ -622,7 +621,6 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         epoch: epoch2,
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        snapshot: Some(snap),
     });
     tx.send(DelayUpdate::Node {
         name: "HK-01".into(),
@@ -630,7 +628,8 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
     })
     .unwrap();
     match poll_delay_task(&mut slot, epoch2) {
-        Some(DelayPoll::Progress(updated)) => {
+        Some(DelayPoll::Progress(updates)) => {
+            let updated = merge_delays(snap, updates).unwrap();
             assert_eq!(updated.nodes["HK-01"].delay, Some(88));
         }
         _ => panic!("expected incremental node delay progress"),
@@ -646,6 +645,39 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
 }
 
 #[test]
+fn delay_progress_changes_only_measured_nodes_in_the_current_group_view() {
+    use crate::proxy::{Group, Node, Snapshot};
+    let mut active = Snapshot {
+        groups: vec![Group {
+            name: "Auto".into(),
+            now: "new".into(),
+            fixed: true,
+            members: vec!["new".into(), "other".into()],
+            ..Default::default()
+        }],
+        mode: crate::proxy::ProxyMode::Global,
+        ..Default::default()
+    };
+    active.fixed_targets.insert("Auto".into(), "new".into());
+    active.nodes.insert(
+        "new".into(),
+        Node {
+            delay: Some(41),
+            ..Default::default()
+        },
+    );
+    active.nodes.insert("other".into(), Node::default());
+    let updated = merge_delays(active, vec![("removed".into(), 14), ("other".into(), 0)]).unwrap();
+    assert_eq!(updated.groups[0].now, "new");
+    assert_eq!(updated.fixed_targets["Auto"], "new");
+    assert_eq!(updated.mode, crate::proxy::ProxyMode::Global);
+    assert_eq!(updated.nodes["new"].delay, Some(41));
+    assert_eq!(updated.nodes["other"].delay, Some(0));
+    assert!(!updated.nodes.contains_key("removed"));
+    assert!(merge_delays(updated, vec![("removed".into(), 50), ("new".into(), 41)]).is_none());
+}
+
+#[test]
 fn cancel_delay_keeps_sibling_replies() {
     let mut tasks = CoreTasks::default();
     let epoch = tasks.epoch;
@@ -657,20 +689,10 @@ fn cancel_delay_keeps_sibling_replies() {
     // Delay progress before cancellation is delivered.
     let (delay_tx, delay_rx) = mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut snap = crate::proxy::Snapshot::default();
-    snap.nodes.insert(
-        "HK-01".into(),
-        crate::proxy::Node {
-            kind: "Trojan".into(),
-            delay: None,
-            udp: true,
-        },
-    );
     tasks.delay = Some(DelayTask {
         epoch,
         rx: delay_rx,
         cancel: cancel.clone(),
-        snapshot: Some(snap),
     });
     delay_tx
         .send(DelayUpdate::Node {
@@ -717,7 +739,6 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
         epoch: tasks.epoch,
         rx,
         cancel: cancel.clone(),
-        snapshot: None,
     });
     let (provider_tx, provider_rx) = mpsc::channel();
     tasks.providers = Some((tasks.epoch, provider_rx));
@@ -748,7 +769,6 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
         epoch: current,
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        snapshot: None,
     });
     drop(tx);
     assert!(matches!(
@@ -803,20 +823,10 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                     let id = seq;
                     let (tx, rx) = mpsc::channel();
                     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let mut snap = crate::proxy::Snapshot::default();
-                    snap.nodes.insert(
-                        "N".into(),
-                        crate::proxy::Node {
-                            kind: "Trojan".into(),
-                            delay: None,
-                            udp: true,
-                        },
-                    );
                     tasks.delay = Some(DelayTask {
                         epoch: tasks.epoch,
                         rx,
                         cancel: cancel.clone(),
-                        snapshot: Some(snap),
                     });
                     delay_tx = Some(tx);
                     delay_cancel = Some(cancel);
@@ -1012,8 +1022,8 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                             })
                             .unwrap();
                         match poll_delay_task(&mut tasks.delay, tasks.epoch) {
-                            Some(DelayPoll::Progress(snap)) => {
-                                assert_eq!(snap.nodes["N"].delay, Some(id), "step {step}");
+                            Some(DelayPoll::Progress(updates)) => {
+                                assert_eq!(updates, vec![("N".into(), id)], "step {step}");
                                 // Progress may legitimately repeat for one
                                 // id before a later cancel/retire, so only
                                 // the at-this-step check applies here; the
@@ -1160,7 +1170,6 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                     epoch: old_epoch,
                     rx,
                     cancel: stale_cancel.clone(),
-                    snapshot: None,
                 });
                 assert!(
                     poll_delay_task(&mut stale_delay, tasks.epoch).is_none()

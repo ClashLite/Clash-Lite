@@ -89,6 +89,18 @@ fn restart_reason(old: &Files, next: &Files, subscription: bool) -> Option<&'sta
     })
 }
 
+// Stay on the existing snapshot channel without losing which action failed.
+// On a transport error the session keeps its last known rows. When the
+// controller returned fresh counts we publish those even on a content error.
+fn provider_snapshot(reply: crate::proxy::Reply, update: bool) -> crate::proxy::Snapshot {
+    let mut snapshot = reply.unwrap_or_else(|error| crate::proxy::Snapshot {
+        provider_error: Some(error),
+        ..Default::default()
+    });
+    snapshot.provider_update = update;
+    snapshot
+}
+
 // A provider reply contains counts, not the new members of the active groups.
 // Read membership on the service thread after accepting the current epoch.
 pub(crate) fn publish_provider_result(
@@ -97,7 +109,7 @@ pub(crate) fn publish_provider_result(
     mut publish: impl FnMut(crate::proxy::Reply),
 ) {
     let loaded = reply.is_ok();
-    publish(reply);
+    publish(Ok(provider_snapshot(reply, true)));
     if loaded && let Some(c) = core {
         publish(
             c.controller
@@ -263,7 +275,6 @@ struct DelayTask {
     epoch: CoreEpoch,
     rx: mpsc::Receiver<DelayUpdate>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    snapshot: Option<crate::proxy::Snapshot>,
 }
 
 /// Background work bound to one core instance. Replacing or stopping the core
@@ -417,7 +428,7 @@ fn observe_enhance_sources(
 }
 
 enum DelayPoll {
-    Progress(crate::proxy::Snapshot),
+    Progress(Vec<(String, u64)>),
     Done(Result<(), String>),
 }
 
@@ -429,17 +440,10 @@ fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Op
         *slot = None;
         return None;
     }
-    let mut updated = false;
+    let mut updates = Vec::new();
     loop {
         match task.rx.try_recv() {
-            Ok(DelayUpdate::Node { name, delay }) => {
-                if let Some(snap) = task.snapshot.as_mut()
-                    && let Some(node) = snap.nodes.get_mut(&name)
-                {
-                    node.delay = Some(delay);
-                    updated = true;
-                }
-            }
+            Ok(DelayUpdate::Node { name, delay }) => updates.push((name, delay)),
             Ok(DelayUpdate::Done(result)) => {
                 *slot = None;
                 return Some(DelayPoll::Done(result));
@@ -451,11 +455,25 @@ fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Op
             }
         }
     }
-    if updated {
-        task.snapshot.clone().map(DelayPoll::Progress)
-    } else {
-        None
+    (!updates.is_empty()).then_some(DelayPoll::Progress(updates))
+}
+
+// A probe only owns delay values. Applying its launch-time snapshot could
+// revert a selection, a provider refresh or a mode switch made in the meantime.
+fn merge_delays(
+    mut current: crate::proxy::Snapshot,
+    updates: Vec<(String, u64)>,
+) -> Option<crate::proxy::Snapshot> {
+    let mut changed = false;
+    for (name, delay) in updates {
+        if let Some(node) = current.nodes.get_mut(&name)
+            && node.delay != Some(delay)
+        {
+            node.delay = Some(delay);
+            changed = true;
+        }
     }
+    changed.then_some(current)
 }
 
 pub fn start(
@@ -889,25 +907,37 @@ fn serve_with_geo(
                     publish(&view, pending.is_some(), &updater);
                 }
             }
-            if let Some(Some(reply)) = take_current(&mut tasks.providers, tasks.epoch) {
+            if let Some(reply) = take_current(&mut tasks.providers, tasks.epoch) {
+                let reply = reply.unwrap_or_else(|| Err(t().proxy.providers_failed.to_owned()));
                 publish_provider_result(core.as_mut(), reply, &groups);
             }
             match poll_delay_task(&mut tasks.delay, tasks.epoch) {
-                Some(DelayPoll::Progress(snap)) => {
-                    groups(Ok(snap));
+                Some(DelayPoll::Progress(updates)) => {
+                    if let Some(current) = crate::session::groups()
+                        && let Some(next) =
+                            merge_delays(std::sync::Arc::unwrap_or_clone(current), updates)
+                    {
+                        groups(Ok(next));
+                    }
                 }
                 Some(DelayPoll::Done(result)) => {
+                    // Concord records a zero delay on a timeout even when the
+                    // probe request returns 504. Read it before clearing the spinner.
+                    if let Some(c) = core.as_mut() {
+                        groups(
+                            c.controller
+                                .apply(crate::proxy::Request::Refresh, &mut c.mode),
+                        );
+                    }
                     view.delay_group = None;
                     view.delay_node = None;
-                    publish(&view, pending.is_some(), &updater);
-                    // Only the service thread may publish a proxy snapshot. A selector
-                    // or mode may have changed while the worker was measuring.
-                    if let Some(c) = core.as_mut() {
-                        groups(result.and_then(|()| {
-                            c.controller
-                                .apply(crate::proxy::Request::Refresh, &mut c.mode)
-                        }));
+                    if let Err(error) = result {
+                        view.notice = Some(error);
+                        view.notice_success = Some(false);
                     }
+                    publish(&view, pending.is_some(), &updater);
+                    view.notice = None;
+                    view.notice_success = None;
                 }
                 None => {}
             }
@@ -1425,6 +1455,12 @@ fn serve_with_geo(
             // untagged second RestoreBundle could associate the recovery with
             // another restore or preference save that was already waiting.
             let msg = match msg {
+                Message::ProfileProxy(id, req) => {
+                    if files.profiles.active_id() != Some(id) {
+                        continue;
+                    }
+                    Message::Proxy(req)
+                }
                 Message::Feature(command)
                     if command.module == "migration" && command.action == "apply_native" =>
                 {
@@ -1452,7 +1488,9 @@ fn serve_with_geo(
             match msg {
                 #[cfg(any(target_os = "android", test))]
                 Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
-                Message::MobileMaintenance(..) | Message::CheckProfile(_) => {
+                Message::MobileMaintenance(..)
+                | Message::CheckProfile(_)
+                | Message::ProfileProxy(..) => {
                     unreachable!("normalized before dispatch")
                 }
                 // Read-only queries were answered by `queries::handle` above.
@@ -1907,9 +1945,27 @@ fn serve_with_geo(
                 }
                 Message::Proxy(req) => {
                     use crate::proxy::Request;
-                    if let (Some(c), Request::UpdateProvider(kind, name)) = (core.as_ref(), &req) {
+                    if matches!(req, Request::Providers) {
+                        let result = core
+                            .as_ref()
+                            .ok_or_else(|| t().service.start_first.to_owned())
+                            .and_then(|c| c.controller.providers());
+                        groups(Ok(provider_snapshot(result, false)));
+                        continue;
+                    }
+                    if let Request::UpdateProvider(kind, name) = &req {
+                        let Some(c) = core.as_ref() else {
+                            groups(Ok(provider_snapshot(
+                                Err(t().service.start_first.into()),
+                                true,
+                            )));
+                            continue;
+                        };
                         if tasks.providers.is_some() {
-                            groups(Err(t().service.provider_busy.into()));
+                            groups(Ok(provider_snapshot(
+                                Err(t().service.provider_busy.into()),
+                                true,
+                            )));
                             continue;
                         }
                         let controller = c.controller.clone();
@@ -1917,7 +1973,7 @@ fn serve_with_geo(
                         let (tx, rx) = mpsc::channel();
                         tasks.providers = Some((tasks.epoch, rx));
                         std::thread::spawn(move || {
-                            let _ = tx.send(controller.update_provider(kind, &name));
+                            let _ = tx.send(controller.refresh_provider(kind, &name));
                         });
                         continue;
                     }
@@ -1935,6 +1991,12 @@ fn serve_with_geo(
                     }
                     if matches!(req, Request::CancelDelay) {
                         if tasks.cancel_active_delay(&mut view) {
+                            if let Some(c) = core.as_mut() {
+                                groups(
+                                    c.controller
+                                        .apply(crate::proxy::Request::Refresh, &mut c.mode),
+                                );
+                            }
                             publish(&view, pending.is_some(), &updater);
                         }
                         continue;
@@ -1951,8 +2013,9 @@ fn serve_with_geo(
                             let (tx, rx) = mpsc::channel();
                             let cancel =
                                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                            let mut snap =
-                                crate::session::groups().map(|s| (*s).clone()).or_else(|| {
+                            let snap = crate::session::groups()
+                                .map(std::sync::Arc::unwrap_or_clone)
+                                .or_else(|| {
                                     c.controller
                                         .apply(crate::proxy::Request::Refresh, &mut c.mode)
                                         .ok()
@@ -1966,12 +2029,12 @@ fn serve_with_geo(
                             // Publish probe flags before sending the cleared snapshot
                             // so `note_groups` skips cache hydration on this tick.
                             publish(&view, pending.is_some(), &updater);
-                            if let Some(s) = snap.as_mut() {
+                            if let Some(mut s) = snap {
                                 if single {
                                     if let Some(node) = s.nodes.get_mut(&group) {
                                         node.delay = None;
                                     }
-                                    groups(Ok(s.clone()));
+                                    groups(Ok(s));
                                 } else if let Some(g) = s.groups.iter().find(|g| g.name == group) {
                                     for name in &g.members {
                                         if let Some(node) = s.nodes.get_mut(name) {
@@ -1979,14 +2042,13 @@ fn serve_with_geo(
                                             members.push(name.clone());
                                         }
                                     }
-                                    groups(Ok(s.clone()));
+                                    groups(Ok(s));
                                 }
                             }
                             tasks.delay = Some(DelayTask {
                                 epoch: tasks.epoch,
                                 rx,
                                 cancel: cancel.clone(),
-                                snapshot: snap,
                             });
                             std::thread::spawn(move || {
                                 if single {
