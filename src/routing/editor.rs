@@ -51,6 +51,7 @@ pub enum GroupValidationError {
     NameInvalid,
     NameConflict,
     MembersEmpty,
+    InvalidMember,
     SelfReference,
     Cycle,
     UrlInvalid,
@@ -61,7 +62,9 @@ impl GroupValidationError {
     pub fn field(&self) -> GroupField {
         match self {
             Self::NameEmpty | Self::NameInvalid | Self::NameConflict => GroupField::Name,
-            Self::MembersEmpty | Self::SelfReference | Self::Cycle => GroupField::Members,
+            Self::MembersEmpty | Self::InvalidMember | Self::SelfReference | Self::Cycle => {
+                GroupField::Members
+            }
             Self::UrlInvalid => GroupField::Url,
             Self::IntervalInvalid => GroupField::Interval,
         }
@@ -74,6 +77,7 @@ impl GroupValidationError {
             Self::NameInvalid => ct.group_name_invalid,
             Self::NameConflict => ct.group_name_conflict,
             Self::MembersEmpty => ct.group_members_empty,
+            Self::InvalidMember => ct.group_member_invalid,
             Self::SelfReference | Self::Cycle => ct.group_cycle_error,
             Self::UrlInvalid => ct.group_url_invalid,
             Self::IntervalInvalid => ct.group_interval_invalid,
@@ -131,6 +135,14 @@ pub fn validate_group_draft(
         .collect();
     if members.is_empty() {
         return Err(GroupValidationError::MembersEmpty);
+    }
+    if members.iter().any(|m| {
+        snapshot
+            .nodes
+            .get(m)
+            .is_some_and(crate::proxy::Node::is_internal_policy)
+    }) {
+        return Err(GroupValidationError::InvalidMember);
     }
     if members
         .iter()
@@ -294,7 +306,12 @@ pub fn validate_chain_draft(
         if h == name {
             return Err(ChainValidationError::Cycle(idx));
         }
-        if matches!(h, "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP") {
+        if matches!(h, "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP")
+            || snapshot
+                .nodes
+                .get(h)
+                .is_some_and(crate::proxy::Node::is_internal_policy)
+        {
             return Err(ChainValidationError::NonConcreteHop(idx));
         }
         if !seen.insert(h) {
@@ -402,11 +419,13 @@ pub fn chain_candidates(
                 .any(|ch| name.starts_with(&format!("{} #", ch.name)))
     };
     let mut concrete = Vec::new();
-    for name in snapshot.nodes.keys() {
-        if matches!(
-            name.as_str(),
-            "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP"
-        ) || group_set.contains(name)
+    for (name, node) in &snapshot.nodes {
+        if node.is_internal_policy()
+            || matches!(
+                name.as_str(),
+                "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP"
+            )
+            || group_set.contains(name)
             || is_generated_hop(name)
         {
             continue;

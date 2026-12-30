@@ -115,10 +115,11 @@ internal fun ExtensionReport(
             loading = false
         }
     }
+    if (stale && client.ready) return ExpiredEditor(client, close, R.string.check_stale)
     LiteDialog(tr(target.title), close, secure = true) {
         val current = data
         when {
-            stale -> Caption(tr(R.string.check_stale), palette.error)
+            !client.ready -> LinearProgressIndicator(Modifier.fillMaxWidth())
             attempt == 0 -> {
                 Caption(tr(R.string.enhance_impact_note))
                 DialogFooter {

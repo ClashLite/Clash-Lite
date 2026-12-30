@@ -17,14 +17,29 @@ import app.clashlite.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal class RouteSave(val pending: Boolean, val send: (String, Array<out Pair<String, Any?>>) -> Unit) {
+/** Leave an invalid editor exactly once, with the notice above the remaining window. */
+@Composable
+internal fun ExpiredEditor(client: ServiceClient, close: () -> Unit, message: Int = R.string.overlay_changed) {
+    val text = tr(message)
+    val done by rememberUpdatedState(close)
+    LaunchedEffect(Unit) {
+        client.problem(text)
+        done()
+    }
+}
+
+internal class RouteSave(val pending: Boolean, val current: Boolean,
+                         val send: (String, Array<out Pair<String, Any?>>) -> Unit) {
     fun submit(op: String, vararg fields: Pair<String, Any?>) = send(op, fields)
 }
 
 /** Keep both dialogs and typed values alive until the shared service confirms the write. */
 @Composable
-internal fun rememberRouteSave(client: ServiceClient, close: () -> Unit): RouteSave {
+internal fun rememberRouteSave(client: ServiceClient, opened: Long, close: () -> Unit): RouteSave {
     val state = client.state
+    val generation = remember { client.generation }
+    var base by remember(opened) { mutableLongStateOf(opened) }
+    val current = generation == client.generation && state.acceptsRouteDraft(base)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var waiting by remember(state.id) { mutableStateOf<Long?>(null) }
@@ -35,8 +50,11 @@ internal fun rememberRouteSave(client: ServiceClient, close: () -> Unit): RouteS
         when (editResult(previous, state.results, state.busy, state.lastOk)) {
             EditResult.Waiting -> return@LaunchedEffect
             EditResult.Saved -> done()
-            EditResult.Failed -> Unit
-            EditResult.Changed -> client.problem(context.getString(R.string.overlay_changed))
+            EditResult.Failed -> if (!state.saveFailed) base = state.results
+            EditResult.Changed -> {
+                client.problem(context.getString(R.string.overlay_changed))
+                done()
+            }
         }
         waiting = null
     }
@@ -46,13 +64,14 @@ internal fun rememberRouteSave(client: ServiceClient, close: () -> Unit): RouteS
         waiting = null
         client.problem(context.getString(R.string.mobile_timeout))
     }
-    return RouteSave(!client.ready || state.busy || submitting || waiting != null) { op, fields ->
-        if (client.ready && !client.state.busy && !submitting && waiting == null) {
+    return RouteSave(!client.ready || state.busy || submitting || waiting != null, current) { op, fields ->
+        if (current && client.ready && !client.state.busy && !submitting && waiting == null) {
             submitting = true
             scope.launch {
-                val previous = client.state.results
+                // Send exactly the revision that was validated when rendering the button.
+                val previous = state.results
                 try {
-                    if (client.request(op, *fields)?.optBoolean("accepted") == true) waiting = previous
+                    if (client.request(op, "version" to previous, *fields)?.optBoolean("accepted") == true) waiting = previous
                 } finally { submitting = false }
             }
         }
@@ -153,23 +172,23 @@ internal fun ProfileRulesSheet(client: ServiceClient, targets: Targets, close: (
 @Composable
 private fun SourceRuleEditor(client: ServiceClient, targets: Targets, row: SourceRule, close: () -> Unit) {
     var target by remember(row) { mutableStateOf(row.target) }
-    val save = rememberRouteSave(client, close)
-    val current = client.state.results == row.version && client.state.rulesRevision == row.revision
+    val save = rememberRouteSave(client, row.version, close)
+    val current = save.current && client.state.rulesRevision == row.revision
+    if (!current && !save.pending) return ExpiredEditor(client, close)
     fun set(value: String?) {
         save.submit("retarget", "id" to client.state.id, "slot" to row.slot, "target" to value,
-            "revision" to row.revision, "version" to row.version)
+            "revision" to row.revision)
     }
     LiteDialog(tr(R.string.rule_retarget_title), close, secure = true) {
         Caption(row.location)
         Text(row.line)
         when {
             !row.editable -> Caption(tr(R.string.rule_cannot_change))
-            !current && !save.pending -> Caption(tr(R.string.overlay_changed), palette.error)
             else -> {
                 if (row.assigned.isNotEmpty()) StatusTag(tr(R.string.rule_status_custom))
                 RouteChoice(client, targets, true, target) { target = it }
                 if (row.assigned.isNotEmpty()) {
-                    LiteTool({ set(null) }, Modifier.fillMaxWidth(), enabled = !save.pending,
+                    LiteTool({ set(null) }, Modifier.fillMaxWidth(), enabled = current && !save.pending,
                         tone = Tone.Secondary) { Text(tr(R.string.rule_restored) + " · " + targetLabel(row.original)) }
                 }
                 LiteAction({ set(target) }, Modifier.fillMaxWidth(),

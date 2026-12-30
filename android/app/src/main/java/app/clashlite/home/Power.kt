@@ -19,10 +19,9 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import app.clashlite.R
 import app.clashlite.ui.*
-import kotlin.math.cos
 
 @Composable
-internal fun Power(on: Boolean, diameter: Dp, enabled: Boolean, visible: Boolean, large: Boolean, toggle: () -> Unit) {
+internal fun Power(on: Boolean, diameter: Dp, enabled: Boolean, phase: State<Float>?, large: Boolean, toggle: () -> Unit) {
     val label = stringResource(if (on) R.string.stop else R.string.start)
     val colors = palette
     val source = remember { MutableInteractionSource() }
@@ -32,12 +31,6 @@ internal fun Power(on: Boolean, diameter: Dp, enabled: Boolean, visible: Boolean
     val mid by animateColorAsState(if (on) colors.primary else colors.idlePower, label = "powerCenter")
     val end by animateColorAsState(if (on) colors.gradientEnd else colors.idlePower, label = "powerEnd")
     val ink by animateColorAsState(if (on) colors.onPrimary else colors.idleInk, label = "powerInk")
-    // 首页仅在前台且已连接时启动绘制动画。两圈共用一个时钟，不触发页面重组。
-    val phase = if (large && visible && on) {
-        val pulse = rememberInfiniteTransition(label = "power")
-        pulse.animateFloat(0f, 1f,
-            infiniteRepeatable(tween(3400, easing = LinearEasing)), label = "breath")
-    } else null
     Canvas(Modifier.size(diameter)
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .clip(CircleShape).clickable(source, null, enabled, role = Role.Button, onClick = toggle)
@@ -46,7 +39,7 @@ internal fun Power(on: Boolean, diameter: Dp, enabled: Boolean, visible: Boolean
         if (large && on) {
             val t = phase?.value ?: 0f
             for (ring in 0..1) {
-                val fraction = .5f - .5f * cos((t - .162f * ring) * 2f * Math.PI.toFloat())
+                val fraction = breathingLight(t - .162f * ring)
                 val opacity = (.72f - .38f * fraction) * if (ring == 0) .13f else .10f
                 val r = size.minDimension * (if (ring == 0) .5f else 70f / 170f)
                 drawCircle(mid.copy(opacity), r * (.95f + .11f * fraction))

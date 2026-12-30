@@ -190,6 +190,8 @@ internal class DocumentEditor(
         val binding = generation
         val response = request("save", "name" to copyName.trim().takeIf { asCopy }) ?: return
         if (response.optBoolean("conflict")) {
+            // Keep unsaved text available for comparison and saving a copy.
+            client.problem(string(R.string.document_changed))
             conflict = true
             pane = DocumentPane.Edit
             return

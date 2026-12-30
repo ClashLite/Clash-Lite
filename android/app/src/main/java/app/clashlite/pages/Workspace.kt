@@ -38,6 +38,10 @@ internal fun Overview.nodeEntryNotice(ready: Boolean): Int? = when {
     else -> null
 }
 
+// 保存分组时内核会重载。期间仍禁止节点操作，但保留已打开的页面与编辑进度。
+internal fun Overview.nodeSessionEnded(ready: Boolean): Boolean =
+    ready && !busy && !authorizing && phase != "starting" && nodeEntryNotice(true) != null
+
 @Composable
 internal fun Workspace(
     client: ServiceClient,
@@ -99,7 +103,7 @@ internal fun Workspace(
     LaunchedEffect(client.ready) { if (client.ready) loaded = true }
     val current = tool
     // 处理默认启动页、系统恢复以及留在节点页时从磁贴断开等非点击入口。
-    val unavailable = page == Page.Nodes && client.ready && state.nodeEntryNotice(true) != null
+    val unavailable = page == Page.Nodes && state.nodeSessionEnded(client.ready)
     val visiblePage = if (unavailable) Page.Home else page
     LaunchedEffect(unavailable) {
         if (unavailable) page = Page.Home

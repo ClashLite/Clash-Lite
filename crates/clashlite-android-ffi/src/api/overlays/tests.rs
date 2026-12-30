@@ -71,6 +71,19 @@ fn original_indices_unchanged_when_filtered_or_paged_and_no_credentials_in_lists
     assert_eq!(check_version(&status, 2, 2), Err("busy"));
 }
 
+#[test]
+fn chain_listing_shows_endpoints_and_keeps_intermediate_hops_in_the_editor() {
+    let mut card = card_with_overlays();
+    card.routes.chains[0].hops.insert(1, "middle".into());
+    let page = list(&card.routes, Section::Chain, 0, "middle");
+    assert_eq!(
+        page["rows"][0],
+        json!({"index":0, "name":"Relay", "size":3, "entry":"Picker", "exit":"B"})
+    );
+    let editor = read(&card.routes, Section::Chain, 0).unwrap();
+    assert_eq!(editor["value"]["hops"], json!(["Picker", "middle", "B"]));
+}
+
 fn nested_overlays() -> Card {
     let mut card = card_with_overlays();
     // Picker -> Relay -> OnlyRelay -> Outer. Partial still has B.

@@ -99,13 +99,14 @@ internal fun ProfileEditor(client: ServiceClient, id: String, name: String, pane
         }
     }
     val current = data
+    if (current != null && !saving && !loading && client.ready && revision != client.state.results) {
+        return ExpiredEditor(client, close, R.string.profile_stale)
+    }
     LiteDialog(tr(panel.title), close, secure = true) {
         if (loading || saving) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (loading) return@LiteDialog
         if (current == null) { Caption(tr(R.string.profile_error), palette.error); return@LiteDialog }
-        val stale = !saving && revision != client.state.results
-        val enabled = !stale && client.ready && !client.state.busy && !saving
-        if (stale) Caption(tr(R.string.profile_stale), palette.error)
+        val enabled = client.ready && !client.state.busy && !saving
         if (panel != ProfilePanel.Options) Caption(name)
         when (panel) {
             ProfilePanel.Options -> ProfileFields(current, enabled, close, ::submit)

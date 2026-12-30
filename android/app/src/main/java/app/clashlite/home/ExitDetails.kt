@@ -158,14 +158,14 @@ internal fun rememberExit(client: ServiceClient): ExitState {
 }
 
 @Composable
-internal fun ExitMap(state: Overview, view: ExitState, mapWidth: Dp) {
+internal fun ExitMap(state: Overview, view: ExitState, mapWidth: Dp, pulse: State<Float>?) {
     val country = view.result?.text("country")?.takeIf { it.isNotBlank() } ?: state.region
     val locale = LocalConfiguration.current.locales[0]
     val label = remember(locale, country) {
         if (flagResource(country) != null) Locale.Builder().setRegion(country).build().getDisplayCountry(locale) else ""
     }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Box(Modifier.widthIn(max = mapWidth)) { RegionMap(country, label, state.connected) }
+        Box(Modifier.widthIn(max = mapWidth)) { RegionMap(country, label, state.connected, pulse) }
     }
 }
 
@@ -262,7 +262,7 @@ private fun AddressDetails(state: Overview, view: ExitState, close: () -> Unit) 
 }
 
 @Composable
-internal fun ExitDetails(state: Overview, view: ExitState, mapWidth: Dp, compact: Boolean, narrow: Boolean, mapLift: Dp) {
+internal fun ExitDetails(state: Overview, view: ExitState, mapWidth: Dp, compact: Boolean, narrow: Boolean, mapLift: Dp, pulse: State<Float>?) {
     var details by remember(view) { mutableStateOf(false) }
     val address: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -273,12 +273,12 @@ internal fun ExitDetails(state: Overview, view: ExitState, mapWidth: Dp, compact
     }
     if (narrow) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { ExitMap(state, view, 132.dp) }
+            Box(Modifier.weight(1f)) { ExitMap(state, view, 132.dp, pulse) }
             Box(Modifier.weight(1.6f)) { address() }
         }
     } else {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            ExitMap(state, view, mapWidth)
+            ExitMap(state, view, mapWidth, pulse)
             if (!compact) Spacer(Modifier.height(10.dp + mapLift))
             address()
         }

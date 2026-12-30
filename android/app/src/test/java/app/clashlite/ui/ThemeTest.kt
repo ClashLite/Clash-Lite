@@ -1,5 +1,6 @@
 package app.clashlite.ui
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
@@ -52,6 +53,31 @@ class ThemeTest {
                     val b = fill.luminance() + .05f
                     assertTrue("dark=$dark accent=$accent ink=$ink fill=$fill", maxOf(a, b) / minOf(a, b) >= 4.5f)
                 }
+            }
+        }
+    }
+
+    @Test fun popupSurfaceAndSelectionStayDistinctFromCardsAndCanvas() {
+        fun contrast(a: Color, b: Color): Float {
+            val x = a.luminance() + .05f
+            val y = b.luminance() + .05f
+            return maxOf(x, y) / minOf(x, y)
+        }
+        for (dark in listOf(false, true)) {
+            for (accent in listOf(0L, 0xff000000, 0xffffffff, 0xffec4899, 0xff00bcdf, 0xff293950, 0xffedf2f9)) {
+                val colors = liteColors(dark, accent.toInt())
+                val popup = colors.surfaceContainerHigh
+                val (ink, fill) = colors.menuSelection()
+                val kind = "dark=$dark accent=$accent"
+                assertEquals(1f, popup.alpha, 0f)
+                assertTrue("popup vs card $kind", contrast(popup, colors.surface) >= if (dark) 1.3f else 1.1f)
+                assertTrue("popup vs page $kind", contrast(popup, colors.background) >= 1.04f)
+                assertTrue("popup text $kind", contrast(popup, colors.onSurface) >= 4.5f)
+                assertTrue("popup caption $kind", contrast(popup, colors.onSurfaceVariant) >= 4.5f)
+                assertEquals(colors.onSurface, colors.menuActionInk(false))
+                assertTrue("popup delete $kind", contrast(popup, colors.menuActionInk(true)) >= 4.5f)
+                assertTrue("selected fill $kind", contrast(popup, fill) >= 1.12f)
+                assertTrue("selected text $kind", contrast(ink, fill) >= 4.5f)
             }
         }
     }

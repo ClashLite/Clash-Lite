@@ -136,7 +136,6 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
                     DialogFooter { LiteAction(::back, enabled = editor.available) { Text(tr(R.string.done)) } }
                     return@LiteDialog
                 }
-                if (editor.conflict) Caption(tr(R.string.document_changed), palette.error)
                 if (editor.dirty || editor.conflict) LiteTool({ launch { compare() } }, Modifier.fillMaxWidth(),
                     enabled) { Text(tr(R.string.document_compare)) }
                 DialogFooter {

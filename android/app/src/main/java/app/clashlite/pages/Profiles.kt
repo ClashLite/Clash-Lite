@@ -277,12 +277,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
     var reveal by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     if (row.revision != client.state.results && panel == null && !enhance && !nodeCopy) {
-        val stale = tr(R.string.profile_stale)
-        LaunchedEffect(row.revision) {
-            client.problem(stale)
-            close()
-        }
-        return
+        return ExpiredEditor(client, close, R.string.profile_stale)
     }
     StartedEffect(row.id) {
         { reveal = false; link = "" }

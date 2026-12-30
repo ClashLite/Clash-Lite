@@ -49,6 +49,7 @@ private val day = lightColorScheme(
     onPrimaryContainer = Color(0xff1269c7), secondary = Color(0xff32bdff), tertiary = Color(0xff11956c),
     outlineVariant = Color(0x110f172a), outline = Color(0x300f172a),
     surfaceContainerLow = Color(0xffedf1f6), surfaceContainer = Color(0xffe3e9f2),
+    surfaceContainerHigh = Color(0xffedf2f9),
     error = Color(0xffd83f48), scrim = Color(0xff0f172a)
 )
 
@@ -72,6 +73,7 @@ private val night = darkColorScheme(
     secondary = Color(0xff57c6ff), tertiary = Color(0xff70dbb6),
     outlineVariant = Color(0xff25344b), outline = Color(0xff485972),
     surfaceContainerLow = Color(0xff1d2a3e), surfaceContainer = Color(0xff26364d),
+    surfaceContainerHigh = Color(0xff293950),
     error = Color(0xffff9dae), onPrimaryContainer = Color(0xffd8e7ff)
 )
 
@@ -233,7 +235,11 @@ fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResourc
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LiteSheet(title: String, close: () -> Unit, leading: (@Composable () -> Unit)? = null, secure: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
+fun LiteSheet(
+    title: String, close: () -> Unit, leading: (@Composable () -> Unit)? = null,
+    secure: Boolean = false, scrollBody: Boolean = true, footer: (@Composable () -> Unit)? = null,
+    body: @Composable ColumnScope.() -> Unit
+) {
     val size = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
     val maxHeight = with(androidx.compose.ui.platform.LocalDensity.current) { size.height.toDp() * .82f }
     ModalBottomSheet(onDismissRequest = close, containerColor = Color.Transparent,
@@ -251,12 +257,14 @@ fun LiteSheet(title: String, close: () -> Unit, leading: (@Composable () -> Unit
                 SheetGrip(Modifier.align(Alignment.CenterHorizontally), opacity = .25f)
                 Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight), verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 17.sp,
-                        lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        lineHeight = 22.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     leading?.invoke()
                     IconTool(R.drawable.ic_cancel_01, stringResource(R.string.done), compact = true, onClick = close)
                 }
                 SettingDivider()
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()), content = body)
+                val content = Modifier.fillMaxWidth().weight(1f, fill = false)
+                Column(if (scrollBody) content.verticalScroll(rememberScrollState()) else content, content = body)
+                footer?.invoke()
             }
         }
     }
@@ -267,21 +275,32 @@ fun ChoiceMenu(title: String, options: List<String>, selected: Int, choose: (Int
     ChoiceMenu(title, options, selected, false, choose)
 }
 
+// 下拉层会同时跨过卡片和页面。先校正极端自选色，再混合选中底色，避免整行与菜单融为一体。
+internal fun ColorScheme.menuSelection(): Pair<Color, Color> {
+    val tint = readableInk(primary, surfaceContainerHigh)
+    val fill = lerp(surfaceContainerHigh, tint, if (isDark) .31f else .16f)
+    return readableInk(onPrimaryContainer, fill) to fill
+}
+
 @Composable
 fun LitePopupMenu(
     expanded: Boolean,
     close: () -> Unit,
     modifier: Modifier = Modifier,
+    actions: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    // 短操作按最长一项展开，选择器仍为当前值和勾选图标留出位置。
+    val minimum = if (actions) 112.dp else 176.dp
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = close,
-        modifier = modifier.widthIn(min = 176.dp, max = 300.dp).heightIn(max = 380.dp),
+        modifier = modifier.widthIn(min = minimum, max = 300.dp).heightIn(max = 380.dp),
+        offset = if (actions) DpOffset(0.dp, 4.dp) else DpOffset.Zero,
         shape = RoundedCornerShape(16.dp),
-        shadowElevation = if (palette.isDark) 0.dp else 6.dp,
+        shadowElevation = 8.dp,
         tonalElevation = 0.dp,
-        containerColor = palette.surface,
+        containerColor = palette.surfaceContainerHigh,
         content = content
     )
 }
@@ -294,16 +313,39 @@ fun LiteMenuOption(
     editSelected: String? = null,
     onClick: () -> Unit
 ) {
-    val itemShape = RoundedCornerShape(12.dp)
-    val ink = if (selected) palette.onPrimaryContainer else palette.onSurface
+    val colors = palette
+    val (ink, fill) = remember(colors, selected) {
+        if (selected) colors.menuSelection() else colors.onSurface to Color.Transparent
+    }
     // Android omits ACTION_CLICK on a checked radio button. Some menus also
     // let the user open the editor for the currently selected item.
     val action = if (selected && editSelected != null)
         Modifier.clickable(role = Role.Button, onClickLabel = editSelected, onClick = onClick)
     else Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick)
+    MenuRow(label, mark, ink, fill, selected, action)
+}
+
+internal fun ColorScheme.menuActionInk(danger: Boolean): Color =
+    if (danger) readableInk(error, surfaceContainerHigh) else onSurface
+
+@Composable
+internal fun LiteMenuAction(icon: Int, label: String, danger: Boolean = false, onClick: () -> Unit) {
+    MenuRow(label, ChoiceMark.Icon(icon, monochrome = true), palette.menuActionInk(danger),
+        Color.Transparent, false, Modifier.clickable(role = Role.Button, onClick = onClick))
+}
+
+@Composable
+internal fun LiteMenuDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = palette.onSurface.copy(alpha = .09f))
+}
+
+@Composable
+private fun MenuRow(
+    label: String, mark: ChoiceMark?, ink: Color, fill: Color, selected: Boolean, action: Modifier
+) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(itemShape)
-            .background(if (selected) palette.primaryContainer else Color.Transparent)
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp))
+            .background(fill)
             .optionHover()
             .then(action)
             .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),

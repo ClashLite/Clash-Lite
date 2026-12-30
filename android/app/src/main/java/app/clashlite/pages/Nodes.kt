@@ -288,20 +288,30 @@ internal fun PingButton(client: ServiceClient, group: String, node: String? = nu
 
 @Composable
 private fun NodeName(node: Server, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    NodeLabel(flaggedNodeLabel(node.name, node.region), nodeDetails(groupType(node.kind), node.udp),
+        modifier, node.selected, node.favorite, maxLines)
+}
+
+// 节点卡片、分组和代理链沿用同一套标题和辅助行，避免继承正文的额外字距。
+@Composable
+internal fun NodeLabel(
+    name: String, detail: String, modifier: Modifier = Modifier, selected: Boolean = false,
+    favorite: Boolean = false, maxLines: Int = 2, detailLines: Int = 1
+) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (node.favorite) {
+            if (favorite) {
                 Glyph(R.drawable.ic_favorite, tr(R.string.node_flags), 14.dp, palette.onPrimaryContainer)
                 Spacer(Modifier.width(4.dp))
             }
-            Text(flaggedNodeLabel(node.name, node.region), fontSize = 14.sp, lineHeight = 19.sp,
-                color = if (node.selected) palette.onPrimaryContainer else palette.onSurface,
-                fontWeight = if (node.selected) FontWeight.SemiBold else FontWeight.Medium,
+            Text(name, fontSize = 14.sp, lineHeight = 19.sp, letterSpacing = 0.sp,
+                color = if (selected) palette.onPrimaryContainer else palette.onSurface,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = maxLines, overflow = TextOverflow.Ellipsis)
         }
-        val details = nodeDetails(groupType(node.kind), node.udp)
-        if (details.isNotBlank()) Text(details, color = palette.onSurfaceVariant, fontSize = 11.5.sp,
-            lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (detail.isNotBlank()) Text(detail, color = palette.onSurfaceVariant, fontSize = 11.5.sp,
+            letterSpacing = 0.sp, fontWeight = FontWeight.Normal, lineHeight = 15.sp,
+            maxLines = detailLines, overflow = TextOverflow.Ellipsis)
     }
 }
 

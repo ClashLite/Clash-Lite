@@ -18,6 +18,19 @@ class NodeAccessTest {
         assertNull(online.nodeEntryNotice(true))
     }
 
+    @Test fun restartingForAnEditKeepsThePageWithoutUnlockingActions() {
+        for (transition in listOf(
+            online.copy(phase = "starting"), online.copy(authorizing = true),
+            online.copy(busy = true, connected = false, phase = "idle")
+        )) {
+            assertEquals(false, transition.nodeSessionEnded(true))
+            assertEquals(true, transition.nodeEntryNotice(true) != null)
+        }
+        assertEquals(false, online.nodeSessionEnded(true))
+        assertEquals(true, online.copy(connected = false).nodeSessionEnded(true))
+        assertEquals(true, online.copy(phase = "idle").nodeSessionEnded(true))
+    }
+
     @Test fun onlyLiveManualChangesReachTheCore() {
         assertNull(nodeActionNotice(online, ready = true, selectable = true, selected = false))
         assertEquals(R.string.mobile_busy, nodeActionNotice(online.copy(busy = true), true, true, false))

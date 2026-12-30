@@ -2,8 +2,15 @@ package app.clashlite.home
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -18,7 +25,7 @@ import androidx.compose.ui.unit.*
 import app.clashlite.ui.RegionBadge
 import app.clashlite.ui.palette
 
-// 按实测字框留白，点阵在文字外缘渐显，避免给地区名加一块不透明底色。
+// 星光避开实测旗帜和地区文字范围，保留透明背景。
 internal fun mapDotVisibility(point: Offset, label: Rect, radius: Float, feather: Float): Float {
     if (label.isEmpty) return 1f
     val dx = maxOf(label.left - point.x, point.x - label.right)
@@ -26,76 +33,66 @@ internal fun mapDotVisibility(point: Offset, label: Rect, radius: Float, feather
     return ((maxOf(dx, dy) - radius) / feather).coerceIn(0f, 1f)
 }
 
+internal const val GlobeRadius = .442f
+internal const val GlobeLabelWidth = .278f
+
 @Composable
-internal fun RegionMap(code: String, country: String, connected: Boolean) {
+internal fun RegionMap(code: String, country: String, connected: Boolean, phase: State<Float>?) {
     val point = regionCenters[code]
+    val view = remember(point) { GlobeProjection.facing(point) }
+    val pin = remember(view) { point?.let { view.at(it.first, it.second) } ?: Offset.Unspecified }
     val ink = palette.primary
-    val beacon = if (connected) ink else palette.onSurfaceVariant
     val ring = palette.surface
+    val beacon = if (connected) ink else palette.onSurfaceVariant
     BoxWithConstraints(Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(240f / 108f)) {
         val labelBounds = remember(code, country) { mutableStateOf(Rect.Zero) }
-        // 部分地区有旗帜但没有定位点。保留名称，不虚构经纬度。
-        if (point == null) {
-            Canvas(Modifier.matchParentSize()) {
-                val dx = size.width / 48f
-                val dy = size.height / 24f
-                val label = labelBounds.value
-                val radius = dx * .246f
-                val feather = 7.dp.toPx()
-                for (row in 0 until 24) for (col in 0 until 48) {
-                    if (landMask[row * 2][col * 2] != '#') continue
-                    val fade = minOf(1f, (row + 1f) / 5f, (24 - row) / 5f, (col + 1f) / 6f, (48 - col) / 6f)
-                    val dot = Offset((col + .5f) * dx, (row + .5f) * dy)
-                    val visible = mapDotVisibility(dot, label, radius, feather)
-                    drawCircle(ink.copy(.36f * fade * visible), radius, dot)
+        val radius = maxHeight * GlobeRadius
+        val delta = if (pin.isSpecified) radius * pin.y else 0.dp
+        StarGlobe(view, pin, labelBounds.value, Modifier.matchParentSize())
+        if (pin.isSpecified) {
+            val extent = radius * .42f
+            val x = radius * pin.x
+            // The small foreground layer is the only animated part of the globe.
+            Canvas(Modifier.align(Alignment.Center).absoluteOffset(x, delta)
+                .size(extent * 2f).graphicsLayer()) {
+                val r = size.minDimension * .5f
+                val step = if (connected) breathingLight(phase?.value ?: .25f) else 0f
+                if (connected) {
+                    drawCircle(ink.copy(.07f + .08f * step), r * (.58f + .4f * step))
+                    drawCircle(ink.copy(.25f + .36f * step), r * (.46f + .21f * step),
+                        style = Stroke(r * .034f))
                 }
+                drawCircle(beacon.copy(.19f + .15f * step), r * (.36f + .11f * step))
+                drawCircle(ring, r * .258f)
+                drawCircle(beacon, r * (.15f + .036f * step))
             }
-            if (country.isNotBlank()) {
-                MapLabel(code, country, maxWidth < 240.dp, Modifier.align(Alignment.Center)
-                    .onGloballyPositioned { labelBounds.value = it.boundsInParent() })
-            }
-            return@BoxWithConstraints
         }
-        val (lon, lat) = point
-        val top = (lat + 25.2f).coerceIn(-18f, 80f)
-        val pin = ((top - lat) / 42f).coerceIn(.17f, .83f)
-        Canvas(Modifier.matchParentSize()) {
-            val step = size.width / 240f
-            val label = labelBounds.value
-            val radius = step * 1.45f
-            val feather = 7.dp.toPx()
-            for (r in 0 until 19) for (c in 0 until 43) {
-                val u = (c + .5f) * 5.5f / 240f
-                val v = (r + .5f) * 5.5f / 108f
-                val x = ((lon + (u - .48f) * 86f + 540f) % 360f * 96 / 360).toInt()
-                val y = ((80f - top + v * 42f) * 48 / 140).toInt()
-                if (landMask.getOrNull(y)?.getOrNull(x) != '#') continue
-                val fade = ((u - .04f) / .34f).coerceIn(0f,1f) * minOf(1f,(1-u)/.08f,v/.14f,(1-v)/.14f)
-                if (fade <= .02f) continue
-                val dot = Offset(size.width * u, size.height * v)
-                val visible = mapDotVisibility(dot, label, radius, feather)
-                if (visible > 0f) drawCircle(ink.copy(.46f * fade * visible), radius, dot)
-            }
-            val center = Offset(size.width*.48f,size.height*pin)
-            drawCircle(beacon.copy(.11f), 16 * step, center)
-            drawCircle(beacon.copy(.22f), 9.5f * step, center)
-            drawCircle(ring,5.2f*step,center)
-            drawCircle(beacon, 3.6f * step, center)
+        if (country.isNotBlank()) {
+            MapLabel(code, country, maxWidth < 260.dp, Modifier.align(AbsoluteAlignment.CenterRight)
+                .absoluteOffset(y = delta)
+                .width(maxWidth * GlobeLabelWidth)
+                .onGloballyPositioned { labelBounds.value = it.boundsInParent() })
         }
-        MapLabel(code, country, maxWidth < 240.dp, Modifier.align(Alignment.CenterStart)
-            .offset(x = maxWidth * .54f, y = maxHeight * (pin - .5f))
-            .widthIn(max = maxWidth * .46f)
-            .onGloballyPositioned { labelBounds.value = it.boundsInParent() })
     }
 }
 
 @Composable
 private fun MapLabel(code: String, country: String, small: Boolean, modifier: Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(if (small) 4.dp else 6.dp),
+    val name: @Composable (Modifier) -> Unit = { textModifier ->
+        BasicText(country, textModifier, style = LocalTextStyle.current.copy(color = palette.onSurface,
+            lineHeight = if (small) 14.sp else 19.sp, fontWeight = FontWeight.Bold),
+            autoSize = if (small) TextAutoSize.StepBased(10.sp, 12.sp, .5.sp)
+                else TextAutoSize.StepBased(12.sp, 16.sp, .5.sp),
+            maxLines = if (small || country.length > 10) 2 else 1, overflow = TextOverflow.Ellipsis)
+    }
+    if (small) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            RegionBadge(code, 15.dp, describe = false)
+            name(Modifier)
+        }
+    } else Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        RegionBadge(code, if (small) 16.dp else 20.dp, describe = false)
-        Text(country, color = palette.onSurface, modifier = Modifier.weight(1f, fill = false),
-            fontSize = if (small) 12.sp else 16.sp, lineHeight = if (small) 16.sp else 22.sp,
-            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        RegionBadge(code, 18.dp, describe = false)
+        name(Modifier.weight(1f, fill = false))
     }
 }

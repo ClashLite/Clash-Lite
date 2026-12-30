@@ -52,12 +52,12 @@ private fun GeoSources(client: ServiceClient, status: String, close: () -> Unit)
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val previous = remember { geo.updated }
+    if (!saving && client.ready && previous != geo.updated) return ExpiredEditor(client, close, R.string.geo_changed)
     val enabled = client.ready && !geo.busy && !saving && previous == geo.updated
     val back = { if (reset) reset = false else close() }
     LiteDialog(tr(if (reset) R.string.geo_reset else R.string.geo_title), back, secure = true) {
         Caption(status)
         when {
-            previous != geo.updated -> Caption(tr(R.string.geo_changed), palette.error)
             reset -> Text(tr(R.string.geo_confirm))
             else -> {
                 if (geo.hasSource) Toggle(tr(R.string.geo_defaults), defaults, enabled = enabled) { defaults = it }

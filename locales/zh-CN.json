@@ -1542,6 +1542,7 @@
     "group_name_invalid": "分组名称包含不支持的字符",
     "group_name_conflict": "名称已存在，或与节点、代理组重名",
     "group_members_empty": "请至少选择一个成员",
+    "group_member_invalid": "请选择可用的节点或分组",
     "group_url_invalid": "请输入有效的 http 或 https 测速地址",
     "group_interval_invalid": "测速间隔需在 30 至 86400 秒之间",
     "group_cycle_error": "分组之间存在循环引用",

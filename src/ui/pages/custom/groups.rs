@@ -514,10 +514,12 @@ pub(super) fn build_candidates(
 
     // 1. Concrete nodes from snapshot.
     for (name, meta) in &snapshot.nodes {
-        if matches!(
-            name.as_str(),
-            "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP"
-        ) || group_set.contains(name.as_str())
+        if meta.is_internal_policy()
+            || matches!(
+                name.as_str(),
+                "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP"
+            )
+            || group_set.contains(name.as_str())
             || chain_set.contains(name.as_str())
             || is_generated_chain_hop(name, &chain_set)
             || self_names.contains(name.as_str())

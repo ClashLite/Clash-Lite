@@ -90,6 +90,87 @@ fn both_editors_rewrite_the_same_references_and_respect_external_rules() {
 }
 
 #[test]
+fn virtual_policies_are_not_servers_even_in_an_old_draft() {
+    let lists = Definitions {
+        groups: &[],
+        chains: &[],
+    };
+    let mut snapshot = Snapshot::default();
+    for (name, kind) in [
+        ("COMPATIBLE", "Compatible"),
+        ("PASS-RULE", "PassRule"),
+        ("entry", "Http"),
+    ] {
+        snapshot.nodes.insert(
+            name.into(),
+            crate::proxy::Node {
+                kind: kind.into(),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(chain_candidates(&snapshot, &[], &[], "").0, ["entry"]);
+    for reserved in ["COMPATIBLE", "PASS-RULE"] {
+        for (i, hops) in [
+            [reserved.into(), "entry".into()],
+            ["entry".into(), reserved.into()],
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                validate_chain_draft("relay", hops, &lists, None, &snapshot),
+                Err(ChainValidationError::NonConcreteHop(i))
+            );
+        }
+        assert!(
+            validate_group_draft(
+                "set",
+                "select",
+                &[reserved.into()],
+                "",
+                "300",
+                &lists,
+                None,
+                &snapshot
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        validate_group_draft(
+            "set",
+            "select",
+            &["DIRECT".into(), "REJECT".into()],
+            "",
+            "300",
+            &lists,
+            None,
+            &snapshot
+        )
+        .is_ok()
+    );
+    // A real subscription can supply a server with the same label.
+    for entry in snapshot.nodes.values_mut() {
+        entry.kind = "Http".into();
+    }
+    assert_eq!(
+        chain_candidates(&snapshot, &[], &[], "").0,
+        ["COMPATIBLE", "PASS-RULE", "entry"]
+    );
+    assert!(
+        validate_chain_draft(
+            "relay",
+            &["COMPATIBLE".into(), "PASS-RULE".into()],
+            &lists,
+            None,
+            &snapshot
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn generated_hops_are_not_servers_and_missing_targets_include_real_hops() {
     let mut snapshot = Snapshot::default();
     for name in [

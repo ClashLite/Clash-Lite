@@ -103,7 +103,11 @@ internal fun ConfigCheck(client: ServiceClient, id: String, draft: Long?, close:
         LinearProgressIndicator(Modifier.fillMaxWidth())
         Caption(tr(R.string.check_running))
     } else if (page == null || stale) {
-        Caption(tr(if (stale) R.string.check_stale else R.string.check_no_reply), palette.error)
+        if (stale) {
+            if (ready && !review.newRequest) LaunchedEffect(review) {
+                client.problem(context.getString(R.string.check_stale))
+            }
+        } else Caption(tr(R.string.check_no_reply), palette.error)
         LiteTool(again, enabled = enabled) { Text(tr(R.string.mobile_retry)) }
     } else {
         val result = ReviewResult.from(page)

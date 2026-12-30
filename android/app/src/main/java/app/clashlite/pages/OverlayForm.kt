@@ -3,6 +3,7 @@ package app.clashlite.pages
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -33,32 +34,73 @@ internal fun OverlayForm(
 ) {
     fun change(value: OverlayDraft) { if (!locked) update(value) }
     val group = section == OverlaySection.Group
-    var choosing by remember { mutableStateOf(false) }
+    if (section.nodes) {
+        var choosing by remember { mutableStateOf(false) }
+        ProxyMembers(draft, group, data.maxHops, locked, { choosing = true }, ::change) {
+            OverlayFields(client, section, data, draft, locked, ::change)
+        }
+        if (choosing) OverlayCandidates(client, section, draft, tr(memberPickerTitle(group, draft.members.size)),
+            { choosing = false }, ::change)
+        return
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OverlayFields(client, section, data, draft, locked, ::change)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiteAction(cancel, Modifier.weight(1f), enabled = !locked, tone = Tone.Secondary) { Text(tr(R.string.cancel)) }
+            LiteAction(save, Modifier.weight(1f), enabled = !locked && draft.canSubmit(section)) { Text(tr(R.string.save)) }
+        }
+        if (draft.index != null && !locked) {
+            SheetAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true, click = delete)
+        }
+    }
+}
+
+@Composable
+private fun OverlayFields(
+    client: ServiceClient, section: OverlaySection, data: OverlayPage, draft: OverlayDraft,
+    locked: Boolean, change: (OverlayDraft) -> Unit
+) {
+    val group = section == OverlaySection.Group
     var reveal by remember { mutableStateOf(draft.index == null) }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (draft.batch) {
             Caption(tr(R.string.overlay_lines))
             LiteField(draft.name, tr(R.string.overlay_batch), minLines = 5, maxLines = 10) { change(draft.copy(name = it)) }
         } else {
-            LiteField(draft.name, tr(if (section == OverlaySection.Rule) R.string.overlay_pattern else R.string.name)) {
-                change(draft.copy(name = it))
+            val label = when (section) {
+                OverlaySection.Group -> R.string.overlay_group_name
+                OverlaySection.Chain -> R.string.overlay_chain_name
+                OverlaySection.Rule -> R.string.overlay_pattern
+                OverlaySection.Set -> R.string.name
             }
+            val icon = when (section) {
+                OverlaySection.Group -> R.drawable.ic_layers
+                OverlaySection.Chain -> R.drawable.ic_link_01
+                else -> null
+            }
+            LiteField(draft.name, tr(label), icon = icon) { change(draft.copy(name = it)) }
             if (data.kinds.isNotEmpty()) {
-                SettingSelect(tr(if (section == OverlaySection.Set) R.string.overlay_behavior else R.string.overlay_kind),
-                    data.kinds.map { overlayKind(it) }, data.kinds.indexOf(draft.kind), enabled = !locked) {
+                val kind = when (section) {
+                    OverlaySection.Group -> R.string.overlay_strategy
+                    OverlaySection.Set -> R.string.overlay_behavior
+                    else -> R.string.overlay_kind
+                }
+                SettingSelect(tr(kind), data.kinds.map { overlayKind(it) },
+                    data.kinds.indexOf(draft.kind), enabled = !locked) {
                     change(draft.copy(kind = data.kinds[it]))
                 }
             }
             if ((group && draft.kind != "select") || section == OverlaySection.Set) {
-                LiteField(draft.url, if (group) tr(R.string.overlay_url) else tr(R.string.overlay_source),
+                LiteField(draft.url, tr(if (group) R.string.overlay_url else R.string.overlay_source),
                     secret = !reveal && draft.url.isNotBlank(), keyboard = KeyboardType.Uri, trailing = {
                         IconTool(if (reveal) R.drawable.ic_eye_off else R.drawable.ic_eye,
                             tr(if (reveal) R.string.mobile_hide_link else R.string.show_link),
                             compact = true) { reveal = !reveal }
                     }) { change(draft.copy(url = it)) }
                 if (group) {
-                    if (draft.url.isBlank()) Caption(data.testUrl)
-                    LiteField(draft.interval, tr(R.string.overlay_interval), keyboard = KeyboardType.Number) {
+                    if (draft.url.isBlank() && data.testUrl.isNotEmpty()) Caption(tr(R.string.overlay_default_url, data.testUrl))
+                    LiteField(draft.interval, tr(R.string.overlay_interval), icon = R.drawable.ic_clock,
+                        keyboard = KeyboardType.Number) {
                         if (it.all(Char::isDigit) && it.length <= 6) change(draft.copy(interval = it))
                     }
                 } else SettingSelect(tr(R.string.overlay_format), data.formats.map { it.uppercase() },
@@ -73,57 +115,6 @@ internal fun OverlayForm(
                     }
                 }
                 targets?.let { RouteChoice(client, it, true, draft.target) { target -> change(draft.copy(target = target)) } }
-            }
-            if (section.nodes) {
-                val members = draft.members
-                SettingDivider()
-                val label = when {
-                    group -> R.string.overlay_add_members
-                    members.isEmpty() -> R.string.overlay_entry
-                    else -> R.string.overlay_hop
-                }
-                val full = !group && members.size >= data.maxHops
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(quantityText(if (group) R.plurals.overlay_nodes_count else R.plurals.overlay_hops, members.size),
-                        Modifier.weight(1f))
-                    LiteTool({ choosing = true }, enabled = !locked && !full, icon = if (full) null else R.drawable.ic_plus_sign) {
-                        Text(if (full) quantityText(R.plurals.overlay_over_limit, data.maxHops) else tr(label))
-                    }
-                }
-                if (!group) Caption(tr(R.string.overlay_order))
-                if (members.isNotEmpty()) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
-                    itemsIndexed(members, key = { i, _ -> i }) { i, member ->
-                        if (i > 0) SettingDivider()
-                        SettingRow("${i + 1} · $member") {
-                            Row {
-                                IconTool(R.drawable.ic_arrow_up_01, tr(R.string.overlay_up), compact = true,
-                                    enabled = !locked && i > 0) { change(draft.move(i, i - 1)) }
-                                IconTool(R.drawable.ic_arrow_down_01, tr(R.string.overlay_down), compact = true,
-                                    enabled = !locked && i < members.lastIndex) { change(draft.move(i, i + 1)) }
-                                IconTool(R.drawable.ic_cancel_01, tr(R.string.remove), compact = true,
-                                    danger = true, enabled = !locked) {
-                                    change(draft.copy(members = members.toMutableList().apply { removeAt(i) }))
-                                }
-                            }
-                        }
-                    }
-                }
-                if (choosing) OverlayCandidates(client, section, draft, tr(label), { choosing = false }, ::change)
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LiteAction(cancel, Modifier.weight(1f), enabled = !locked, tone = Tone.Secondary) { Text(tr(R.string.cancel)) }
-            LiteAction(save, Modifier.weight(1f), enabled = !locked && draft.name.isNotBlank()) { Text(tr(R.string.save)) }
-        }
-        if (draft.index != null && !locked) {
-            Column {
-                if (section.nodes) {
-                    SheetAction(R.drawable.ic_copy, tr(R.string.overlay_copy)) {
-                        change(draft.copy(name = "", original = "", index = null))
-                    }
-                    SettingDivider()
-                }
-                SheetAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true, click = delete)
             }
         }
     }
@@ -156,9 +147,11 @@ private fun OverlayCandidates(
             val visible = if (group) options else options.filterNot { it in draft.members }
             if (visible.isEmpty() && !load && options.size == count) Caption(tr(R.string.no_results))
             val selected = remember(draft.members) { draft.members.toHashSet() }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 324.dp)) {
+            val list = rememberLazyListState()
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 324.dp).scrollBar(list), state = list,
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 itemsIndexed(visible, key = { _, name -> name }) { _, name ->
-                    LiteMenuOption(targetLabel(name), name in selected, editSelected = tr(R.string.remove)) {
+                    ProxyCandidate(targetLabel(name), group, name in selected) {
                         update(draft.toggle(name))
                         if (!group) close()
                     }

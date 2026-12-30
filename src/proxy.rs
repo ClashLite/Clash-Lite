@@ -105,6 +105,15 @@ pub struct Node {
     pub udp: bool,
     pub delay: Option<u64>,
 }
+
+impl Node {
+    /// Concord advertises these alongside proxies. Names alone are ambiguous:
+    /// a subscription can contain a real server called COMPATIBLE.
+    pub fn is_internal_policy(&self) -> bool {
+        matches!(self.kind.as_str(), "Compatible" | "PassRule")
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Group {
     pub name: String,
@@ -255,21 +264,21 @@ fn global_binding<'a>(
     }
     let available = |name: &str| {
         snapshot.nodes.get(name).is_some_and(|n| {
-            !matches!(
-                n.kind.as_str(),
-                "Direct"
-                    | "Reject"
-                    | "RejectDrop"
-                    | "Reject-Drop"
-                    | "—"
-                    | "Pass"
-                    | "Compatible"
-                    | "Selector"
-                    | "Fallback"
-                    | "URLTest"
-                    | "LoadBalance"
-                    | "Relay"
-            )
+            !n.is_internal_policy()
+                && !matches!(
+                    n.kind.as_str(),
+                    "Direct"
+                        | "Reject"
+                        | "RejectDrop"
+                        | "Reject-Drop"
+                        | "—"
+                        | "Pass"
+                        | "Selector"
+                        | "Fallback"
+                        | "URLTest"
+                        | "LoadBalance"
+                        | "Relay"
+                )
         })
     };
     let usable = |g: &&Group| {

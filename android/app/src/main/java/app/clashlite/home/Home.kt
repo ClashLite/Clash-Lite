@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontFamily
@@ -90,6 +91,18 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
     var expanded by remember(state.id, state.mode, blocked) { mutableStateOf(false) }
     var traffic by remember { mutableStateOf(false) }
     BackHandler(expanded) { expanded = false }
+    // 电源与定位点只在可见的首页共用一条动画，绘制阶段读取，不重组正文。
+    var foreground by remember { mutableStateOf(false) }
+    StartedEffect(Unit) {
+        foreground = true
+        val stop = { foreground = false }
+        stop
+    }
+    val pulse = if (client.ready && state.connected && foreground && !expanded && !traffic &&
+        LocalWindowInfo.current.isWindowFocused) {
+        rememberInfiniteTransition(label = "home").animateFloat(0f, 1f,
+            infiniteRepeatable(tween(3400, easing = LinearEasing)), label = "breath")
+    } else null
     val available = client.ready && (state.connected || (!state.busy && !state.authorizing && state.phase != "starting"))
     BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {
         val width = minOf(maxWidth, 436.dp)
@@ -102,26 +115,26 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
                     else minOf(width, 340.dp, (maxHeight * .66f).coerceAtLeast(194.dp))
                 val orb = (maxHeight * .33f).coerceIn(104.dp, 170.dp)
                 val gap = if (compact) 6.dp else (maxHeight * .035f).coerceIn(8.dp, 18.dp)
-                // 在地图下和内容底部等量留白，只上移点阵，不移动网速与电源。
+                // 在地图下和内容底部等量留白，只上移星图，不移动网速与电源。
                 val lift = homeMapLift(maxHeight)
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 3.dp, bottom = 3.dp + lift),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(gap)) {
-                    ExitDetails(state, exit, edge, compact, narrow, lift)
+                    ExitDetails(state, exit, edge, compact, narrow, lift, pulse)
                     if (compact) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 SpeedReadout(client, compact = true) { traffic = true }
                             }
-                            Power(state.connected, 50.dp, available, client.ready, large = false, toggle = toggle)
+                            Power(state.connected, 50.dp, available, pulse, large = false, toggle = toggle)
                         }
                         ConnectionStatus(state, client)
                     } else {
                         SpeedReadout(client, compact = false) { traffic = true }
                         Column(horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Power(state.connected, orb, available, client.ready, large = true, toggle = toggle)
+                            Power(state.connected, orb, available, pulse, large = true, toggle = toggle)
                             ConnectionStatus(state, client)
                         }
                     }

@@ -255,6 +255,22 @@ fn mobile_routing() {
     until("running", |s| {
         s["phase"] == "running" && s["node"] == "qa-a"
     });
+    // The second and following hops must be TCP proxies, never virtual policies.
+    let hops = call(json!({"op":"overlay","id":m.id,"command":{
+        "action":"candidates","version":common::revision(),"scope":"hop",
+        "search":"","exclude":"","offset":0
+    }}));
+    assert_eq!(hops["rows"], json!(["qa-a", "qa-b"]));
+    for scope in ["entry", "members"] {
+        let choices = call(json!({"op":"overlay","id":m.id,"command":{
+            "action":"candidates","version":common::revision(),"scope":scope,
+            "search":"","exclude":"","offset":0
+        }}));
+        let rows = choices["rows"].as_array().unwrap();
+        assert!(rows.iter().any(|n| n == "Proxy"));
+        assert!(!rows.iter().any(|n| n == "COMPATIBLE" || n == "PASS-RULE"));
+        assert_eq!(rows.iter().any(|n| n == "DIRECT"), scope == "members");
+    }
     let targets = read_policy(json!({"op":"targets","id":m.id,"search":"QA-","offset":0}));
     assert_eq!(targets["count"], 2);
     assert_eq!(call(json!({"op":"dns"}))["nameserver"], dns.address);

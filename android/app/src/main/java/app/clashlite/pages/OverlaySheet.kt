@@ -23,8 +23,6 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
     val state = client.state
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tabs = if (start.section.nodes) listOf(OverlaySection.Group, OverlaySection.Chain)
-        else listOf(OverlaySection.Rule, OverlaySection.Set)
     var section by remember { mutableStateOf(start.section) }
     var search by remember(section) { mutableStateOf(start.editGroup.orEmpty()) }
     var pages by remember(section, search) { mutableIntStateOf(1) }
@@ -40,13 +38,19 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
     var failed by remember(section, search) { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     val editing = draft
-    val locked = loading || waiting != null || state.busy
+    val locked = loading || waiting != null || state.busy || !client.ready
+    val generation = remember { client.generation }
 
     fun begin(value: OverlayDraft?) {
         baseline = value
         draft = value
         deleting = false
         discard = false
+    }
+    if (!locked && generation != client.generation) return ExpiredEditor(client, close)
+    if (!locked && editing != null && (!state.acceptsRouteDraft(editing.version) ||
+            (deleting && section.nodes && editing.impact?.valid != true))) {
+        return ExpiredEditor(client, { begin(null) })
     }
     fun dismiss() {
         when {
@@ -93,7 +97,10 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
                 baseline = baseline?.copy(version = state.results)
                 draft = draft?.copy(version = state.results)
             }
-            EditResult.Changed -> client.problem(context.getString(R.string.overlay_changed))
+            EditResult.Changed -> {
+                begin(null)
+                client.problem(context.getString(R.string.overlay_changed))
+            }
         }
         waiting = null
     }
@@ -122,12 +129,37 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
     val title = when {
         match -> R.string.overlay_match
         editing?.batch == true -> R.string.overlay_batch
+        editing != null && section.nodes -> section.editorTitle(editing.index != null)
         editing != null -> section.label
         section.nodes -> R.string.overlay_nodes
         else -> R.string.overlay_rules
     }
-    LiteSheet(tr(title), ::dismiss, secure = true) {
-        val data = page
+    val data = page
+    val proxy = editing?.takeIf { section.nodes && data != null }
+    fun add() {
+        if (!locked && data != null) begin(OverlayDraft.open(data, section))
+    }
+    fun open(row: OverlayRow) {
+        if (locked || data == null) return
+        loading = true
+        val current = section
+        scope.launch { try { load(data, current, row) } finally { loading = false } }
+    }
+    fun move(index: Int, to: Int) {
+        if (data != null) apply(data.version, JSONObject().put("edit", "move").put("section", section.code)
+            .put("index", index).put("to", to))
+    }
+    LiteSheet(tr(title), ::dismiss, secure = true, scrollBody = proxy == null, leading = {
+        if (proxy != null) {
+            ProxyEditActions(proxy, locked, { draft = proxy.duplicate() }, { deleting = true })
+        } else if (section.nodes && data != null && data.total > 0) {
+            IconTool(R.drawable.ic_plus_sign, tr(section.newTitle()), enabled = !locked, onClick = ::add)
+        }
+    }, footer = {
+        if (proxy != null) ProxyEditFooter(locked, proxy.canSubmit(section), ::dismiss) {
+            apply(proxy.version, proxy.payload(section))
+        }
+    }) {
         if (locked) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (waiting != null) Caption(tr(R.string.overlay_wait))
         if (match) {
@@ -138,29 +170,24 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
                     { apply(editing.version, editing.payload(section)) }, ::dismiss)
             }
         } else {
-            Spacer(Modifier.height(12.dp))
-            ScrollableSegments(tabs.map { tr(it.label) }, tabs.indexOf(section), enabled = !locked) { section = tabs[it] }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    LiteField(search, tr(R.string.search), search = true) { search = it }
-                }
-                Spacer(Modifier.width(4.dp))
-                IconTool(R.drawable.ic_plus_sign, tr(R.string.add), enabled = data != null && !locked) {
-                    if (data != null) begin(OverlayDraft.open(data, section))
+            if (section.nodes) {
+                ProxyCatalog(section, data, search, locked, { section = it }, { search = it },
+                    ::add, { pages++ }, ::open, ::move)
+            } else {
+                Spacer(Modifier.height(12.dp))
+                val tabs = listOf(OverlaySection.Rule, OverlaySection.Set)
+                ScrollableSegments(tabs.map { tr(it.label) }, tabs.indexOf(section), enabled = !locked) { section = tabs[it] }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        LiteField(search, tr(R.string.search), search = true) { search = it }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    IconTool(R.drawable.ic_plus_sign, tr(R.string.add), enabled = data != null && !locked, onClick = ::add)
                 }
             }
-            if (data != null) {
-                OverlayRows(section, data, locked, search.isBlank(), { pages++ },
-                    { row ->
-                        if (!locked) {
-                            loading = true
-                            scope.launch { try { load(data, section, row) } finally { loading = false } }
-                        }
-                    }, { index, to ->
-                        apply(data.version, JSONObject().put("edit", "move").put("section", section.code)
-                            .put("index", index).put("to", to))
-                    })
+            if (data != null && !section.nodes) {
+                OverlayRows(section, data, locked, search.isBlank(), { pages++ }, ::open, ::move)
                 if (section == OverlaySection.Rule && !locked) {
                     SettingDivider()
                     SheetAction(R.drawable.ic_list, tr(R.string.overlay_batch)) {
@@ -200,17 +227,7 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
     if (deleting && editing?.index != null) {
         LiteDialog(tr(R.string.remove), { deleting = false }, secure = true) {
             Text(tr(R.string.overlay_delete, editing.original))
-            if (section.nodes) {
-                val impact = editing.impact
-                when {
-                    impact == null || !impact.valid -> Caption(tr(R.string.overlay_changed), palette.error)
-                    impact.blocked -> Caption(tr(R.string.overlay_used), palette.error)
-                    impact.related -> {
-                        Caption(tr(R.string.overlay_delete_count, impact.rules, impact.groups, impact.chains))
-                        Caption(tr(R.string.overlay_delete_related))
-                    }
-                }
-            }
+            if (section.nodes) editing.impact?.let { ProxyImpact(it) }
             ConfirmActions(tr(R.string.cancel), tr(R.string.remove), { deleting = false },
                 enabled = !locked && editing.canDelete(section)) {
                 deleting = false
@@ -245,10 +262,9 @@ private fun OverlayRows(
         itemsIndexed(data.rows, key = { _, row -> row.index }) { pos, row ->
             if (pos > 0) SettingDivider()
             val detail = when (section) {
-                OverlaySection.Group -> overlayKind(row.kind) + " · " + quantityText(R.plurals.overlay_nodes_count, row.size)
-                OverlaySection.Chain -> quantityText(R.plurals.overlay_hops, row.size)
                 OverlaySection.Rule -> row.kind + " → " + targetLabel(row.target)
                 OverlaySection.Set -> row.kind + " · " + row.format.uppercase()
+                else -> return@itemsIndexed
             }
             SettingRow(row.name, detail, open = if (locked) null else ({ open(row) })) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

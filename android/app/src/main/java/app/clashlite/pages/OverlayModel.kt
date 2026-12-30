@@ -20,16 +20,21 @@ internal data class OverlayStart(val section: OverlaySection, val seed: String? 
 
 internal suspend fun ServiceClient.overlay(id: String, action: String, vararg fields: Pair<String, Any?>): JSONObject? {
     val command = JSONObject().put("action", action)
-    for ((key, value) in fields) if (value != null) command.put(key, value)
+    val snapshot = state
+    for ((key, value) in fields) if (value != null) {
+        val keep = key == "version" && value is Long && id == snapshot.id && snapshot.acceptsRouteDraft(value)
+        command.put(key, if (keep) snapshot.results else value)
+    }
     return request("overlay", "id" to id, "command" to command)
 }
 
 internal data class OverlayRow(
-    val index: Int, val name: String, val kind: String, val size: Int, val format: String, val target: String
+    val index: Int, val name: String, val kind: String, val size: Int, val format: String, val target: String,
+    val entry: String = "", val exit: String = ""
 ) {
     companion object {
         fun read(row: JSONObject) = OverlayRow(row.getInt("index"), row.text("name"), row.text("kind"),
-            row.optInt("size"), row.text("format"), row.text("target"))
+            row.optInt("size"), row.text("format"), row.text("target"), row.text("entry"), row.text("exit"))
     }
 }
 
@@ -69,6 +74,14 @@ internal data class OverlayDraft(
     val members: List<String> = emptyList(), val target: String = "DIRECT", val format: String = "",
     val batch: Boolean = false, val impact: RemovalImpact? = null
 ) {
+    fun canSubmit(section: OverlaySection): Boolean = name.isNotBlank() && when (section) {
+        OverlaySection.Group -> members.isNotEmpty()
+        OverlaySection.Chain -> members.size >= 2
+        else -> true
+    }
+
+    fun duplicate() = copy(index = null, original = "", name = "", impact = null)
+
     fun canDelete(section: OverlaySection) = index != null && !batch &&
         (!section.nodes || impact?.let { it.valid && !it.blocked } == true)
 

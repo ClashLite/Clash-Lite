@@ -179,6 +179,9 @@ fn compose_session() {
             state["busy"] == false && state["results"] != generation
         });
         assert_eq!(state["last_ok"], true);
+        // A manual command must still invalidate earlier policy confirmations.
+        assert!(state["edit_floor"].is_number());
+        assert_eq!(state["edit_floor"], state["results"]);
         assert_eq!(state["active"], first);
         assert_eq!(state["phase"], "running");
         round_trip(port, &direct, &b, mark);

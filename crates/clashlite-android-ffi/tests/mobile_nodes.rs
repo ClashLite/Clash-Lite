@@ -51,9 +51,25 @@ impl Editor {
     fn ask(&self, command: Value) -> Value {
         let request = json!({"op":"node_editor","editor":self.lease,"profile":self.overview["profile"],
             "revision":self.overview["revision"],"command":command});
-        let answer = serde_json::from_str(&api::exchange(&request.to_string())).unwrap();
-        private(&answer);
-        answer
+        // Match DraftWorkspace.send when the previous editor is still closing.
+        // Only an explicit read retry may be repeated. Never replay an edit.
+        let packet = request.to_string();
+        for attempt in 1..=20 {
+            let answer: Value = serde_json::from_str(&api::exchange(&packet)).unwrap();
+            private(&answer);
+            if answer["retry"] != true {
+                return answer;
+            }
+            assert_eq!(request["command"]["action"], "panel");
+            assert_eq!(answer, json!({"retry":true}));
+            assert!(
+                attempt < 20,
+                "editor stayed busy for the whole retry window"
+            );
+            eprintln!("panel busy, retry {attempt}");
+            thread::sleep(Duration::from_millis(100));
+        }
+        unreachable!()
     }
     fn panel(&self, view: &str) -> Value {
         checked(self.ask(json!({"action":"panel","view":view})))
@@ -255,8 +271,13 @@ fn mobile_nodes() {
     call(json!({"op":"open","page":"Home"}));
     e.reject(json!({"action":"confirm","ticket":preview,"confirmed":true}));
     call(json!({"op":"open","page":"Proxy"}));
+    let previous = e;
     let mut e = Editor::open();
+    previous.reject(json!({"action":"confirm","ticket":preview,"confirmed":true}));
+    checked(previous.ask(json!({"action":"close"})));
     e.reject(json!({"action":"confirm","ticket":preview,"confirmed":true}));
+    assert_eq!(e.overview["profile"], draft);
+    e.reload();
     assert_eq!(e.overview["profile"], draft);
     assert_eq!(
         e.ask(json!({"action":"activate","confirmed":true}))["publishing"],

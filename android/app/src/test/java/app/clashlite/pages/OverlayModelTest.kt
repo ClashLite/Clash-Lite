@@ -4,6 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OverlayModelTest {
+    @Test fun narrowProxyRowsKeepRoomForNamesInsteadOfReservingASeparateCountPill() {
+        assertFalse(compactProxyRow(314f, 1f))
+        assertTrue(compactProxyRow(260f, 1.3f))
+        assertTrue(compactProxyRow(314f, 1.25f))
+        assertFalse(compactProxyRow(400f, 1.3f))
+    }
+
+    @Test fun proxyEditorWaitsForEnoughMembersAndDropsTheOriginalIdentityOnCopy() {
+        val blank = OverlayDraft(12L, name = "group")
+        assertFalse(blank.canSubmit(OverlaySection.Group))
+        assertFalse(blank.canSubmit(OverlaySection.Chain))
+        assertTrue(blank.canSubmit(OverlaySection.Rule))
+        val first = blank.toggle("entry")
+        assertTrue(first.canSubmit(OverlaySection.Group))
+        assertFalse(first.canSubmit(OverlaySection.Chain))
+        val pair = first.toggle("exit").copy(index = 3, original = "group", impact = RemovalImpact(1, 2, 3, true))
+        assertTrue(pair.canSubmit(OverlaySection.Chain))
+        val copy = pair.duplicate()
+        assertFalse(copy.canSubmit(OverlaySection.Chain))
+        assertTrue(copy.copy(name = "new").canSubmit(OverlaySection.Chain))
+        assertNull(copy.index)
+        assertNull(copy.impact)
+        assertEquals("", copy.original)
+        assertEquals(pair.members, copy.members)
+        assertEquals(3, pair.index)
+    }
+
     @Test fun groupAndChainDeletionRequiresTheImpactOfTheSavedVersion() {
         val saved = OverlayDraft(version = 43L, index = 1)
         assertTrue(saved.canDelete(OverlaySection.Rule))

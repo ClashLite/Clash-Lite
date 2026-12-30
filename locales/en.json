@@ -1542,6 +1542,7 @@
     "group_name_invalid": "Group name contains unsupported characters",
     "group_name_conflict": "Name is already used by a node, group, or chain",
     "group_members_empty": "Select at least one member",
+    "group_member_invalid": "Select an available node or group",
     "group_url_invalid": "Enter a valid http or https test URL",
     "group_interval_invalid": "Interval must be between 30 and 86400 seconds",
     "group_cycle_error": "Circular reference detected between groups",

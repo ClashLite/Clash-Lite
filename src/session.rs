@@ -86,9 +86,11 @@ struct State {
     // holds a clone, or copy once per update rather than once per read.
     status: Arc<Status>,
     toast: Option<(ToastLevel, String)>,
-    // Counts the manual library operations the service finished, seen before the UI
+    // Counts all library operations the service finished, seen before the UI
     // coalesces their snapshots. A caller compares it with what it saw when submitting.
     library_results: u64,
+    // Oldest active-route draft that may be carried to the latest revision.
+    edit_floor: u64,
     groups: Option<Arc<Snapshot>>,
     providers: Option<Arc<Vec<crate::proxy::Provider>>>,
     providers_requested: bool,
@@ -508,6 +510,29 @@ fn finished_library_operation(old: &Status, new: &Status) -> bool {
         && (old.library.busy || old.library.result != new.library.result)
 }
 
+impl State {
+    fn note_library_result(&mut self, next: &Status) {
+        if !finished_library_operation(&self.status, next) {
+            return;
+        }
+        self.library_results = self.library_results.wrapping_add(1);
+        // The service identifies the in-flight refresh only in the busy snapshot.
+        // Keep an active route draft only for a known, single, unrelated timer.
+        // Catalog actions and the service queue still require the exact revision.
+        let old = &self.status.library;
+        let unrelated = old.busy
+            && old.automatic
+            && old.refreshing.is_some_and(|id| {
+                old.cards.iter().find(|c| c.active).is_some_and(|active| {
+                    id != active.id && next.library.cards.iter().find(|c| c.active) == Some(active)
+                })
+            });
+        if !unrelated || self.library_results == 0 {
+            self.edit_floor = self.library_results;
+        }
+    }
+}
+
 // Catalog metadata (including a different subscription's timer) must not
 // invalidate the running groups, live flows or the paused connection list.
 // The legacy yaml field is a display name when a profile is active.
@@ -572,9 +597,7 @@ pub fn note_status(mut status: Status) {
     if notify {
         state.toast = toast;
     }
-    if finished_library_operation(&state.status, &status) {
-        state.library_results = state.library_results.wrapping_add(1);
-    }
+    state.note_library_result(&status);
     if let Some(n) = status.notice.take() {
         state.log(
             if status.notice_success.take() == Some(false) {
@@ -1125,6 +1148,51 @@ pub fn note_flows(reply: crate::connections::Response) {
     let _ = wake_sender().try_send(());
 }
 #[test]
+fn inactive_refresh_keeps_active_edit_but_not_catalog_ticket() {
+    let mut old = Status::default();
+    old.library.cards = serde_json::from_value(serde_json::json!([
+        {"id":1,"name":"A","origin":"a","remote":true,"active":true,"updated":1},
+        {"id":2,"name":"B","origin":"b","remote":true,"active":false,"updated":1}
+    ]))
+    .unwrap();
+    old.library.busy = true;
+    old.library.refreshing = Some(2);
+    old.library.automatic = true;
+    let mut new = old.clone();
+    new.library.busy = false;
+    new.library.refreshing = None;
+    new.library.result = Some(Ok("ok".into()));
+    new.library.cards[1].updated += 1;
+    let complete = |before: &Status, after: &Status| {
+        let mut local = State {
+            status: Arc::new(before.clone()),
+            library_results: 9,
+            edit_floor: 7,
+            ..Default::default()
+        };
+        local.note_library_result(after);
+        (local.library_results, local.edit_floor)
+    };
+    assert_eq!(complete(&old, &old), (9, 7));
+    assert_eq!(complete(&old, &new), (10, 7));
+    let mut switched = new.clone();
+    switched.library.cards[0].active = false;
+    switched.library.cards[1].active = true;
+    assert_eq!(complete(&old, &switched), (10, 10));
+    let mut modified = new.clone();
+    modified.library.cards[0].updated += 1;
+    assert_eq!(complete(&old, &modified), (10, 10));
+    // Same-second refresh, manual edits and unknown/bulk results stay strict.
+    old.library.refreshing = Some(1);
+    assert_eq!(complete(&old, &new), (10, 10));
+    old.library.refreshing = None;
+    assert_eq!(complete(&old, &new), (10, 10));
+    old.library.refreshing = Some(2);
+    old.library.automatic = false;
+    assert_eq!(complete(&old, &new), (10, 10));
+}
+
+#[test]
 fn completion_only_reports_manual_results_once_per_action() {
     let mut busy = Status::default();
     busy.library.busy = true;
@@ -1414,6 +1482,7 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
     let mut s = State {
         toast: None,
         library_results: 0,
+        edit_floor: 0,
         page: Default::default(),
         tx: None,
         pending: Vec::new(),
@@ -1863,8 +1932,18 @@ pub fn status() -> Arc<Status> {
 
 /// Keep a paged editor's revision and the card it was derived from consistent.
 pub fn library_view() -> (Arc<Status>, u64) {
+    let (status, version, _) = library_edit_view();
+    (status, version)
+}
+
+/// Read the active edit boundary atomically with its catalog ticket and profile.
+pub fn library_edit_view() -> (Arc<Status>, u64, u64) {
     let state = state().lock().expect("session");
-    (Arc::clone(&state.status), state.library_results)
+    (
+        Arc::clone(&state.status),
+        state.library_results,
+        state.edit_floor,
+    )
 }
 
 // The dashboard repaints on every traffic sample. Only copy the visible labels.

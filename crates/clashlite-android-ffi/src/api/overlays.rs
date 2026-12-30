@@ -133,7 +133,7 @@ pub(super) fn handle(status: &Status, id: &str, version: u64, command: Command) 
                 Err(edit::Issue::Line(n)) => return Ok(json!({"line":n})),
                 Err(edit::Issue::Message(message)) => return Ok(json!({"issue":message})),
             };
-            let mut response = send(Message::Subscription(op));
+            let mut response = send(Message::MobileCatalog(version, op));
             response["version"] = version.into();
             Ok(response)
         }
@@ -174,7 +174,11 @@ fn list(routes: &Routes, section: Section, offset: usize, search: &str) -> Value
                     .enumerate()
                     .filter(|(_, c)| contains(&c.name) || c.hops.iter().any(|h| contains(h))),
                 offset,
-                |(i, c)| json!({"index":i,"name":c.name,"size":c.hops.len()}),
+                |(i, c)| {
+                    // 展示列表只取入口和出口。完整路径仍在打开编辑器后按需读取。
+                    json!({"index":i,"name":c.name,"size":c.hops.len(),
+                        "entry":c.hops.first(), "exit":c.hops.last()})
+                },
             ),
             routes.chains.len(),
         ),

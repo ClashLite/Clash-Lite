@@ -535,7 +535,9 @@ fn provider_page(list: &[clashlite::proxy::Provider], offset: usize) -> Value {
 // A failed or fully filtered feed yields a reserved pseudo-node in Concord.
 // A user node with the same name but a real protocol must stay selectable.
 fn placeholder(s: &clashlite::proxy::Snapshot, name: &str) -> bool {
-    name == "COMPATIBLE" && s.nodes.get(name).is_some_and(|n| n.kind == "Compatible")
+    s.nodes
+        .get(name)
+        .is_some_and(clashlite::proxy::Node::is_internal_policy)
 }
 
 pub(super) fn primary(
@@ -869,7 +871,7 @@ fn startup_guard(state: Option<LegacyLoad>, call: &Call) -> Result<()> {
 }
 
 fn dispatch(call: Call) -> Result<Value> {
-    let (s, library_version) = session::library_view();
+    let (s, library_version, edit_floor) = session::library_edit_view();
     startup_guard(s.legacy_load, &call)?;
     // A rule editor may outlive the visible subscription. Guard both this
     // lookup and the service queue, just like bulk subscription edits.
@@ -970,6 +972,7 @@ fn dispatch(call: Call) -> Result<Value> {
             summary["providers_rev"] = session::providers_rev().into();
             summary["rules_rev"] = session::rules_rev().into();
             summary["results"] = library_version.into();
+            summary["edit_floor"] = edit_floor.into();
             summary["removal_ticket"] = s.library.removal_ticket.into();
             summary["last_ok"] =
                 json!(!s.save_failed && s.library.result.as_ref().is_some_and(|r| r.is_ok()));

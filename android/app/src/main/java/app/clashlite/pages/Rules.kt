@@ -139,14 +139,15 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
     // The editor and its confirmation refer to the original row, even if
     // another operation replaces the list while the dialog is open.
     val opened = remember(id, app, name) { version }
-    val current = opened == client.state.results
+    val save = rememberRouteSave(client, opened, close)
+    val current = save.current
+    if (!current && !save.pending) return ExpiredEditor(client, close)
     var value by remember { mutableStateOf(name) }
     var target by remember { mutableStateOf(was ?: "DIRECT") }
     var editable by remember(app, name) { mutableStateOf(!app) }
     var warning by remember(app, name) { mutableStateOf("") }
     var suggestion by remember(id, name, was) { mutableStateOf<JSONObject?>(null) }
     var confirm by remember { mutableStateOf(false) }
-    val save = rememberRouteSave(client, close)
     LaunchedEffect(client.ready, app, name, was, client.state.results) {
         if (!client.ready || !current) return@LaunchedEffect
         if (!app) {
@@ -163,12 +164,11 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
         warning = status.text("warning")
     }
     fun set(next: String?) {
-        save.submit("route", "id" to id, "version" to opened, "app" to app, "value" to value.trim(), "target" to next)
+        save.submit("route", "id" to id, "app" to app, "value" to value.trim(), "target" to next)
     }
     LiteDialog(tr(if (app) R.string.apps else R.string.sites), close, secure = true) {
         if (name.isEmpty()) LiteField(value, tr(R.string.domain), keyboard = KeyboardType.Uri) { value = it }
         else Text(name, fontWeight = FontWeight.Medium)
-        if (!current && !save.pending) Caption(tr(R.string.overlay_changed), palette.error)
         if (app && !supportsAppRoutes) Caption(tr(R.string.mobile_owner_unavailable))
         if (warning.isNotBlank()) Caption(
             if (editable) tr(R.string.mobile_route_bypass) else warning + " · " + tr(R.string.mobile_owner_required),
@@ -200,7 +200,7 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
                 LiteTool({ confirm = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
                 LiteAction({
                     confirm = false
-                    save.submit("convert_site", "id" to id, "version" to opened, "host" to name, "package" to item.text("package"),
+                    save.submit("convert_site", "id" to id, "host" to name, "package" to item.text("package"),
                         "expected" to item.text("target"), "bypass" to item.optBoolean("bypass"))
                 }, enabled = !save.pending) { Text(tr(R.string.rule_change_site)) }
             }
