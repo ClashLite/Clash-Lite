@@ -66,7 +66,7 @@ fn bandwidth_requires_a_reviewed_current_group_and_a_selectable_target_for_auto(
         members: vec!["one".into(), "two".into()],
         ..Default::default()
     });
-    let key = selection_key(&s, &snap.groups[0]);
+    let key = Review::new(&s, &snap.groups[0], &snap).key();
     assert!(valid(&s, Some(&snap), "A", false, true, &key).is_ok());
     assert_eq!(
         valid(&s, Some(&snap), "A", false, false, &key),
@@ -79,7 +79,7 @@ fn bandwidth_requires_a_reviewed_current_group_and_a_selectable_target_for_auto(
     snap.groups[0].members[0] = "replacement".into();
     assert_eq!(valid(&s, Some(&snap), "A", false, true, &key), Err("stale"));
     snap.groups[0].kind = "Selector".into();
-    let next = selection_key(&s, &snap.groups[0]);
+    let next = Review::new(&s, &snap.groups[0], &snap).key();
     assert!(valid(&s, Some(&snap), "A", true, true, &next).is_ok());
     s.delay_node = Some("two".into());
     assert_eq!(valid(&s, Some(&snap), "A", false, true, &next), Err("busy"));
@@ -89,4 +89,55 @@ fn bandwidth_requires_a_reviewed_current_group_and_a_selectable_target_for_auto(
         valid(&s, Some(&snap), "A", false, true, &next),
         Err("offline")
     );
+}
+#[test]
+fn bandwidth_confirmation_cannot_follow_a_different_same_label_profile() {
+    let mut status = Status {
+        phase: Phase::Running,
+        yaml: "same".into(),
+        started_at: 10,
+        ..Default::default()
+    };
+    status.library.cards = serde_json::from_value(json!([
+        {"id":8,"name":"same","origin":"first","active":true,"remote":true,"updated":77},
+        {"id":9,"name":"same","origin":"second","active":false,"remote":true,"updated":77}
+    ]))
+    .unwrap();
+    let mut snap = Snapshot::default();
+    snap.groups.push(Group {
+        name: "Proxy".into(),
+        kind: "Fallback".into(),
+        members: vec!["a".into(), "b".into()],
+        now: "b".into(),
+        fixed: true,
+    });
+    snap.fixed_targets.insert("Proxy".into(), "a".into());
+    let key = Review::new(&status, &snap.groups[0], &snap).key();
+    let validate = |s: &Status, snapshot: &Snapshot| {
+        valid(s, Some(snapshot), "Proxy", true, true, &key).map(|_| ())
+    };
+    assert_eq!(validate(&status, &snap), Ok(()));
+    status.library.cards[1].updated += 1;
+    assert_eq!(validate(&status, &snap), Ok(()));
+    status.library.cards[1].updated -= 1;
+    status.library.cards[0].active = false;
+    status.library.cards[1].active = true;
+    assert_eq!(validate(&status, &snap), Err("stale"));
+    status.library.cards[0].active = true;
+    status.library.cards[1].active = false;
+    status.library.cards[0].updated += 1;
+    assert_eq!(validate(&status, &snap), Err("stale"));
+    status.library.cards[0].updated -= 1;
+    status.mode = clashlite::proxy::ProxyMode::Global;
+    assert_eq!(validate(&status, &snap), Err("stale"));
+    status.mode = clashlite::proxy::ProxyMode::Rule;
+    assert_eq!(validate(&status, &snap), Ok(()));
+    status.core_generation += 1;
+    assert_eq!(validate(&status, &snap), Err("stale"));
+    status.core_generation -= 1;
+    status.recovery = true;
+    assert_eq!(validate(&status, &snap), Err("offline"));
+    status.recovery = false;
+    snap.fixed_targets.insert("Proxy".into(), "b".into());
+    assert_eq!(validate(&status, &snap), Err("stale"));
 }

@@ -1,11 +1,27 @@
 package app.clashlite.pages
 
+import app.clashlite.android.Overview
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class NetworkToolsTest {
     private val sample = SiteCheck(1, "Example", false, false, 204, 15, "", "")
+
+    @Test fun reportFromAnotherCoreOrSameLabelProfileIsHiddenUntilReloaded() {
+        val state = Overview(phase = "running", coreGeneration = 5, id = "71", profile = "same",
+            mode = "rule", group = "Manual", node = "Tokyo")
+        fun matches(current: Overview) = current.ownsDownload("71", 5, "Manual", "rule")
+        assertTrue(matches(state))
+        assertTrue(matches(state.copy(node = "London", profile = "renamed", results = 88)))
+        assertFalse(matches(state.copy(id = "72")))
+        assertFalse(matches(state.copy(coreGeneration = 6)))
+        assertFalse(matches(state.copy(mode = "global")))
+        assertFalse(matches(state.copy(group = "Auto")))
+        assertFalse(matches(state.copy(phase = "starting")))
+        assertFalse(Overview(phase = "running").ownsDownload("", 0, "", "rule"))
+    }
 
     @Test fun failedOnlySkipsPendingUntestedSuccessAndMediaChecks() {
         val items = listOf(sample, sample.copy(index = 2, code = 451),

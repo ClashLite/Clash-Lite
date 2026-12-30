@@ -32,7 +32,13 @@ internal data class ResultWindow(val steps: List<Int> = listOf(0)) {
     } else this
 }
 
+// 同名订阅、同秒重启也可能换掉整组节点。收到新报告前先隐藏旧确认框和图表。
+internal fun Overview.ownsDownload(profile: String, core: Long, target: String, route: String) =
+    phase == "running" && core > 0 && core == coreGeneration && profile == id &&
+        target.isNotEmpty() && target == group && route == mode
+
 internal class NetworkTools(private val client: ServiceClient, private val scope: CoroutineScope) {
+    private val generation = client.generation
     var network by mutableLongStateOf(0L)
     var checks by mutableStateOf<JSONObject?>(null)
     var bandwidth by mutableStateOf<JSONObject?>(null)
@@ -68,7 +74,7 @@ internal class NetworkTools(private val client: ServiceClient, private val scope
     }
     fun cancelSpeed() = command { client.request("cancel_bandwidth") }
     fun release() {
-        if (client.ready) {
+        if (client.ready && client.generation == generation) {
             client.send("cancel_checks")
             if (transfer || client.state.bandwidth) client.send("cancel_bandwidth")
         }
@@ -96,9 +102,10 @@ internal fun rememberNetworkTools(client: ServiceClient): NetworkTools {
     val scope = rememberCoroutineScope()
     val tools = remember(client, client.generation) { NetworkTools(client, scope) }
     DisposableEffect(tools) { onDispose { tools.release() } }
-    LaunchedEffect(state.group, state.id) { tools.page = ResultWindow() }
+    LaunchedEffect(state.group, state.id, state.coreGeneration, state.mode) { tools.page = ResultWindow() }
     LaunchedEffect(tools, client.generation, client.ready, network, state.connected, state.authorizing, state.id, state.node,
-        state.phase, state.mode, state.group, state.bandwidth, tools.refresh, tools.page) {
+        state.phase, state.mode, state.group, state.bandwidth, state.coreGeneration, state.providersRevision,
+        tools.refresh, tools.page) {
         tools.network = network
         if (!client.ready) { tools.checks = null; tools.bandwidth = null; return@LaunchedEffect }
         val epoch = client.generation

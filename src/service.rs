@@ -1327,7 +1327,12 @@ fn serve_with_geo(
                 &msg,
                 Message::MobileMaintenance(MobileMaintenance::Reset, _)
             );
+            let mut bandwidth_review = None;
             let msg = match msg {
+                Message::ReviewedBandwidth(name, auto, review) => {
+                    bandwidth_review = Some(review);
+                    Message::Bandwidth(Some((name, auto)))
+                }
                 Message::MobileCatalog(revision, _) | Message::MobileCancelUpdates(revision)
                     if revision != crate::session::library_results() =>
                 {
@@ -1502,6 +1507,7 @@ fn serve_with_geo(
                 #[cfg(any(target_os = "android", test))]
                 Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
                 Message::MobileMaintenance(..)
+                | Message::ReviewedBandwidth(..)
                 | Message::CheckProfile(_)
                 | Message::MobileCatalog(..)
                 | Message::MobileCancelUpdates(_)
@@ -1934,34 +1940,40 @@ fn serve_with_geo(
                     continue;
                 }
                 Message::Bandwidth(Some((name, auto))) => {
-                    if view.testing() {
-                        continue;
-                    }
-                    if let Some(c) = core.as_mut() {
-                        *view.bandwidth = crate::bandwidth::Report {
-                            group: name.clone(),
-                            ..Default::default()
-                        };
-                        match crate::bandwidth::Job::start(
+                    let outcome = if view.testing() || pending.is_some() || restoring.is_some() {
+                        Err(t().service.speed_busy)
+                    } else if let Some(c) = core.as_mut()
+                        && view.phase == Phase::Running
+                        && !view.recovery
+                        && !session.pending()
+                    {
+                        // Re-read Concord after dequeue, before the first byte of the download.
+                        crate::bandwidth::Job::start(
                             c,
                             &files,
                             name,
                             auto,
                             session.mode.tun(),
-                        ) {
-                            Ok(j) => {
-                                tasks.bandwidth = Some(j);
-                                view.bandwidth.running = true;
-                                view.bandwidth_auto = auto;
-                                view.bandwidth.message = t().service.speed_preparing.into();
-                            }
-                            Err(e) => {
-                                view.bandwidth.message = e.into();
-                                view.notice = Some(e.into());
-                                publish(&view, pending.is_some(), &updater);
-                                view.notice = None;
-                                continue;
-                            }
+                            &view,
+                            bandwidth_review,
+                        )
+                    } else {
+                        Err(t().service.start_first)
+                    };
+                    match outcome {
+                        Ok(job) => {
+                            *view.bandwidth = job.initial_report();
+                            view.bandwidth_auto = auto;
+                            tasks.bandwidth = Some(job);
+                        }
+                        Err(e) => {
+                            // Reject stale confirmations without clearing a valid previous chart.
+                            view.notice = Some(e.into());
+                            view.notice_success = Some(false);
+                            publish(&view, pending.is_some(), &updater);
+                            view.notice = None;
+                            view.notice_success = None;
+                            continue;
                         }
                     }
                 }

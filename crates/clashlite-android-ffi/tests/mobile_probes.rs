@@ -293,6 +293,21 @@ rules:
     reject(single("removed"), "invalid");
     reject(json!({"op":"delay","id":id,"group":"removed"}), "invalid");
     assert_eq!(page("")["group"], GROUP);
+    // Confirmations must not turn into a download when the user changes sources.
+    let speed = call(json!({"op":"bandwidth","group":GROUP,"offset":0}));
+    assert_eq!(speed["estimate"], 3 * clashlite::bandwidth::SIZE);
+    assert_eq!(speed["group"], GROUP);
+    let reviewed = {
+        let groups = session::groups().unwrap();
+        let group = groups.groups.iter().find(|g| g.name == GROUP).unwrap();
+        clashlite::bandwidth::Review::new(&session::status(), group, &groups)
+    };
+    assert_eq!(reviewed.key(), speed["key"]);
+    let speed_request = |confirmed| {
+        json!({"op":"run_bandwidth","group":GROUP,
+        "auto":true, "key":speed["key"],"confirmed":confirmed})
+    };
+    reject(speed_request(false), "invalid");
     assert_eq!(members(json!({})), [A, B, C]);
     assert_eq!(members(json!({"country":"JP"})), [A]);
     assert_eq!(members(json!({"search":"fast"})), [B]);
@@ -459,6 +474,11 @@ rules:
     // Simulate a message accepted before the switch and dequeued after it.
     use clashlite::{proxy::Request, service::Message};
     let previous = id.as_str().unwrap().parse::<u64>().unwrap();
+    let new_speed = call(json!({"op":"bandwidth","group":GROUP,"offset":0}));
+    assert_eq!(new_speed["estimate"], 2 * clashlite::bandwidth::SIZE);
+    assert_ne!(new_speed["key"], speed["key"]);
+    reject(speed_request(true), "stale");
+    session::send(Message::ReviewedBandwidth(GROUP.into(), true, reviewed));
     session::send(Message::ProfileProxy(
         previous,
         Request::Select(GROUP.into(), B.into()),
@@ -476,6 +496,12 @@ rules:
     let snapshot = call(json!({"op":"status"}));
     assert_eq!(snapshot["node"], A);
     assert_eq!(snapshot["favorite_count"], 0);
+    assert_eq!(snapshot["bandwidth"], false);
+    assert_eq!(
+        snapshot["notice"],
+        clashlite::i18n::t().bandwidth.group_changed
+    );
+    assert_eq!(session::status().bandwidth.group, "");
     call(json!({"op":"delay_node","id":current,"node":A}));
     let in_flight = probe(&b);
     until("new probe started", |s| s["testing_node"] == A);

@@ -45,6 +45,9 @@ pub struct Status {
     pub legacy_load: Option<LegacyLoad>,
     #[serde(default)]
     pub started_at: u64,
+    /// Two reloads can share a wall-clock second. Never reuse a pending test on a new core.
+    #[serde(default)]
+    pub core_generation: u64,
     #[serde(default)]
     pub proxy_started_at: u64,
     #[serde(default)]
@@ -130,6 +133,7 @@ impl Status {
     pub(crate) fn same_without_live_samples(&self, other: &Self) -> bool {
         self.legacy_load == other.legacy_load
             && self.started_at == other.started_at
+            && self.core_generation == other.core_generation
             && self.proxy_started_at == other.proxy_started_at
             && self.bandwidth == other.bandwidth
             && self.bandwidth_auto == other.bandwidth_auto
@@ -169,8 +173,10 @@ impl Status {
         self.bandwidth.running || self.delay_group.is_some() || self.delay_node.is_some()
     }
     pub(super) fn running(files: &Files, c: &Core) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             started_at: crate::subscriptions::now(),
+            core_generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             phase: Phase::Running,
             version: c.version.clone(),
             mode: c.mode,
@@ -238,6 +244,9 @@ pub enum Message {
     #[serde(skip)]
     CrashTestCore,
     Bandwidth(Option<(String, bool)>),
+    /// The in-process Android confirmation must survive the service queue.
+    #[serde(skip)]
+    ReviewedBandwidth(String, bool, crate::bandwidth::Review),
     Update(crate::updater::Action),
     Network(Mode),
     #[cfg(any(target_os = "android", test))]
@@ -434,6 +443,7 @@ mod tests {
         }
 
         changed!(started_at = 1);
+        changed!(core_generation = 1);
         changed!(proxy_started_at = 1);
         changed!(bandwidth_auto = true);
         changed!(delay_group = Some("synthetic-group".into()));

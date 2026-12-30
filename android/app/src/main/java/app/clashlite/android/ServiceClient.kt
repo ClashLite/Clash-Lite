@@ -36,7 +36,7 @@ internal data class Overview(
     val canRepair: Boolean = false, val canReset: Boolean = false,
     val legacyRetry: Long = 0L, val legacyHistoryFailed: Boolean = false,
     val removalTicket: Long = 0L,
-    val editFloor: Long = results
+    val editFloor: Long = results, val coreGeneration: Long = 0L
 ) {
     // Only the core can prove that the intervening results belong to other
     // profiles' timers. Missing boundary data keeps the strict revision check.
@@ -353,7 +353,8 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             networkEditable = obj.optBoolean("network_editable"), legacyRetry = obj.optLong("legacy_retry"),
             legacyHistoryFailed = obj.optBoolean("legacy_history_failed"),
             removalTicket = obj.optLong("removal_ticket"),
-            editFloor = obj.optLong("edit_floor", obj.optLong("results")))
+            editFloor = obj.optLong("edit_floor", obj.optLong("results")),
+            coreGeneration = obj.optLong("core_generation"))
         if (!state.needsLegacyRetry || state.legacyRetry != previous.legacyRetry) legacyRetrying = false
         statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
             ?.let { notices.value = it }

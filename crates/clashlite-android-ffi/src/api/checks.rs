@@ -2,6 +2,7 @@
 //! targets. Never retry a proxy request directly if the tunnel disappears.
 use super::{Message, Phase, Result, Status, projected_page, send};
 use clashlite::{
+    bandwidth::Review,
     ipinfo::Route,
     probes::{self, MEDIA, SITES},
     proxy::{Group, Snapshot},
@@ -173,28 +174,11 @@ fn shown_group<'a>(s: &Status, snapshot: Option<&'a Snapshot>, name: &str) -> Op
         .iter()
         .find(|g| g.name == name && g.shown(s.mode) && !g.members.is_empty())
 }
-// Bind the confirmation to the displayed group, including same-size profile changes.
-// This in-memory identifier is not a security token and is never persisted.
-fn selection_key(s: &Status, g: &Group) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    (
-        s.started_at,
-        &s.yaml,
-        &g.name,
-        &g.kind,
-        &g.members,
-        &g.now,
-        g.fixed,
-    )
-        .hash(&mut hash);
-    hash.finish().to_string()
-}
 pub(super) fn bandwidth(s: &Status, name: &str, offset: usize) -> Value {
     let snapshot = session::groups();
     let group = shown_group(s, snapshot.as_deref(), name);
     let report = &s.bandwidth;
-    let matched = report.group == name;
+    let matched = group.is_some_and(|g| report.matches(s, g));
     let mut rows = if matched {
         report.rates.iter().collect::<Vec<_>>()
     } else {
@@ -209,10 +193,23 @@ pub(super) fn bandwidth(s: &Status, name: &str, offset: usize) -> Value {
     let count = group.map(|g| g.members.len()).unwrap_or(0);
     data["estimate"] = (count as u64 * clashlite::bandwidth::SIZE).into();
     data["members"] = count.into();
-    data["key"] = group.map(|g| selection_key(s, g)).into();
+    data["key"] = group
+        .zip(snapshot.as_deref())
+        .map(|(g, snap)| Review::new(s, g, snap).key())
+        .into();
+    data["group"] = group.map(|g| g.name.as_str()).into();
+    data["active"] = s
+        .library
+        .cards
+        .iter()
+        .find(|c| c.active)
+        .map(|c| c.id.to_string())
+        .into();
+    data["mode"] = s.mode.as_str().into();
+    data["core_generation"] = s.core_generation.into();
     data["selectable"] = group.is_some_and(Group::selectable).into();
     data["running"] = report.running.into();
-    data["message"] = if matched || report.running {
+    data["message"] = if matched {
         report.message.clone().into()
     } else {
         Value::Null
@@ -227,11 +224,11 @@ fn valid(
     auto: bool,
     confirmed: bool,
     key: &str,
-) -> Result<()> {
+) -> Result<Review> {
     if !confirmed {
         return Err("invalid");
     }
-    if s.phase != Phase::Running || s.tun_authorizing {
+    if s.phase != Phase::Running || s.tun_authorizing || s.proxy_authorizing || s.recovery {
         return Err("offline");
     }
     if s.testing() || s.library.busy || CHECKS.lock().expect("checks").workers > 0 {
@@ -241,10 +238,11 @@ fn valid(
     if !g.selectable() && auto {
         return Err("invalid");
     }
-    if selection_key(s, g) != key {
+    let review = Review::new(s, g, snapshot.ok_or("stale")?);
+    if review.key() != key {
         return Err("stale");
     }
-    Ok(())
+    Ok(review)
 }
 pub(super) fn begin_bandwidth(
     s: &Status,
@@ -253,8 +251,8 @@ pub(super) fn begin_bandwidth(
     confirmed: bool,
     key: &str,
 ) -> Result<Value> {
-    valid(s, session::groups().as_deref(), &name, auto, confirmed, key)?;
-    Ok(send(Message::Bandwidth(Some((name, auto)))))
+    let review = valid(s, session::groups().as_deref(), &name, auto, confirmed, key)?;
+    Ok(send(Message::ReviewedBandwidth(name, auto, review)))
 }
 #[cfg(test)]
 mod tests;

@@ -306,9 +306,18 @@ struct ProfileDnsHints {
     ipv6: Option<bool>,
 }
 
-fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, ProfileDnsHints)> {
+/// Resolve inherited node fields before validating, filtering or masking a profile.
+pub(crate) fn merged_profile(raw: &str) -> Result<Value> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
+    if !v.is_mapping() {
+        return Err(invalid());
+    }
     v.apply_merge().map_err(|_| invalid())?;
+    Ok(v)
+}
+
+fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, ProfileDnsHints)> {
+    let mut v = merged_profile(raw)?;
     // Nodes and selectors share Concord's target namespace after YAML merges.
     let mut names = std::collections::HashSet::new();
     for key in ["proxies", "proxy-groups"] {
@@ -929,6 +938,31 @@ fn android_backend(config: &Value, relay: bool, lookup: bool) -> Result<bool> {
     Ok(!relay || requires_android_tun(config))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Launch {
+    Primary,
+    Bandwidth,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Launch {
+    fn android_runtime(
+        self,
+        config: &mut Value,
+        hints: ProfileDnsHints,
+        capabilities: impl FnOnce() -> Result<(bool, bool)>,
+    ) -> Result<bool> {
+        // The disposable controller listens on loopback only. It never owns a
+        // system interface or the process-wide engine of the running VPN.
+        if self == Self::Bandwidth {
+            return Ok(false);
+        }
+        prepare_android_dns(config, hints);
+        let (relay, lookup) = capabilities()?;
+        android_backend(config, relay, lookup)
+    }
+}
+
 #[cfg(any(target_os = "android", test))]
 fn android_needs_owner(config: &Value) -> bool {
     fn identity(kind: &str) -> bool {
@@ -1163,11 +1197,7 @@ pub fn redacted_profile(raw: &str) -> Result<String> {
     if raw.len() > crate::subscriptions::document::MAX_BYTES {
         return Err(crate::i18n::t().proxy.too_large);
     }
-    let mut value: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
-    if !value.is_mapping() {
-        return Err(invalid());
-    }
-    value.apply_merge().map_err(|_| invalid())?;
+    let mut value = merged_profile(raw)?;
     redact_value(&mut value);
     serde_yaml::to_string(&value).map_err(|_| invalid())
 }
@@ -1282,6 +1312,20 @@ impl Core {
         mode: Option<crate::proxy::ProxyMode>,
         raw: &str,
     ) -> Result<Self> {
+        Self::launch(files, dir, mode, raw, Launch::Primary)
+    }
+
+    pub(crate) fn start_bandwidth_probe(files: &Files, dir: &Path, raw: &str) -> Result<Self> {
+        Self::launch(files, dir, None, raw, Launch::Bandwidth)
+    }
+
+    fn launch(
+        files: &Files,
+        dir: &Path,
+        mode: Option<crate::proxy::ProxyMode>,
+        raw: &str,
+        _purpose: Launch,
+    ) -> Result<Self> {
         let guard = free()?;
         let addr = guard.local_addr().map_err(|_| no_port())?;
         let mut bytes = [0; 32];
@@ -1314,8 +1358,10 @@ impl Core {
         if let Some(routes) = files.profiles.routes() {
             crate::routing::overlay_in(&mut v, routes, dir)?;
         }
-        #[cfg(target_os = "android")]
-        prepare_android_dns(&mut v, _hints);
+        #[cfg(all(target_os = "android", not(test)))]
+        let native_tun = _purpose.android_runtime(&mut v, _hints, || {
+            crate::platform::android::EmbeddedCore::tunnel_capabilities().map_err(|_| lost())
+        })?;
         let bundled_geo = files
             .bundled_geo
             .as_deref()
@@ -1376,12 +1422,6 @@ impl Core {
                 Process::spawn_capable(&mut privileged)?
             }
             None => Process::spawn(&mut cmd)?,
-        };
-        #[cfg(all(target_os = "android", not(test)))]
-        let native_tun = {
-            let (relay, lookup) = crate::platform::android::EmbeddedCore::tunnel_capabilities()
-                .map_err(|_| lost())?;
-            android_backend(&v, relay, lookup)?
         };
         #[cfg(all(target_os = "android", not(test)))]
         let mut process = if native_tun {
@@ -1699,6 +1739,27 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             assert!(watch.expired(at(6_001), mobile));
         }
         assert!(TrafficWatch::new(start).expired(at(18_650), false));
+    }
+
+    #[test]
+    fn android_bandwidth_uses_a_child_while_the_primary_owns_the_tunnel() {
+        let probe = "mixed-port: 7891\nproxies: [{name: C, type: socks5, server: 127.0.0.1, port: 9000}]\nproxy-groups: [{name: Pick, type: select, proxies: [C]}]\nrules: ['MATCH,Pick']";
+        for relay in [false, true] {
+            let mut live: Value = serde_yaml::from_str(probe).unwrap();
+            let mut auxiliary = live.clone();
+            let embedded = Launch::Primary
+                .android_runtime(&mut live, ProfileDnsHints::default(), || Ok((relay, true)))
+                .unwrap();
+            assert!(embedded && requires_android_tun(&live));
+            let held = Launch::Bandwidth
+                .android_runtime(&mut auxiliary, ProfileDnsHints::default(), || {
+                    panic!("a bandwidth child must not request a TUN")
+                })
+                .unwrap();
+            assert!(!held);
+            assert!(auxiliary.get("dns").is_none());
+            assert_eq!(auxiliary["proxy-groups"], live["proxy-groups"]);
+        }
     }
 
     #[test]

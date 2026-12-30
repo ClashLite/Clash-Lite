@@ -904,7 +904,12 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
         .iter()
         .find(|g| g.name == choice)
         .or_else(|| eligible.first());
-    let mut rates: Vec<_> = s.bandwidth.rates.iter().collect();
+    let matching_report = current.is_some_and(|g| s.bandwidth.matches(&s, g));
+    let mut rates: Vec<_> = if matching_report {
+        s.bandwidth.rates.iter().collect()
+    } else {
+        Vec::new()
+    };
     rates.sort_by_key(|(_, rate)| std::cmp::Reverse(**rate));
     let max_rate = rates.first().map(|(_, r)| **r).unwrap_or(0);
     let speed_summary = if open_tools[0] {
@@ -971,7 +976,7 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
     } else if s.delay_group.is_some() {
         speed_content = speed_content.child(subtle(p.delay_running));
     }
-    if s.bandwidth.running && !s.bandwidth.message.is_empty() {
+    if matching_report && s.bandwidth.running && !s.bandwidth.message.is_empty() {
         speed_content = speed_content.child(subtle(s.bandwidth.message.clone()));
     }
     let speed_footer = if let Some(group) = current {
@@ -1050,7 +1055,7 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
     let has_speed_content = !rates.is_empty()
         || current.is_none()
         || s.delay_group.is_some()
-        || (s.bandwidth.running && !s.bandwidth.message.is_empty());
+        || (matching_report && s.bandwidth.running && !s.bandwidth.message.is_empty());
     let speed_body = if has_speed_content {
         speed_content
             .child(divider())

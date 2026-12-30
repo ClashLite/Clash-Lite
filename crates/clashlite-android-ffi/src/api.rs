@@ -969,6 +969,7 @@ fn dispatch(call: Call) -> Result<Value> {
                 summary["upgrade"] = upgrade::state(&s);
             }
             summary["rev"] = revision.into();
+            summary["core_generation"] = s.core_generation.into();
             summary["providers_rev"] = session::providers_rev().into();
             summary["rules_rev"] = session::rules_rev().into();
             summary["results"] = library_version.into();

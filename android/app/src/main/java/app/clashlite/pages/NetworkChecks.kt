@@ -77,12 +77,14 @@ internal fun MediaChecks(client: ServiceClient, tools: NetworkTools) {
 internal fun BandwidthPanel(client: ServiceClient, tools: NetworkTools) {
     val state = client.state
     val data = tools.bandwidth ?: return
+    if (!state.ownsDownload(data.text("active"), data.optLong("core_generation"),
+            data.text("group"), data.text("mode"))) return
     val group = state.group
     val key = data.text("key")
     val running = state.bandwidth || data.optBoolean("running")
     val enabled = client.ready && !state.testing && !state.busy && !tools.loading && !tools.checking && key.isNotBlank()
-    var auto by remember(key) { mutableStateOf(false) }
-    var asking by remember(key) { mutableStateOf(false) }
+    var auto by remember(key, state.node, tools.network) { mutableStateOf(false) }
+    var asking by remember(key, state.node, tools.network) { mutableStateOf(false) }
     val rows = data.array("rows").objects()
     SectionPanel(R.drawable.ic_flash, tr(R.string.probe_bandwidth), action = {
         if (running) LiteTool(tools::cancelSpeed, enabled = client.ready && !tools.loading) { Text(tr(R.string.cancel)) }
