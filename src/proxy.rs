@@ -113,6 +113,25 @@ pub struct Snapshot {
     pub nodes: BTreeMap<String, Node>,
     pub mode: ProxyMode,
 }
+
+impl Snapshot {
+    /// Trims deserialization over-allocation before a snapshot is stored long-term.
+    pub fn shrink_to_fit(&mut self) {
+        self.groups.shrink_to_fit();
+        for g in &mut self.groups {
+            g.name.shrink_to_fit();
+            g.kind.shrink_to_fit();
+            g.now.shrink_to_fit();
+            g.members.shrink_to_fit();
+            for m in &mut g.members {
+                m.shrink_to_fit();
+            }
+        }
+        for node in self.nodes.values_mut() {
+            node.kind.shrink_to_fit();
+        }
+    }
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Choices {
     pub mode: Option<String>,

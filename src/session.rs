@@ -411,6 +411,7 @@ impl State {
 /// retain connection lists, parsed rules, provider lists, or debug core logs.
 pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
+    crate::delay_cache::flush_and_unload();
     crate::platform::trim_memory();
 }
 pub static INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -772,6 +773,7 @@ impl State {
                     // The delay cache is synced by `note_groups` before the
                     // session lock is taken, so lock-held code never serializes
                     // or waits on filesystem I/O here.
+                    snap.shrink_to_fit();
                     self.groups = Some(Arc::new(snap));
                     bump(&CH_GROUPS);
                 }
@@ -1559,6 +1561,7 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
     }
     drop(state);
     if !visible {
+        crate::delay_cache::flush_and_unload();
         crate::platform::trim_memory();
     }
     // Flows and logs are dropped on page switch, so re-entering them must

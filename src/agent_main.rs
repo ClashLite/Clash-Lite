@@ -183,7 +183,7 @@ fn main() {
         return;
     }
     std::fs::create_dir_all(&dir).expect("local storage");
-    delay_cache::init(&dir);
+    delay_cache::configure(&dir);
 
     let lock_dir = mac_lite::agent_dir(&dir);
     std::fs::create_dir_all(&lock_dir).expect("agent lock directory");
