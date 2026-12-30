@@ -289,6 +289,91 @@ fn LogPreview() -> impl IntoElement {
         .child(dynamic(move || pages::logs::logs(inputs)))
 }
 
+#[component]
+fn FullLogPreview() -> impl IntoElement {
+    let inputs = Inputs::new();
+    let rev = signal(0);
+    view()
+        .flex_1()
+        .child(
+            button()
+                .on_press(move || rev.set(rev.get_untracked() + 1))
+                .child(text("refresh fixture")),
+        )
+        .child(pages::logs::logs_with(inputs, rev))
+}
+
+#[test]
+fn log_append_mount_work() {
+    use nsh_core::MountItem;
+    let _session = preview_session();
+    let entry = |time| clashlite::logs::Entry {
+        time,
+        level: clashlite::logs::Level::Info,
+        text: format!("fixture-{time:04}"),
+    };
+    for size in [200, 1000] {
+        session::clear();
+        session::note_core_logs((0..size).map(entry).collect());
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FullLogPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for(&entry(size - 1).text).unwrap();
+        for _ in 1..size / 200 {
+            app.press(t().common.show_more).unwrap();
+        }
+        app.settle();
+        let counts = std::sync::Arc::new(std::sync::Mutex::new([0usize; 8]));
+        let observed = counts.clone();
+        app.observe(move |_, batch| {
+            let mut counts = observed.lock().unwrap();
+            counts[0] += 1;
+            for op in &batch.items {
+                counts[match op {
+                    MountItem::Create { .. } => 1,
+                    MountItem::Insert { .. } => 2,
+                    MountItem::Remove { .. } => 3,
+                    MountItem::Delete { .. } => 4,
+                    MountItem::Frame { .. } => 5,
+                    MountItem::Text { .. } => 6,
+                    _ => 7,
+                }] += 1;
+            }
+        });
+        for step in 0..=30 {
+            let next = size + step;
+            session::note_core_logs(vec![entry(next)]);
+            let start = std::time::Instant::now();
+            app.press("refresh fixture").unwrap();
+            app.wait_for(&entry(next).text).unwrap();
+            let micros = start.elapsed().as_micros();
+            app.settle();
+            let ops = std::mem::take(&mut *counts.lock().unwrap());
+            let rows = app
+                .screen()
+                .texts()
+                .iter()
+                .filter(|s| s.starts_with("fixture-"))
+                .count();
+            println!(
+                "LOG_SAMPLE,{size},{step},{micros},{rows},{},{},{},{},{},{},{},{},{}",
+                app.screen().layout_nodes().len(),
+                ops[0],
+                ops[1],
+                ops[2],
+                ops[3],
+                ops[4],
+                ops[5],
+                ops[6],
+                ops[7]
+            );
+        }
+    }
+    session::clear();
+}
+
 #[test]
 fn log_repeats_expand_and_pause_preserves_the_display() {
     let _session = preview_session();
