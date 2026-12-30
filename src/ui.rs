@@ -1121,6 +1121,7 @@ impl SettingsSnapshot {
         if old.language != new.language
             || old.dark != new.dark
             || old.accent != new.accent
+            || old.ui_backend != new.ui_backend
             || old.global_shortcuts != new.global_shortcuts
             || old.shortcuts != new.shortcuts
             || old.keep_in_dock != new.keep_in_dock
