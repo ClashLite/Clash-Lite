@@ -256,13 +256,6 @@ pub enum Message {
     Restore(PathBuf),
     #[serde(skip)]
     RestoreBundle(Box<crate::backup::Bundle>),
-    #[serde(skip)]
-    MigrateStorage {
-        to_portable: bool,
-        exe_dir: PathBuf,
-        default_dir: PathBuf,
-        reply: async_channel::Sender<Result<(), String>>,
-    },
     Geo(GeoRequest),
     Quit,
 }

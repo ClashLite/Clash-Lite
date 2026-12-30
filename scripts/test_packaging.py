@@ -133,6 +133,7 @@ def make_synthetic_linux_zip(dest, *, executable=True, tamper_core=False):
             z.write(package.ROOT / rel, dest_name)
         for notice_name, text in package.notice_texts().items():
             z.writestr(notice_name, text)
+        z.writestr("data/", "")
     return core_sha, geo_map
 
 
@@ -197,6 +198,7 @@ class PackageVerificationTests(unittest.TestCase):
                         z.write(package.ROOT / rel, dest_name)
                     for notice_name, text in package.notice_texts().items():
                         z.writestr(notice_name, text)
+                    z.writestr("data/", "")
                     if include_font:
                         for _, dest_name in package.WINDOWS_ASSET_FILES:
                             z.writestr(dest_name, b"synthetic-font")
@@ -856,6 +858,7 @@ class InstallerBuilderTests(unittest.TestCase):
             self.assertIn(f"{stem}/install-desktop.sh", names)
             self.assertIn(f"{stem}/uninstall-desktop.sh", names)
             self.assertIn(f"{stem}/icon.png", names)
+            self.assertIn(f"{stem}/data", names)
 
     def test_linux_appdir_is_not_tied_to_a_distro(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -863,7 +866,9 @@ class InstallerBuilderTests(unittest.TestCase):
             stage.mkdir()
             (stage / "clashlite").write_bytes(b"app")
             (stage / "concord").write_bytes(b"core")
+            (stage / "data").mkdir()
             appdir = installer.stage_linux_appdir(stage, Path(tmp) / "ClashLite.AppDir")
+            self.assertFalse((appdir / "usr/bin/data").exists())
             desktop = (appdir / "clashlite.desktop").read_text(encoding="utf-8")
             self.assertNotIn("Ubuntu", desktop)
             self.assertIn("Exec=clashlite", desktop)
