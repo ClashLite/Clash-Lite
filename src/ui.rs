@@ -135,9 +135,9 @@ struct Inputs {
     /// Multi-select level bitmask for Core logs (`DEBUG=1, INFO=2, WARN=4, ERROR=8`).
     /// Defaults to `INFO | WARN | ERROR` so `DEBUG` stays off until requested.
     log_core_levels: Signal<u8>,
-    log_snapshot: Signal<Option<pages::logs::Snapshot>>,
+    log_snapshot: Signal<Option<session::LogSnapshot>>,
     log_ascending: Signal<bool>,
-    log_expanded: Signal<Option<(u64, String, String)>>,
+    log_expanded: Signal<Option<u64>>,
     proxy_search_open: Signal<bool>,
     proxy_search_focus: Signal<u64>,
     selected_group: Signal<String>,

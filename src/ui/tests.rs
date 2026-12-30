@@ -286,7 +286,7 @@ fn LogPreview() -> impl IntoElement {
     let inputs = Inputs::new();
     view()
         .flex_1()
-        .child(dynamic(move || pages::logs::logs(inputs)))
+        .child(pages::logs::logs_with(inputs, signal(0)))
 }
 
 #[component]
@@ -357,6 +357,8 @@ fn log_append_mount_work() {
                 .iter()
                 .filter(|s| s.starts_with("fixture-"))
                 .count();
+            assert!((1..100).contains(&rows), "mounted {rows} of {size}");
+            assert!(ops[1] < 100 && ops[4] < 100, "unexpected rebuild: {ops:?}");
             println!(
                 "LOG_SAMPLE,{size},{step},{micros},{rows},{},{},{},{},{},{},{},{},{}",
                 app.screen().layout_nodes().len(),
@@ -370,7 +372,57 @@ fn log_append_mount_work() {
                 ops[7]
             );
         }
+        app.wheel(
+            "id:logs-scroll",
+            nsh_core::geometry::point(px(0.), px(100_000.)),
+        )
+        .unwrap();
+        app.wait_for("fixture-0031").unwrap();
+        if size == 200 {
+            app.press(t().common.show_more).unwrap();
+            app.wheel(
+                "id:logs-scroll",
+                nsh_core::geometry::point(px(0.), px(100_000.)),
+            )
+            .unwrap();
+            app.wait_for("fixture-0000").unwrap();
+        }
+        app.wheel(
+            "id:logs-scroll",
+            nsh_core::geometry::point(px(0.), px(-100_000.)),
+        )
+        .unwrap();
+        app.wait_for(&entry(size + 30).text).unwrap();
+        app.type_text("id:logs-search", "fixture-0042").unwrap();
+        app.wait_for("fixture-0042").unwrap();
+        assert!(!app.shows(&entry(size + 30).text));
     }
+    session::clear();
+}
+
+#[test]
+fn identical_log_runs_expand_independently() {
+    let _session = preview_session();
+    session::clear();
+    let entries =
+        ["same", "same", "separator", "same", "same", "same"].map(|text| clashlite::logs::Entry {
+            time: 42,
+            level: clashlite::logs::Level::Info,
+            text: text.into(),
+        });
+    session::note_core_logs(entries.into());
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("×3").unwrap();
+    app.press("×3").unwrap();
+    app.settle();
+    assert_eq!(app.screen().count("text:same").unwrap(), 4);
+    app.press("×2").unwrap();
+    app.settle();
+    assert_eq!(app.screen().count("text:same").unwrap(), 3);
     session::clear();
 }
 
@@ -3060,7 +3112,7 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
             .w_full()
             .h_full()
             .p_4()
-            .child(pages::logs::logs(inputs))
+            .child(pages::logs::logs_with(inputs, signal(0)))
     }
 
     let config = nsh_engine::EngineConfig {
