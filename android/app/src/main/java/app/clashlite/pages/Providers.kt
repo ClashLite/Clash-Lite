@@ -59,8 +59,11 @@ private suspend fun readFeeds(client: ServiceClient, id: String, pages: Int): Fe
     }
 }
 
+internal class ProviderEntry(val problem: Boolean, val open: () -> Unit)
+
+// 将请求和详情页放在下拉菜单之外。关闭菜单时保留来源状态及正在进行的刷新。
 @Composable
-internal fun ProviderButton(client: ServiceClient) {
+internal fun ProviderAccess(client: ServiceClient, anchor: @Composable (ProviderEntry?) -> Unit) {
     val state = client.state
     val id = state.id
     val scope = rememberCoroutineScope()
@@ -98,16 +101,12 @@ internal fun ProviderButton(client: ServiceClient) {
         }
         pending = null
     }
-    if (feeds.count > 0 || feeds.error.isNotBlank()) {
-        val problem = feeds.empty > 0 || feeds.error.isNotBlank()
-        LiteTool({ opened = true }, tone = Tone.Link) {
-            Text(tr(R.string.mobile_feeds) + if (feeds.count > 0) " · ${feeds.count}" else "",
-                color = if (problem) palette.error else LocalContentColor.current, maxLines = 1)
-        }
-    }
+    val problem = feeds.empty > 0 || feeds.error.isNotBlank() || feeds.warning.isNotBlank()
+    anchor(if (feeds.count > 0 || problem) ProviderEntry(problem) { opened = true } else null)
     if (!opened) return
     val locked = feeds.busy.isNotEmpty() || pending != null || state.busy
-    LiteSheet(tr(R.string.mobile_feeds_title), close = { opened = false }, leading = {
+    val title = tr(R.string.mobile_feeds_title) + if (feeds.count > 0) " · ${feeds.count}" else ""
+    LiteSheet(title, close = { opened = false }, leading = {
         IconTool(R.drawable.ic_refresh, tr(R.string.refresh), enabled = !locked) {
             client.send("reload_providers", "id" to id) { reload++ }
         }
@@ -115,7 +114,9 @@ internal fun ProviderButton(client: ServiceClient) {
         if (feeds.warning.isNotBlank()) Caption(feeds.warning, palette.error)
         else if (feeds.error.isNotBlank()) Caption(feeds.error, palette.error)
         else if (feeds.empty > 0) Caption(tr(R.string.mobile_feed_problem), palette.onSurfaceVariant)
-        if (feeds.rows.isEmpty() && feeds.error.isEmpty()) Caption(tr(R.string.mobile_loading))
+        if (feeds.rows.isEmpty() && feeds.error.isEmpty() && feeds.warning.isEmpty()) {
+            Caption(tr(if (feeds.count == 0) R.string.mobile_none else R.string.mobile_loading))
+        }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
             itemsIndexed(feeds.rows, key = { _, row -> row.key }) { index, row ->
                 if (index != 0) SettingDivider()

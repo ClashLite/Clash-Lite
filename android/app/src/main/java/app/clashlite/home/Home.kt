@@ -11,8 +11,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource as tr
@@ -182,8 +180,9 @@ internal fun homeStageHeight(available: Dp): Dp =
 internal fun homeMapLift(stage: Dp): Dp =
     ((stage - 520.dp) * .15f).coerceIn(0.dp, 12.dp)
 
-internal val ColorScheme.homeNodeFill: Color
-    get() = if (isDark) Color.Black.copy(alpha = .22f).compositeOver(background) else primaryContainer
+// 首页节点栏直接位于页面上，沿用同层选择器的底色和前景，展开只改变底色。
+internal fun ColorScheme.homeNodeColors(expanded: Boolean) =
+    selectColors(enabled = true, highlighted = expanded, onCanvas = true)
 
 // 小屏上优先保留输入、分组和首行，下面的五项导航始终保留。
 internal fun enoughRoomForNodeStrip(available: Dp) =
@@ -221,8 +220,7 @@ private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
         state.node.isNotBlank() -> flaggedNodeLabel(state.node, state.region)
         else -> tr(R.string.mobile_select_exit)
     }
-    val fill = palette.homeNodeFill
-    val ink = if (palette.isDark) palette.onSurface else palette.onPrimaryContainer
+    val (ink, fill) = palette.homeNodeColors(expanded)
     val interactions = remember { MutableInteractionSource() }
     Row(Modifier.fillMaxWidth().clip(CircleShape)
         .componentSurface(ComponentPart.Select, CircleShape, fill, interactions, active = expanded) { background(fill) }
@@ -236,6 +234,6 @@ private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (!direct && state.node.isNotEmpty()) DelayLabel(state.nodeDelay)
         Glyph(if (expanded) R.drawable.ic_arrow_down_01 else R.drawable.ic_arrow_up_01,
-            size = 16.dp, tint = if (palette.isDark) palette.onSurfaceVariant else ink)
+            size = 16.dp)
     }
 }

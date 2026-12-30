@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.*
 import androidx.core.net.toUri
 import app.clashlite.BuildConfig
 import app.clashlite.R
+import app.clashlite.android.officialBuild
 import app.clashlite.android.ServiceClient
 import app.clashlite.ui.*
 
@@ -28,14 +29,15 @@ internal fun SoftwareInfo(client: ServiceClient) {
             Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(48.dp))
             Column(Modifier.weight(1f)) {
                 Text("ClashLite", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Caption(tr(R.string.mobile_app_version, BuildConfig.VERSION_NAME))
+                val label = if (officialBuild) R.string.mobile_release_version else R.string.mobile_app_version
+                Caption(tr(label, BuildConfig.VERSION_NAME))
             }
             UpdateButton(client)
         }
         UpdateSettings(client)
         SettingDivider()
         SettingRow(tr(R.string.about_core)) {
-            ValueTag(listOf("Concord", state.version).filter { it.isNotBlank() }.joinToString(" "))
+            ValueTag(listOf("Concord", state.version).filter { it.isNotBlank() }.joinToString(" "), TagTone.Muted)
         }
         SettingDivider()
         SettingRow(tr(R.string.about_ui)) { ValueTag("Jetpack Compose", TagTone.Muted) }
@@ -43,7 +45,7 @@ internal fun SoftwareInfo(client: ServiceClient) {
         SettingRow("Android") { ValueTag(android.os.Build.VERSION.RELEASE, TagTone.Muted) }
         SettingDivider()
         SettingRow(tr(R.string.mobile_licenses), open = { licenses = true }) {
-            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
         }
     }
     if (licenses) LicenseSheet { licenses = false }
@@ -77,23 +79,16 @@ internal fun ProjectLinks(client: ServiceClient) {
 
 @Composable
 private fun ProjectLink(title: Int, mark: Int, destination: String, open: () -> Unit) {
-    val ink = when (mark) {
-        R.drawable.mark_github -> palette.onSurface
-        R.drawable.mark_telegram -> if (palette.isDark) androidx.compose.ui.graphics.Color(0xff63c7ff)
-            else androidx.compose.ui.graphics.Color(0xff087eb7)
-        R.drawable.ic_layers -> palette.tertiary
-        else -> palette.primary
-    }
     Row(Modifier.fillMaxWidth().optionHover().clickable(role = Role.Button, onClick = open)
         .heightIn(min = SettingHeight).padding(horizontal = 3.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-            Glyph(mark, size = 22.dp, tint = ink)
+            Glyph(mark, size = 22.dp)
         }
         Column(Modifier.weight(1f)) {
             Text(tr(title), fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Caption(destination)
         }
-        Glyph(R.drawable.ic_arrow_up_right, size = 16.dp, tint = palette.onSurfaceVariant)
+        Glyph(R.drawable.ic_arrow_up_right, size = 16.dp)
     }
 }

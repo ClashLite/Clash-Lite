@@ -169,9 +169,9 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
                     Column(Modifier.weight(1f).clickable(onClickLabel = tr(R.string.log_full)) { openLine(item, false) },
                         verticalArrangement = Arrangement.spacedBy(CardContentGap)) {
                         val color = when (item.level) {
-                            "ERROR" -> palette.error
-                            "WARN" -> palette.tertiary
-                            else -> palette.primary
+                            "ERROR" -> readableInk(palette.error, palette.surface)
+                            "WARN" -> readableInk(palette.amber, palette.surface)
+                            else -> palette.onSurfaceVariant
                         }
                         Text(clock.format(Date(item.time * 1000)) + "   " + item.level,
                             fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = color)
@@ -215,20 +215,20 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
             SettingRow(tr(if (core) R.string.log_export_core else R.string.log_export_app),
                 tr(R.string.log_source_scope),
                 open = { write(ReportFilter(query, snapshot.frame, source = true)); showActions = false }) {
-                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
             }
             SettingDivider()
         }
         if (snapshot != null && snapshot.total > 0) {
             SettingRow(tr(R.string.log_filtered), quantityText(R.plurals.log_filtered_note, snapshot.total),
                 open = { write(ReportFilter(query, snapshot.frame)); showActions = false }) {
-                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
             }
             SettingDivider()
         }
         SettingRow(tr(R.string.log_diagnostic_export), tr(R.string.log_diagnostic_privacy),
             open = { write(null); showActions = false }) {
-            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
         }
         SettingDivider()
         SheetAction(R.drawable.ic_delete_02, tr(R.string.log_all_clear), danger = true) {

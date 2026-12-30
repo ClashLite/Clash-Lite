@@ -1,13 +1,13 @@
 package app.clashlite.ui
 
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.layer.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import app.clashlite.R
 import kotlin.math.*
@@ -36,6 +38,20 @@ enum class Page(val title: Int, val icon: Int) {
     Profiles(R.string.profiles, R.drawable.ic_profile_card),
     Rules(R.string.rules, R.drawable.ic_filter),
     More(R.string.mobile_more, R.drawable.ic_more)
+}
+
+internal fun activePage(page: Page, menu: Boolean) = if (menu) Page.More else page
+
+internal fun ColorScheme.navigationIcon(selected: Boolean): Color = if (selected) primary else iconInk
+
+// 图标下有独立的高对比标签。正常色卡保留浅底，避免亮色选项突然出现黑色胶囊。
+internal fun ColorScheme.navigationIndicator(): Color {
+    if (primary.contrastAgainst(primaryContainer) >= 2f) return primaryContainer
+    val faint = primary.copy(alpha = .04f).compositeOver(surface)
+    if (primary.contrastAgainst(faint) >= 2f) return faint
+    // 纯白配浅底、纯黑配深底等冲突只调整衬底，不改图标。
+    val neutral = if (isDark) Color(0xff333333) else Color(0xffe8e8e8)
+    return readableInk(neutral, primary, minimum = 3f)
 }
 
 @Composable
@@ -84,9 +100,10 @@ fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (
 @Composable
 private fun Track(page: Page, rail: Boolean, menu: Boolean, go: (Page) -> Unit) {
     val pages = Page.entries
+    val active = activePage(page, menu)
     val select by rememberUpdatedState(go)
     var drag by remember(rail) { mutableStateOf<Float?>(null) }
-    val position by animateFloatAsState(drag ?: page.ordinal.toFloat(),
+    val position by animateFloatAsState(drag ?: active.ordinal.toFloat(),
         spring(.79f, if (drag == null) 490f else 1700f), label = "position")
     val stretch by animateFloatAsState(if (drag == null) 0f else 1f, spring(.58f, 420f), label = "stretch")
     val gestures = if (rail) Modifier else Modifier.pointerInput(Unit) {
@@ -100,7 +117,8 @@ private fun Track(page: Page, rail: Boolean, menu: Boolean, go: (Page) -> Unit) 
     BoxWithConstraints(Modifier.fillMaxSize().then(gestures).selectableGroup()) {
         val w = if (rail) maxWidth else maxWidth / pages.size
         val h = if (rail) maxHeight / pages.size else maxHeight
-        val indicator = palette.primaryContainer
+        val colors = palette
+        val indicator = remember(colors) { colors.navigationIndicator() }
         Spacer(Modifier.size(w, h).padding(horizontal = 1.dp).graphicsLayer {
             translationX = if (rail) 0f else position * w.toPx()
             translationY = if (rail) position * h.toPx() else 0f
@@ -110,11 +128,11 @@ private fun Track(page: Page, rail: Boolean, menu: Boolean, go: (Page) -> Unit) 
             background(indicator, CircleShape)
         })
         pages.forEachIndexed { i, item ->
-            val selected = item == page
-            val tint by animateColorAsState(if (selected || menu && item == Page.More) palette.onPrimaryContainer else palette.onSurfaceVariant,
-                tween(160), label = "tabInk")
+            val selected = item == active
+            val tint = if (selected) colors.accentText(indicator) else colors.iconInk
             // “更多”始终打开菜单，即使当前就在其中一个工具页。
-            val action = if (item == Page.More) Modifier.clickable(role = Role.Button) { go(item) }
+            val action = if (item == Page.More) Modifier.semantics { this.selected = selected }
+                .clickable(role = Role.Button) { go(item) }
                 else Modifier.selectable(selected, role = Role.Tab) { go(item) }
             Box(Modifier.offset(if (rail) 0.dp else w * i, if (rail) h * i else 0.dp)
                 .size(w, h).clip(CircleShape).then(action)
@@ -123,7 +141,7 @@ private fun Track(page: Page, rail: Boolean, menu: Boolean, go: (Page) -> Unit) 
                     scaleY = scaleX
                 }, contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Glyph(item.icon, size = 19.dp, tint = tint)
+                    NavigationGlyph(item, selected)
                     BasicText(stringResource(item.title), maxLines = 1, softWrap = false,
                         style = TextStyle(color = tint, lineHeight = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),

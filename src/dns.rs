@@ -133,10 +133,23 @@ fn needs_bootstrap(s: &str) -> bool {
 }
 
 fn valid_pattern(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 253
-        && s.chars()
+    if s.is_empty()
+        || s.len() > 253
+        || s.contains("..")
+        || !s
+            .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*' | '+' | ':'))
+    {
+        return false;
+    }
+    // A leading dot, a root suffix and Clash wildcards are valid. Reject
+    // empty labels without interpreting geosite/rule-set keys as hostnames.
+    if let Some((kind, key)) = s.split_once(':') {
+        return s.parse::<std::net::Ipv6Addr>().is_ok()
+            || (!kind.is_empty() && !key.trim_matches('.').is_empty() && !key.contains(':'));
+    }
+    let name = s.trim_matches('.');
+    !name.is_empty() && name.split('.').all(|label| label.len() <= 63)
 }
 
 /// Splits on commas, semicolons and whitespace.
@@ -492,6 +505,45 @@ mod tests {
         assert!(!needs_bootstrap("https://[2606:4700::1111]/dns-query"));
         assert!(needs_bootstrap("quic://dns.example:853"));
         assert!(!needs_bootstrap("223.5.5.5"));
+    }
+
+    #[test]
+    fn custom_domains_reject_empty_labels_and_keep_filter_patterns() {
+        for name in [
+            "invalid..team.test",
+            "*.bad..test",
+            "+..lan",
+            ".",
+            "..",
+            "geosite:",
+            "rule-set:",
+        ] {
+            assert!(parse_policy(&format!("{name}=system")).is_err(), "{name}");
+            assert!(parse_filter(name).is_err(), "{name}");
+        }
+        for name in [
+            "+.team.test",
+            "*.lan",
+            "stun.*.*",
+            "_demo._tcp.local",
+            "geosite:cn",
+            "rule-set:local",
+            ".example.test",
+            "service.test.",
+            "2001:db8::1",
+        ] {
+            assert!(parse_policy(&format!("{name}=system")).is_ok(), "{name}");
+            assert!(parse_filter(name).is_ok(), "{name}");
+        }
+        for (length, valid) in [(63, true), (64, false)] {
+            let domain = format!("{}.test", "a".repeat(length));
+            assert_eq!(parse_filter(&domain).is_ok(), valid);
+            assert_eq!(parse_policy(&format!("{domain}=system")).is_ok(), valid);
+        }
+        assert_eq!(
+            parse_filter(&FAKE_IP_FILTER.join("\n")).unwrap().len(),
+            FAKE_IP_FILTER.len()
+        );
     }
 
     #[test]

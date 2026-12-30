@@ -217,6 +217,82 @@ class ManifestTests(unittest.TestCase):
         next_desktop = self.release("v0.6.3")
         self.assertCountEqual(update_manifest.merge(merged, next_desktop), mobile + next_desktop)
 
+    def test_legacy_only_handoff_keeps_desktop_and_never_invents_a_main_download(self):
+        tag = update_manifest.HANDOFF_TAG
+        desktop = self.release(tag)
+        original = self.dir / "original.json"
+        original.write_text(json.dumps(desktop), encoding="utf-8")
+        name = update_manifest.HANDOFF_URL.rsplit("/", 1)[1]
+        data = b"offline migration fixture"
+        (self.dir / name).write_bytes(data)
+        old = self.dir / "readback" / name
+        old.parent.mkdir()
+        old.write_bytes(data)
+        sha = hashlib.sha256(data).hexdigest()
+        (self.dir / "SHA256SUMS.txt").write_text(f"{sha}  {name}\n", encoding="utf-8")
+        out = self.dir / "candidate.json"
+        cmd = [sys.executable, str(Path(__file__).with_name("update_manifest.py")),
+               "--android", "--handoff-only", "--legacy-apk", str(old), "--tag", tag,
+               "--dir", str(self.dir), "--merge", str(original), "--output", str(out)]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads(out.read_text(encoding="utf-8"))
+        legacy = dict(update_manifest.android_entry(tag, "arm64-v8a", len(data), sha),
+                      url=update_manifest.HANDOFF_URL)
+        self.assertEqual(manifest, desktop + [legacy])
+        verified = update_manifest.verify_live_manifest(
+            "https://example.invalid/", manifest, tag=tag, android=True, handoff_only=True,
+            fetcher=lambda _: manifest, timeout=0)
+        self.assertEqual(verified, manifest)
+        main = update_manifest.android_entry("v0.6.3", "arm64-v8a", 4096, "ab" * 32)
+        self.assertCountEqual(update_manifest.merge(manifest, [main]), desktop + [main, legacy])
+        for invalid in (desktop, manifest + [main], desktop + [dict(legacy, sha256="wrong")],
+                        desktop + [dict(legacy, url="https://example.invalid/not-published.apk")]):
+            with self.assertRaises(ValueError):
+                update_manifest.verify_live_manifest(
+                    "https://example.invalid/", invalid, tag=tag, android=True, handoff_only=True,
+                    fetcher=lambda _: self.fail("Do not fetch an invalid local manifest"), timeout=0)
+        def without(option):
+            index = cmd.index(option)
+            return cmd[:index] + cmd[index + 2:]
+
+        for bad in (cmd + ["--prune-dead"], cmd + ["--tag", "v0.6.3"],
+                    without("--legacy-apk"), without("--merge")):
+            self.assertNotEqual(subprocess.run(bad, capture_output=True).returncode, 0)
+        for rows in ([], desktop + [main], desktop + [dict(legacy, sha256="00" * 32)]):
+            original.write_text(json.dumps(rows), encoding="utf-8")
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+        original.write_text(json.dumps(desktop), encoding="utf-8")
+        old.write_bytes(data[:-1] + b"!")
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8")), manifest)
+
+    def test_desktop_verifies_a_separate_legacy_release_with_the_same_version(self):
+        tag = update_manifest.HANDOFF_TAG
+        old = dict(update_manifest.android_entry(tag, "arm64-v8a", 4096, "ab" * 32),
+                   url=update_manifest.HANDOFF_URL)
+        rows = self.release(tag) + [old]
+        desktop = self.public_release(tag)
+        legacy = self.public_release(tag, old)
+        asset = legacy["assets"][-1]
+        fetched = []
+        message = release_status.check(desktop, rows,
+            handoff_fetcher=lambda url: fetched.append(url) or legacy)
+        self.assertEqual(fetched, ["https://api.github.com/repos/ClashLite/ClashLite-Android/releases/tags/" + tag])
+        self.assertIn(tag, message)
+        with self.assertRaises(ValueError):
+            release_status.check(desktop, rows)
+        for invalid in (dict(legacy, tag_name="v0.6.3"), dict(legacy, draft=True),
+                        dict(legacy, prerelease=True), dict(legacy, assets=[]),
+                        dict(legacy, assets=[asset, asset])):
+            with self.assertRaises(ValueError):
+                release_status.check(desktop, rows, handoff_fetcher=lambda _: invalid)
+        for change in ({"digest": "sha256:" + "00" * 32}, {"size": 1024}, {"state": "deleted"},
+                       {"browser_download_url": "https://example.invalid/wrong.apk"}):
+            with self.assertRaises(ValueError):
+                release_status.check(desktop, rows,
+                    handoff_fetcher=lambda _: dict(legacy, assets=[dict(asset, **change)]))
+
     def test_android_manifest_rejects_empty_wrong_tag_missing_or_corrupt_packages(self):
         tag = "v0.6.2"
         name = "ClashLite-0.6.2-android-arm64-v8a.apk"

@@ -22,6 +22,14 @@ internal data class ClientUpdate(
         (received.toDouble() / size).coerceIn(0.0, 1.0).toFloat()
     } else null
 
+
+    // The transport can omit the total or the first speed sample. Never
+    // report a zero-second estimate while the file is still arriving.
+    val remainingSeconds: Long? get() {
+        if (status != "downloading" || speed <= 0 || received < 0 || received >= size) return null
+        return (size - received - 1) / speed + 1
+    }
+
     companion object {
         fun read(obj: JSONObject) = ClientUpdate(
             obj.text("status"), obj.text("version"), obj.optLong("size"), obj.optLong("received"),
@@ -57,3 +65,10 @@ internal suspend fun ServiceClient.installIntent(context: Context, version: Stri
         UpdateProvider.prepareInstall(context, validated.text("file"), version)
     }?.takeIf { stillReady() }
 }
+
+/** Keep the entire bounded Binder response, including paragraphs and version numbers. */
+internal fun updateHighlights(notes: String): List<String> = notes.lineSequence()
+    .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ")
+        .removePrefix("· ").trim().removeSurrounding("**") }
+    .filter { it.isNotBlank() }
+    .toList()

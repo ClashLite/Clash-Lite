@@ -25,14 +25,14 @@ internal fun SystemControls(client: ServiceClient) {
     }
     SectionPanel(R.drawable.ic_power, "Android · VPN", action = { VpnStateTag(client.state) }) {
         SettingRow(tr(R.string.vpn_settings), open = { open(Intent(Settings.ACTION_VPN_SETTINGS)) }) {
-            Glyph(R.drawable.ic_arrow_up_right, size = 17.dp, tint = palette.onSurfaceVariant)
+            Glyph(R.drawable.ic_arrow_up_right, size = 17.dp)
         }
         SettingDivider()
         SettingRow(tr(R.string.vpn_notifications), open = {
             open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         }) {
-            Glyph(R.drawable.ic_arrow_up_right, size = 17.dp, tint = palette.onSurfaceVariant)
+            Glyph(R.drawable.ic_arrow_up_right, size = 17.dp)
         }
         SettingDivider()
         TileControl(client)
@@ -74,11 +74,11 @@ internal fun Reports(client: ServiceClient, report: () -> Unit, archive: () -> U
         }
         SettingDivider()
         SettingRow(tr(R.string.archive_title), icon = R.drawable.ic_backup, open = archive) {
-            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
         }
         SettingDivider()
         SettingRow(tr(R.string.migration_title), icon = R.drawable.ic_profile_card, open = migration) {
-            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
         }
         SettingDivider()
         SettingAction(tr(R.string.log_diagnostic_export), tr(R.string.mobile_output), click = report)
@@ -224,7 +224,7 @@ internal fun EngineControls(client: ServiceClient) {
         }
         if (state.id.isNotEmpty()) {
             SettingRow(tr(R.string.document_effective), open = { preview = true }) {
-                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
             }
             SettingDivider()
         }

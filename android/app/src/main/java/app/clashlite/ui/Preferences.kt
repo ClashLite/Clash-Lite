@@ -63,8 +63,8 @@ internal fun SettingRow(
         val limit = maxWidth * .54f
         Row(Modifier.fillMaxWidth().then(interaction).heightIn(min = SettingHeight).padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (mark != null) SelectMark(mark, palette.onSurface, iconSize = 20.dp)
-            else if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
+            if (mark != null) SelectMark(mark, iconSize = 20.dp)
+            else if (icon != null) Glyph(icon, size = 19.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
                 if (!detail.isNullOrBlank()) Caption(detail, maxLines = detailLines)
@@ -82,10 +82,10 @@ internal fun SheetAction(icon: Int, label: String, detail: String? = null,
     Row(Modifier.fillMaxWidth().then(interaction).clickable(enabled = enabled, role = Role.Button, onClick = click)
         .heightIn(min = 50.dp).padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Glyph(icon, size = 19.dp, tint = if (danger) ink else palette.onSurfaceVariant)
+        Glyph(icon, size = 19.dp)
         Text(label, Modifier.weight(1f), fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = ink)
         if (detail != null) Caption(detail)
-        if (drillIn) Glyph(R.drawable.ic_arrow_right_01, size = 15.dp, tint = palette.onSurfaceVariant)
+        if (drillIn) Glyph(R.drawable.ic_arrow_right_01, size = 15.dp)
     }
 }
 
@@ -142,7 +142,7 @@ internal fun SettingSelect(
         if (stack) {
             Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
+                    if (icon != null) Glyph(icon, size = 19.dp)
                     Text(title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
                 }
                 if (!detail.isNullOrBlank()) Caption(detail)

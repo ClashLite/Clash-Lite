@@ -30,7 +30,7 @@ internal fun Power(on: Boolean, diameter: Dp, enabled: Boolean, phase: State<Flo
     val top by animateColorAsState(if (on) colors.gradientTop else colors.idlePower, label = "powerTop")
     val mid by animateColorAsState(if (on) colors.primary else colors.idlePower, label = "powerCenter")
     val end by animateColorAsState(if (on) colors.gradientEnd else colors.idlePower, label = "powerEnd")
-    val ink by animateColorAsState(if (on) colors.onPrimary else colors.idleInk, label = "powerInk")
+    val ink by animateColorAsState(if (on) colors.iconOn(colors.primary) else colors.iconInk, label = "powerInk")
     Canvas(Modifier.size(diameter)
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .clip(CircleShape).clickable(source, null, enabled, role = Role.Button, onClick = toggle)

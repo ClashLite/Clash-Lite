@@ -24,7 +24,7 @@
     <string name="dns_tun_hint">Shows saved scope and core preferences. Android sets up routes. Preview does not request VPN permission.</string>
     <string name="dns_configured_port">Configured port · %1$s</string>
     <string name="dns_mode">DNS mode</string>
-    <string name="dns_follow_detail">Use the DNS settings from the active profile and routing rules.</string>
+    <string name="dns_follow_detail">Keep the profile’s domain policies. The routing preset or app selects the default DNS servers.</string>
     <string name="dns_policy_count">Entries · %1$d / %2$d</string>
     <string name="dns_filter_default">Leave empty for built-in exclusions</string>
     <string name="dns_built_in">Built-in exclusions</string>

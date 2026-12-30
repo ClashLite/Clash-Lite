@@ -6,6 +6,8 @@ mod exit;
 #[cfg(any(target_os = "android", test))]
 mod geo_asset;
 mod profiles;
+#[cfg(any(target_os = "android", test))]
+mod run_files;
 
 #[cfg(target_os = "android")]
 use clashlite::{delay_cache, network, platform, service, session};
@@ -36,6 +38,7 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
             let paths = platform::android::paths()?;
             std::fs::create_dir_all(&paths.data_dir).map_err(|_| "storage".to_owned())?;
             platform::android::set_data_dir(&paths.data_dir);
+            run_files::cleanup(&paths.data_dir);
             clashlite::backup::mobile::cleanup(&paths.data_dir);
             clashlite::features::enhance::install_android_worker(&paths.native_lib_dir);
             let vpn_cfg = platform::android::load_vpn_settings(&paths.data_dir);

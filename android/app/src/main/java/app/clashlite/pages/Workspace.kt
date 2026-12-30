@@ -223,10 +223,10 @@ private fun MoreMenu(selected: Tool?, dismiss: () -> Unit, choose: (Tool) -> Uni
                             .heightIn(min = 48.dp).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Glyph(item.icon, size = 19.dp, tint = palette.onPrimaryContainer)
+                            Glyph(item.icon, size = 19.dp)
                             Text(tr(item.title), fontSize = 14.sp, fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f))
-                            if (active) Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = palette.onPrimaryContainer)
+                            if (active) Glyph(R.drawable.ic_tick_02, size = 16.dp)
                         }
                     }
                 }

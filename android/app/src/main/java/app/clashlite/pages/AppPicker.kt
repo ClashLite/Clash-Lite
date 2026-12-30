@@ -50,7 +50,7 @@ internal fun ApplicationRules(
             AppRow(app, icons, {
                 if (!scope.saving && !client.state.scopeLocked) scope.draft = scope.draft?.toggle(app.id)
             }, checked = checked, enabled = draft.mode != CaptureMode.All && !scope.saving && !client.state.scopeLocked) {
-                if (draft.mode == CaptureMode.All) Glyph(R.drawable.ic_tick_02, size = 18.dp, tint = palette.onPrimaryContainer)
+                if (draft.mode == CaptureMode.All) Glyph(R.drawable.ic_tick_02, size = 18.dp)
                 else LiteSwitch(checked)
             }
         } else {

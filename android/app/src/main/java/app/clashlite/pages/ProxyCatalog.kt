@@ -103,7 +103,7 @@ internal fun ProxyCatalog(
                             }
                             MoveActions(row.index, page.total, close) { move(row.index, it) }
                         }
-                    } else Glyph(R.drawable.ic_arrow_right_01, tint = palette.onSurfaceVariant, size = 16.dp)
+                    } else Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
                 }
             }
             if (page.rows.size < page.count) item {
@@ -119,9 +119,9 @@ internal fun compactProxyRow(widthDp: Float, fontScale: Float) =
 
 @Composable
 private fun ProxyGlyph(icon: Int) {
-    Box(Modifier.size(38.dp).background(palette.primaryContainer, RoundedCornerShape(13.dp)),
+    Box(Modifier.size(38.dp).background(palette.surfaceContainerLow, RoundedCornerShape(13.dp)),
         contentAlignment = Alignment.Center) {
-        Glyph(icon, tint = palette.onPrimaryContainer, size = 19.dp)
+        Glyph(icon, size = 19.dp)
     }
 }
 

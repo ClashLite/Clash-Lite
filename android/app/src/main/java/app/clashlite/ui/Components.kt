@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.*
@@ -53,17 +54,24 @@ private val day = lightColorScheme(
 )
 
 internal val ColorScheme.strongTint: Color
-    get() = if (isDark) primaryContainer else lerp(surface, primary, .16f)
+    get() = if (isDark) primaryContainer else tintSurface(primary, surface, .16f)
 internal val ColorScheme.gradientTop: Color
     get() = if (!isDark && primary == porcelain) Color(0xff32bdff) else lerp(primary, Color.White, .17f)
 internal val ColorScheme.gradientEnd: Color
-    get() = if (!isDark && primary == porcelain) Color(0xff1953e5) else lerp(primary, Color.Black, .13f)
+    get() = if (!isDark && primary == porcelain) Color(0xff1953e5) else primary
 internal val ColorScheme.amber: Color
     get() = if (isDark) Color(0xffffc166) else Color(0xffc97a06)
 internal val ColorScheme.idlePower: Color
     get() = if (isDark) surfaceContainer else Color(0xffe7edf5)
-internal val ColorScheme.idleInk: Color
-    get() = if (isDark) onSurfaceVariant else Color(0xff64748b)
+// 普通图标独立于正文、按钮和强调色。实色底上的符号只在黑白之间取色。
+internal val ColorScheme.iconInk: Color
+    get() = if (isDark) Color(0xffc4c4c4) else Color(0xff555555)
+
+internal fun ColorScheme.iconOn(fill: Color): Color =
+    if (fill == primary && onPrimary == Color.White) Color.White else contrastInk(fill)
+
+internal fun contrastInk(fill: Color): Color =
+    if (fill.luminance() > .179f) Color.Black else Color.White
 
 private val night = darkColorScheme(
     background = Color(0xff0c121e), surface = Color(0xff172131),
@@ -83,7 +91,7 @@ internal fun ColorScheme.latencyColor(ms: Int): Color = when {
     ms < 0 -> onSurfaceVariant
     ms == 0 -> error
     ms < 100 -> tertiary
-    ms < 300 -> primary
+    ms < 300 -> accentText(primaryContainer)
     ms <= 500 -> amber
     else -> error
 }
@@ -101,15 +109,33 @@ internal fun Modifier.panelShadow(shape: Shape = panelShape, floating: Boolean =
         spotColor = tint.copy(if (floating) .35f else .12f))
 }
 
+internal fun Color.contrastAgainst(background: Color): Float {
+    val a = luminance() + .05f
+    val b = background.luminance() + .05f
+    return maxOf(a, b) / minOf(a, b)
+}
+
+internal fun ColorScheme.accentText(fill: Color): Color = when {
+    onPrimaryContainer.contrastAgainst(fill) >= 4.5f -> onPrimaryContainer
+    onSurface.contrastAgainst(fill) >= 4.5f -> onSurface
+    else -> contrastInk(fill)
+}
+
+private fun ColorScheme.tintSurface(tint: Color, base: Color, opacity: Float, minimum: Float = 1.06f): Color {
+    val fill = tint.copy(alpha = opacity).compositeOver(base)
+    if (fill.contrastAgainst(base) >= minimum) return fill
+    return onSurface.copy(alpha = .10f).compositeOver(base)
+}
+
 internal fun liteColors(dark: Boolean, accent: Int): ColorScheme {
     val base = if (dark) night else day
     if (accent == 0) return base
-    // Preserve the chosen swatch. Only adjust the ink drawn on tinted surfaces.
+    // 色卡原值用于实色控件，浅底只叠透明度。小字对比不足时换正文色，不压暗色卡。
     val primary = Color(accent).copy(alpha = 1f)
-    val background = lerp(base.surface, primary, if (dark) .21f else .10f)
-    val ink = readableInk(primary, background)
+    val background = base.tintSurface(primary, base.surface, if (dark) .21f else .10f)
+    val ink = if (primary.contrastAgainst(background) >= 4.5f) primary else base.onSurface
     return base.copy(primary = primary,
-        onPrimary = if (primary.luminance() > .179f) Color.Black else Color.White,
+        onPrimary = contrastInk(primary),
         primaryContainer = background, onPrimaryContainer = ink)
 }
 
@@ -205,9 +231,21 @@ fun Caption(value: String, color: Color = palette.onSurfaceVariant, maxLines: In
 }
 
 @Composable
-fun Glyph(id: Int, label: String? = null, size: Dp = 22.dp, tint: Color = LocalContentColor.current) {
+fun Glyph(id: Int, label: String? = null, size: Dp = 22.dp, enabled: Boolean = true, onFill: Color? = null) {
+    val colors = palette
+    val ink = if (onFill == null) colors.iconInk else colors.iconOn(onFill)
+    DrawGlyph(id, label, size, if (enabled) ink else ink.copy(alpha = .46f))
+}
+
+@Composable
+internal fun NavigationGlyph(page: Page, selected: Boolean) {
+    DrawGlyph(page.icon, null, 19.dp, palette.navigationIcon(selected))
+}
+
+@Composable
+private fun DrawGlyph(id: Int, label: String?, size: Dp, ink: Color) {
     val painter = componentIcon(id) { painterResource(id) }
-    Icon(painter, label, Modifier.size(size), tint)
+    Icon(painter, label, Modifier.size(size), ink)
 }
 
 // 关闭键与正文分开对齐。视觉圆片距上边和右边各 12 dp，触控区保持 48 dp。
@@ -301,11 +339,10 @@ internal fun FormSheet(
     LiteSheet(title, close, secure = secure, form = true, footer = footer, body = body)
 }
 
-// 下拉层会同时跨过卡片和页面。先校正极端自选色，再混合选中底色，避免整行与菜单融为一体。
+// 菜单内的选中行要和浮层本身区分，不能用校正过的文字色反推背景色。
 internal fun ColorScheme.menuSelection(): Pair<Color, Color> {
-    val tint = readableInk(primary, surfaceContainerHigh)
-    val fill = lerp(surfaceContainerHigh, tint, if (isDark) .31f else .16f)
-    return readableInk(onPrimaryContainer, fill) to fill
+    val fill = tintSurface(primary, surfaceContainerHigh, if (isDark) .21f else .16f, 1.12f)
+    return accentText(fill) to fill
 }
 
 @Composable
@@ -356,9 +393,13 @@ internal fun ColorScheme.menuActionInk(danger: Boolean): Color =
     if (danger) readableInk(error, surfaceContainerHigh) else onSurface
 
 @Composable
-internal fun LiteMenuAction(icon: Int, label: String, danger: Boolean = false, onClick: () -> Unit) {
+internal fun LiteMenuAction(
+    icon: Int, label: String, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit
+) {
+    val action = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .then(if (enabled) Modifier else Modifier.graphicsLayer { alpha = .46f })
     MenuRow(label, ChoiceMark.Icon(icon, monochrome = true), palette.menuActionInk(danger),
-        Color.Transparent, false, Modifier.clickable(role = Role.Button, onClick = onClick))
+        Color.Transparent, false, action)
 }
 
 @Composable
@@ -380,7 +421,7 @@ private fun MenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (mark != null) SelectMark(mark, ink)
+        if (mark != null) SelectMark(mark)
         Text(
             label,
             Modifier.weight(1f),
@@ -388,7 +429,7 @@ private fun MenuRow(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = maxLines, overflow = TextOverflow.Ellipsis, color = ink
         )
-        if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = ink)
+        if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp)
     }
 }
 
@@ -494,11 +535,11 @@ internal data class NoticeColors(val background: Color, val text: Color, val bad
 
 // 语义色独立于自定义强调色，底色和文字一起随界面明暗切换。
 internal fun noticeColors(kind: NoticeKind, dark: Boolean): NoticeColors = if (dark) when (kind) {
-    NoticeKind.Normal -> NoticeColors(Color(0xff233147), Color(0xffedf4ff), Color(0xff2878cb))
+    NoticeKind.Normal -> NoticeColors(Color(0xff233147), Color(0xffedf4ff), Color(0xff606060))
     NoticeKind.Success -> NoticeColors(Color(0xff173731), Color(0xffc2f3dc), Color(0xff148466))
     NoticeKind.Failure -> NoticeColors(Color(0xff422632), Color(0xffffdbe1), Color(0xffcc3e58))
 } else when (kind) {
-    NoticeKind.Normal -> NoticeColors(Color.White, Color(0xff1e293b), Color(0xff1671cf))
+    NoticeKind.Normal -> NoticeColors(Color.White, Color(0xff1e293b), Color(0xff555555))
     NoticeKind.Success -> NoticeColors(Color(0xffe7f8f0), Color(0xff126449), Color(0xff0a8061))
     NoticeKind.Failure -> NoticeColors(Color(0xffffeff1), Color(0xffa72540), Color(0xffc53050))
 }
@@ -514,8 +555,8 @@ internal fun Capsule(notice: Notice, modifier: Modifier) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Box(Modifier.size(24.dp).background(colors.badge, CircleShape), contentAlignment = Alignment.Center) {
                 when (notice.kind) {
-                    NoticeKind.Success -> Glyph(R.drawable.ic_tick_02, size = 15.dp, tint = Color.White)
-                    NoticeKind.Failure -> Glyph(R.drawable.ic_cancel_01, size = 15.dp, tint = Color.White)
+                    NoticeKind.Success -> Glyph(R.drawable.ic_tick_02, size = 15.dp, onFill = colors.badge)
+                    NoticeKind.Failure -> Glyph(R.drawable.ic_cancel_01, size = 15.dp, onFill = colors.badge)
                     NoticeKind.Normal -> Text("i", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 16.sp)
                 }
             }

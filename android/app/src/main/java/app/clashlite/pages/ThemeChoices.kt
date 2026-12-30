@@ -25,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +32,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.clashlite.R
 import app.clashlite.ui.*
+
+internal val accentSwatches = listOf(
+    0,
+    0xff00bcdf.toInt(),
+    0xff6366f1.toInt(),
+    0xff8b5cf6.toInt(),
+    0xffec4899.toInt(),
+    0xfff97316.toInt(),
+    0xff10b981.toInt(),
+    0xff64748b.toInt()
+)
 
 private fun DrawScope.drawThemeMockup(dark: Boolean, accent: Color) {
     val bg = if (dark) Color(0xff272b33) else Color(0xffe5e9ef)
@@ -142,18 +152,9 @@ internal fun ThemeChoices(theme: Int, accent: Int, change: (Int) -> Unit, tint: 
         Text(tr(R.string.pref_accent), Modifier.weight(1f))
         Spacer(Modifier.size(22.dp).background(palette.primary, CircleShape))
         Caption(tr(R.string.pick_color), palette.onPrimaryContainer)
-        Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onPrimaryContainer)
+        Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
     }
-    val colors = listOf(
-        0,
-        0xff00bcdf.toInt(),
-        0xff6366f1.toInt(),
-        0xff8b5cf6.toInt(),
-        0xffec4899.toInt(),
-        0xfff97316.toInt(),
-        0xff10b981.toInt(),
-        0xff64748b.toInt()
-    )
+    val colors = accentSwatches
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         (if (accent in colors) colors else colors + accent).forEach { color ->
             val selected = accent == color
@@ -173,7 +174,7 @@ internal fun ThemeChoices(theme: Int, accent: Int, change: (Int) -> Unit, tint: 
                         .background(fill, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = if (fill.luminance() > .18f) Color.Black else Color.White)
+                    if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp, onFill = fill)
                 }
             }
         }
@@ -212,7 +213,7 @@ private fun Modifier.pick(change: (Float,Float) -> Unit) = pointerInput(Unit) {
 
 @Composable
 private fun ColorCard(accent: Int, close: () -> Unit, apply: (Int) -> Unit) {
-    val initial = if (accent == 0) 0xff2f63d0.toInt() else accent
+    val initial = palette.primary.toArgb()
     fun hsv(rgb: Int) = FloatArray(3).also { android.graphics.Color.colorToHSV(rgb,it) }
     fun label(rgb: Int) = "#%06X".format(rgb and 0xffffff)
     val start = remember { hsv(initial) }
@@ -262,7 +263,10 @@ private fun ColorCard(accent: Int, close: () -> Unit, apply: (Int) -> Unit) {
         }
         DialogFooter(divided = true) {
             DialogAction({ apply(0) }, tone = Tone.Secondary) { Text(tr(R.string.restore_defaults)) }
-            DialogAction({ apply(hex.toInt(16) or 0xff000000.toInt()) }, enabled = valid) { Text(tr(R.string.pref_apply)) }
+            DialogAction({
+                val chosen = hex.toInt(16) or 0xff000000.toInt()
+                apply(if (chosen == initial) accent else chosen)
+            }, enabled = valid) { Text(tr(R.string.pref_apply)) }
         }
     }
 }

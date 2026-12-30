@@ -87,7 +87,7 @@ internal fun ConnectionDetails(client: ServiceClient, row: ConnectionRow, close:
                 copySensitiveText(context, client, value)
             })
             SettingRow(tr(title), value, open = copy) {
-                if (copy != null) Glyph(R.drawable.ic_copy, tr(R.string.log_copy), 16.dp, palette.primary)
+                if (copy != null) Glyph(R.drawable.ic_copy, tr(R.string.log_copy), 16.dp)
             }
             SettingDivider()
         }

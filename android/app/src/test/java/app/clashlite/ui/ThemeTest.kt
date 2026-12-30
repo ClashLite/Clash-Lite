@@ -4,11 +4,102 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import app.clashlite.pages.accentSwatches
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeTest {
+    private val swatches = accentSwatches + listOf(
+        0xff000000.toInt(), 0xffffffff.toInt(), 0xffff0000.toInt(), 0xfffcbed9.toInt(),
+        0xff172131.toInt(), 0xff293950.toInt(), 0xffedf2f9.toInt(), 0xff777777.toInt()
+    )
+
+    private fun contrast(a: Color, b: Color): Float {
+        val x = a.luminance() + .05f
+        val y = b.luminance() + .05f
+        return maxOf(x, y) / minOf(x, y)
+    }
+
+    @Test fun solidMarksSwitchesAndNavigationRemainVisibleOnEverySwatch() {
+        for (dark in listOf(false, true)) for (accent in swatches) {
+            val colors = liteColors(dark, accent)
+            val key = "dark=$dark accent=" + accent.toUInt().toString(16)
+            val nav = colors.navigationIndicator()
+            if (accent in accentSwatches) assertEquals("tinted indicator $key", colors.primaryContainer, nav)
+            val blackOrWhite = accent == Color.White.toArgb() || accent == Color.Black.toArgb()
+            val minimum = if (blackOrWhite) 3f else 2f
+            assertTrue("navigation $key", contrast(colors.navigationIcon(true), nav) >= minimum)
+            assertTrue("label $key", contrast(colors.accentText(nav), nav) >= 4.5f)
+            for (surface in listOf(colors.background, colors.surface, colors.primaryContainer,
+                colors.surfaceContainerHigh, colors.menuSelection().second)) {
+                assertTrue("glyph $key fill=$surface", contrast(colors.iconInk, surface) >= 3f)
+            }
+            for (mark in listOf(colors.iconOn(colors.primary), colors.switchThumb(true))) {
+                assertTrue("solid $key", mark == Color.White || mark == Color.Black)
+                assertTrue("solid $key", contrast(mark, colors.primary) >= 3f)
+            }
+            assertEquals(Color.White, colors.switchThumb(false))
+            if (accent != 0) {
+                assertEquals(accent, colors.primary.toArgb())
+                for (tone in listOf(Tone.Primary, Tone.Secondary, Tone.Accent, Tone.Plain)) {
+                    val (fill, ink) = colors.controlColors(tone, true)
+                    assertTrue("$tone $key", contrast(ink, fill) >= 4.5f)
+                }
+            }
+        }
+    }
+
+    @Test fun informationalAndSemanticTagsAreIndependentOfAccent() {
+        for (dark in listOf(false, true)) {
+            val default = liteColors(dark, 0)
+            for (accent in swatches) {
+                val scheme = liteColors(dark, accent)
+                for (tone in listOf(TagTone.Muted, TagTone.Positive, TagTone.Pending)) {
+                    assertEquals(default.tagColors(tone), scheme.tagColors(tone))
+                }
+                for (delay in listOf(-1, 0, 1, 99, 300, 500, 501)) {
+                    assertEquals(default.latencyColor(delay), scheme.latencyColor(delay))
+                }
+            }
+        }
+    }
+
+    @Test fun pinkAccentIsNeverDarkenedIntoErrorLikeText() {
+        val pink = 0xffec4899.toInt()
+        for (dark in listOf(false, true)) {
+            val colors = liteColors(dark, pink)
+            assertEquals(pink, colors.primary.toArgb())
+            assertEquals(pink, colors.navigationIcon(true).toArgb())
+            val inks = listOf(colors.onPrimaryContainer, colors.menuSelection().first,
+                colors.tagColors(TagTone.Accent).first, colors.controlColors(Tone.Accent, true).second)
+            for (ink in inks) {
+                assertTrue("dark=$dark ink=#" + ink.toArgb().toUInt().toString(16),
+                    ink == colors.primary || ink == colors.onSurface)
+            }
+        }
+    }
+
+    @Test fun onlyCurrentNavigationItemUsesTheSwatch() {
+        for (dark in listOf(false, true)) {
+            val neutral = liteColors(dark, 0).iconInk
+            assertEquals(neutral.red, neutral.green, 0f)
+            assertEquals(neutral.green, neutral.blue, 0f)
+            for (accent in swatches) {
+                val colors = liteColors(dark, accent)
+                assertEquals(neutral, colors.iconInk)
+                for (page in Page.entries) for (open in listOf(false, true)) {
+                    val active = activePage(page, open)
+                    assertEquals(if (open) Page.More else page, active)
+                    for (item in Page.entries) {
+                        val expected = if (item == active) colors.primary else neutral
+                        assertEquals(expected, colors.navigationIcon(item == active))
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun longGroupsKeepTheNeighbourVisibleWithoutUnboundedWidths() {
         assertEquals(48.dp to 272.dp, groupCellBounds(290.dp))
         assertEquals(22.dp to 22.dp, groupCellBounds(40.dp))
@@ -39,8 +130,8 @@ class ThemeTest {
 
     @Test fun selectsAndStatusTagsStayReadableInBothThemes() {
         for (dark in listOf(false, true)) {
-            for (accent in listOf(0L, 0xff000000, 0xffffffff, 0xffec4899, 0xff00bcdf)) {
-                val scheme = liteColors(dark, accent.toInt())
+            for (accent in swatches) {
+                val scheme = liteColors(dark, accent)
                 assertEquals(scheme.fieldFill(true), scheme.canvasChoice(false))
                 assertEquals(scheme.primaryContainer, scheme.canvasChoice(true))
                 val normal = scheme.selectColors(true, false)
@@ -68,14 +159,9 @@ class ThemeTest {
     }
 
     @Test fun popupSurfaceAndSelectionStayDistinctFromCardsAndCanvas() {
-        fun contrast(a: Color, b: Color): Float {
-            val x = a.luminance() + .05f
-            val y = b.luminance() + .05f
-            return maxOf(x, y) / minOf(x, y)
-        }
         for (dark in listOf(false, true)) {
-            for (accent in listOf(0L, 0xff000000, 0xffffffff, 0xffec4899, 0xff00bcdf, 0xff293950, 0xffedf2f9)) {
-                val colors = liteColors(dark, accent.toInt())
+            for (accent in swatches) {
+                val colors = liteColors(dark, accent)
                 val popup = colors.surfaceContainerHigh
                 val (ink, fill) = colors.menuSelection()
                 val kind = "dark=$dark accent=$accent"

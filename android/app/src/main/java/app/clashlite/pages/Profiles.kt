@@ -203,7 +203,7 @@ private fun ProfileCard(row: ProfileRow, busy: Boolean, batch: BatchSelection, s
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CardContentGap)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Glyph(if (row.remote) R.drawable.ic_rss else R.drawable.ic_code, size = 19.dp, tint = palette.primary)
+                    Glyph(if (row.remote) R.drawable.ic_rss else R.drawable.ic_code, size = 19.dp)
                     Text(row.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -329,7 +329,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             if (row.remote) {
                 Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Glyph(R.drawable.ic_link_01, size = 19.dp, tint = palette.onSurfaceVariant)
+                    Glyph(R.drawable.ic_link_01, size = 19.dp)
                     Column(Modifier.weight(1f)) {
                         Caption(tr(R.string.remote))
                         if (reveal && link.isNotEmpty()) SelectionContainer { Text(link, fontSize = 14.sp) }

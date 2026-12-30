@@ -116,8 +116,8 @@ private fun UsageDetails(report: UsageReport?) {
     }
     val total = days.fold(Usage.Zero) { sum, day -> sum + day.amount }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Caption(stringResource(R.string.down) + "  " + bytesLabel(total.down), palette.primary)
-        Caption(stringResource(R.string.up) + "  " + bytesLabel(total.up), palette.tertiary)
+        Caption(stringResource(R.string.down) + "  " + bytesLabel(total.down), palette.accentText(palette.surface))
+        Caption(stringResource(R.string.up) + "  " + bytesLabel(total.up), readableInk(palette.tertiary, palette.surface))
     }
     val peak = days.maxOf { it.amount.down.toDouble() + it.amount.up }
     val download = palette.primary
@@ -130,8 +130,8 @@ private fun UsageDetails(report: UsageReport?) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Caption(LocalDate.ofEpochDay(day.day).toString())
-                    DirectionValue(day.amount.down, true, download)
-                    DirectionValue(day.amount.up, false, upload)
+                    DirectionValue(day.amount.down, true)
+                    DirectionValue(day.amount.up, false)
                 }
                 Canvas(Modifier.padding(top = 5.dp).fillMaxWidth().height(4.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)) {
@@ -147,11 +147,11 @@ private fun UsageDetails(report: UsageReport?) {
 }
 
 @Composable
-private fun RowScope.DirectionValue(value: Long, down: Boolean, color: Color) {
+private fun RowScope.DirectionValue(value: Long, down: Boolean) {
     val description = stringResource(if (down) R.string.down else R.string.up) + " " + bytesLabel(value)
     BasicText((if (down) "↓ " else "↑ ") + bytesLabel(value),
         Modifier.weight(1f).clearAndSetSemantics { contentDescription = description },
-        maxLines = 1, style = LocalTextStyle.current.copy(color = color,
+        maxLines = 1, style = LocalTextStyle.current.copy(color = palette.onSurface,
             fontFeatureSettings = "tnum", textAlign = TextAlign.End),
         autoSize = TextAutoSize.StepBased(9.sp, 12.sp, .5.sp))
 }
@@ -217,7 +217,6 @@ internal fun SpeedReadout(client: ServiceClient, compact: Boolean, details: () -
             onClickLabel = stringResource(R.string.traffic), onClick = details),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         for (download in listOf(true, false)) {
-            val color = if (download) palette.primary else palette.tertiary
             val value = bytesLabel(if (!connected) 0L else if (download) rate.down else rate.up)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -229,7 +228,7 @@ internal fun SpeedReadout(client: ServiceClient, compact: Boolean, details: () -
                         lineHeight = 16.sp, fontWeight = FontWeight.Medium, color = palette.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(if (download) "↓" else "↑", color = color, fontWeight = FontWeight.Bold,
+                    Text(if (download) "↓" else "↑", color = palette.iconInk, fontWeight = FontWeight.Bold,
                         fontSize = 13.sp, lineHeight = 17.sp)
                     Caption(stringResource(if (download) R.string.down else R.string.up))
                 }

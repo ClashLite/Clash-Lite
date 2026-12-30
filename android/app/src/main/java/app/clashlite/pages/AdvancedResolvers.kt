@@ -1,7 +1,10 @@
 package app.clashlite.pages
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -39,8 +42,7 @@ internal fun AdvancedResolvers(options: ResolverOptions, fake: Boolean, fallback
     var expanded by remember { mutableStateOf(false) }
     SettingDivider()
     SettingRow(tr(R.string.dns_advanced), open = { expanded = !expanded }) {
-        Glyph(if (expanded) R.drawable.ic_arrow_up_01 else R.drawable.ic_arrow_down_01, size = 17.dp,
-            tint = palette.onSurfaceVariant)
+        Glyph(if (expanded) R.drawable.ic_arrow_up_01 else R.drawable.ic_arrow_down_01, size = 17.dp)
     }
     if (!expanded) return
     val optional = tr(R.string.dns_optional)
@@ -66,6 +68,7 @@ internal fun AdvancedResolvers(options: ResolverOptions, fake: Boolean, fallback
 
 @Composable
 private fun BooleanDetail(label: Int, enabled: Boolean) {
+    SettingDivider()
     SettingRow(tr(label)) {
         ValueTag(tr(if (enabled) R.string.editor_yes else R.string.editor_no),
             if (enabled) TagTone.Positive else TagTone.Muted)
@@ -75,21 +78,24 @@ private fun BooleanDetail(label: Int, enabled: Boolean) {
 @Composable
 internal fun ResolverPreview(view: JSONObject, close: () -> Unit) {
     LiteDialog(tr(R.string.dns_preview), close, secure = true) {
-        SettingRow(tr(R.string.dns_preview_mode)) { ValueTag(view.text("mode")) }
-        val counts = listOf("nameserver" to R.string.mobile_main_dns, "fallback" to R.string.mobile_alternate_dns,
-            "policies" to R.string.dns_policy, "filter" to R.string.dns_exceptions,
-            "bootstrap" to R.string.dns_bootstrap, "proxy" to R.string.dns_proxy_server,
-            "direct" to R.string.dns_direct_server, "cidr" to R.string.dns_fallback_cidr,
-            "domains" to R.string.dns_fallback_domains)
-        for ((key, label) in counts) {
-            val count = view.optInt(key)
-            if (count > 0 && (key !in setOf("cidr", "domains") || view.optInt("fallback") > 0)) {
-                SettingRow(tr(label)) { ValueTag(count.toString(), TagTone.Muted) }
+        Column {
+            SettingRow(tr(R.string.dns_preview_mode)) { ValueTag(view.text("mode")) }
+            val counts = listOf("nameserver" to R.string.mobile_main_dns, "fallback" to R.string.mobile_alternate_dns,
+                "policies" to R.string.dns_policy, "filter" to R.string.dns_exceptions,
+                "bootstrap" to R.string.dns_bootstrap, "proxy" to R.string.dns_proxy_server,
+                "direct" to R.string.dns_direct_server, "cidr" to R.string.dns_fallback_cidr,
+                "domains" to R.string.dns_fallback_domains)
+            for ((key, label) in counts) {
+                val count = view.optInt(key)
+                if (count > 0 && (key !in setOf("cidr", "domains") || view.optInt("fallback") > 0)) {
+                    SettingDivider()
+                    SettingRow(tr(label)) { ValueTag(count.toString(), TagTone.Muted) }
+                }
             }
+            BooleanDetail(R.string.dns_respect, view.optBoolean("respect"))
+            if (view.optInt("direct") > 0) BooleanDetail(R.string.dns_follow, view.optBoolean("follow"))
+            if (view.optInt("fallback") > 0) BooleanDetail(R.string.dns_geo, view.optBoolean("geoip"))
         }
-        BooleanDetail(R.string.dns_respect, view.optBoolean("respect"))
-        if (view.optInt("direct") > 0) BooleanDetail(R.string.dns_follow, view.optBoolean("follow"))
-        if (view.optInt("fallback") > 0) BooleanDetail(R.string.dns_geo, view.optBoolean("geoip"))
         Caption(tr(R.string.dns_preview_hint))
     }
 }
@@ -117,20 +123,27 @@ internal fun TunnelPreview(client: ServiceClient, close: () -> Unit) {
         }
         val mode = CaptureMode.from(data.optBoolean("enabled"), data.optBoolean("include"))
         val count = data.optInt("count", -1)
-        SettingRow("Android · VpnService") { VpnStateTag(state) }
-        if (data.optBoolean("invalid") || count !in 0..1024 || mode == CaptureMode.Include && count == 0) {
-            Caption(tr(R.string.mobile_scope_damaged), palette.error)
-        } else {
-            SettingRow(tr(R.string.mobile_vpn_scope), tr(mode.title)) {
-                if (mode != CaptureMode.All) ValueTag(count.toString())
+        Column {
+            SettingRow("Android · VpnService") { VpnStateTag(state) }
+            SettingDivider()
+            if (data.optBoolean("invalid") || count !in 0..1024 || mode == CaptureMode.Include && count == 0) {
+                Column(Modifier.padding(vertical = 10.dp)) {
+                    Caption(tr(R.string.mobile_scope_damaged), palette.error)
+                }
+            } else {
+                SettingRow(tr(R.string.mobile_vpn_scope), tr(mode.title)) {
+                    if (mode != CaptureMode.All) ValueTag(count.toString())
+                }
             }
+            SettingDivider()
+            SettingRow(tr(R.string.mobile_mtu)) { ValueTag(data.optInt("mtu").toString()) }
+            SettingDivider()
+            SettingRow(tr(R.string.match_dns)) {
+                ValueTag(tr(DnsMode.of(state.customDns, state.secureDns).label))
+            }
+            BooleanDetail(R.string.mobile_ip6, state.ipv6)
+            BooleanDetail(R.string.net_sniffer, state.sniffer)
         }
-        SettingRow(tr(R.string.mobile_mtu)) { ValueTag(data.optInt("mtu").toString()) }
-        SettingRow(tr(R.string.match_dns)) {
-            ValueTag(tr(DnsMode.of(state.customDns, state.secureDns).label))
-        }
-        BooleanDetail(R.string.mobile_ip6, state.ipv6)
-        BooleanDetail(R.string.net_sniffer, state.sniffer)
         Caption(tr(R.string.dns_tun_hint))
     }
 }

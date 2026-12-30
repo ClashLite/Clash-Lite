@@ -2,12 +2,12 @@ package app.clashlite.home
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import app.clashlite.ui.contrastAgainst
+import app.clashlite.ui.fieldFill
 import app.clashlite.ui.flagResource
+import app.clashlite.ui.liteColors
+import app.clashlite.ui.selectColors
 import app.clashlite.ui.flaggedNodeLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,12 +111,24 @@ class HomeTest {
         assertEquals(12.dp, homeMapLift(720.dp))
     }
 
-    @Test fun nodeStripFollowsTheDarkCanvasWithoutChangingLightAccents() {
-        val dark = darkColorScheme(background = Color(0xff0c121e))
-        assertTrue(dark.homeNodeFill.luminance() in (dark.background.luminance() * .55f)..(dark.background.luminance() * .94f))
-        assertEquals(dark.homeNodeFill, dark.copy(primaryContainer = Color.Magenta).homeNodeFill)
-        val light = lightColorScheme(primaryContainer = Color(0xffdeebff))
-        assertEquals(light.primaryContainer, light.homeNodeFill)
+    @Test fun nodeStripUsesThePageFieldInsteadOfTheAccentOrBlackOverlay() {
+        for (dark in listOf(false, true)) {
+            val standard = liteColors(dark, 0)
+            for (accent in listOf(0L, 0xffec4899, 0xffff0000, 0xffffffff, 0xff000000)) {
+                val colors = liteColors(dark, accent.toInt())
+                val idle = colors.homeNodeColors(false)
+                val expanded = colors.homeNodeColors(true)
+                assertEquals(standard.homeNodeColors(false), idle)
+                assertEquals(standard.homeNodeColors(true), expanded)
+                assertEquals(colors.fieldFill(onCanvas = true), idle.second)
+                assertEquals(colors.selectColors(true, true, onCanvas = true), expanded)
+                assertTrue(idle.second != expanded.second)
+                for ((ink, surface) in listOf(idle, expanded)) {
+                    assertTrue(ink.contrastAgainst(surface) >= 4.5f)
+                    assertTrue(surface.contrastAgainst(colors.background) >= if (dark) 1.14f else 1.05f)
+                }
+            }
+        }
     }
 
     @Test fun connectionTimeIsIndependentOfScreenLifetime() {

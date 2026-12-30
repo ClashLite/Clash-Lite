@@ -1,6 +1,8 @@
 package app.clashlite.pages
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +25,59 @@ internal data class GroupFilter(
     val collapsed: Boolean = false
 ) {
     val filtering get() = sorted || hideTimeouts || favoritesOnly || country != null
+}
+
+internal enum class NodeCommand(val icon: Int, val title: Int) {
+    Filters(R.drawable.ic_sliders_horizontal, R.string.node_group_menu),
+    Chains(R.drawable.ic_link_01, R.string.overlay_nodes),
+    Single(R.drawable.ic_list, R.string.mobile_single),
+    Grid(R.drawable.ic_grid, R.string.mobile_grid),
+    Editor(R.drawable.ic_pencil, R.string.editor_title)
+}
+
+internal fun nodeCommands(hasGroups: Boolean, columns: Boolean): List<NodeCommand> =
+    if (hasGroups) listOf(NodeCommand.Filters, NodeCommand.Chains, if (columns) NodeCommand.Single else NodeCommand.Grid)
+    else listOf(NodeCommand.Editor)
+
+@Composable
+internal fun NodeOverflow(
+    client: ServiceClient, hasGroups: Boolean, columns: Boolean, filtering: Boolean,
+    run: (NodeCommand) -> Unit
+) {
+    val state = client.state
+    var open by remember(state.id, state.mode, hasGroups) { mutableStateOf(false) }
+    val commands = remember(hasGroups, columns) { nodeCommands(hasGroups, columns) }
+    ProviderAccess(client) { sources ->
+        if (!hasGroups && sources == null) {
+            IconTool(R.drawable.ic_pencil, tr(R.string.editor_title), enabled = !state.busy) {
+                run(NodeCommand.Editor)
+            }
+            return@ProviderAccess
+        }
+        Box {
+            IconTool(R.drawable.ic_more, tr(R.string.node_more_actions)) { open = true }
+            if (filtering || sources?.problem == true) {
+                Spacer(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp)
+                    .size(5.dp).background(palette.iconInk, CircleShape))
+            }
+            LitePopupMenu(open, { open = false }, actions = true) {
+                commands.forEach { command ->
+                    val enabled = !state.busy || (command != NodeCommand.Chains && command != NodeCommand.Editor)
+                    LiteMenuAction(command.icon, tr(command.title), enabled = enabled) {
+                        open = false
+                        run(command)
+                    }
+                }
+                if (sources != null) {
+                    LiteMenuDivider()
+                    LiteMenuAction(R.drawable.ic_rss, tr(R.string.mobile_feeds_title), danger = sources.problem) {
+                        open = false
+                        sources.open()
+                    }
+                }
+            }
+        }
+    }
 }
 
 internal fun displayRegion(code: String, locale: Locale): String =
@@ -77,7 +132,7 @@ internal fun NodeFilters(
 ) {
     val context = LocalContext.current
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
-    LiteSheet(page.group, close) {
+    LiteSheet(if (page.hasGroupChoice) page.group else tr(R.string.node_group_menu), close) {
         SettingRow(groupType(page.kind), page.current.takeIf(String::isNotBlank),
             R.drawable.ic_layers, detailLines = 1) {
             Row(verticalAlignment = Alignment.CenterVertically) {

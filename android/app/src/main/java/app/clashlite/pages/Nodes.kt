@@ -36,6 +36,7 @@ internal data class Members(
     val countryCounts: Map<String, Int> = emptyMap()
 ) {
     val kind get() = groups.firstOrNull { it.name == group }?.kind.orEmpty()
+    val hasGroupChoice get() = groups.size > 1
     val automatic get() = kind == "URLTest" || kind == "Fallback"
     val usingFallback get() = automatic && fixed && fixedTarget.isNotEmpty() && fixedTarget != current
     fun acknowledges(name: String): Boolean = if (automatic) {
@@ -57,13 +58,10 @@ private val GlobePrefix = Regex("^(?:(?:🌐|🌍|🌎|🌏)\uFE0F?\\s*)+")
 
 @Composable
 private fun GroupTabs(page: Members, onCanvas: Boolean, enabled: Boolean = true, choose: (String) -> Unit) {
-    if (page.groups.isEmpty()) return
+    if (!page.hasGroupChoice) return
     val labels = remember(page.groups) { groupLabels(page.groups) }
     val selected = page.groups.indexOfFirst { it.name == page.group }.coerceAtLeast(0)
-    if (labels.size == 1) {
-        Text(labels.first(), Modifier.fillMaxWidth().padding(vertical = 6.dp), color = palette.onSurfaceVariant,
-            fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    } else ScrollableSegments(labels, selected, onCanvas = onCanvas, enabled = enabled, fitLabels = true) {
+    ScrollableSegments(labels, selected, onCanvas = onCanvas, enabled = enabled, fitLabels = true) {
         if (it != selected) choose(page.groups[it].name)
     }
 }
@@ -135,21 +133,9 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     if (editor) NodeEditor(client) { editor = false }
     NodeFeedback(client, pending, active) { pending = null }
     overlays?.let { OverlaySheet(client, it) { overlays = null } }
+    val hasGroups = ready && active != null && active.groups.isNotEmpty()
     PageHeader(Page.Nodes) {
-        if (ready && active != null && active.groups.isNotEmpty()) {
-            IconTool(if (columns) R.drawable.ic_list else R.drawable.ic_grid,
-                tr(if (columns) R.string.mobile_single else R.string.mobile_grid)) {
-                columns = !columns
-                appearance.edit { putBoolean("nodeColumns", columns) }
-            }
-            IconTool(R.drawable.ic_link_01, tr(R.string.overlay_nodes), enabled = !state.busy) {
-                overlays = OverlayStart(OverlaySection.Chain)
-            }
-            Box {
-                IconTool(R.drawable.ic_sliders_horizontal, tr(R.string.node_group_menu)) { options = true }
-                if (filter.filtering) Spacer(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp)
-                    .size(6.dp).background(palette.primary, androidx.compose.foundation.shape.CircleShape))
-            }
+        if (hasGroups) {
             IconTool(if (search) R.drawable.ic_cancel_01 else R.drawable.ic_search_01,
                 tr(if (search) R.string.cancel else R.string.search)) {
                 if (search) closeSearch() else {
@@ -158,6 +144,19 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                 }
             }
             PingButton(client, active.group.takeUnless { active.empty }.orEmpty())
+        }
+        if (ready && state.id.isNotEmpty()) {
+            NodeOverflow(client, hasGroups, columns, filter.filtering) { command ->
+                when (command) {
+                    NodeCommand.Filters -> options = true
+                    NodeCommand.Chains -> overlays = OverlayStart(OverlaySection.Chain)
+                    NodeCommand.Single, NodeCommand.Grid -> {
+                        columns = command == NodeCommand.Grid
+                        appearance.edit { putBoolean("nodeColumns", columns) }
+                    }
+                    NodeCommand.Editor -> editor = true
+                }
+            }
         } else {
             IconTool(R.drawable.ic_pencil, tr(R.string.editor_title), enabled = client.ready && !state.busy) {
                 editor = true
@@ -170,7 +169,6 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
             Modifier.fillMaxSize().padding(bottom = bottom))
         active == null || active.groups.isEmpty() -> {
             ModeChooser(client)
-            ProviderButton(client)
             EmptyHint(tr(if (active == null) R.string.mobile_loading else R.string.mobile_no_node),
                 Modifier.fillMaxSize().padding(bottom = bottom)) {
                 LiteTool({ client.send("refresh") }) { Text(tr(R.string.refresh)) }
@@ -218,18 +216,18 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                 }
             }
             Column(Modifier.fillMaxSize().padding(bottom = bottom)) {
-                Spacer(Modifier.height(6.dp))
-                if (search) LiteField(text, tr(R.string.search), search = true, onCanvas = true) { text = it }
-                else GroupTabs(active, onCanvas = true, enabled = pending == null) { group = it }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (active.fixed) {
+                if (search || active.hasGroupChoice) {
+                    Spacer(Modifier.height(6.dp))
+                    if (search) LiteField(text, tr(R.string.search), search = true, onCanvas = true) { text = it }
+                    else GroupTabs(active, onCanvas = true, enabled = pending == null) { group = it }
+                }
+                if (active.fixed) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (active.usingFallback) PinFallbackLabel(active, Modifier.weight(1f))
-                        else Caption(tr(R.string.node_pinned))
+                        else Box(Modifier.weight(1f)) { Caption(tr(R.string.node_pinned)) }
                         Spacer(Modifier.width(8.dp))
                         LiteTool(::restore, enabled = !state.busy && pending == null) { Text(tr(R.string.node_unpin)) }
                     }
-                    if (!active.usingFallback) Spacer(Modifier.weight(1f))
-                    ProviderButton(client)
                 }
                 Spacer(Modifier.height(12.dp))
                 val lanes = if (columns) 2 else 1
@@ -308,7 +306,7 @@ internal fun NodeLabel(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (favorite) {
-                Glyph(R.drawable.ic_favorite, tr(R.string.node_flags), 14.dp, palette.onPrimaryContainer)
+                Glyph(R.drawable.ic_favorite, tr(R.string.node_flags), 14.dp)
                 Spacer(Modifier.width(4.dp))
             }
             Text(name, fontSize = 14.sp, lineHeight = 19.sp, letterSpacing = 0.sp,
@@ -342,7 +340,7 @@ private fun NodeCard(client: ServiceClient, node: Server, compact: Boolean, sele
             when {
                 state.testingNode == node.name -> CircularProgressIndicator(
                     Modifier.padding(horizontal = 5.dp).size(16.dp), strokeWidth = 2.dp)
-                node.ms < 0 -> Glyph(R.drawable.ic_flash, tr(R.string.ping), 17.dp, palette.onPrimaryContainer)
+                node.ms < 0 -> Glyph(R.drawable.ic_flash, tr(R.string.ping), 17.dp)
                 else -> DelayLabel(node.ms)
             }
         }
@@ -452,7 +450,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
             EmptyHint(tr(if (page == null) R.string.mobile_loading else R.string.mobile_no_node))
             return@FloatingPicker
         }
-        if (page.groups.size > 1) {
+        if (page.hasGroupChoice) {
             GroupTabs(page, onCanvas = false, enabled = target == null) { group = it }
         }
         if (page.usingFallback) PinFallbackLabel(page, Modifier.fillMaxWidth())

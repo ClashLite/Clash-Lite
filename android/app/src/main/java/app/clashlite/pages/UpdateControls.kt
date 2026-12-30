@@ -3,9 +3,6 @@ package app.clashlite.pages
 import android.content.Intent
 import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -16,7 +13,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import app.clashlite.R
 import app.clashlite.android.*
-import app.clashlite.home.bytesLabel
 import app.clashlite.ui.*
 import kotlinx.coroutines.launch
 
@@ -75,99 +71,46 @@ internal fun AppUpdateDialog(client: ServiceClient) {
     val scope = rememberCoroutineScope()
     var permission by remember(update.version) { mutableStateOf(false) }
     var installing by remember(update.version) { mutableStateOf(false) }
-    val dismiss = { if (!installing) client.updateAction("dismiss") }
-    if (permission) {
-        LiteDialog(tr(R.string.upgrade_allow), { permission = false }) {
-            Text(tr(R.string.upgrade_why))
-            DialogFooter {
-                DialogAction({ permission = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                DialogAction({
-                    permission = false
-                    val intent = Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        "package:${context.packageName}".toUri())
-                    runCatching { context.startActivity(intent) }.onFailure {
-                        client.problem(context.getString(R.string.upgrade_settings_failed))
-                    }
-                }) { Text(tr(R.string.upgrade_settings)) }
-            }
-        }
-        return
-    }
-    val failed = update.status == "failed"
-    val title = if (failed) R.string.upgrade_error else R.string.upgrade_title
-    LiteDialog(tr(title), dismiss, dismiss = tr(R.string.upgrade_later)) {
-        if (update.version.isNotBlank()) {
-            val size = if (update.size > 0) " · " + bytesLabel(update.size) else ""
-            Text("ClashLite ${update.version}$size")
-        }
+    if (!update.details && update.status != "failed") return
+    val secondary: () -> Unit = {
         when {
-            failed -> Caption(update.message, palette.error)
-            update.status == "downloading" -> TransferDetails(update)
-            update.status == "verifying" || installing -> {
-                Caption(tr(R.string.upgrade_verify))
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            update.status == "ready" -> Caption(tr(R.string.upgrade_ready))
+            permission -> permission = false
+            !installing -> client.updateAction("dismiss")
         }
-        if (update.status == "available" || update.status == "ready") ReleaseNotes(client, update.version)
-        DialogFooter {
-            val working = update.status == "downloading"
-            DialogAction(dismiss, enabled = !installing, tone = Tone.Plain) {
-                Text(tr(if (working) R.string.upgrade_hide else R.string.upgrade_later))
-            }
-            when (update.status) {
-                "failed" -> DialogAction({ client.updateAction("check") }) { Text(tr(R.string.retry_ip)) }
-                "available" -> DialogAction({ client.updateAction("download", "version" to update.version) }) {
-                    Text(tr(R.string.upgrade_fetch))
+    }
+    UpdatePanel(client, update, permission, installing, secondary) {
+        when {
+            permission -> {
+                permission = false
+                val intent = Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    "package:${context.packageName}".toUri())
+                runCatching { context.startActivity(intent) }.onFailure {
+                    client.problem(context.getString(R.string.upgrade_settings_failed))
                 }
-                "downloading" -> DialogAction({
-                    client.updateAction("cancel")
-                    client.updateAction("dismiss")
-                }, tone = Tone.Secondary) { Text(tr(R.string.upgrade_cancel)) }
-                "ready" -> DialogAction({
-                    if (!runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)) {
-                        permission = true
-                    } else if (!installing) {
-                        installing = true
-                        scope.launch {
-                            try {
-                                val intent = client.installIntent(context, update.version)
-                                if (intent == null || runCatching { context.startActivity(intent) }.isFailure) {
-                                    client.problem(context.getString(R.string.upgrade_invalid))
-                                } else client.updateAction("dismiss")
-                            } finally {
-                                installing = false
-                            }
+            }
+            update.status == "failed" -> client.updateAction("check")
+            update.status == "available" -> client.updateAction("download", "version" to update.version)
+            update.status == "downloading" -> {
+                client.updateAction("cancel")
+                client.updateAction("dismiss")
+            }
+            update.status == "ready" && !installing -> {
+                if (!runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)) {
+                    permission = true
+                } else {
+                    installing = true
+                    scope.launch {
+                        try {
+                            val intent = client.installIntent(context, update.version)
+                            if (intent == null || runCatching { context.startActivity(intent) }.isFailure) {
+                                client.problem(context.getString(R.string.upgrade_invalid))
+                            } else client.updateAction("dismiss")
+                        } finally {
+                            installing = false
                         }
                     }
-                }, enabled = !installing) { Text(tr(R.string.upgrade_install)) }
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun TransferDetails(update: ClientUpdate) {
-    val progress = update.progress
-    if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-    else LinearProgressIndicator(Modifier.fillMaxWidth())
-    val total = if (update.size > 0) " / " + bytesLabel(update.size) else ""
-    val rate = if (update.speed >= 0) " · " + bytesLabel(update.speed) + "/s" else ""
-    val prefix = progress?.let { "${(it * 100).toInt()}%" } ?: tr(R.string.upgrade_fetching)
-    Caption("$prefix · ${bytesLabel(update.received)}$total$rate", palette.onSurface)
-    if (update.retries > 0) Caption(tr(R.string.upgrade_retries, update.retries))
-}
-
-@Composable
-private fun ReleaseNotes(client: ServiceClient, version: String) {
-    val notes by produceState("" to false, client.generation, version) {
-        client.updateRequest("notes", "version" to version)?.let {
-            value = it.text("notes") to it.optBoolean("truncated")
-        }
-    }
-    if (notes.first.isNotBlank()) Column(Modifier.fillMaxWidth().heightIn(max = 222.dp)
-        .verticalScroll(rememberScrollState())) {
-        Text(notes.first)
-        if (notes.second) Caption(tr(R.string.upgrade_more))
     }
 }

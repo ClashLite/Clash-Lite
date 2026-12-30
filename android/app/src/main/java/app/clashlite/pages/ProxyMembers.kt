@@ -178,9 +178,9 @@ internal fun ProxyCandidate(label: String, multiple: Boolean, checked: Boolean, 
         if (multiple) {
             Box(Modifier.size(21.dp).background(if (checked) palette.primary else palette.surfaceContainerLow,
                 RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
-                if (checked) Glyph(R.drawable.ic_tick_02, size = 15.dp, tint = palette.onPrimary)
+                if (checked) Glyph(R.drawable.ic_tick_02, size = 15.dp, onFill = palette.primary)
             }
-        } else Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+        } else Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
     }
 }
 

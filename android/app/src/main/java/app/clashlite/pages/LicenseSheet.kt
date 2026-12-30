@@ -47,7 +47,7 @@ internal fun LicenseSheet(close: () -> Unit) {
                     SettingRow(entry.name, open = { opened = entry }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Caption(entry.license)
-                            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+                            Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
                         }
                     }
                     SettingDivider()

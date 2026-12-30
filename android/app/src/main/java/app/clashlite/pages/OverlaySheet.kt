@@ -273,7 +273,7 @@ private fun OverlayRows(
                             enabled = row.index > 0 && !locked) { move(row.index, row.index - 1) }
                         IconTool(R.drawable.ic_arrow_down_01, tr(R.string.overlay_down), compact = true,
                             enabled = row.index + 1 < data.total && !locked) { move(row.index, row.index + 1) }
-                    } else Glyph(R.drawable.ic_arrow_right_01, tint = palette.onSurfaceVariant, size = 15.dp)
+                    } else Glyph(R.drawable.ic_arrow_right_01, size = 15.dp)
                 }
             }
         }

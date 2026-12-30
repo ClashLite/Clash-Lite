@@ -151,7 +151,7 @@ internal fun ProfileRulesSheet(client: ServiceClient, targets: Targets, close: (
                         if (pos > 0) SettingDivider()
                         SettingRow(row.line, row.location, open = { selected = row }) {
                             if (row.assigned.isNotEmpty()) ValueTag(targetLabel(row.assigned), arrow = R.drawable.ic_arrow_right_01)
-                            else if (row.editable) Glyph(R.drawable.ic_arrow_right_01, tint = palette.onSurfaceVariant, size = 16.dp)
+                            else if (row.editable) Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
                             else Caption(tr(R.string.rule_cannot_change))
                         }
                     }

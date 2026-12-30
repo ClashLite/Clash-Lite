@@ -38,7 +38,7 @@ internal fun SectionPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Glyph(icon, size = 18.dp, tint = palette.onSurfaceVariant)
+            Glyph(icon, size = 18.dp)
             Text(title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold,
                 fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = (-0.1).sp)
             action?.invoke()
@@ -57,7 +57,7 @@ fun Toggle(
     Row(Modifier.fillMaxWidth().then(interaction).toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
         .heightIn(min = SettingHeight), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
-            Glyph(icon, size = 17.dp, tint = if (checked) palette.onPrimaryContainer else palette.onSurfaceVariant)
+            Glyph(icon, size = 17.dp)
             Spacer(Modifier.width(8.dp))
         }
         Column(Modifier.weight(1f).padding(end = 12.dp, top = 6.dp, bottom = 6.dp)) {

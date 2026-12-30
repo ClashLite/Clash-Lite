@@ -68,7 +68,7 @@ internal fun AppIcon(app: AndroidApp, icons: AppIcons) {
         Box(Modifier.size(IconSize), contentAlignment = Alignment.Center) {
             val icon = image
             if (icon != null) Image(icon.asImageBitmap(), null, Modifier.size(IconSize))
-            else Glyph(R.drawable.ic_grid, size = 23.dp, tint = palette.onSurfaceVariant)
+            else Glyph(R.drawable.ic_grid, size = 23.dp)
         }
     }
 }

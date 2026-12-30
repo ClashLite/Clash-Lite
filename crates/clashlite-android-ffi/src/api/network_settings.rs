@@ -320,6 +320,14 @@ mod tests {
         assert_eq!(check("policy", &"+.test=system;".repeat(64))["count"], 64);
         assert_eq!(check("policy", &"+.test=system;".repeat(65))["invalid"], 65);
         assert_eq!(check("filter", "*.lan bad?")["invalid"], 2);
+        assert_eq!(
+            check("policy", "+.test=system;invalid..team.test=system"),
+            json!({"invalid":2,"overflow":false})
+        );
+        assert_eq!(
+            check("filter", "*.lan +..local"),
+            json!({"invalid":2,"overflow":false})
+        );
         assert_eq!(check("filter", &"*.lan ".repeat(65))["invalid"], 65);
     }
 

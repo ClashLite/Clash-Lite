@@ -40,6 +40,25 @@ class NodeAccessTest {
             nodeActionNotice(online.copy(connected = false), true, false, true))
     }
 
+    @Test fun aSingleGroupNeedsNoTabAndStillSelectsTheOriginalProxy() {
+        val first = Group("ClashLite", "Selector")
+        val other = Group("Auto", "URLTest")
+        val members = Members(listOf(first), first.name, "JP", "JP", true, emptyList(), 2, false)
+        assertEquals(false, members.hasGroupChoice)
+        assertEquals(true, members.acknowledges("JP"))
+        assertEquals(false, members.copy(groups = emptyList()).hasGroupChoice)
+        assertEquals(false, members.copy(groups = listOf(other), group = other.name).hasGroupChoice)
+        assertEquals(true, members.copy(groups = listOf(first, other)).hasGroupChoice)
+    }
+
+    @Test fun overflowKeepsFiltersChainsAndOnlyTheOtherLayout() {
+        for (columns in listOf(false, true)) {
+            val layout = if (columns) NodeCommand.Single else NodeCommand.Grid
+            assertEquals(listOf(NodeCommand.Filters, NodeCommand.Chains, layout), nodeCommands(true, columns))
+            assertEquals(listOf(NodeCommand.Editor), nodeCommands(false, columns))
+        }
+    }
+
     @Test fun cosmeticGlobeRemovalPreservesDistinctGroupNames() {
         val labels = listOf("负载均衡", "自动选择", "🌍 选择代理节点", "🇸🇬 新加坡")
         val groups = labels.map { Group(it, "select") }

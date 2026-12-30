@@ -191,7 +191,7 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
                     detail = row
                 }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(row.title, fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp, color = palette.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        fontSize = 14.sp, color = palette.accentText(palette.surface), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (row.info.isNotBlank()) Caption(row.info)
                     Caption(row.traffic)
                     Caption(row.speeds)

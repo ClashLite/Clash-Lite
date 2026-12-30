@@ -21,21 +21,21 @@
 
 | 顺序 | 核对项 | 通过条件 |
 | --- | --- | --- |
-| 1 | 版本 | 从主仓库 `android` 分支准备 Compose 代码。正式发布在 `main` 核对发布计划为 `v0.6.2`。分支版本已是 0.6.2，直接再升一次补丁号会得到 0.6.3 |
-| 2 | 构建 | 使用正式身份 `app.clashlite`、版本码 8、0.1.2 同一签名。复核 R01–R08。现有 NSH 检查包、独立 Dev 和体积测量包均不用于迁移 |
-| 3 | 覆盖升级 | 旧更新器只筛选架构和通道。候选包必须保留 API 26，预检拒绝提高系统下限。API 26–28 的构建和设备验收分列。隔离环境用合成订阅验证安装拒绝重试、免卸载迁移、重启及实际回包 |
-| 4 | 同一份 APK | 从主仓库构建并签名一次。把 `ClashLite-0.6.2-android-arm64-v8a.apk` 同时放到 `ClashLite/Clash-Lite` 和 `ClashLite/ClashLite-Android` 的 `v0.6.2` 稳定发布中。旧仓库说明链接指向主仓库对应源码。分别回读两处 APK 和摘要 |
-| 5 | 官网和客户端 | 官网下载优先主仓库。合并清单，检查新旧两个入口、版本和最低系统要求。0.1.x 从旧仓库升级一次，0.6.2 后从主仓库更新。旧仓库保留最后一次发布，后续只更新主仓库 |
+| 1 | 版本 | 主仓库 `android` 分支保留 Compose 源码，迁移包仅使用 `ClashLite/ClashLite-Android` 仓库的 `v0.6.2` 稳定发布。主仓库同名桌面标签不参与这次迁移 |
+| 2 | 构建 | 使用正式身份 `app.clashlite`、版本码 8、0.1.2 同一签名。复核 R01–R08。NSH 检查包、独立 Dev 和体积测量包均不用于迁移 |
+| 3 | 覆盖升级 | 保留最低 API 26，旧更新器只筛选架构和通道。隔离环境使用合成订阅，检查安装拒绝、重试、免卸载迁移、冷启和实际回包。Android 8.0、8.1、9 的静态检查与实测分列，公告注明未完成的设备验证和性能项目 |
+| 4 | 发布与回读 | 本地验证通过并获得发布授权后，从旧仓库回读 `ClashLite-0.6.2-android-arm64-v8a.apk`。与已签名的本地文件核对文件名、长度、SHA-256 和证书。发布页链接到对应源码，保留旧入口 |
+| 5 | 官网和客户端 | 迁移清单只列旧仓库这一个 Android 下载地址。0.1.x 用户覆盖升级一次，新客户端后续只认主仓库。验证官网桌面记录和顺序、旧客户端下载、迁移后新版本检查 |
 
-以下命令只做本地核对。将公开 0.1.4 放在 `baseline`，两处回读的同名 APK 分放在 `primary` 和 `legacy`，主仓库摘要文件放入 `primary`。从官网取得当前完整的 `current.json`。成品签名与系统兼容性须单独检查，生成清单只比对文件名、长度与 SHA-256。
+以下命令只做本地核对。`baseline` 放公开 0.1.2，`local` 放本地签名候选包及 SHA256SUMS.txt，`legacy` 放从旧仓库回读的同名 APK。`current.json` 是官网完整清单。生成清单时同时检查回读文件与本地摘要。
 
 ```powershell
 $name = "ClashLite-0.6.2-android-arm64-v8a.apk"
-./scripts/check-android-upgrade.ps1 -ApkOnly -BaselineApk "baseline/ClashLite-0.1.4-android-arm64-v8a.apk" -CandidateApk "primary/$name"
-python scripts/update_manifest.py --android --tag v0.6.2 --dir primary --legacy-apk "legacy/$name" --notes changes.md --merge current.json --output candidate.json
+./scripts/check-android-upgrade.ps1 -ApkOnly -BaselineApk "baseline/ClashLite-0.1.2-android-arm64-v8a.apk" -CandidateApk "legacy/$name"
+python scripts/update_manifest.py --android --handoff-only --tag v0.6.2 --dir local --legacy-apk "legacy/$name" --notes changes.md --merge current.json --output candidate.json
 ```
 
-后续 Android 版本省略 `--legacy-apk`，仍合并官网完整清单，保留旧仓库 0.6.2 的固定地址。官网同步后用 `python scripts/update_manifest.py --android --tag v0.6.2 --expected candidate.json --verify-live https://clashlite.github.io/ClashLite-web/update.json` 复核本次迁移清单。
+官网同步后用 `python scripts/update_manifest.py --android --handoff-only --tag v0.6.2 --expected candidate.json --verify-live https://clashlite.github.io/ClashLite-web/update.json` 复核。后续 Android 版本省略 `--handoff-only` 和 `--legacy-apk`，继续合并官网完整清单，保留旧仓库 0.6.2 的固定地址。
 
 ## 0.6.2 正式候选包
 
@@ -43,7 +43,7 @@ python scripts/update_manifest.py --android --tag v0.6.2 --dir primary --legacy-
 | --- | --- | --- |
 | [x] | R02 | 正式包 `app.clashlite`，0.6.2，版本码 8，最低 API 26，目标 API 36，ARM64。与 0.1.2、0.1.4 的单一签名者证书相同。APK 签名 v2 和 v3 通过 |
 | [x] | R05 | 共 26,318,475 字节。R8 和资源压缩已启用。核对 `baseline.prof` 和 `baseline.profm` 存在、头部有效且未压缩。未测编译配置在设备上的生效情况 |
-| [x] | 升级清单演练 | 用同一候选包的两份本地副本合并官网清单。28 条桌面记录保持原样，Android 生成主仓库和旧仓库两个下载入口，大小和摘要一致。未发布 |
+| [x] | 升级清单演练 | 使用下述历史候选包和它的独立副本，合并官网 `ecfc540` 的清单。28 条桌面下载记录和顺序保持原样，Android 只有一个旧仓库入口。模拟下一版切换主仓库后仍保留旧地址。未发布 |
 
 SHA-256 `d089ea4f5e49bbbfcd88be9d386ded9f38383aa6b668825db5514ceee8a094f4`。仅适用于这次生成的候选文件。重新构建后须重新验证并记录摘要。
 

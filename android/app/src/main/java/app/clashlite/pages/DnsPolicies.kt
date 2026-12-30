@@ -110,7 +110,7 @@ internal fun DnsPolicies(
             rows.forEachIndexed { i, line ->
                 val item = DnsRule.read(line)
                 SettingRow("${i + 1}. ${item.pattern}", item.servers, open = { open(i) }) {
-                    Glyph(R.drawable.ic_pencil, tint = palette.primary)
+                    Glyph(R.drawable.ic_pencil)
                 }
             }
             LiteTool({ open(rows.size) }, enabled = rows.size < limit && !busy) { Text(tr(R.string.add)) }
