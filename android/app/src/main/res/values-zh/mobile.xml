@@ -585,7 +585,7 @@
     <string name="mobile_scope_damaged">VPN 接管范围无法读取。为防止意外接管全部应用，请重新选择并保存。</string>
     <string name="mobile_scope_changed">接管范围已变化，请重新选择</string>
     <string name="mobile_scope_limit">最多选择 1024 个应用</string>
-    <string name="mobile_owner_android10">Android 8 和 9 可在上方选择 VPN 接管的应用。按包名指定节点需要 Android 10 或更高版本。</string>
+    <string name="mobile_owner_android10">Android 9 可在上方选择使用 VPN 的应用。为应用指定节点需要 Android 10 或更高版本。</string>
     <string name="mobile_owner_unavailable">按应用指定节点需要 Android 10 或更高版本。</string>
     <string name="node_pin_fallback">已固定节点，当前使用其他可用出口</string>
     <string name="node_pin_targets">固定 %1$s · 当前 %2$s</string>

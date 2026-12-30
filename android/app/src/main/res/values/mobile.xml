@@ -595,7 +595,7 @@
     <string name="mobile_scope_damaged">VPN app selection could not be read. Review and save the scope before connecting.</string>
     <string name="mobile_scope_changed">The app selection has changed. Review it again.</string>
     <string name="mobile_scope_limit">Select up to 1,024 apps</string>
-    <string name="mobile_owner_android10">On Android 8 and 9, select which apps use the VPN above. Routing an app to a specific node requires Android 10 or later.</string>
+    <string name="mobile_owner_android10">On Android 9, choose which apps use the VPN above. Assigning a node to an app requires Android 10 or later.</string>
     <string name="mobile_owner_unavailable">App-specific routes require Android 10 or later.</string>
     <string name="node_pin_fallback">Pinned. Traffic is using a different available node</string>
     <string name="node_pin_targets">Pinned %1$s · Active %2$s</string>

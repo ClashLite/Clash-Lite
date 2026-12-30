@@ -307,22 +307,25 @@ python -B scripts/android_recheck.py --concord .local/p0-core/concord.exe --suit
 | --- | --- |
 | Android | SDK 36，NDK 27.2.12479018，JDK 17，`aarch64-linux-android` 工具链。测试包脚本另使用 Android 35 的 SDK 和 Build Tools 35.0.0 |
 | 构建 | Gradle Wrapper 8.14.3，AGP 8.11.0，Kotlin 2.1.21，Compose BOM 2025.06.01。设置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 和 `JAVA_HOME`。准备脚本使用 Python 3.11 以上 |
-| 内核 | 使用与 [NSH 对照构建](android-performance.md) 相同的 ARM64 Concord、配套动态库、Geo 和 hev。核对内核的来源和摘要。桌面测试用的可执行文件及其摘要与手机的分开 |
-| 范围 | 该轮 `app.clashlite.android` Dev，ARM64，最低 API 29。独立 APK 不升级原正式应用 |
+| 内核 | 使用 [Android checks](../.github/workflows/android.yml) 锁定的 Concord 源码、Android NDK 和两份离线 Geo。编译共享库需要 CMake、Ninja 与 libclang，压缩 Geo 需要 Python Brotli |
+| 范围 | `app.clashlite.android` Dev，ARM64，最低 API 28，目标 API 36。与正式版隔离 |
 
-从仓库根目录运行。已有校验过的 AAR 时可以跳过准备步骤。首次需要本地具备或下载相应的构建工具、依赖和公开资源。
+在仓库根目录运行。将上游对应提交放到 `.local/concord-src`。首次构建使用新的输出目录，后续直接运行 `:app:assembleDebug`。升级最低系统或更换内核后重新准备 AAR。若遇到 `built for API 29 exceeds minSdk 28`，需替换旧内核，Gradle clean 不会重建 `android/libs` 下的 AAR。
 
 ```powershell
-python scripts/android.py prepare --abi arm64-v8a --concord .local/concord-src/target/aarch64-linux-android/release/concord
+python -B scripts/android_compact.py --source .local/concord-src --abi arm64-v8a --out .local/dev-api28
+if ($LASTEXITCODE) { throw "Dev Concord" }
+python -B scripts/android.py prepare --compose --compact-geo --abi arm64-v8a --concord .local/dev-api28/concord
 if ($LASTEXITCODE) { throw "Dev dependencies" }
-.\android\gradlew.bat -p android :app:clean :app:testDebugUnitTest :app:assembleDebug
+.\android\gradlew.bat -p android :app:testDebugUnitTest :app:assembleDebug
+if ($LASTEXITCODE) { throw "Dev APK" }
 cargo test --locked -p clashlite-android-ffi --lib
 cargo test --locked -p clashlite --no-default-features --features qr --lib
 python -B -m unittest scripts.test_android
 python -B android/tests/test_verify_device.py
 ```
 
-产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。更换架构或降低 Dev 最低版本时使用[单架构构建及复核](android-performance.md#compose-单架构与低版本复核)，避免覆盖日常 AAR。比较体积前使用干净构建。构建会逐项核对打入 APK 的原生库与准备目录，阻止剥离符号或二次加工破坏内核摘要校验。
+产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。更换架构时使用[单架构构建及复核](android-performance.md#compose-单架构与低版本复核)，避免覆盖日常 AAR。比较体积前使用干净构建。构建会逐项核对打入 APK 的原生库与准备目录，阻止剥离符号或二次加工破坏内核摘要校验。
 
 ### 连续复核共享服务
 
