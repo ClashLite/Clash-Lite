@@ -67,39 +67,52 @@ pub fn prune(toasts: &mut Vec<Toast>, now: Instant) -> bool {
     toasts.len() != before
 }
 
-/// Renders the toast stack (at most the newest three) centered at the top.
+/// Renders the toast stack (at most the newest three) as a top-centered
+/// floating overlay so it never shifts page layout and never blocks clicks
+/// outside the toast card itself.
 pub fn render(ui: &mut Ui<'_>, palette: &Palette, toasts: &[Toast]) {
     if toasts.is_empty() {
         return;
     }
-    ui.container(
-        Style::column()
-            .w(cpui::Sizing::FILL)
-            .items_center()
-            .gap(6.0),
-    )
-    .children(|ui| {
-        for toast in toasts.iter().rev().take(3) {
-            let color = toast.level.color(palette);
-            ui.container(
-                Style::row()
-                    .h(38.0)
-                    .max_w(420.0)
-                    .px(14.0)
-                    .gap(8.0)
-                    .items_center()
-                    .rounded(10.0)
-                    .bg(palette.surface)
-                    .border(1.5, color),
-            )
-            .children(|ui| {
-                ui.text(toast.level.glyph())
-                    .text_color(color)
-                    .font_semibold();
-                ui.text(toast.message.clone()).text_color(palette.ink);
-            });
-        }
-    });
+    let (ww, _wh) = ui.window_size();
+    let newest: Vec<&Toast> = toasts.iter().rev().take(3).collect();
+    let est_w = newest
+        .iter()
+        .map(|t| {
+            let text_w: f32 = t
+                .message
+                .chars()
+                .map(|c| if c.is_ascii() { 7.6 } else { 14.0 })
+                .sum();
+            (text_w + 56.0).clamp(112.0, 420.0)
+        })
+        .fold(112.0_f32, f32::max);
+    let x = ((ww - est_w) * 0.5).max(16.0);
+    ui.overlay(cpui::Place::At(x, 12.0))
+        .gap(6.0)
+        .items_center()
+        .children(|ui| {
+            for toast in newest {
+                let color = toast.level.color(palette);
+                ui.container(
+                    Style::row()
+                        .h(38.0)
+                        .max_w(420.0)
+                        .px(14.0)
+                        .gap(8.0)
+                        .items_center()
+                        .rounded(10.0)
+                        .bg(palette.surface)
+                        .border(1.5, color),
+                )
+                .children(|ui| {
+                    ui.text(toast.level.glyph())
+                        .text_color(color)
+                        .font_semibold();
+                    ui.text(toast.message.clone()).text_color(palette.ink);
+                });
+            }
+        });
 }
 
 #[cfg(test)]

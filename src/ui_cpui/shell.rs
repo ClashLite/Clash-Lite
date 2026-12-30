@@ -105,7 +105,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .border(1.0, pal.edge),
                     )
                     .children(|ui| {
-                        toast::render(ui, pal, &app.toasts.clone());
                         ui.scroll().fill().children(|ui| {
                             ui.container(Style::row().w(Sizing::FILL).justify_center().p(16.0))
                                 .children(|ui| {
@@ -123,8 +122,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     });
                 });
 
-            // Top overlay layer: modal dialogs cover the whole window.
+            // Top overlay layer: modal dialogs and floating toast stack.
             pages::render_dialogs(ui, app, pal);
+            toast::render(ui, pal, &app.toasts.clone());
         });
 }
 
