@@ -3,7 +3,7 @@
 //! Every action returns `clicked()`/`changed()` so callers stay in charge
 //! of state updates.
 
-use crate::ui_cpui::theme::Palette;
+use crate::ui_cpui::theme::{Palette, weight_bold, weight_medium, weight_semibold};
 use crate::ui_shared::tokens;
 use cpui::{Bitmap, Color, Container, Place, Rect, Response, Sizing, Style, Ui};
 use std::collections::HashMap;
@@ -50,6 +50,51 @@ impl IconCache {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+}
+
+// --- Typography -----------------------------------------------------------
+// NSH type hierarchy (`src/ui/components.rs` + `ui_shared::tokens`): every
+// role pins size *and* weight, so headings never fall back to the thin
+// uniform Regular the framework defaults to.
+
+/// Page title: `TEXT_PAGE` (20) Bold in ink (NSH page headers).
+pub fn page_title(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    ui.text(text.to_owned())
+        .text_size(tokens::TEXT_PAGE)
+        .font_weight(weight_bold())
+        .text_color(pal.ink);
+}
+
+/// Card/section heading: `TEXT_TITLE` (15) SemiBold in ink
+/// (NSH `section_header` uses `weight_semibold()` at `TEXT_TITLE`).
+pub fn card_title(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    ui.text(text.to_owned())
+        .text_size(tokens::TEXT_TITLE)
+        .font_weight(weight_semibold())
+        .text_color(pal.ink);
+}
+
+/// Section label: `TEXT_BODY` (13.5) SemiBold in ink.
+pub fn section_label(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    ui.text(text.to_owned())
+        .text_size(tokens::TEXT_BODY)
+        .font_weight(weight_semibold())
+        .text_color(pal.ink);
+}
+
+/// Row label: `TEXT_BODY` (13.5) Medium in ink.
+pub fn row_label(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    ui.text(text.to_owned())
+        .text_size(tokens::TEXT_BODY)
+        .font_weight(weight_medium())
+        .text_color(pal.ink);
+}
+
+/// Muted caption: `TEXT_CAPTION` (11.5) in muted.
+pub fn muted_caption(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    ui.text(text.to_owned())
+        .text_size(tokens::TEXT_CAPTION)
+        .text_color(pal.muted);
 }
 
 // --- Containers -----------------------------------------------------------
@@ -99,6 +144,21 @@ pub fn overlay_response(
     enabled: bool,
     tooltip: Option<String>,
 ) -> Response {
+    overlay_button(ui, label, enabled, tooltip, None, None, None)
+}
+
+/// Transparent overlay button with an optional a11y role/description/value,
+/// for custom-drawn stops and switches that keep the native button's
+/// keyboard activation, focus ring and disabled handling.
+fn overlay_button(
+    ui: &mut Ui<'_>,
+    label: &str,
+    enabled: bool,
+    tooltip: Option<String>,
+    role: Option<cpui::accesskit::Role>,
+    description: Option<String>,
+    value: Option<String>,
+) -> Response {
     let mut response = None;
     ui.container(Style::default().absolute().inset(0.0))
         .children(|ui| {
@@ -110,6 +170,15 @@ pub fn overlay_response(
                 .aria_label(label.to_owned());
             if let Some(tip) = &tooltip {
                 button = button.tooltip(tip.clone());
+            }
+            if let Some(role) = role {
+                button = button.aria_role(role);
+            }
+            if let Some(desc) = &description {
+                button = button.aria_description(desc.clone());
+            }
+            if let Some(val) = &value {
+                button = button.aria_value(val.clone());
             }
             response = Some(button.response());
         });
@@ -147,24 +216,28 @@ pub fn section_header(
     meta: Option<&str>,
     trailing: impl FnOnce(&mut Ui<'_>),
 ) {
-    ui.container(
-        Style::row()
-            .w(Sizing::FILL)
-            .gap(8.0)
-            .items_center()
-            .justify_between(),
-    )
-    .children(|ui| {
-        ui.row().gap(8.0).items_center().children(|ui| {
-            ui.heading(heading.to_owned());
-            if let Some(meta) = meta {
-                ui.text(meta.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
+    // NSH `section_header`: heading at TEXT_TITLE SemiBold; a short meta
+    // (<= 32 chars) sits inline as a caption, a longer one gets its own
+    // wrapping caption line below.
+    let (inline, below) = match meta {
+        Some(m) if m.chars().count() > 32 => (None, Some(m)),
+        m => (m, None),
+    };
+    ui.container(Style::column().w(Sizing::FILL).gap(4.0))
+        .children(|ui| {
+            ui.container(Style::row().w(Sizing::FILL).gap(12.0).items_center())
+                .children(|ui| {
+                    card_title(ui, pal, heading);
+                    if let Some(meta) = inline {
+                        muted_caption(ui, pal, meta);
+                    }
+                    ui.spacer();
+                    trailing(ui);
+                });
+            if let Some(meta) = below {
+                muted_caption(ui, pal, meta);
             }
         });
-        trailing(ui);
-    });
 }
 
 pub fn toolbar(ui: &mut Ui<'_>, _pal: &Palette, content: impl FnOnce(&mut Ui<'_>)) {
@@ -204,6 +277,121 @@ pub fn danger_action(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
         .danger()
         .disabled(!enabled)
         .clicked()
+}
+
+/// Borderless icon+label action (NSH `ghost_action` geometry with a leading
+/// glyph): 32px tall, 10px side padding, 7px icon gap, 15px icon, label at
+/// TEXT_SMALL Medium in muted, `hover_fill` fill on hover. For `编辑卡片`,
+/// `暂停`, `导出`, `清空` and similar toolbar actions.
+pub fn ghost_icon_action(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    assets: &mut IconCache,
+    key: &str,
+    svg: &str,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    icon_label_button(ui, pal, assets, key, svg, label, enabled, false)
+}
+
+/// Bordered icon+label action (NSH `action_icon`): `control` fill, 1px
+/// `edge` border, 15px icon and TEXT_SMALL Medium label in ink.
+pub fn icon_action(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    assets: &mut IconCache,
+    key: &str,
+    svg: &str,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    icon_label_button(ui, pal, assets, key, svg, label, enabled, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_label_button(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    assets: &mut IconCache,
+    key: &str,
+    svg: &str,
+    label: &str,
+    enabled: bool,
+    bordered: bool,
+) -> bool {
+    let tint = if bordered { pal.ink } else { pal.muted };
+    let bitmap = assets.bitmap(key, svg, 30, Some(tint));
+    let mut style = Style::row()
+        .h(tokens::BTN_H)
+        .px(10.0)
+        .gap(7.0)
+        .rounded(tokens::CONTROL_RADIUS)
+        .items_center()
+        .justify_center();
+    if bordered {
+        style = style.bg(pal.control).border(1.0, pal.edge);
+    }
+    if !enabled {
+        style = style.opacity(tokens::DISABLED_OPACITY);
+    }
+    let container = ui.container(style);
+    let container = if enabled {
+        hover_fill_look(container, pal)
+    } else {
+        container
+    };
+    let mut clicked = false;
+    container.children(|ui| {
+        if let Some(bitmap) = &bitmap {
+            ui.image(bitmap).size(15.0, 15.0).alt(label.to_owned());
+        }
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .font_weight(weight_medium())
+            .text_color(tint);
+        clicked = overlay_click(ui, label, enabled);
+    });
+    clicked
+}
+
+/// 32×32 round icon button: `control` fill, 1px `edge` border, pill radius,
+/// 16px muted glyph, `hover_fill` on hover (NSH settings search button).
+pub fn circle_icon_button(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    assets: &mut IconCache,
+    key: &str,
+    svg: &str,
+    aria_label: &str,
+    enabled: bool,
+) -> bool {
+    let bitmap = assets.bitmap(key, svg, 32, Some(pal.muted));
+    let mut style = Style::row()
+        .w(32.0)
+        .h(32.0)
+        .rounded(tokens::PILL_RADIUS)
+        .bg(pal.control)
+        .border(1.0, pal.edge)
+        .items_center()
+        .justify_center();
+    if !enabled {
+        style = style.opacity(tokens::DISABLED_OPACITY);
+    }
+    let container = ui.container(style);
+    let container = if enabled {
+        hover_fill_look(container, pal)
+    } else {
+        container
+    };
+    let mut clicked = false;
+    container.children(|ui| {
+        if let Some(bitmap) = &bitmap {
+            ui.image(bitmap).size(16.0, 16.0).alt(aria_label.to_owned());
+        }
+        clicked = overlay_click(ui, aria_label, enabled);
+    });
+    clicked
 }
 
 pub fn compact(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
@@ -258,7 +446,37 @@ pub fn filter_chip(
 
 // --- Selection controls ---------------------------------------------------
 
-/// Capsule segmented bar with instant (animation-free) selection.
+/// Outer track padding of the segmented pill bar (see [`segmented_bar`]).
+pub const SEGMENTED_TRACK_PAD: f32 = 3.0;
+/// Default segmented bar height: the 32px `BTN_H` bar.
+pub const SEGMENTED_BAR_H: f32 = tokens::BTN_H;
+/// Compact segmented bar height.
+pub const SEGMENTED_BAR_H_COMPACT: f32 = 28.0;
+/// Hero (Home outbound mode) segmented bar height.
+pub const SEGMENTED_BAR_H_HERO: f32 = 36.0;
+
+/// Deterministic stop width, mirroring NSH `segment_width`: estimated text
+/// width (6.7/ascii char, 12.6/other) plus 20px padding (36px with a leading
+/// icon), ceiled; the hero bar uses equal 88px stops.
+fn segment_stop_width(label: &str, has_icon: bool, hero: bool) -> f32 {
+    if hero {
+        return 88.0;
+    }
+    let text_w: f32 = label
+        .chars()
+        .map(|c| if c.is_ascii() { 6.7 } else { 12.6 })
+        .sum();
+    (text_w + if has_icon { 36.0 } else { 20.0 }).ceil()
+}
+
+/// True 999px capsule segmented bar with instant (animation-free) selection.
+///
+/// Never built from `ui.button(..).primary()` — that forces the theme's
+/// 8px boxy radius. Each stop is a 999px-rounded container (`primary_fill`
+/// when selected, transparent with a `hover_fill` hover otherwise) carrying
+/// a transparent overlay button, so the pill is a real capsule at every
+/// size. Outer track: 999px radius, `control` fill, 1px `edge` border,
+/// 3px padding; total height 32px (`SEGMENTED_BAR_H`).
 pub fn segmented_bar(
     ui: &mut Ui<'_>,
     pal: &Palette,
@@ -266,33 +484,109 @@ pub fn segmented_bar(
     value: &mut usize,
     items: &[&str],
 ) -> bool {
-    // NSH sliding segmented: control-fill pill track, primary-fill selected
-    // pill, one RadioButton-role stop per item.
+    let stops: Vec<(&str, Option<(&str, &str)>)> = items.iter().map(|item| (*item, None)).collect();
+    segmented_bar_inner(ui, pal, None, aria_label, value, &stops, SEGMENTED_BAR_H)
+}
+
+/// [`segmented_bar`] with an optional leading SVG icon `(key, svg)` per stop
+/// and a configurable total bar height: 28 compact, 32 default, 36 hero
+/// (equal 88px stops, TEXT_BODY labels).
+pub fn segmented_bar_icons(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    assets: &mut IconCache,
+    aria_label: &str,
+    value: &mut usize,
+    items: &[(&str, Option<(&str, &str)>)],
+    bar_height: f32,
+) -> bool {
+    segmented_bar_inner(ui, pal, Some(assets), aria_label, value, items, bar_height)
+}
+
+fn segmented_bar_inner(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    mut assets: Option<&mut IconCache>,
+    aria_label: &str,
+    value: &mut usize,
+    items: &[(&str, Option<(&str, &str)>)],
+    bar_height: f32,
+) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    let hero = bar_height > SEGMENTED_BAR_H;
+    let stop_h = (bar_height - 2.0 * SEGMENTED_TRACK_PAD - 2.0).max(18.0);
+    let text_size = if hero {
+        tokens::TEXT_BODY
+    } else {
+        tokens::TEXT_SMALL
+    };
     let mut changed = false;
     ui.container(
         Style::row()
             .gap(2.0)
-            .p(2.0)
+            .p(SEGMENTED_TRACK_PAD)
             .rounded(tokens::PILL_RADIUS)
             .bg(pal.control)
             .border(1.0, pal.edge)
             .items_center(),
     )
     .children(|ui| {
-        for (i, item) in items.iter().enumerate() {
+        for (i, (label, icon)) in items.iter().enumerate() {
             let selected = *value == i;
-            let mut button = ui
-                .button((*item).to_owned())
-                .small()
-                .aria_label((*item).to_owned())
-                .aria_description(aria_label.to_owned())
-                .aria_role(cpui::accesskit::Role::RadioButton);
-            button = if selected {
-                button.primary()
-            } else {
-                button.ghost()
+            let fg = if selected { pal.on_primary } else { pal.muted };
+            let bitmap = match (assets.as_deref_mut(), icon) {
+                (Some(cache), Some((key, svg))) => cache.bitmap(key, svg, 28, Some(fg)),
+                _ => None,
             };
-            if button.clicked() && !selected {
+            let gap = if icon.is_some() { 6.0 } else { 8.0 };
+            let mut style = Style::row()
+                .w(segment_stop_width(label, icon.is_some(), hero))
+                .h(stop_h)
+                .gap(gap)
+                .px(if icon.is_some() { 10.0 } else { 12.0 })
+                .rounded(tokens::PILL_RADIUS)
+                .items_center()
+                .justify_center();
+            if selected {
+                style = style.bg(pal.primary_fill);
+            }
+            let container = ui.container(style);
+            let container = if selected {
+                hover_look(container, pal.primary_fill, Some(tokens::PRESSED_OPACITY))
+            } else {
+                hover_fill_look(container, pal)
+            };
+            let mut clicked = false;
+            container.children(|ui| {
+                if let Some(bitmap) = &bitmap {
+                    ui.image(bitmap).size(14.0, 14.0).alt((*label).to_owned());
+                }
+                ui.text((*label).to_owned())
+                    .text_size(text_size)
+                    .font_weight(if selected {
+                        weight_semibold()
+                    } else {
+                        weight_medium()
+                    })
+                    .text_color(fg);
+                let response = overlay_button(
+                    ui,
+                    label,
+                    true,
+                    None,
+                    Some(cpui::accesskit::Role::RadioButton),
+                    Some(aria_label.to_owned()),
+                    Some(if selected {
+                        clashlite::i18n::t().common.on.to_owned()
+                    } else {
+                        clashlite::i18n::t().common.off.to_owned()
+                    }),
+                );
+                clicked = response.clicked();
+            });
+            if clicked && !selected {
                 *value = i;
                 changed = true;
             }
@@ -301,20 +595,133 @@ pub fn segmented_bar(
     changed
 }
 
+/// Fixed-width dropdown (default [`tokens::DROPDOWN_WIDTH`] = 160, the NSH
+/// settings-row width) so dropdowns in a column align uniformly instead of
+/// shrinking to the selected label's width. The popup takes the trigger's
+/// width and renders as the theme's menu panel: `surface` fill, 1px `edge`
+/// border, 8px (`CONTROL_RADIUS`) corners, 4px padding, hover-filled rows
+/// with a checkmark on the current option — the NSH popup look.
 pub fn dropdown(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    aria_label: &str,
+    value: &mut usize,
+    options: &[(usize, String)],
+) -> bool {
+    dropdown_w(ui, pal, aria_label, value, options, tokens::DROPDOWN_WIDTH)
+}
+
+/// [`dropdown`] at an explicit fixed width.
+pub fn dropdown_w(
     ui: &mut Ui<'_>,
     _pal: &Palette,
     aria_label: &str,
     value: &mut usize,
     options: &[(usize, String)],
+    width: f32,
 ) -> bool {
     ui.select(value, options)
+        .w(width)
         .aria_label(aria_label.to_owned())
         .changed()
 }
 
-pub fn switch(ui: &mut Ui<'_>, _pal: &Palette, label: &str, on: &mut bool, enabled: bool) -> bool {
-    ui.switch(on, label.to_owned()).disabled(!enabled).changed()
+/// NSH-exact toggle switch (`toggle_track` in `src/ui/components.rs`):
+/// 40×22 track with 8px (`CONTROL_RADIUS`) corners and a 1px border, a
+/// 19×18 white thumb (6px corners) with 3 grip bars that slides between
+/// x=1.5 and x=18.5, `|` in `on_primary` when on, `○` ring when off.
+/// Drawn crisply on a canvas; the transparent overlay button on top keeps
+/// full click/keyboard/a11y (`Role::Switch` with on/off value) semantics.
+pub fn toggle(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool, enabled: bool) -> bool {
+    let is_on = *on;
+    let track = if is_on {
+        pal.primary_fill
+    } else {
+        pal.toggle_off_track
+    };
+    let track_edge = if is_on {
+        pal.primary_fill
+    } else {
+        pal.toggle_off_edge
+    };
+    let thumb = pal.on_primary;
+    let grip = pal.toggle_grip;
+    let ring = pal.toggle_ring;
+    let fade = if enabled {
+        1.0
+    } else {
+        tokens::DISABLED_OPACITY
+    };
+    let thumb_x = if is_on { 18.5 } else { 1.5 };
+    let mut changed = false;
+    ui.container(
+        Style::row()
+            .w(40.0)
+            .h(22.0)
+            .rounded(tokens::CONTROL_RADIUS)
+            .items_center()
+            .justify_center(),
+    )
+    .children(|ui| {
+        ui.canvas(40.0, 22.0).paint(move |p| {
+            let at = |c: Color| c.alpha(fade);
+            // Track: 1px edge ring around the fill.
+            p.rounded(Rect::new(0.0, 0.0, 40.0, 22.0), 8.0, at(track_edge));
+            p.rounded(Rect::new(1.0, 1.0, 38.0, 20.0), 7.0, at(track));
+            if is_on {
+                // Left vertical bar mark.
+                p.rounded(Rect::new(8.0, 6.5, 1.6, 7.0), 1.0, at(thumb));
+            } else {
+                // Right hollow circle mark.
+                p.circle((30.5, 11.0), 3.5, 1.4, at(ring));
+            }
+            // Thumb shadow, then the 19×18 white thumb with 3 grip bars.
+            p.rounded(
+                Rect::new(thumb_x, 2.0, 19.0, 18.0),
+                6.0,
+                Color::hex(0x000000).alpha(0.18 * fade),
+            );
+            p.rounded(Rect::new(thumb_x, 1.0, 19.0, 18.0), 6.0, at(thumb));
+            for n in 0..3 {
+                let gx = thumb_x + 6.0 + (n as f32) * 3.0;
+                p.rounded(Rect::new(gx, 7.0, 1.0, 6.0), 1.0, at(grip));
+            }
+        });
+        let t = clashlite::i18n::t();
+        let (value_text, aria) = if is_on {
+            (
+                t.common.on,
+                if label.is_empty() { t.common.on } else { label },
+            )
+        } else {
+            (
+                t.common.off,
+                if label.is_empty() {
+                    t.common.off
+                } else {
+                    label
+                },
+            )
+        };
+        let response = overlay_button(
+            ui,
+            aria,
+            enabled,
+            None,
+            Some(cpui::accesskit::Role::Switch),
+            None,
+            Some(value_text.to_owned()),
+        );
+        if response.clicked() {
+            *on = !is_on;
+            changed = true;
+        }
+    });
+    changed
+}
+
+pub fn switch(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool, enabled: bool) -> bool {
+    toggle(ui, pal, label, on, enabled)
 }
 
 pub fn switch_tile(
@@ -325,37 +732,43 @@ pub fn switch_tile(
     on: &mut bool,
     enabled: bool,
 ) -> bool {
-    // NSH `setting_toggle`/`switch_tile`: the whole row hovers with
-    // `hover_fill`; a disabled row dims its text to the muted tone
-    // (NSH applies DISABLED_OPACITY to the row).
-    let label_color = if enabled { pal.ink } else { pal.muted };
+    // NSH `setting_toggle` row geometry: hover `hover_fill`, -10px bleed
+    // with 10px padding, 10px vertical padding, label SemiBold, detail as
+    // a muted/accent caption. The NSH-exact `toggle` track sits at the
+    // trailing edge and carries the row's single Switch a11y node. A
+    // disabled row dims.
+    let is_on = *on;
     let mut changed = false;
-    let container = ui.container(
+    let mut container = ui.container(
         Style::row()
             .w(Sizing::FILL)
             .min_h(44.0)
-            .gap(12.0)
+            .gap(16.0)
+            .px(10.0)
+            .mx(-10.0)
+            .py(10.0)
             .rounded(tokens::CONTROL_RADIUS)
             .items_center()
             .justify_between(),
     );
-    let container = if enabled {
-        hover_fill_look(container, pal)
+    if enabled {
+        container = hover_fill_look(container, pal);
     } else {
-        container
-    };
+        container = container.opacity(tokens::DISABLED_OPACITY);
+    }
     container.children(|ui| {
         ui.column().gap(2.0).children(|ui| {
             ui.text(label.to_owned())
                 .text_size(tokens::TEXT_BODY)
-                .text_color(label_color);
+                .font_weight(weight_semibold())
+                .text_color(pal.ink);
             if !detail.is_empty() {
                 ui.text(detail.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
+                    .text_size(tokens::TEXT_CAPTION)
+                    .text_color(if is_on { pal.accent } else { pal.muted });
             }
         });
-        changed = switch(ui, pal, "", on, enabled);
+        changed = toggle(ui, pal, label, on, enabled);
     });
     changed
 }
@@ -381,17 +794,21 @@ pub fn proxy_switch(
             let mut changed = false;
             ui.container(
                 Style::row()
-                    .gap(8.0)
+                    .gap(12.0)
                     .items_center()
+                    .justify_center()
                     .rounded(tokens::CONTROL_RADIUS)
                     .bg(pal.control)
                     .border(1.0, pal.edge)
-                    .px(10.0)
-                    .h(tokens::BTN_H),
+                    .px(12.0)
+                    .h(46.0),
             )
             .children(|ui| {
-                ui.text(label.to_owned()).text_size(tokens::TEXT_SMALL);
-                changed = switch(ui, pal, "", on, enabled);
+                ui.text(label.to_owned())
+                    .text_size(tokens::TEXT_BODY)
+                    .font_weight(weight_semibold())
+                    .text_color(pal.ink);
+                changed = toggle(ui, pal, label, on, enabled);
             });
             changed
         }
@@ -664,7 +1081,7 @@ pub fn modal_shell(
     footer: impl FnOnce(&mut Ui<'_>),
 ) {
     overlay_panel(ui, pal, 560.0, |ui| {
-        ui.heading(title.to_owned());
+        card_title(ui, pal, title);
         content(ui);
         dialog_footer(ui, pal, footer);
     });

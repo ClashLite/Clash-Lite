@@ -3,7 +3,34 @@
 //! requirement and the idle-CPU story.
 
 use crate::ui_shared::tokens;
-use cpui::{Appearance, Color, FontSet, FontSpec, Theme};
+use cpui::{Appearance, Color, FontSet, FontSpec, FontWeight, GenericFamily, Theme};
+
+/// Font weights tuned per platform UI font, mirroring NSH `weight_bold`
+/// (`src/ui/components.rs`): macOS and Windows use the original weights;
+/// Linux steps down one notch.
+pub const fn weight_bold() -> FontWeight {
+    if cfg!(any(target_os = "macos", windows)) {
+        FontWeight::BOLD
+    } else {
+        FontWeight::SEMIBOLD
+    }
+}
+
+pub const fn weight_semibold() -> FontWeight {
+    if cfg!(any(target_os = "macos", windows)) {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::MEDIUM
+    }
+}
+
+pub const fn weight_medium() -> FontWeight {
+    if cfg!(any(target_os = "macos", windows)) {
+        FontWeight::MEDIUM
+    } else {
+        FontWeight::NORMAL
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -36,6 +63,11 @@ pub struct Palette {
     pub selected_fill: Color,
     pub selected_edge: Color,
     pub on_primary: Color,
+    /// NSH `toggle_track` off-state pieces (see `ui_shared::tokens`).
+    pub toggle_off_track: Color,
+    pub toggle_off_edge: Color,
+    pub toggle_grip: Color,
+    pub toggle_ring: Color,
 }
 
 impl Palette {
@@ -71,6 +103,10 @@ impl Palette {
             selected_fill: Color::hex(tokens::selected_fill_rgb(dark, custom)),
             selected_edge: Color::hex(tokens::selected_edge_rgb(dark, custom)),
             on_primary: tone(tokens::ON_PRIMARY),
+            toggle_off_track: tone(tokens::TOGGLE_TRACK_OFF),
+            toggle_off_edge: tone(tokens::TOGGLE_TRACK_OFF_EDGE),
+            toggle_grip: tone(tokens::TOGGLE_GRIP),
+            toggle_ring: tone(tokens::TOGGLE_RING),
         }
     }
 
@@ -154,8 +190,11 @@ pub fn appearance(dark: Option<bool>) -> Appearance {
     }
 }
 
-/// System CJK UI font stack first, then the platform UI font, so CJK glyphs
-/// use the same faces the native frontends use.
+/// UI font stack mirroring NSH `ui_font_stack` (`src/ui/shell.rs`): on macOS
+/// the native system font first (`system-ui` = SF Pro Text for Latin, with
+/// crisp Medium/SemiBold/Bold faces) and PingFang SC only as the CJK
+/// fallback — putting PingFang first flattened every weight to its Regular
+/// face. Other platforms keep their CJK-first system stacks.
 pub fn fonts() -> FontSet {
     let names: &[&str] = if cfg!(target_os = "macos") {
         &["PingFang SC", "SF Pro Text", "Helvetica Neue"]
@@ -173,6 +212,15 @@ pub fn fonts() -> FontSet {
     };
     let mut fonts = FontSet::default();
     fonts.ui = names.iter().map(|n| FontSpec::Name((*n).into())).collect();
+    if cfg!(target_os = "macos") {
+        // `system-ui, PingFang SC`: SF Pro Text fronts Latin (its weight
+        // faces render Medium/SemiBold/Bold crisply); PingFang SC fills CJK.
+        fonts.ui = vec![
+            FontSpec::Generic(GenericFamily::SystemUi),
+            FontSpec::Name("PingFang SC".into()),
+            FontSpec::Name("SF Pro Text".into()),
+        ];
+    }
     fonts.mono = mono_names
         .iter()
         .map(|n| FontSpec::Name((*n).into()))
@@ -194,6 +242,38 @@ mod tests {
         assert_eq!(light.radius_lg, tokens::CARD_RADIUS);
         assert!(!light.is_dark());
         assert!(dark.is_dark());
+    }
+
+    #[test]
+    fn weights_match_nsh_platform_steps() {
+        // macOS/Windows keep the original NSH weights; Linux steps down one.
+        if cfg!(any(target_os = "macos", windows)) {
+            assert_eq!(weight_bold(), FontWeight::BOLD);
+            assert_eq!(weight_semibold(), FontWeight::SEMIBOLD);
+            assert_eq!(weight_medium(), FontWeight::MEDIUM);
+        } else {
+            assert_eq!(weight_bold(), FontWeight::SEMIBOLD);
+            assert_eq!(weight_semibold(), FontWeight::MEDIUM);
+            assert_eq!(weight_medium(), FontWeight::NORMAL);
+        }
+        // Toggle off-track tones are the NSH `toggle_track` values.
+        let light = Palette::new(false, None);
+        assert_eq!(light.toggle_off_track, Color::hex(0xd4d9e0));
+        assert_eq!(light.toggle_off_edge, Color::hex(0xc3c9d1));
+        let dark = Palette::new(true, None);
+        assert_eq!(dark.toggle_off_track, Color::hex(0x3a3e44));
+        assert_eq!(dark.toggle_off_edge, Color::hex(0x4a4f57));
+        assert_eq!(dark.toggle_ring, Color::hex(0x8b94a1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_fonts_front_system_ui_then_pingfang() {
+        // NSH `ui_font_stack`: "system-ui, PingFang SC" — SF Pro Text fronts
+        // Latin so Medium/SemiBold/Bold faces stay crisp.
+        let fonts = fonts();
+        assert_eq!(fonts.ui[0], FontSpec::Generic(GenericFamily::SystemUi));
+        assert_eq!(fonts.ui[1], FontSpec::Name("PingFang SC".into()));
     }
 
     #[test]

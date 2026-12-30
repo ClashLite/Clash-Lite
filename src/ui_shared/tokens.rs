@@ -46,6 +46,14 @@ pub const INVERSE_FILL_HOVER: Tone = Tone::new(0xe2e6ec, 0x414855);
 pub const INVERSE_EDGE: Tone = Tone::new(0xdfe3e9, 0x242932);
 pub const INVERSE_FG: Tone = Tone::new(0x181a20, 0xffffff);
 pub const ON_PRIMARY: Tone = Tone::fixed(0xffffff);
+/// NSH `toggle_track` off-state track fill and 1px edge (`tone` in
+/// `src/ui/components.rs`): dark `0x3a3e44`/`0x4a4f57`, light `0xd4d9e0`/`0xc3c9d1`.
+pub const TOGGLE_TRACK_OFF: Tone = Tone::new(0x3a3e44, 0xd4d9e0);
+pub const TOGGLE_TRACK_OFF_EDGE: Tone = Tone::new(0x4a4f57, 0xc3c9d1);
+/// NSH thumb grip bars and the off-state `○` ring (`tone(0xadb4be, 0xbbc1c9)` /
+/// fixed `0x8b94a1` in `toggle_track`).
+pub const TOGGLE_GRIP: Tone = Tone::new(0xadb4be, 0xbbc1c9);
+pub const TOGGLE_RING: Tone = Tone::fixed(0x8b94a1);
 pub const DANGER_FILL: Tone = Tone::fixed(0xc73742);
 pub const DANGER_FILL_HOVER: Tone = Tone::fixed(0xab2432);
 
@@ -165,6 +173,9 @@ pub const PILL_RADIUS: f32 = 999.0;
 
 // Control metrics.
 pub const BTN_H: f32 = 32.0;
+/// Fixed NSH settings-row dropdown width (`.w(px(160.))`), so a column of
+/// dropdowns aligns instead of shrinking to the selected label.
+pub const DROPDOWN_WIDTH: f32 = 160.0;
 pub const DISABLED_OPACITY: f32 = 0.5;
 pub const PRESSED_OPACITY: f32 = 0.82;
 

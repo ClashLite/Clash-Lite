@@ -5,11 +5,11 @@
 //! that scrolls as one column. Modal dialogs render in the top overlay
 //! layer after the pane.
 
-use crate::ui_cpui::theme::Palette;
+use crate::ui_cpui::theme::{Palette, weight_bold, weight_medium, weight_semibold};
 use crate::ui_cpui::{CpuiApp, pages, toast};
 use crate::ui_shared::{ids, tokens};
 use clashlite::preferences::Page;
-use cpui::{Bitmap, Color, Key, Rect, Sizing, Style, Ui};
+use cpui::{Bitmap, Color, FontWeight, Key, Rect, Sizing, Style, Ui};
 use std::sync::LazyLock;
 
 const GLYPH_HOME: &str = include_str!("../../assets/ui/home.svg");
@@ -44,10 +44,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     ui.container(Style::column().w(Sizing::FILL).h(Sizing::FILL).bg(pal.rail))
         .children(|ui| {
             // Title bar: traffic-light inset, then the sidebar toggle.
-            let toggle_pl = if insets.left > 1.0 {
-                insets.left + 8.0
-            } else if cfg!(target_os = "macos") {
+            // NSH hard-codes the toggle's left padding (86px on macOS right
+            // beside the traffic lights, 24px elsewhere); keep the toggle
+            // anchored there instead of drifting with a measured inset.
+            let toggle_pl = if cfg!(target_os = "macos") {
                 86.0
+            } else if insets.left > 1.0 {
+                insets.left + 8.0
             } else {
                 24.0
             };
@@ -188,14 +191,17 @@ fn nav_item(
             ui.image(bitmap).size(18.0, 18.0).alt(label.to_owned());
         }
         if !collapsed {
-            let mut text = ui
-                .text(label.to_owned())
+            // NSH `nav_button_bare`: selected label is Medium in ink on the
+            // selected fill; resting labels are Medium (`weight_medium()`)
+            // in muted.
+            ui.text(label.to_owned())
                 .text_size(tokens::TEXT_BODY)
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    weight_medium()
+                })
                 .text_color(if selected { pal.ink } else { pal.muted });
-            if selected {
-                text = text.font_medium();
-            }
-            let _ = text;
         }
         // Click surface covering the whole row (transparent; the rail
         // hover look on the container paints the hover fill).
@@ -237,8 +243,8 @@ fn sidebar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bool) {
             if !collapsed {
                 ui.text("Clash Lite".to_owned())
                     .text_size(tokens::TEXT_PAGE)
-                    .text_color(pal.ink)
-                    .font_bold();
+                    .font_weight(weight_bold())
+                    .text_color(pal.ink);
             }
         });
 
@@ -357,17 +363,29 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
         ui.container(Style::column().w(Sizing::FILL).gap(6.0).items_center())
             .children(|ui| {
                 crate::ui_cpui::components::status_dot(ui, dot, 8.0);
-                let running = status.phase == clashlite::service::Phase::Running;
-                let (down, up) = if running {
+                // NSH compact lanes: chevron over the number, unit below,
+                // one centered column per direction (down lane first).
+                let live = status.phase == clashlite::service::Phase::Running;
+                let (down, up) = if live {
                     status.rate.map_or((0, 0), |r| (r.down, r.up))
                 } else {
                     (0, 0)
                 };
-                for (value, color) in [(down, pal.primary_fill), (up, pal.mint)] {
+                for (value, chevron, color) in [(down, "⌄", pal.accent), (up, "⌃", pal.mint)] {
                     let (num, unit) = compact_rate_parts(value);
-                    ui.text(format!("{num} {unit}"))
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(color);
+                    ui.column().gap(1.0).items_center().children(|ui| {
+                        ui.text(chevron.to_owned())
+                            .text_size(12.0)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color);
+                        ui.text(num)
+                            .text_size(13.0)
+                            .font_weight(weight_semibold())
+                            .text_color(pal.ink);
+                        ui.text(unit.to_owned())
+                            .text_size(10.0)
+                            .text_color(pal.muted);
+                    });
                 }
             });
         return;
@@ -389,8 +407,8 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
                     });
                     ui.text(phase_label(status).to_owned())
                         .text_size(11.0)
-                        .text_color(pal.muted)
-                        .font_medium();
+                        .font_weight(weight_semibold())
+                        .text_color(pal.muted);
                     ui.container(Style::row().fill().h(1.0).bg(pal.edge))
                         .children(|_| {});
                 });
@@ -419,41 +437,43 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
                         ui.text(label.to_owned())
                             .text_size(11.5)
                             .text_color(pal.muted);
-                        let mut value_text = ui
-                            .text(value.to_owned())
+                        ui.text(value.to_owned())
                             .text_size(11.5)
+                            .font_weight(if on {
+                                weight_semibold()
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .text_color(if on { pal.mint } else { pal.muted });
-                        if on {
-                            value_text = value_text.font_medium();
-                        }
-                        let _ = value_text;
                     });
             }
-            // Live rates: chevron, value, unit below.
-            let running = status.phase == clashlite::service::Phase::Running;
-            let (down, up) = if running {
-                status.rate.map_or((0, 0), |r| (r.down, r.up))
-            } else {
-                (0, 0)
-            };
-            // Value and unit share one compact line (never wrapped).
-            ui.row().w(Sizing::FILL).gap(12.0).children(|ui| {
-                for (value, chevron, color) in [(down, "⌄", pal.primary_fill), (up, "⌃", pal.mint)]
-                {
-                    let (num, unit) = compact_rate_parts(value);
-                    ui.row().gap(3.0).items_end().children(|ui| {
-                        ui.text(chevron.to_owned())
-                            .text_size(tokens::TEXT_BODY)
-                            .text_color(color)
-                            .font_bold();
-                        ui.text(num)
-                            .text_size(16.0)
-                            .text_color(pal.ink)
-                            .font_medium();
+            // Live rates: two centered lanes (NSH `sidebar_status` expanded
+            // geometry — lanes at the sidebar quarters). Each lane stacks
+            // chevron + bold number on top and the unit caption centered
+            // below; never crammed onto one line.
+            let live = status.phase == clashlite::service::Phase::Running && status.rate.is_some();
+            let (down, up) = status.rate.map_or((0, 0), |r| (r.down, r.up));
+            ui.row().w(Sizing::FILL).gap(0.0).children(|ui| {
+                for (value, chevron, color) in [(down, "⌄", pal.accent), (up, "⌃", pal.mint)] {
+                    let (num, unit) = if live {
+                        compact_rate_parts(value)
+                    } else {
+                        ("—".to_owned(), "")
+                    };
+                    ui.column().fill().gap(1.0).items_center().children(|ui| {
+                        ui.row().gap(3.0).items_center().children(|ui| {
+                            ui.text(chevron.to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(color);
+                            ui.text(num)
+                                .text_size(14.0)
+                                .font_weight(weight_semibold())
+                                .text_color(if live { pal.ink } else { pal.muted });
+                        });
                         ui.text(unit.to_owned())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.muted)
-                            .truncate();
+                            .text_size(10.0)
+                            .text_color(pal.muted);
                     });
                 }
             });

@@ -16,6 +16,7 @@ struct PreviewOptions {
     language: String,
     state: String,
     dialog: String,
+    fixture: String,
 }
 
 fn parse() -> PreviewOptions {
@@ -27,6 +28,7 @@ fn parse() -> PreviewOptions {
     let mut language = "zh-CN".to_owned();
     let mut state = String::new();
     let mut dialog = String::new();
+    let mut fixture = "normal".to_owned();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -54,6 +56,12 @@ fn parse() -> PreviewOptions {
                 if let Some(v) = args.get(i + 1) {
                     i += 1;
                     dialog = v.clone();
+                }
+            }
+            "--fixture" => {
+                if let Some(v) = args.get(i + 1) {
+                    i += 1;
+                    fixture = v.clone();
                 }
             }
             "--language" => {
@@ -95,6 +103,8 @@ fn parse() -> PreviewOptions {
                     settings_tab = v.parse().unwrap_or(0);
                 } else if let Some(v) = other.strip_prefix("--dialog=") {
                     dialog = v.to_owned();
+                } else if let Some(v) = other.strip_prefix("--fixture=") {
+                    fixture = v.to_owned();
                 } else if let Some(v) = other.strip_prefix("--theme=") {
                     dark = v == "dark";
                 } else if let Some(v) = other.strip_prefix("--language=") {
@@ -113,6 +123,7 @@ fn parse() -> PreviewOptions {
         language,
         state,
         dialog,
+        fixture,
     }
 }
 
@@ -130,9 +141,31 @@ fn page_from_name(name: &str) -> Option<Page> {
     })
 }
 
+/// `--fixture empty` status, mirroring NSH `src/ui/preview.rs`: a default
+/// `Idle` status with only prefs set — no subscriptions imported, no
+/// profile, no groups/links/rules/logs — so empty-state screenshots match.
+fn empty_fixture(dir: &std::path::Path, options: &PreviewOptions) -> Result<(), String> {
+    let mut status = clashlite::service::Status::default();
+    status.prefs.dark = Some(options.dark);
+    status.prefs.page = options.page;
+    status.prefs.language = clashlite::i18n::Language::fixed(&options.language);
+    status.available = true;
+    status.phase = Phase::Idle;
+    clashlite::i18n::apply(status.prefs.language, []);
+    clashlite::session::install(dir.to_path_buf(), true, true);
+    // A disconnected sender drops commands without queuing or dispatching them.
+    clashlite::session::bind_commands(std::sync::mpsc::channel().0);
+    clashlite::session::note_status(status);
+    // No groups snapshot: `session::groups()` stays `None`, as in NSH.
+    Ok(())
+}
+
 /// Synthetic Status + groups snapshot mirroring the NSH preview fixture
 /// (`src/ui/preview.rs`, "normal") so both frontends render the same data.
 fn fixture(dir: &std::path::Path, options: &PreviewOptions) -> Result<(), String> {
+    if options.fixture == "empty" {
+        return empty_fixture(dir, options);
+    }
     use clashlite::{core, network, subscriptions, traffic};
     let cities = ["Hong Kong", "Tokyo", "Singapore", "Los Angeles", "London"];
     let count = cities.len();
