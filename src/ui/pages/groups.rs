@@ -9,8 +9,8 @@ mod node_card;
 mod region_bar;
 
 use model::{
-    effective_delay, effective_delay_indexed, filtered_members, format_delay, group_index,
-    group_kind_label, group_regions,
+    SearchIndexCache, effective_delay, effective_delay_indexed, filtered_members_indexed,
+    format_delay, group_index, group_kind_label, group_regions,
 };
 pub(in crate::ui) use model::{node_columns, node_rows};
 use node_card::{
@@ -1147,6 +1147,7 @@ fn group_board(
         );
 
     let regions_cache = std::cell::RefCell::new(RegionsCache::default());
+    let search_cache = std::cell::RefCell::new(SearchIndexCache::default());
     let region_state = region_bar::RegionBarState::new();
     let body = dynamic(move || {
         let g = source.group();
@@ -1179,16 +1180,21 @@ fn group_board(
             .filter(|r| regions.iter().any(|(code, _)| code == *r))
             .cloned();
 
-        let mut members = filtered_members(
-            g,
-            &current_snap.nodes,
-            "",
-            &group_q,
-            hide,
-            only_fav.then_some(&status.favorites),
-            region.as_deref(),
-            by_delay,
-        );
+        let mut members = {
+            let mut guard = search_cache.borrow_mut();
+            let search_texts = guard.texts(&current_snap, g);
+            filtered_members_indexed(
+                g,
+                &current_snap.nodes,
+                search_texts,
+                "",
+                &group_q,
+                hide,
+                only_fav.then_some(&status.favorites),
+                region.as_deref(),
+                by_delay,
+            )
+        };
         let total_filtered = members.len();
         let any_filter = !group_q.is_empty() || hide || only_fav || region.is_some();
 

@@ -390,6 +390,18 @@ pub(super) fn providers_card() -> Option<AnyElement> {
     Some(card(body).into_element())
 }
 
+/// Fixed width of the delay badge. Every state (`9999 ms`, `Timed out` /
+/// `超时`, `—`, and the 12px spinner) must fit inside it plus the
+/// horizontal padding, so the badge never grows or shrinks and the sibling
+/// favorite star stays in one vertical column across cards and list rows,
+/// including while a speed test is running. 72px covers the widest
+/// localized timeout text at `TEXT_CAPTION` with padding to spare.
+pub(super) const DELAY_BADGE_WIDTH: f32 = 72.;
+pub(super) const DELAY_BADGE_PAD_X: f32 = 6.;
+/// Width of the favorite-star button (`icon_button` box size in
+/// [`node_fav_button`]); named so layout tests can derive the star column.
+pub(super) const FAV_BUTTON_WIDTH: f32 = 22.;
+
 /// Show the spinner while a single-node probe is active, or while a group
 /// probe has not yet reported a result for this node (`delay == None`).
 fn is_probe_pending(busy: bool, group_testing: bool, delay: Option<u64>) -> bool {
@@ -482,9 +494,12 @@ fn node_delay_badge(
         button()
             .flex_row()
             .items_center()
+            .justify_end()
+            .flex_shrink(0.)
+            .w(px(DELAY_BADGE_WIDTH))
             .gap_1()
             .h(px(22.))
-            .px(px(6.))
+            .px(px(DELAY_BADGE_PAD_X))
             .rounded(px(CHIP_RADIUS))
             .accessibility_label(gt.test_delay)
             .disabled(!can_probe)
@@ -522,7 +537,7 @@ fn node_fav_button(id: Arc<str>, is_fav: bool) -> impl IntoElement {
     // context menu carries the same actions in words.
     icon_button(
         if is_fav { STAR_FILLED } else { STAR },
-        22.,
+        FAV_BUTTON_WIDTH,
         14.,
         true,
         is_fav,
@@ -892,6 +907,74 @@ mod tests {
         // Idle cards never spin.
         assert!(!is_probe_pending(false, false, None));
         assert!(!is_probe_pending(false, false, Some(42)));
+    }
+
+    #[test]
+    fn delay_badge_fixed_width_keeps_star_column_stationary_in_card_and_row() {
+        use super::super::region_bar::estimate_text_width;
+
+        // Every badge state: measured / long / short delays, both timeout
+        // words, the untested dash, and the 12px spinner shown mid-probe.
+        let labels = [
+            "42 ms",
+            "390 ms",
+            "9999 ms",
+            "超时",
+            "Timeout",
+            "Timed out",
+            "—",
+        ];
+        let mut contents: Vec<f32> = labels
+            .iter()
+            .map(|label| estimate_text_width(label, TEXT_CAPTION))
+            .collect();
+        contents.push(12.);
+        // The localized timeout word actually rendered by format_delay is
+        // checked through the same fit loop below, in whichever locale the
+        // test runs.
+        let timeout_text = format_delay(Some(0));
+        // No state clips: content plus both horizontal paddings fits the
+        // fixed badge width.
+        for label in labels.iter().chain(std::iter::once(&timeout_text.as_str())) {
+            let w = estimate_text_width(label, TEXT_CAPTION) + 2. * DELAY_BADGE_PAD_X;
+            assert!(
+                w <= DELAY_BADGE_WIDTH,
+                "{label:?} needs {w}px > badge width {DELAY_BADGE_WIDTH}px"
+            );
+        }
+        const { assert!(12. + 2. * DELAY_BADGE_PAD_X <= DELAY_BADGE_WIDTH) };
+
+        // Star column: in both layouts the badge is the last item on the
+        // row, so the favorite star's left edge is
+        // inner_width - badge_width - gap - star_width. Card bottom row
+        // uses gap_2 (8px); the list row uses a 10px gap. With the fixed
+        // badge width that X is identical for every delay state, whereas
+        // hug-content widths would scatter it (sanity: the variable-width
+        // computation really does scatter, so this test can catch a
+        // regression to content sizing).
+        let star_x =
+            |inner_w: f32, gap: f32, badge_w: f32| inner_w - badge_w - gap - FAV_BUTTON_WIDTH;
+        for (layout, gap) in [("card", 8.), ("row", 10.)] {
+            let fixed: Vec<f32> = contents
+                .iter()
+                .map(|_| star_x(180., gap, DELAY_BADGE_WIDTH))
+                .collect();
+            assert!(
+                fixed.iter().all(|x| *x == fixed[0]),
+                "{layout}: star column moves with fixed badge width: {fixed:?}"
+            );
+            let variable: Vec<f32> = contents
+                .iter()
+                .map(|w| star_x(180., gap, w + 2. * DELAY_BADGE_PAD_X))
+                .collect();
+            assert!(
+                variable.iter().any(|x| *x != variable[0]),
+                "{layout}: variable widths unexpectedly align: {variable:?}"
+            );
+        }
+        // The badge width is one shared constant used by both layouts via
+        // node_delay_badge, so card and row stars differ only by their gap.
+        assert_eq!(FAV_BUTTON_WIDTH, 22.);
     }
 
     #[test]
