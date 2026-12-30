@@ -140,6 +140,9 @@ impl CpuiApp {
     }
 
     pub fn notify(&mut self, level: toast::ToastLevel, message: impl Into<String>) {
+        // Mirror NSH `Inputs::notify`: keep only the latest toast, replacing
+        // the previous one in place instead of stacking multiple banners.
+        self.toasts.clear();
         self.toasts
             .push(toast::Toast::new(level, message, Instant::now()));
         if let Some(waker) = &self.waker {

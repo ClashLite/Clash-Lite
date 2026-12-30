@@ -244,7 +244,7 @@ pub fn render(ui: &mut Ui<'_>, palette: &Palette, toasts: &[Toast]) {
     }
     let motion_enabled = ui.theme().motion > 0.0;
     let (ww, _wh) = ui.window_size();
-    let newest: Vec<&Toast> = toasts.iter().rev().take(3).collect();
+    let newest: Vec<&Toast> = toasts.last().into_iter().collect();
     let est_w = newest
         .iter()
         .map(|t| {

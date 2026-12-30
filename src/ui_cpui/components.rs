@@ -228,27 +228,27 @@ fn overlay_button(
     value: Option<String>,
 ) -> Response {
     let mut response = None;
+    let _ = tooltip;
+    // `cpui::Button` locks its height to a single button row (~32px), so an
+    // overlay button would leave the lower portion of tall cards/tiles
+    // unclickable. Use a transparent full-bleed canvas instead so the hit
+    // target, focus ring and pointer cursor cover 100% of the parent box.
     ui.container(Style::default().absolute().inset(0.0))
         .children(|ui| {
-            let mut button = ui
-                .button("")
-                .link()
-                .w(Sizing::FILL)
-                .disabled(!enabled)
+            let mut area = ui
+                .canvas(Sizing::FILL, Sizing::FILL)
+                .aria_role(role.unwrap_or(cpui::accesskit::Role::Button))
                 .aria_label(label.to_owned());
-            if let Some(tip) = &tooltip {
-                button = button.tooltip(tip.clone());
-            }
-            if let Some(role) = role {
-                button = button.aria_role(role);
-            }
             if let Some(desc) = &description {
-                button = button.aria_description(desc.clone());
+                area = area.aria_description(desc.clone());
             }
             if let Some(val) = &value {
-                button = button.aria_value(val.clone());
+                area = area.aria_value(val.clone());
             }
-            let r = button.response();
+            if enabled {
+                area = area.focusable().keys(&[cpui::Key::Enter, cpui::Key::Space]);
+            }
+            let r = area.paint(|_| {});
             if enabled && r.hovered() {
                 ui.set_cursor(CursorIcon::Pointer);
             }

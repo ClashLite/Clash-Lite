@@ -220,7 +220,8 @@ fn nav_item(
                 } else {
                     weight_medium()
                 })
-                .text_color(if selected { pal.ink } else { pal.muted });
+                .text_color(if selected { pal.ink } else { pal.muted })
+                .truncate();
         }
         // Click surface covering the whole row (transparent; the rail
         // hover look on the container paints the hover fill).
@@ -257,7 +258,12 @@ fn sidebar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bool) {
     )
     .children(|ui| {
         // Brand row.
-        let mut brand = Style::row().w(Sizing::FILL).h(44.0).items_center().gap(8.0);
+        let mut brand = Style::row()
+            .w(Sizing::FILL)
+            .h(44.0)
+            .items_center()
+            .gap(8.0)
+            .overflow_hidden();
         if !collapsed {
             brand = brand.pl(8.0);
         } else {
@@ -271,7 +277,8 @@ fn sidebar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bool) {
                 ui.text("Clash Lite".to_owned())
                     .text_size(tokens::TEXT_PAGE)
                     .font_weight(weight_bold())
-                    .text_color(pal.ink);
+                    .text_color(pal.ink)
+                    .truncate();
             }
         });
 
