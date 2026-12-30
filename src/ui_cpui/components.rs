@@ -199,18 +199,44 @@ pub fn filter_chip(
 /// Capsule segmented bar with instant (animation-free) selection.
 pub fn segmented_bar(
     ui: &mut Ui<'_>,
-    _pal: &Palette,
+    pal: &Palette,
     aria_label: &str,
     value: &mut usize,
     items: &[&str],
 ) -> bool {
-    ui.segmented(value)
-        .aria_label(aria_label.to_owned())
-        .children(|group| {
-            for (i, item) in items.iter().enumerate() {
-                group.item(i, (*item).to_owned());
+    // NSH sliding segmented: control-fill pill track, primary-fill selected
+    // pill, one RadioButton-role stop per item.
+    let mut changed = false;
+    ui.container(
+        Style::row()
+            .gap(2.0)
+            .p(2.0)
+            .rounded(tokens::PILL_RADIUS)
+            .bg(pal.control)
+            .border(1.0, pal.edge)
+            .items_center(),
+    )
+    .children(|ui| {
+        for (i, item) in items.iter().enumerate() {
+            let selected = *value == i;
+            let mut button = ui
+                .button((*item).to_owned())
+                .small()
+                .aria_label((*item).to_owned())
+                .aria_description(aria_label.to_owned())
+                .aria_role(cpui::accesskit::Role::RadioButton);
+            button = if selected {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            if button.clicked() && !selected {
+                *value = i;
+                changed = true;
             }
-        })
+        }
+    });
+    changed
 }
 
 pub fn dropdown(

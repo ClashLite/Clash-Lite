@@ -1646,6 +1646,8 @@ mod tests {
                 .is_some()
         );
         // Saving without name/members surfaces the validation message.
+        // The editor extends below the fold of the shell scroll pane.
+        h.scroll_at((600.0, 1200.0), 0.0, 400.0);
         h.click(Role::Button, clashlite::i18n::t().custom.group_save);
         assert!(
             h.all(Role::Label)

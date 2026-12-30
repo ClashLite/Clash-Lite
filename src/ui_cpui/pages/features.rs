@@ -3879,6 +3879,7 @@ mod tests {
                 .is_some()
         );
         // Empty name blocks save with the need-name message.
+        h.scroll_at((600.0, 450.0), 0.0, 600.0);
         h.click(Role::Button, clashlite::i18n::t().common.save);
         assert!(
             h.all(Role::Label)

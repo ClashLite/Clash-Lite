@@ -1,12 +1,37 @@
-//! Window shell: integrated title bar with traffic-light insets, instant
-//! sidebar (<860px auto-collapses), bottom status card with mini traffic
-//! chart, centered content column and the toast layer on top.
+//! Window shell mirroring the NSH frame (`src/ui/shell.rs`): a slim rail
+//! title bar with the sidebar toggle beside the traffic lights, brand row,
+//! icon navigation with a selected pill, the NSH bottom status block
+//! (phase, takeover rows, live rates), and a rounded-top-left content pane
+//! that scrolls as one column. Modal dialogs render in the top overlay
+//! layer after the pane.
 
 use crate::ui_cpui::theme::Palette;
 use crate::ui_cpui::{CpuiApp, pages, toast};
 use crate::ui_shared::{ids, tokens};
 use clashlite::preferences::Page;
-use cpui::{Color, Key, Rect, Sizing, Style, Ui};
+use cpui::{Bitmap, Color, Key, Rect, Sizing, Style, Ui};
+use std::sync::LazyLock;
+
+const GLYPH_HOME: &str = include_str!("../../assets/ui/home.svg");
+const GLYPH_PROXY: &str = include_str!("../../assets/ui/wifi.svg");
+const GLYPH_FILES: &str = include_str!("../../assets/ui/rss.svg");
+const GLYPH_LINKS: &str = include_str!("../../assets/ui/link.svg");
+const GLYPH_RULES: &str = include_str!("../../assets/ui/route.svg");
+const GLYPH_LOGS: &str = include_str!("../../assets/ui/scroll-text.svg");
+const GLYPH_TEST: &str = include_str!("../../assets/ui/activity.svg");
+const GLYPH_SETTINGS: &str = include_str!("../../assets/ui/settings.svg");
+const GLYPH_TOGGLE: &str = include_str!("../../assets/ui/panel-left.svg");
+
+fn app_icon_bitmap() -> &'static Bitmap {
+    static ICON: LazyLock<Bitmap> = LazyLock::new(|| {
+        let img = image::load_from_memory(include_bytes!("../../icons/tray-default.png"))
+            .expect("bundled app icon")
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        Bitmap::from_rgba(w, h, img.into_raw()).expect("app icon bitmap")
+    });
+    &ICON
+}
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     // Esc closes the top modal dialog before any widget claims the key.
@@ -16,73 +41,159 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let (width, _height) = ui.window_size();
     let collapsed = app.sidebar_collapsed || width < tokens::NARROW_WINDOW;
     let insets = ui.title_bar_insets();
-    ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .h(Sizing::FILL)
-            .bg(pal.backdrop),
-    )
-    .children(|ui| {
-        // Title bar.
-        ui.container(
-            Style::row()
-                .w(Sizing::FILL)
-                .h(tokens::TITLE_BAR_HEIGHT)
-                .pl(insets.left + 12.0)
-                .pr(insets.right + 12.0)
-                .items_center()
-                .gap(8.0)
-                .bg(pal.rail)
-                .border(1.0, pal.edge),
-        )
+    ui.container(Style::column().w(Sizing::FILL).h(Sizing::FILL).bg(pal.rail))
         .children(|ui| {
-            ui.text("Clash Lite")
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink)
-                .font_semibold();
-            ui.spacer();
-            if ui
-                .button("☰".to_owned())
-                .ghost()
-                .small()
-                .aria_label(ids::SIDEBAR_TOGGLE.to_owned())
-                .aria_description(ids::SIDEBAR_TOGGLE.to_owned())
-                .tooltip(ids::SIDEBAR_TOGGLE.to_owned())
-                .clicked()
-            {
-                app.sidebar_collapsed = !app.sidebar_collapsed;
-            }
-        });
+            // Title bar: traffic-light inset, then the sidebar toggle.
+            let toggle_pl = if insets.left > 1.0 {
+                insets.left + 8.0
+            } else if cfg!(target_os = "macos") {
+                86.0
+            } else {
+                24.0
+            };
+            ui.container(
+                Style::row()
+                    .w(Sizing::FILL)
+                    .h(tokens::TITLE_BAR_HEIGHT)
+                    .pl(toggle_pl)
+                    .pr(insets.right + 12.0)
+                    .items_center()
+                    .bg(pal.rail),
+            )
+            .children(|ui| {
+                if let Some(bitmap) =
+                    app.assets
+                        .bitmap("panel-left", GLYPH_TOGGLE, 32, Some(pal.muted))
+                {
+                    let toggle = ui
+                        .button(ids::SIDEBAR_TOGGLE.to_owned())
+                        .ghost()
+                        .small()
+                        .icon(&bitmap)
+                        .icon_only()
+                        .aria_label(ids::SIDEBAR_TOGGLE.to_owned())
+                        .aria_description(ids::SIDEBAR_TOGGLE.to_owned())
+                        .tooltip(ids::SIDEBAR_TOGGLE.to_owned());
+                    if toggle.clicked() {
+                        app.sidebar_collapsed = !app.sidebar_collapsed;
+                    }
+                }
+            });
 
-        // Body: sidebar + content.
-        ui.container(
-            Style::row()
-                .w(Sizing::FILL)
-                .h(Sizing::FILL)
-                .bg(pal.backdrop),
-        )
-        .children(|ui| {
-            sidebar(ui, app, pal, collapsed);
-            ui.container(Style::column().fill().bg(pal.backdrop))
+            // Body: rail + rounded content pane.
+            ui.container(Style::row().w(Sizing::FILL).h(Sizing::FILL).bg(pal.rail))
                 .children(|ui| {
-                    toast::render(ui, pal, &app.toasts.clone());
-                    ui.container(Style::row().w(Sizing::FILL).justify_center().p(16.0))
-                        .children(|ui| {
-                            ui.container(
-                                Style::column()
-                                    .w(Sizing::FILL)
-                                    .max_w(tokens::CONTENT_MAX_WIDTH)
-                                    .gap(12.0),
-                            )
-                            .children(|ui| {
-                                pages::render(ui, app, pal);
-                            });
+                    sidebar(ui, app, pal, collapsed);
+                    ui.container(
+                        Style::column()
+                            .fill()
+                            .bg(pal.backdrop)
+                            .rounded_tl(14.0)
+                            .border(1.0, pal.edge),
+                    )
+                    .children(|ui| {
+                        toast::render(ui, pal, &app.toasts.clone());
+                        ui.scroll().fill().children(|ui| {
+                            ui.container(Style::row().w(Sizing::FILL).justify_center().p(16.0))
+                                .children(|ui| {
+                                    ui.container(
+                                        Style::column()
+                                            .w(Sizing::FILL)
+                                            .max_w(tokens::CONTENT_MAX_WIDTH)
+                                            .gap(12.0),
+                                    )
+                                    .children(|ui| {
+                                        pages::render(ui, app, pal);
+                                    });
+                                });
                         });
+                    });
                 });
-        });
 
-        // Top overlay layer: modal dialogs cover the whole window.
-        pages::render_dialogs(ui, app, pal);
+            // Top overlay layer: modal dialogs cover the whole window.
+            pages::render_dialogs(ui, app, pal);
+        });
+}
+
+fn glyph_for(page: Page) -> &'static str {
+    match page {
+        Page::Home => GLYPH_HOME,
+        Page::Proxy => GLYPH_PROXY,
+        Page::Files => GLYPH_FILES,
+        Page::Links => GLYPH_LINKS,
+        Page::Rules => GLYPH_RULES,
+        Page::Logs => GLYPH_LOGS,
+        Page::Test => GLYPH_TEST,
+        Page::Settings => GLYPH_SETTINGS,
+    }
+}
+
+fn nav_item(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    page: Page,
+    label: &str,
+    collapsed: bool,
+) {
+    let selected = app.page == page;
+    let tint = if selected { pal.accent } else { pal.muted };
+    let icon = app
+        .assets
+        .bitmap(ids::page_id(page), glyph_for(page), 36, Some(tint));
+    let mut style = Style::row()
+        .w(Sizing::FILL)
+        .h(38.0)
+        .gap(12.0)
+        .items_center()
+        .rounded(tokens::SUBCARD_RADIUS)
+        .bg(if selected {
+            pal.selected_fill
+        } else {
+            pal.rail
+        })
+        .border(
+            1.0,
+            if selected {
+                pal.selected_edge
+            } else {
+                pal.rail
+            },
+        );
+    style = if collapsed {
+        style.justify_center()
+    } else {
+        style.px(12.0)
+    };
+    ui.container(style).children(|ui| {
+        if let Some(bitmap) = &icon {
+            ui.image(bitmap).size(18.0, 18.0).alt(label.to_owned());
+        }
+        if !collapsed {
+            let mut text = ui
+                .text(label.to_owned())
+                .text_size(tokens::TEXT_BODY)
+                .text_color(if selected { pal.ink } else { pal.muted });
+            if selected {
+                text = text.font_medium();
+            }
+            let _ = text;
+        }
+        // Click surface covering the whole row.
+        ui.container(Style::default().absolute().inset(0.0))
+            .children(|ui| {
+                if ui
+                    .button("")
+                    .ghost()
+                    .w(Sizing::FILL)
+                    .aria_label(label.to_owned())
+                    .aria_description(ids::page_id(page).to_owned())
+                    .tooltip(label.to_owned())
+                    .clicked()
+                {
+                    app.navigate(page);
+                }
+            });
     });
 }
 
@@ -97,34 +208,49 @@ fn sidebar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bool) {
         Style::column()
             .w(width)
             .h(Sizing::FILL)
-            .p(10.0)
-            .gap(4.0)
+            .px(12.0)
+            .pt(8.0)
+            .pb(12.0)
+            .gap(12.0)
             .bg(pal.rail),
     )
     .children(|ui| {
-        for (page, label) in page_labels(strings) {
-            let selected = app.page == page;
-            let text = if collapsed {
-                label.chars().next().unwrap_or('?').to_string()
-            } else {
-                label.to_owned()
-            };
-            let mut button = ui
-                .button(text)
-                .aria_label(label.to_owned())
-                .aria_description(ids::page_id(page).to_owned())
-                .tooltip(label.to_owned());
-            button = if selected {
-                button.primary()
-            } else {
-                button.ghost()
-            };
-            if button.clicked() {
-                app.navigate(page);
-            }
+        // Brand row.
+        let mut brand = Style::row().w(Sizing::FILL).h(44.0).items_center().gap(8.0);
+        if !collapsed {
+            brand = brand.pl(8.0);
+        } else {
+            brand = brand.justify_center();
         }
+        ui.container(brand).children(|ui| {
+            ui.image(app_icon_bitmap())
+                .size(28.0, 28.0)
+                .alt("Clash Lite".to_owned());
+            if !collapsed {
+                ui.text("Clash Lite".to_owned())
+                    .text_size(tokens::TEXT_PAGE)
+                    .text_color(pal.ink)
+                    .font_bold();
+            }
+        });
+
+        // Primary navigation; Settings sits pinned at the bottom.
+        let mut nav: Vec<(Page, &str)> = page_labels(strings).to_vec();
+        let settings = nav.pop().expect("settings last");
+        ui.column().w(Sizing::FILL).gap(2.0).children(|ui| {
+            for (page, label) in nav {
+                if page == Page::Links {
+                    ui.container(Style::row().w(Sizing::FILL).my(8.0))
+                        .children(|ui| {
+                            crate::ui_cpui::components::divider(ui, pal);
+                        });
+                }
+                nav_item(ui, app, pal, page, label, collapsed);
+            }
+        });
         ui.spacer();
-        status_card(ui, app, pal, collapsed);
+        status_block(ui, app, pal, collapsed);
+        nav_item(ui, app, pal, settings.0, settings.1, collapsed);
     });
 }
 
@@ -142,63 +268,186 @@ fn page_labels(strings: &clashlite::i18n::Strings) -> [(Page, &'static str); 8] 
     ]
 }
 
-fn status_card(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) {
-    let status = &app.status;
-    let running = status.phase == clashlite::service::Phase::Running;
-    let dot_color: Color = if running { pal.mint } else { pal.muted };
-    ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .gap(6.0)
-            .p(10.0)
-            .rounded(tokens::SUBCARD_RADIUS)
-            .bg(pal.surface_alt),
-    )
-    .children(|ui| {
-        ui.row().gap(6.0).items_center().children(|ui| {
-            crate::ui_cpui::components::status_dot(ui, dot_color, 8.0);
-            if !collapsed {
-                ui.text(format!("{:?}", status.phase))
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink);
-            }
-        });
-        if !collapsed {
-            if !status.yaml.is_empty() {
-                ui.text(status.yaml.clone())
-                    .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.muted);
-            }
-            traffic_mini(ui, app, pal);
-        }
-    });
+fn phase_label(status: &clashlite::service::Status) -> &'static str {
+    let t = clashlite::i18n::t();
+    use clashlite::service::Phase;
+    match status.phase {
+        Phase::Starting => t.phase.checking,
+        Phase::Idle if status.library.busy => t.phase.processing,
+        Phase::Idle if status.yaml.is_empty() => t.phase.no_profile,
+        Phase::Running => t.home.running,
+        _ if status.error.is_some() => t.phase.failed,
+        _ => t.phase.stopped,
+    }
 }
 
-fn traffic_mini(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette) {
-    let samples: Vec<(u64, u64)> = app.status.samples.iter().copied().collect();
-    if samples.len() < 2 {
+fn status_dot_color(status: &clashlite::service::Status, pal: &Palette) -> Color {
+    use clashlite::service::Phase;
+    if status.error.is_some() || status.network_error.is_some() {
+        pal.danger
+    } else if clashlite::commands::takeover_warning(status).is_some() {
+        pal.warn
+    } else if status.phase == Phase::Running && status.network.active() {
+        pal.mint
+    } else {
+        pal.muted
+    }
+}
+
+fn system_proxy_label(status: &clashlite::service::Status) -> (&'static str, bool) {
+    let t = clashlite::i18n::t();
+    let enabled = status.network.system();
+    #[cfg(windows)]
+    {
+        use clashlite::network::ProxyOwner;
+        match status.system_proxy.as_ref().map(|p| p.owner) {
+            Some(ProxyOwner::External) => return (t.system_proxy.external_short, false),
+            Some(ProxyOwner::Unknown) => return ("—", false),
+            Some(ProxyOwner::None) => return (t.common.off, false),
+            _ if enabled => return (t.common.on, true),
+            _ => return (t.common.off, false),
+        }
+    }
+    #[allow(unreachable_code)]
+    if enabled {
+        (t.common.on, true)
+    } else {
+        (t.common.off, false)
+    }
+}
+
+fn compact_rate_parts(value: u64) -> (String, &'static str) {
+    const KIB: f64 = 1024.;
+    const MIB: f64 = 1024. * 1024.;
+    const GIB: f64 = 1024. * 1024. * 1024.;
+    if value < 1024 {
+        (value.to_string(), "B/s")
+    } else if value < 1024 * 1024 {
+        (format!("{:.0}", value as f64 / KIB), "KiB/s")
+    } else if value < 1024 * 1024 * 1024 {
+        let m = value as f64 / MIB;
+        if m >= 100. {
+            (format!("{m:.0}"), "MiB/s")
+        } else {
+            (format!("{m:.1}"), "MiB/s")
+        }
+    } else {
+        let g = value as f64 / GIB;
+        if g >= 10. {
+            (format!("{g:.0}"), "GiB/s")
+        } else {
+            (format!("{g:.1}"), "GiB/s")
+        }
+    }
+}
+
+fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) {
+    let status = &app.status;
+    let strings = clashlite::i18n::t();
+    let dot = status_dot_color(status, pal);
+    if collapsed {
+        ui.container(Style::column().w(Sizing::FILL).gap(6.0).items_center())
+            .children(|ui| {
+                crate::ui_cpui::components::status_dot(ui, dot, 8.0);
+                let running = status.phase == clashlite::service::Phase::Running;
+                let (down, up) = if running {
+                    status.rate.map_or((0, 0), |r| (r.down, r.up))
+                } else {
+                    (0, 0)
+                };
+                for (value, color) in [(down, pal.primary_fill), (up, pal.mint)] {
+                    let (num, unit) = compact_rate_parts(value);
+                    ui.text(format!("{num} {unit}"))
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(color);
+                }
+            });
         return;
     }
-    let down_color = pal.primary_fill;
-    let up_color = pal.upload_tint;
-    ui.canvas(132.0, 30.0).paint(move |p| {
-        let (w, h) = p.size();
-        let max = samples
-            .iter()
-            .map(|(d, u)| (*d).max(*u))
-            .max()
-            .unwrap_or(1)
-            .max(1) as f32;
-        let point = |i: usize, v: u64| {
-            let x = w * i as f32 / (samples.len() - 1) as f32;
-            let y = h - (v as f32 / max) * (h - 4.0) - 2.0;
-            (x, y)
-        };
-        for (i, (down, up)) in samples.iter().enumerate().skip(1) {
-            let prev = samples[i - 1];
-            p.line(point(i - 1, prev.0), point(i, *down), 1.5, down_color);
-            p.line(point(i - 1, prev.1), point(i, *up), 1.5, up_color);
-        }
-        let _ = Rect::new(0.0, 0.0, w, h);
-    });
+    ui.container(Style::column().w(Sizing::FILL).gap(4.0))
+        .children(|ui| {
+            // Header: hairline, halo dot + phase label, hairline.
+            ui.row()
+                .w(Sizing::FILL)
+                .h(20.0)
+                .gap(6.0)
+                .items_center()
+                .children(|ui| {
+                    ui.container(Style::row().w(10.0).h(1.0).bg(pal.edge))
+                        .children(|_| {});
+                    ui.canvas(14.0, 14.0).paint(move |p| {
+                        p.rounded(Rect::new(0.0, 0.0, 14.0, 14.0), 7.0, dot.alpha(0.22));
+                        p.rounded(Rect::new(3.5, 3.5, 7.0, 7.0), 3.5, dot);
+                    });
+                    ui.text(phase_label(status).to_owned())
+                        .text_size(11.0)
+                        .text_color(pal.muted)
+                        .font_medium();
+                    ui.container(Style::row().fill().h(1.0).bg(pal.edge))
+                        .children(|_| {});
+                });
+            // Takeover rows.
+            let (sys_label, sys_on) = system_proxy_label(status);
+            let tun_on = status.network.tun();
+            for (label, value, on) in [
+                (strings.common.system_proxy, sys_label, sys_on),
+                (
+                    strings.common.tun_mode,
+                    if tun_on {
+                        strings.common.on
+                    } else {
+                        strings.common.off
+                    },
+                    tun_on,
+                ),
+            ] {
+                ui.row()
+                    .w(Sizing::FILL)
+                    .h(20.0)
+                    .px(8.0)
+                    .items_center()
+                    .justify_between()
+                    .children(|ui| {
+                        ui.text(label.to_owned())
+                            .text_size(11.5)
+                            .text_color(pal.muted);
+                        let mut value_text = ui
+                            .text(value.to_owned())
+                            .text_size(11.5)
+                            .text_color(if on { pal.mint } else { pal.muted });
+                        if on {
+                            value_text = value_text.font_medium();
+                        }
+                        let _ = value_text;
+                    });
+            }
+            // Live rates: chevron, value, unit below.
+            let running = status.phase == clashlite::service::Phase::Running;
+            let (down, up) = if running {
+                status.rate.map_or((0, 0), |r| (r.down, r.up))
+            } else {
+                (0, 0)
+            };
+            ui.row().w(Sizing::FILL).gap(12.0).children(|ui| {
+                for (value, chevron, color) in [(down, "⌄", pal.primary_fill), (up, "⌃", pal.mint)]
+                {
+                    let (num, unit) = compact_rate_parts(value);
+                    ui.column().gap(0.0).children(move |ui| {
+                        ui.row().gap(2.0).items_center().children(|ui| {
+                            ui.text(chevron.to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .text_color(color)
+                                .font_bold();
+                            ui.text(num)
+                                .text_size(16.0)
+                                .text_color(pal.ink)
+                                .font_medium();
+                        });
+                        ui.text(unit.to_owned())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.muted);
+                    });
+                }
+            });
+        });
 }
