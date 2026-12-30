@@ -2178,7 +2178,7 @@ pub(crate) fn serve(
                     // A refusal changes nothing on disk. An undo whose card cannot be read
                     // back keeps its strip, the card and its versions: closing the strip is
                     // the only thing that deletes them, and the user does that on purpose.
-                    view.library.result = Some(Err(e.message.into()));
+                    view.library.result = Some(Err(e.message.as_ref().to_owned()));
                     // The whole batch was refused, so there is nothing to itemize.
                     view.library.updates = None;
                     view.library.cancelling = false;
@@ -2388,6 +2388,9 @@ pub(crate) fn serve(
                         view.network_error = session.release(None).err().map(String::from);
                     }
                     if subscription {
+                        if !crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+                            crate::platform::trim_memory();
+                        }
                         view.library.automatic = background;
                         view.library.result = Some(if saved {
                             old.cleanup(&files, &dir);

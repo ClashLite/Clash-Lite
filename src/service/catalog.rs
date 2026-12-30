@@ -80,7 +80,9 @@ pub(super) fn start_operation(cx: OperationCx<'_>, op: Operation) -> OperationSt
             catalog.apply_via_cancellable(op, &folder, &exe, port, Some(&cancel))
         });
     } else {
-        spawn_catalog(pending, move || catalog.apply_via(op, &folder, &exe, port));
+        spawn_catalog(pending, move || {
+            catalog.apply_via_isolated(op, &folder, &exe, port)
+        });
     }
     OperationStart::Started(batch)
 }

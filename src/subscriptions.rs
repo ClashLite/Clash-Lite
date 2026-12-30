@@ -150,16 +150,16 @@ pub enum Operation {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct PrepareError {
-    pub message: &'static str,
+    pub message: std::borrow::Cow<'static, str>,
     missing: Vec<(u64, Vec<String>)>,
 }
 
 impl From<&'static str> for PrepareError {
     fn from(message: &'static str) -> Self {
         Self {
-            message,
+            message: std::borrow::Cow::Borrowed(message),
             missing: Vec::new(),
         }
     }
@@ -729,7 +729,11 @@ impl Catalog {
     }
     #[cfg(test)]
     pub fn apply(self, op: Operation, dir: &Path, exe: &Path) -> Result<Self> {
-        self.apply_via(op, dir, exe, None).map_err(|e| e.message)
+        self.apply_via(op, dir, exe, None)
+            .map_err(|e| match e.message {
+                std::borrow::Cow::Borrowed(msg) => msg,
+                std::borrow::Cow::Owned(_) => t().subscription.io,
+            })
     }
 
     pub fn record_failure(&mut self, error: PrepareError) {
@@ -1154,7 +1158,7 @@ impl Catalog {
                 let names = routes.missing_targets(&raw);
                 if !names.is_empty() {
                     return PrepareError {
-                        message: t().subscription.missing_targets,
+                        message: std::borrow::Cow::Borrowed(t().subscription.missing_targets),
                         missing: vec![(id, names)],
                     };
                 }
@@ -1297,19 +1301,165 @@ impl Catalog {
                 }
                 Err(e) => {
                     missing.extend(e.missing);
-                    batch.failed.push((*id, e.message.to_owned()));
+                    batch.failed.push((*id, e.message.into_owned()));
                 }
             }
         }
         if !missing.is_empty() {
             current.record_failure(PrepareError {
-                message: t().subscription.missing_targets,
+                message: std::borrow::Cow::Borrowed(t().subscription.missing_targets),
                 missing,
             });
         }
         current.batch = Some(batch);
         Ok(current)
     }
+
+    /// Runs heavy subscription fetch/parse operations inside a short-lived worker
+    /// subprocess so peak YAML/HTTP allocations are reclaimed by the OS on exit
+    /// instead of raising the long-lived tray agent's heap high-water mark.
+    /// Falls back transparently to in-process execution if spawning fails.
+    pub fn apply_via_isolated(
+        self,
+        op: Operation,
+        folder: &Path,
+        exe: &Path,
+        port: Option<u16>,
+    ) -> Prepared {
+        #[cfg(not(test))]
+        if should_offload_operation(&op)
+            && let Ok(res) = run_in_worker(&self, &op, folder, exe, port)
+        {
+            return res;
+        }
+        self.apply_via(op, folder, exe, port)
+    }
+}
+
+const WORKER_ENV: &str = "CLASH_LITE_SUBSCRIPTION_WORKER";
+
+#[derive(Serialize, Deserialize)]
+struct WorkerRequest {
+    catalog: Catalog,
+    op: Operation,
+    folder: PathBuf,
+    exe: PathBuf,
+    port: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum WorkerResponse {
+    Ok {
+        catalog: Box<Catalog>,
+        batch: Option<Batch>,
+    },
+    Err(PrepareError),
+}
+
+pub(crate) fn should_offload_operation(op: &Operation) -> bool {
+    matches!(
+        op,
+        Operation::Update(_)
+            | Operation::RefreshSmart(_)
+            | Operation::Import(_)
+            | Operation::Paste(_)
+    )
+}
+
+/// Entry point for the short-lived subscription worker subprocess. Must run
+/// before single-instance locking or UI/tray initialization.
+pub fn worker_boot() {
+    if std::env::var_os(WORKER_ENV).is_none() {
+        return;
+    }
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let code = match run_worker_io(stdin.lock(), stdout.lock()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    };
+    std::process::exit(code);
+}
+
+fn run_worker_io(
+    input: impl std::io::Read,
+    mut output: impl std::io::Write,
+) -> std::io::Result<()> {
+    let req: WorkerRequest = serde_json::from_reader(input).map_err(std::io::Error::other)?;
+    let response = match req
+        .catalog
+        .apply_via(req.op, &req.folder, &req.exe, req.port)
+    {
+        Ok(mut catalog) => {
+            let batch = catalog.take_batch();
+            WorkerResponse::Ok {
+                catalog: Box::new(catalog),
+                batch,
+            }
+        }
+        Err(err) => WorkerResponse::Err(err),
+    };
+    serde_json::to_writer(&mut output, &response).map_err(std::io::Error::other)?;
+    output.flush()
+}
+
+#[cfg(not(test))]
+#[derive(Serialize)]
+struct WorkerRequestOut<'a> {
+    catalog: &'a Catalog,
+    op: &'a Operation,
+    folder: &'a Path,
+    exe: &'a Path,
+    port: Option<u16>,
+}
+
+#[cfg(not(test))]
+fn run_in_worker(
+    catalog: &Catalog,
+    op: &Operation,
+    folder: &Path,
+    exe: &Path,
+    port: Option<u16>,
+) -> std::io::Result<Prepared> {
+    use std::process::{Command, Stdio};
+    let current = std::env::current_exe()?;
+    let payload = serde_json::to_vec(&WorkerRequestOut {
+        catalog,
+        op,
+        folder,
+        exe,
+        port,
+    })
+    .map_err(std::io::Error::other)?;
+    let mut cmd = Command::new(current);
+    cmd.env(WORKER_ENV, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(&payload)?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            "subscription worker exited with error",
+        ));
+    }
+    let response: WorkerResponse =
+        serde_json::from_slice(&output.stdout).map_err(std::io::Error::other)?;
+    Ok(match response {
+        WorkerResponse::Ok { mut catalog, batch } => {
+            catalog.batch = batch;
+            Ok(*catalog)
+        }
+        WorkerResponse::Err(err) => Err(err),
+    })
 }
 
 #[cfg(test)]
@@ -2561,5 +2711,32 @@ mod tests {
                 .apply(Operation::UpdateMany(vec![42]), dir.path(), &exe)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn offload_filter_targets_heavy_operations_only() {
+        assert!(should_offload_operation(&Operation::Update(1)));
+        assert!(should_offload_operation(&Operation::RefreshSmart(1)));
+        assert!(should_offload_operation(&Operation::Paste(String::new())));
+        assert!(!should_offload_operation(&Operation::Select(1)));
+        assert!(!should_offload_operation(&Operation::UpdateAll));
+    }
+
+    #[test]
+    fn worker_io_round_trips_catalog_and_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from("/nonexistent");
+        let req = WorkerRequest {
+            catalog: Catalog::default(),
+            op: Operation::Update(999),
+            folder: dir.path().to_path_buf(),
+            exe,
+            port: None,
+        };
+        let input = serde_json::to_vec(&req).unwrap();
+        let mut output = Vec::new();
+        run_worker_io(input.as_slice(), &mut output).unwrap();
+        let resp: WorkerResponse = serde_json::from_slice(&output).unwrap();
+        assert!(matches!(resp, WorkerResponse::Err(_)));
     }
 }

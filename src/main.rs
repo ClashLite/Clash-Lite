@@ -24,8 +24,9 @@ fn main() {
         }
         return;
     }
-    // Enhancer worker mode must run before single-instance setup or any UI.
+    // Worker modes must run before single-instance setup or any UI.
     features::enhance::worker_boot();
+    clashlite::subscriptions::worker_boot();
     let opts = match cli::parse(std::env::args_os()) {
         cli::Outcome::Run(opts) => opts,
         cli::Outcome::Help(text) => {

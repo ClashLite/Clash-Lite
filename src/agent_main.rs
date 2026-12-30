@@ -147,15 +147,16 @@ static ALLOC: rust_zone::RustZoneAllocator = rust_zone::RustZoneAllocator;
 #[cfg(target_os = "macos")]
 use clashlite::{
     cli, delay_cache, features, mac_agent_tray, mac_lite, network, platform, portable, service,
-    session,
+    session, subscriptions,
 };
 
 #[cfg(target_os = "macos")]
 fn main() {
     use std::path::PathBuf;
 
-    // Enhancer worker mode must run before single-instance setup or tray init.
+    // Worker modes must run before single-instance setup or tray init.
     features::enhance::worker_boot();
+    subscriptions::worker_boot();
     let opts = match cli::parse(std::env::args_os()) {
         cli::Outcome::Run(opts) => opts,
         cli::Outcome::Help(text) => {
