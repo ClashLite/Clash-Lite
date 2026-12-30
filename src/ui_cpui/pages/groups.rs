@@ -1379,7 +1379,7 @@ struct NodeCtx {
     chains: Arc<HashSet<String>>,
 }
 
-fn node_meta<'a>(ctx: &'a NodeCtx, name: &str) -> (bool, String, bool) {
+fn node_meta(ctx: &NodeCtx, name: &str) -> (bool, String, bool) {
     match ctx.snapshot.nodes.get(name) {
         Some(meta) => (true, meta.kind.clone(), meta.udp),
         None => (false, name.to_owned(), false),

@@ -37,20 +37,13 @@ const SITES: [(&str, &str); 8] = [
 // `state.rs` stays untouched, per the Wave 2 file ownership rules).
 // ---------------------------------------------------------------------------
 
+type SiteSnapshot = (bool, Option<Result<(u16, u64), String>>);
+
+#[derive(Default)]
 struct SiteState {
     busy: bool,
     result: Option<Result<(u16, u64), String>>,
     rx: Option<async_channel::Receiver<Result<(u16, u64), String>>>,
-}
-
-impl Default for SiteState {
-    fn default() -> Self {
-        Self {
-            busy: false,
-            result: None,
-            rx: None,
-        }
-    }
 }
 
 struct HomeState {
@@ -330,7 +323,7 @@ const HUBS: [(&str, f32, f32); 24] = [
     ("JP", 139.69, 35.69),
     ("KR", 126.98, 37.57),
     ("SG", 103.82, 1.35),
-    ("MY", 101.69, 3.14),
+    ("MY", 101.69, 3.139),
     ("TH", 100.50, 13.76),
     ("VN", 106.66, 10.82),
     ("PH", 120.98, 14.60),
@@ -905,15 +898,15 @@ fn hero(
                     }
                 });
             world_map(ui, pal, pin_code.as_deref());
-            if empty && s.phase == Phase::Idle {
-                if ui
+            if empty
+                && s.phase == Phase::Idle
+                && ui
                     .button(strings.common.import_subscription.to_owned())
                     .primary()
                     .aria_label(strings.common.import_subscription.to_owned())
                     .clicked()
-                {
-                    app.navigate(Page::Files);
-                }
+            {
+                app.navigate(Page::Files);
             }
         });
 
@@ -978,10 +971,9 @@ fn hero(
                 &mut on,
                 enabled,
             ) && on != active
+                && let Some(msg) = commands::command(key, s)
             {
-                if let Some(msg) = commands::command(key, s) {
-                    clashlite::session::send(msg);
-                }
+                clashlite::session::send(msg);
             }
         }
         ui.spacer();
@@ -1140,6 +1132,7 @@ fn port_control(ui: &mut Ui<'_>, pal: &Palette, app: &mut CpuiApp, port: Option<
 }
 
 /// The three `ProxySwitchStyle` presentations (NSH `proxy_switch` parity).
+#[allow(clippy::too_many_arguments)]
 fn proxy_switch(
     ui: &mut Ui<'_>,
     pal: &Palette,
@@ -1557,10 +1550,10 @@ fn traffic_chart(ui: &mut Ui<'_>, pal: &Palette, samples: &[(u64, u64)], secs: u
                     point(i, if down { sample.0 } else { sample.1 })
                 })
                 .collect();
-            if let Some(&(last_x, _)) = points.last() {
-                if last_x > 0.0 {
-                    points.push(((last_x - w / window).max(0.0), bottom));
-                }
+            if let Some(&(last_x, _)) = points.last()
+                && last_x > 0.0
+            {
+                points.push(((last_x - w / window).max(0.0), bottom));
             }
             if points.len() < 2 {
                 continue;
@@ -1760,10 +1753,8 @@ fn ip_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
                 .text_color(pal.muted);
         }
         ui.spacer();
-        if !has_ip {
-            if let Some(route) = route {
-                ip_refresh_button(ui, app, busy, route);
-            }
+        if !has_ip && let Some(route) = route {
+            ip_refresh_button(ui, app, busy, route);
         }
     });
     match (route, &result) {
@@ -2063,48 +2054,48 @@ fn groups_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status, ru
     } else {
         None
     };
-    if let Some(snap) = &snapshot {
-        if let Some((path, name)) = exit_node(snap, s.mode) {
-            let node = snap.nodes.get(&name);
-            let flag = node_flag(&name, node.map(|n| n.kind.as_str()));
-            let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
-            ui.column().gap(2.0).children(|ui| {
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    ui.container(Style::row().w(12.0).items_center().justify_center())
-                        .children(|ui| {
-                            ui.canvas(7.0, 7.0).paint(|p| {
-                                p.rounded(Rect::new(0.0, 0.0, 7.0, 7.0), 3.5, pal.muted);
-                            });
+    if let Some(snap) = &snapshot
+        && let Some((path, name)) = exit_node(snap, s.mode)
+    {
+        let node = snap.nodes.get(&name);
+        let flag = node_flag(&name, node.map(|n| n.kind.as_str()));
+        let delay = node.and_then(|n| n.delay).filter(|&ms| ms > 0);
+        ui.column().gap(2.0).children(|ui| {
+            ui.row().gap(8.0).items_center().children(|ui| {
+                ui.container(Style::row().w(12.0).items_center().justify_center())
+                    .children(|ui| {
+                        ui.canvas(7.0, 7.0).paint(|p| {
+                            p.rounded(Rect::new(0.0, 0.0, 7.0, 7.0), 3.5, pal.muted);
                         });
-                    ui.text(path.join(" → "))
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                });
-                ui.row().children(|ui| {
-                    ui.container(Style::column().w(12.0).items_center())
-                        .children(|ui| {
-                            ui.container(Style::column().w(1.0).h(12.0).bg(pal.edge))
-                                .children(|_| {});
-                        });
-                });
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    c::status_dot(ui, pal.accent, 6.0);
-                    if let Some(flag) = flag {
-                        ui.text(flag).text_size(tokens::TEXT_TITLE);
-                    }
-                    ui.text(without_flag(&name).to_owned())
-                        .text_size(tokens::TEXT_TITLE)
-                        .font_bold()
-                        .text_color(pal.ink);
-                    if let Some(ms) = delay {
-                        ui.text(format!("{ms} ms"))
-                            .text_size(tokens::TEXT_SMALL)
-                            .font_medium()
-                            .text_color(latency_color(pal, ms));
-                    }
-                });
+                    });
+                ui.text(path.join(" → "))
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
             });
-        }
+            ui.row().children(|ui| {
+                ui.container(Style::column().w(12.0).items_center())
+                    .children(|ui| {
+                        ui.container(Style::column().w(1.0).h(12.0).bg(pal.edge))
+                            .children(|_| {});
+                    });
+            });
+            ui.row().gap(8.0).items_center().children(|ui| {
+                c::status_dot(ui, pal.accent, 6.0);
+                if let Some(flag) = flag {
+                    ui.text(flag).text_size(tokens::TEXT_TITLE);
+                }
+                ui.text(without_flag(&name).to_owned())
+                    .text_size(tokens::TEXT_TITLE)
+                    .font_bold()
+                    .text_color(pal.ink);
+                if let Some(ms) = delay {
+                    ui.text(format!("{ms} ms"))
+                        .text_size(tokens::TEXT_SMALL)
+                        .font_medium()
+                        .text_color(latency_color(pal, ms));
+                }
+            });
+        });
     }
     let groups = if running {
         clashlite::session::group_preview()
@@ -2158,7 +2149,7 @@ fn sites_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
     let d = &strings.dashboard;
     let route = clashlite::ipinfo::Route::current(s);
     let ready = route.is_some();
-    let states: Vec<(bool, Option<Result<(u16, u64), String>>)> = with_home(|state| {
+    let states: Vec<SiteSnapshot> = with_home(|state| {
         state
             .sites
             .iter()
@@ -2186,13 +2177,12 @@ fn sites_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
                 .disabled(!ready || any_busy)
                 .aria_label(d.test_all.to_owned())
                 .clicked()
+                && let Some(route) = route
             {
-                if let Some(route) = route {
-                    for index in [3, 2, 0] {
-                        run_site(index, route);
-                    }
-                    wake(app);
+                for index in [3, 2, 0] {
+                    run_site(index, route);
                 }
+                wake(app);
             }
         });
     ui.row().gap(8.0).children(|ui| {
@@ -2244,11 +2234,10 @@ fn sites_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
                     .disabled(!ready || *busy)
                     .aria_label(name.to_owned())
                     .clicked()
+                    && let Some(route) = route
                 {
-                    if let Some(route) = route {
-                        run_site(index, route);
-                        wake(app);
-                    }
+                    run_site(index, route);
+                    wake(app);
                 }
             });
         }
