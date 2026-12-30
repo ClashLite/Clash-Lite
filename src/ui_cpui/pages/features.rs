@@ -14,7 +14,7 @@ use crate::ui_shared::tokens;
 use clashlite::features::common::{FeatureCommand, RequestEnvelope};
 use clashlite::i18n::{feature_format, feature_locales, feature_tr};
 use clashlite::service::Message;
-use cpui::{Sizing, Ui};
+use cpui::{Sizing, Style, Ui};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -187,18 +187,54 @@ pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     });
 }
 
-fn heading(ui: &mut Ui<'_>, text: &str) {
-    ui.heading(text.to_owned());
+/// Editor (modal) title: NSH `section_header` typography via
+/// [`c::card_title`] (TEXT_TITLE SemiBold), never the framework heading.
+fn heading(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    c::card_title(ui, pal, text);
 }
 fn hint(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
-    ui.text(text.to_owned())
-        .text_size(tokens::TEXT_SMALL)
-        .text_color(pal.muted);
+    c::muted_caption(ui, pal, text);
 }
 fn field_label(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
-    ui.text(text.to_owned())
-        .text_size(tokens::TEXT_BODY)
-        .text_color(pal.ink);
+    c::row_label(ui, pal, text);
+}
+
+/// Centered empty-state line (NSH muted empty copy, zero clipped text):
+/// full-width centered column so short hints never hug the left edge or
+/// leave an awkward void inside a card.
+fn empty_line(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    ui.container(
+        Style::column()
+            .w(Sizing::FILL)
+            .gap(6.0)
+            .items_center()
+            .justify_center()
+            .py(12.0)
+            .px(16.0),
+    )
+    .children(|ui| {
+        c::muted_caption(ui, pal, text);
+    });
+}
+
+/// Centered empty card (NSH empty views): card title + muted description,
+/// centered with breathing room instead of a left-aligned void.
+fn empty_card(ui: &mut Ui<'_>, pal: &Palette, title: &str, desc: &str) {
+    c::card(ui, pal, |ui| {
+        ui.container(
+            Style::column()
+                .w(Sizing::FILL)
+                .gap(6.0)
+                .items_center()
+                .justify_center()
+                .py(20.0)
+                .px(24.0),
+        )
+        .children(|ui| {
+            c::card_title(ui, pal, title);
+            c::muted_caption(ui, pal, desc);
+        });
+    });
 }
 
 // ============================ ENHANCE =======================================
@@ -490,7 +526,7 @@ mod enhance {
         let revision = rev_of(&snap);
         let items: Vec<Value> = get_arr(&snap, "items").to_vec();
         let view = with_state(|s| s.enhance.view);
-        heading(ui, enh("enhance.v4.title"));
+        heading(ui, pal, enh("enhance.v4.title"));
         hint(ui, pal, enh("enhance.v4.subtitle"));
         if let Some(storage) = snap.get("storage")
             && !get_bool(storage, "ok")
@@ -528,8 +564,8 @@ mod enhance {
             && let Some(item) = items.iter().find(|i| get_str(i, "id") == id)
         {
             c::card(ui, pal, |ui| {
-                ui.heading(enh("enhance.v4.review_trust").to_owned());
-                ui.text(get_str(item, "name")).text_color(pal.ink);
+                c::section_label(ui, pal, enh("enhance.v4.review_trust"));
+                c::row_label(ui, pal, &get_str(item, "name"));
                 hint(ui, pal, &get_str(item, "digest"));
                 if c::primary_action(ui, enh("enhance.v4.trust_and_enable"), true) {
                     send_feature(
@@ -573,10 +609,12 @@ mod enhance {
             });
         }
         if items.is_empty() {
-            c::card(ui, pal, |ui| {
-                ui.heading(enh("enhance.v4.empty_title").to_owned());
-                hint(ui, pal, enh("enhance.v4.empty_desc"));
-            });
+            empty_card(
+                ui,
+                pal,
+                enh("enhance.v4.empty_title"),
+                enh("enhance.v4.empty_desc"),
+            );
         } else {
             c::card(ui, pal, |ui| {
                 for (idx, item) in items.iter().enumerate() {
@@ -610,7 +648,7 @@ mod enhance {
                     )
                     .children(|ui| {
                         ui.column().gap(2.0).children(|ui| {
-                            ui.text(name.clone()).text_color(pal.ink);
+                            c::row_label(ui, pal, &name);
                             hint(
                                 ui,
                                 pal,
@@ -637,7 +675,7 @@ mod enhance {
                             }
                         });
                         let was = enabled;
-                        if c::switch(ui, pal, &name, &mut enabled, trusted) && enabled != was {
+                        if c::toggle(ui, pal, &name, &mut enabled, trusted) && enabled != was {
                             if enabled && !trusted {
                                 with_state(|s| s.enhance.trust_review = Some(id.clone()));
                             } else {
@@ -788,7 +826,7 @@ mod enhance {
         let show_error = !error.is_empty() && !error.starts_with("native-");
 
         c::card(ui, pal, |ui| {
-            ui.heading(enh("enhance.v4.new_extension").to_owned());
+            c::card_title(ui, pal, enh("enhance.v4.new_extension"));
             field_label(ui, pal, enh("enhance.ui.name"));
             c::field(
                 ui,
@@ -858,7 +896,10 @@ mod enhance {
                         enh("enhance.v4.rule_position_append"),
                     ];
                     c::segmented_bar(ui, pal, "position", &mut rule_pos, &pos);
-                    c::switch(ui, pal, "no-resolve", &mut no_resolve, true);
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        c::toggle(ui, pal, enh("enhance.v4.no_resolve"), &mut no_resolve, true);
+                        c::row_label(ui, pal, enh("enhance.v4.no_resolve"));
+                    });
                 }
                 3 => {
                     let ops = [
@@ -1003,7 +1044,7 @@ mod enhance {
         let strings = clashlite::i18n::t();
         let preview = snap.get("preview").cloned().unwrap_or(Value::Null);
         c::card(ui, pal, |ui| {
-            ui.heading(enh("enhance.ui.preview").to_owned());
+            c::card_title(ui, pal, enh("enhance.ui.preview"));
             let status = get_str(&preview, "status");
             hint(ui, pal, &format!("{}: {status}", enh("enhance.ui.status")));
             for d in get_arr(&preview, "diagnostics") {
@@ -1017,11 +1058,15 @@ mod enhance {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                ui.text(fmt(
-                    feature_locales::ENHANCE,
-                    "enhance.v4.preview_added",
-                    &[("count", &get_u64(diff, "added").to_string())],
-                ));
+                c::row_label(
+                    ui,
+                    pal,
+                    &fmt(
+                        feature_locales::ENHANCE,
+                        "enhance.v4.preview_added",
+                        &[("count", &get_u64(diff, "added").to_string())],
+                    ),
+                );
                 for e in entries.iter().take(40) {
                     let path = get_str(e, "path");
                     let change = get_str(e, "change");
@@ -1556,7 +1601,7 @@ mod network {
             };
         }
 
-        heading(ui, net("title"));
+        heading(ui, pal, net("title"));
         hint(ui, pal, net("subtitle"));
         if !initialized {
             hint(ui, pal, net("init_missing"));
@@ -1608,7 +1653,7 @@ mod network {
 
         // DNS card
         c::card(ui, pal, |ui| {
-            ui.heading(net("dns_title").to_owned());
+            c::section_label(ui, pal, net("dns_title"));
             hint(ui, pal, net("dns_hint"));
             field_label(ui, pal, net("dns_nameserver"));
             c::multiline_field(ui, pal, &mut st.nameserver, "", 3, false);
@@ -1644,7 +1689,7 @@ mod network {
         });
         // Policy card
         c::card(ui, pal, |ui| {
-            ui.heading(net("policy_title").to_owned());
+            c::section_label(ui, pal, net("policy_title"));
             hint(ui, pal, net("policy_hint"));
             c::search_field(ui, pal, &mut st.policy_search, net("policy_search"));
             let q = st.policy_search.trim().to_lowercase();
@@ -1674,7 +1719,7 @@ mod network {
                 });
             }
             if st.policy.is_empty() {
-                hint(ui, pal, net("policy_empty"));
+                empty_line(ui, pal, net("policy_empty"));
             } else {
                 hint(
                     ui,
@@ -1703,7 +1748,7 @@ mod network {
         });
         // Fallback filter card
         c::card(ui, pal, |ui| {
-            ui.heading(net("fb_title").to_owned());
+            c::section_label(ui, pal, net("fb_title"));
             c::switch_tile(ui, pal, net("fb_geoip"), "", &mut st.fb_geoip, true);
             field_label(ui, pal, net("fb_code"));
             c::field(ui, pal, &mut st.fb_code, "CN", false);
@@ -1714,7 +1759,7 @@ mod network {
         });
         // TUN card
         c::card(ui, pal, |ui| {
-            ui.heading(net("tun_title").to_owned());
+            c::section_label(ui, pal, net("tun_title"));
             hint(ui, pal, net("tun_hint"));
             field_label(ui, pal, net("tun_stack"));
             let stacks = [net("stack_system"), net("stack_gvisor"), net("stack_mixed")];
@@ -1763,7 +1808,7 @@ mod network {
             .collect();
         if !diags.is_empty() || !st.error.is_empty() {
             c::card(ui, pal, |ui| {
-                ui.heading(net("diagnostics_title").to_owned());
+                c::section_label(ui, pal, net("diagnostics_title"));
                 if !st.error.is_empty() {
                     ui.text(st.error.clone()).text_color(pal.danger);
                 }
@@ -2201,7 +2246,7 @@ mod nodes {
         let mut st = with_state(|s| s.nodes.clone());
         poll_reply(&mut st);
 
-        heading(ui, strings.studio.nodes);
+        heading(ui, pal, strings.studio.nodes);
         hint(ui, pal, nod("ui.subtitle"));
 
         // Profile creation / copy (NSH load_native entry points).
@@ -2339,7 +2384,7 @@ mod nodes {
         // Preview transaction card.
         if let Some(pv) = st.preview.clone() {
             c::card(ui, pal, |ui| {
-                ui.heading(nod("ui.preview_banner").to_owned());
+                c::section_label(ui, pal, nod("ui.preview_banner"));
                 hint(
                     ui,
                     pal,
@@ -2476,161 +2521,163 @@ mod nodes {
             st.checked.clear();
         }
         if nodes.is_empty() {
-            hint(ui, pal, nod("ui.empty_nodes"));
+            empty_line(ui, pal, nod("ui.empty_nodes"));
         }
         // Editor (edit existing local node).
         if st.edit_open {
             render_node_editor(ui, pal, st, snap, active_id, revision, true);
         }
-        c::card(ui, pal, |ui| {
-            for (idx, node) in nodes.iter().take(120).enumerate() {
-                if idx > 0 {
-                    c::divider(ui, pal);
-                }
-                let node_id = get_str(node, "node_id");
-                let name = get_str(node, "name");
-                let mut checked = st.checked.contains(&node_id);
-                let delay = node.get("delay").cloned().unwrap_or(Value::Null);
-                let delay_text = if delay.is_null() {
-                    String::new()
-                } else if let Some(ms) = delay.get("delay_ms").and_then(Value::as_u64) {
-                    fmt(
-                        feature_locales::NODES,
-                        "node.delay_ms",
-                        &[("ms", &ms.to_string())],
-                    )
-                } else {
-                    get_str(&delay, "status")
-                };
-                ui.row().gap(8.0).children(|ui| {
-                    if c::switch(ui, pal, "", &mut checked, true) {
-                        if checked {
-                            if !st.checked.contains(&node_id) {
-                                st.checked.push(node_id.clone());
-                            }
-                        } else {
-                            st.checked.retain(|id| id != &node_id);
-                        }
+        if !nodes.is_empty() {
+            c::card(ui, pal, |ui| {
+                for (idx, node) in nodes.iter().take(120).enumerate() {
+                    if idx > 0 {
+                        c::divider(ui, pal);
                     }
-                    ui.column().gap(2.0).children(|ui| {
-                        ui.text(name.clone()).text_color(pal.ink);
-                        hint(
-                            ui,
-                            pal,
-                            &format!(
-                                "{} · {} · {}",
-                                get_str(node, "kind"),
-                                get_str(node, "region"),
-                                delay_text
-                            ),
-                        );
-                        if get_bool(node, "disabled") {
-                            ui.text(nod("node.disabled").to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.warn);
+                    let node_id = get_str(node, "node_id");
+                    let name = get_str(node, "name");
+                    let mut checked = st.checked.contains(&node_id);
+                    let delay = node.get("delay").cloned().unwrap_or(Value::Null);
+                    let delay_text = if delay.is_null() {
+                        String::new()
+                    } else if let Some(ms) = delay.get("delay_ms").and_then(Value::as_u64) {
+                        fmt(
+                            feature_locales::NODES,
+                            "node.delay_ms",
+                            &[("ms", &ms.to_string())],
+                        )
+                    } else {
+                        get_str(&delay, "status")
+                    };
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        if c::toggle(ui, pal, &name, &mut checked, true) {
+                            if checked {
+                                if !st.checked.contains(&node_id) {
+                                    st.checked.push(node_id.clone());
+                                }
+                            } else {
+                                st.checked.retain(|id| id != &node_id);
+                            }
                         }
+                        ui.column().gap(2.0).children(|ui| {
+                            c::row_label(ui, pal, &name);
+                            hint(
+                                ui,
+                                pal,
+                                &format!(
+                                    "{} · {} · {}",
+                                    get_str(node, "kind"),
+                                    get_str(node, "region"),
+                                    delay_text
+                                ),
+                            );
+                            if get_bool(node, "disabled") {
+                                ui.text(nod("node.disabled").to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.warn);
+                            }
+                            if get_bool(node, "deleted") {
+                                ui.text(nod("node.deleted").to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.danger);
+                            }
+                            if get_bool(node, "local_override") {
+                                hint(ui, pal, nod("ui.local_override"));
+                            }
+                        });
+                    });
+                    ui.row().gap(6.0).children(|ui| {
                         if get_bool(node, "deleted") {
-                            ui.text(nod("node.deleted").to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.danger);
+                            if c::compact(ui, nod("node.restore"), true) {
+                                transition(st, active_id, revision, &node_id, "restore");
+                            }
+                        } else if get_bool(node, "disabled") {
+                            if c::compact(ui, nod("node.enable"), true) {
+                                transition(st, active_id, revision, &node_id, "enable");
+                            }
+                        } else if c::compact(ui, nod("node.disable"), true) {
+                            transition(st, active_id, revision, &node_id, "disable");
                         }
-                        if get_bool(node, "local_override") {
-                            hint(ui, pal, nod("ui.local_override"));
+                        if get_str(node, "origin") == "subscription"
+                            && !get_bool(node, "deleted")
+                            && c::compact(ui, nod("node.reset"), true)
+                        {
+                            transition(st, active_id, revision, &node_id, "reset");
+                        }
+                        if c::compact(ui, nod("node.edit"), true) {
+                            st.edit_open = true;
+                            st.edit_node_id = node_id.clone();
+                            st.edit_name = name.clone();
+                            let kinds = kind_names(snap);
+                            st.edit_kind_idx = kinds
+                                .iter()
+                                .position(|(_, label)| label == &get_str(node, "kind"))
+                                .unwrap_or(0);
+                            // kind_names labels are localized; resolve by raw kind list instead.
+                            let raw_kinds: Vec<String> = get_arr(snap, "node_kinds")
+                                .iter()
+                                .map(|k| get_str(k, "kind"))
+                                .collect();
+                            if let Some(pos) =
+                                raw_kinds.iter().position(|k| k == &get_str(node, "kind"))
+                            {
+                                st.edit_kind_idx = pos;
+                            }
+                            if let Some(fields) = node.get("fields").and_then(Value::as_object) {
+                                st.edit_server = fields
+                                    .get("server")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                st.edit_port =
+                                    fields.get("port").map(Value::to_string).unwrap_or_default();
+                                st.edit_fields = kind_specs(snap, st.edit_kind_idx)
+                                    .iter()
+                                    .filter(|s| {
+                                        let k = get_str(s, "key");
+                                        !matches!(k.as_str(), "name" | "server" | "port")
+                                    })
+                                    .map(|s| {
+                                        let k = get_str(s, "key");
+                                        let secret = get_bool(s, "secret");
+                                        let v = if secret {
+                                            String::new()
+                                        } else {
+                                            fields
+                                                .get(&k)
+                                                .map(|v| {
+                                                    v.as_str()
+                                                        .map(str::to_owned)
+                                                        .unwrap_or_else(|| v.to_string())
+                                                })
+                                                .unwrap_or_default()
+                                        };
+                                        (k, v)
+                                    })
+                                    .collect();
+                            }
+                        }
+                        if c::compact(ui, nod("node.duplicate"), true) {
+                            send_preview(
+                                st,
+                                "local_duplicate",
+                                active_id,
+                                revision,
+                                json!({"node_id":node_id}),
+                            );
+                        }
+                        if c::danger_action(ui, nod("node.delete"), true) {
+                            send_preview(
+                                st,
+                                "node_delete",
+                                active_id,
+                                revision,
+                                json!({"node_id":node_id}),
+                            );
                         }
                     });
-                });
-                ui.row().gap(6.0).children(|ui| {
-                    if get_bool(node, "deleted") {
-                        if c::compact(ui, nod("node.restore"), true) {
-                            transition(st, active_id, revision, &node_id, "restore");
-                        }
-                    } else if get_bool(node, "disabled") {
-                        if c::compact(ui, nod("node.enable"), true) {
-                            transition(st, active_id, revision, &node_id, "enable");
-                        }
-                    } else if c::compact(ui, nod("node.disable"), true) {
-                        transition(st, active_id, revision, &node_id, "disable");
-                    }
-                    if get_str(node, "origin") == "subscription"
-                        && !get_bool(node, "deleted")
-                        && c::compact(ui, nod("node.reset"), true)
-                    {
-                        transition(st, active_id, revision, &node_id, "reset");
-                    }
-                    if c::compact(ui, nod("node.edit"), true) {
-                        st.edit_open = true;
-                        st.edit_node_id = node_id.clone();
-                        st.edit_name = name.clone();
-                        let kinds = kind_names(snap);
-                        st.edit_kind_idx = kinds
-                            .iter()
-                            .position(|(_, label)| label == &get_str(node, "kind"))
-                            .unwrap_or(0);
-                        // kind_names labels are localized; resolve by raw kind list instead.
-                        let raw_kinds: Vec<String> = get_arr(snap, "node_kinds")
-                            .iter()
-                            .map(|k| get_str(k, "kind"))
-                            .collect();
-                        if let Some(pos) =
-                            raw_kinds.iter().position(|k| k == &get_str(node, "kind"))
-                        {
-                            st.edit_kind_idx = pos;
-                        }
-                        if let Some(fields) = node.get("fields").and_then(Value::as_object) {
-                            st.edit_server = fields
-                                .get("server")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned();
-                            st.edit_port =
-                                fields.get("port").map(Value::to_string).unwrap_or_default();
-                            st.edit_fields = kind_specs(snap, st.edit_kind_idx)
-                                .iter()
-                                .filter(|s| {
-                                    let k = get_str(s, "key");
-                                    !matches!(k.as_str(), "name" | "server" | "port")
-                                })
-                                .map(|s| {
-                                    let k = get_str(s, "key");
-                                    let secret = get_bool(s, "secret");
-                                    let v = if secret {
-                                        String::new()
-                                    } else {
-                                        fields
-                                            .get(&k)
-                                            .map(|v| {
-                                                v.as_str()
-                                                    .map(str::to_owned)
-                                                    .unwrap_or_else(|| v.to_string())
-                                            })
-                                            .unwrap_or_default()
-                                    };
-                                    (k, v)
-                                })
-                                .collect();
-                        }
-                    }
-                    if c::compact(ui, nod("node.duplicate"), true) {
-                        send_preview(
-                            st,
-                            "local_duplicate",
-                            active_id,
-                            revision,
-                            json!({"node_id":node_id}),
-                        );
-                    }
-                    if c::danger_action(ui, nod("node.delete"), true) {
-                        send_preview(
-                            st,
-                            "node_delete",
-                            active_id,
-                            revision,
-                            json!({"node_id":node_id}),
-                        );
-                    }
-                });
-            }
-        });
+                }
+            });
+        }
         let _ = strings;
     }
 
@@ -2645,7 +2692,7 @@ mod nodes {
     ) {
         let strings = clashlite::i18n::t();
         c::card(ui, pal, |ui| {
-            ui.heading(nod("ui.edit_node").to_owned());
+            c::card_title(ui, pal, nod("ui.edit_node"));
             field_label(ui, pal, nod("node.name"));
             c::field(ui, pal, &mut st.edit_name, "", false);
             let kinds = kind_names(snap);
@@ -2758,7 +2805,7 @@ mod nodes {
             c::card(ui, pal, |ui| {
                 ui.row().gap(8.0).children(|ui| {
                     ui.column().gap(2.0).children(|ui| {
-                        ui.text(gname.clone()).text_color(pal.ink);
+                        c::row_label(ui, pal, &gname);
                         hint(
                             ui,
                             pal,
@@ -2882,7 +2929,7 @@ mod nodes {
             });
         }
         if groups.is_empty() {
-            hint(ui, pal, nod("group.empty"));
+            empty_line(ui, pal, nod("group.empty"));
         }
         let _ = app;
         let _ = snap;
@@ -2897,7 +2944,7 @@ mod nodes {
     ) {
         let strings = clashlite::i18n::t();
         c::card(ui, pal, |ui| {
-            ui.heading(nod("group.edit").to_owned());
+            c::card_title(ui, pal, nod("group.edit"));
             field_label(ui, pal, nod("group.name"));
             c::field(ui, pal, &mut st.group_name, "", false);
             let type_labels: Vec<&str> = GROUP_TYPES.iter().map(|t| strategy_label_of(t)).collect();
@@ -3250,7 +3297,7 @@ mod nodes {
         }
         // Local rules editor.
         c::card(ui, pal, |ui| {
-            ui.heading(nod("ui.local_rules").to_owned());
+            c::section_label(ui, pal, nod("ui.local_rules"));
             let mut remove_idx: Option<usize> = None;
             for (i, (kind_idx, value, target)) in st.rules.iter_mut().enumerate() {
                 let mut sel = *kind_idx;
@@ -3314,7 +3361,7 @@ mod nodes {
 
     fn render_history(ui: &mut Ui<'_>, pal: &Palette, snap: &Value, active: &Value) {
         c::card(ui, pal, |ui| {
-            ui.heading(nod("ui.tab_history").to_owned());
+            c::section_label(ui, pal, nod("ui.tab_history"));
             hint(
                 ui,
                 pal,
@@ -3466,7 +3513,7 @@ mod migration {
             with_state(|s| s.migration = st);
             return;
         }
-        heading(ui, mig("ui.heading"));
+        heading(ui, pal, mig("ui.heading"));
         hint(ui, pal, mig("ui.intro"));
         hint(ui, pal, mig("ui.path_hint"));
         c::field(ui, pal, &mut st.path, "", false);
@@ -3511,65 +3558,68 @@ mod migration {
             c::switch_tile(ui, pal, mig("item.dns"), "", &mut st.include_dns, true);
         }
         let active_count = profiles.iter().filter(|p| get_bool(p, "active")).count();
-        c::card(ui, pal, |ui| {
-            for (idx, p) in profiles.iter().take(20).enumerate() {
-                if idx > 0 {
-                    c::divider(ui, pal);
-                }
-                let stable = get_str(p, "stable");
-                let name = get_str(p, "name");
-                let valid = get_bool(p, "valid");
-                let included = valid && !st.excluded.contains(&stable);
-                ui.row().gap(8.0).children(|ui| {
-                    let label = if get_bool(p, "active") {
-                        format!("{name} · {}", mig("ui.active_tag"))
-                    } else {
-                        name.clone()
-                    };
-                    ui.text(if valid {
-                        label
-                    } else {
-                        format!("[SKIP] {label}")
-                    })
-                    .text_color(if valid { pal.ink } else { pal.muted });
-                    if valid {
-                        let toggle = if included {
-                            mig("ui.include_item")
+        // No scanned profiles yet: the path hint above is the empty state;
+        // skip the card entirely instead of rendering an empty void.
+        if !profiles.is_empty() {
+            c::card(ui, pal, |ui| {
+                for (idx, p) in profiles.iter().take(20).enumerate() {
+                    if idx > 0 {
+                        c::divider(ui, pal);
+                    }
+                    let stable = get_str(p, "stable");
+                    let name = get_str(p, "name");
+                    let valid = get_bool(p, "valid");
+                    let included = valid && !st.excluded.contains(&stable);
+                    ui.row().gap(8.0).children(|ui| {
+                        let label = if get_bool(p, "active") {
+                            format!("{name} · {}", mig("ui.active_tag"))
                         } else {
-                            mig("ui.skip_item")
+                            name.clone()
                         };
-                        if c::compact(ui, toggle, true) {
-                            if included {
-                                st.excluded.push(stable.clone());
-                            } else {
-                                st.excluded.retain(|s| s != &stable);
-                            }
-                            st.confirm_apply = false;
+                        if valid {
+                            c::row_label(ui, pal, &label);
+                        } else {
+                            c::muted_caption(ui, pal, &format!("[SKIP] {label}"));
                         }
-                        if active_count > 1 || st.active_choice.is_some() {
-                            let chosen = st.active_choice.as_deref() == Some(stable.as_str());
-                            if c::compact(ui, mig("ui.select_active"), !chosen) {
-                                st.active_choice = Some(stable.clone());
+                        if valid {
+                            let toggle = if included {
+                                mig("ui.include_item")
+                            } else {
+                                mig("ui.skip_item")
+                            };
+                            if c::compact(ui, toggle, true) {
+                                if included {
+                                    st.excluded.push(stable.clone());
+                                } else {
+                                    st.excluded.retain(|s| s != &stable);
+                                }
                                 st.confirm_apply = false;
                             }
+                            if active_count > 1 || st.active_choice.is_some() {
+                                let chosen = st.active_choice.as_deref() == Some(stable.as_str());
+                                if c::compact(ui, mig("ui.select_active"), !chosen) {
+                                    st.active_choice = Some(stable.clone());
+                                    st.confirm_apply = false;
+                                }
+                            }
                         }
+                    });
+                    if !valid {
+                        hint(ui, pal, &get_str(p, "reason"));
                     }
-                });
-                if !valid {
-                    hint(ui, pal, &get_str(p, "reason"));
                 }
-            }
-            if (active_count > 1 || st.active_choice.is_some())
-                && c::action(
-                    ui,
-                    mig("ui.active_none"),
-                    st.active_choice.as_deref() != Some(""),
-                )
-            {
-                st.active_choice = Some(String::new());
-                st.confirm_apply = false;
-            }
-        });
+                if (active_count > 1 || st.active_choice.is_some())
+                    && c::action(
+                        ui,
+                        mig("ui.active_none"),
+                        st.active_choice.as_deref() != Some(""),
+                    )
+                {
+                    st.active_choice = Some(String::new());
+                    st.confirm_apply = false;
+                }
+            });
+        }
         // Preview + plan review.
         let matches_source = {
             let sp = get_str(&snap, "source_path");
@@ -3595,7 +3645,7 @@ mod migration {
                 && get_bool(&plan, "include_dns") == st.include_dns;
             if plan_matches {
                 c::card(ui, pal, |ui| {
-                    ui.heading(mig("ui.plan_title").to_owned());
+                    c::section_label(ui, pal, mig("ui.plan_title"));
                     hint(
                         ui,
                         pal,
@@ -3702,7 +3752,7 @@ mod migration {
         let undo = snap.get("undo").cloned().unwrap_or(Value::Null);
         if !undo.is_null() {
             c::card(ui, pal, |ui| {
-                ui.heading(mig("ui.restore_points_title").to_owned());
+                c::section_label(ui, pal, mig("ui.restore_points_title"));
                 if get_bool(&undo, "interrupted") {
                     ui.text(mig("ui.undo_interrupted").to_owned())
                         .text_color(pal.warn);
@@ -3782,7 +3832,7 @@ mod migration {
             }
             st.dv_seeded = true;
         }
-        heading(ui, mig("ui.webdav_title"));
+        heading(ui, pal, mig("ui.webdav_title"));
         hint(ui, pal, mig("ui.remote_hint"));
         field_label(ui, pal, mig("ui.webdav_endpoint"));
         c::field(ui, pal, &mut st.dv_endpoint, "", false);
@@ -3847,8 +3897,8 @@ mod migration {
         // Version list (restore is two-step confirmed).
         for v in get_arr(snap, "webdav_versions") {
             let name = get_str(v, "name");
-            ui.row().gap(8.0).children(|ui| {
-                ui.text(name.clone()).text_color(pal.ink);
+            ui.row().gap(8.0).items_center().children(|ui| {
+                c::row_label(ui, pal, &name);
                 hint(ui, pal, &get_u64(v, "bytes").to_string());
                 if st.confirm_restore == name {
                     if c::danger_action(ui, mig("ui.webdav_restore_do"), true) {
@@ -3939,7 +3989,7 @@ mod tests {
     fn network_tab_renders_dns_and_tun_sections() {
         let mut h = harness();
         open_tab(&mut h, clashlite::i18n::t().studio.network);
-        assert!(h.find(Role::Heading, net("tun_title")).is_some());
+        assert!(h.find(Role::Label, net("tun_title")).is_some());
         assert!(h.find(Role::Label, net("dns_nameserver")).is_some());
         assert!(h.find(Role::Label, net("tun_mtu")).is_some());
         assert!(h.find(Role::Label, net("tun_route_exclude")).is_some());
@@ -3976,7 +4026,12 @@ mod tests {
     fn migration_tab_renders_scan_and_webdav() {
         let mut h = harness();
         open_tab(&mut h, clashlite::i18n::t().studio.migration);
-        assert!(h.find(Role::Heading, mig("ui.heading")).is_some());
+        // The panel segmented stop shares this name, so match via `all`.
+        assert!(
+            h.all(Role::Label)
+                .iter()
+                .any(|e| e.name() == Some(mig("ui.heading")))
+        );
         assert!(h.find(Role::Button, mig("ui.load")).is_some());
         h.click(Role::RadioButton, mig("ui.webdav_title"));
         assert!(h.find(Role::Label, mig("ui.webdav_endpoint")).is_some());

@@ -16,7 +16,7 @@ use crate::ui_shared::tokens;
 use clashlite::routing::{Chain, Custom, GROUP_KINDS, Group, MAX_CHAIN_HOPS, RuleSet, valid_field};
 use clashlite::service::Message;
 use clashlite::subscriptions::Operation;
-use cpui::Ui;
+use cpui::{Sizing, Style, Ui};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -811,10 +811,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let ready = !app.status.library.busy && app.status.library.cards.iter().any(|card| card.active);
     let snap = snapshot(app);
 
-    ui.heading(ct.groups_title.to_owned());
-    ui.text(ct.chains_hint.to_owned())
-        .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-        .text_color(pal.muted);
+    c::card_title(ui, pal, ct.groups_title);
+    c::muted_caption(ui, pal, ct.chains_hint);
 
     let tabs = [ct.groups_title, ct.chains_title];
     c::segmented_bar(ui, pal, ct.groups_title, &mut st.tab, &tabs);
@@ -847,27 +845,42 @@ fn render_group_list(
 ) {
     let strings = clashlite::i18n::t();
     let ct = &strings.custom;
+    if lists.groups.is_empty() {
+        // NSH `groups/empty.rs`: centered title + description + create
+        // action (CPUI drops the animated illustration; layout/copy stay).
+        let mut create = false;
+        c::card(ui, pal, |ui| {
+            ui.container(
+                Style::column()
+                    .w(Sizing::FILL)
+                    .gap(6.0)
+                    .items_center()
+                    .justify_center()
+                    .py(20.0)
+                    .px(24.0),
+            )
+            .children(|ui| {
+                c::card_title(ui, pal, ct.group_empty_title);
+                c::muted_caption(ui, pal, ct.group_empty_desc);
+                create = c::primary_action(ui, ct.new_group, ready);
+            });
+        });
+        if create {
+            st.group.open_new(None);
+            st.editing_group = true;
+            st.error.clear();
+            st.confirm_discard = false;
+        }
+        return;
+    }
     if c::primary_action(ui, ct.new_group, ready) {
         st.group.open_new(None);
         st.editing_group = true;
         st.error.clear();
         st.confirm_discard = false;
     }
-    if lists.groups.is_empty() {
-        c::card(ui, pal, |ui| {
-            ui.heading(ct.group_empty_title.to_owned());
-            ui.text(ct.group_empty_desc.to_owned())
-                .text_size(crate::ui_shared::tokens::TEXT_BODY)
-                .text_color(pal.muted);
-        });
-        return;
-    }
-    ui.text(ct.group_count(lists.groups.len()))
-        .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-        .text_color(pal.muted);
-    ui.text(ct.group_list_note.to_owned())
-        .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-        .text_color(pal.muted);
+    c::muted_caption(ui, pal, &ct.group_count(lists.groups.len()));
+    c::muted_caption(ui, pal, ct.group_list_note);
     c::card(ui, pal, |ui| {
         for (k, g) in lists.groups.iter().enumerate() {
             if k > 0 {
@@ -902,19 +915,17 @@ fn render_group_list(
             )
             .children(|ui| {
                 ui.column().gap(2.0).children(|ui| {
-                    ui.text(g.name.clone())
-                        .text_size(crate::ui_shared::tokens::TEXT_BODY)
-                        .text_color(pal.ink);
-                    ui.text(format!(
-                        "{} · {}",
-                        strategy_label(&g.kind),
-                        ct.group_members_count(g.members.len())
-                    ))
-                    .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-                    ui.text(g.members.join(strings.common.list_separator))
-                        .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
+                    c::row_label(ui, pal, &g.name);
+                    c::muted_caption(
+                        ui,
+                        pal,
+                        &format!(
+                            "{} · {}",
+                            strategy_label(&g.kind),
+                            ct.group_members_count(g.members.len())
+                        ),
+                    );
+                    c::muted_caption(ui, pal, &g.members.join(strings.common.list_separator));
                 });
                 if c::action(ui, strings.common.edit, ready) {
                     st.group.open_edit(k, g);
@@ -957,24 +968,41 @@ fn render_chain_list(
     let strings = clashlite::i18n::t();
     let ct = &strings.custom;
     let _ = snap;
+    if lists.chains.is_empty() {
+        // NSH `chains/empty.rs`: centered description + create action
+        // under the modal title (CPUI drops the flight-route animation).
+        let mut create = false;
+        c::card(ui, pal, |ui| {
+            ui.container(
+                Style::column()
+                    .w(Sizing::FILL)
+                    .gap(6.0)
+                    .items_center()
+                    .justify_center()
+                    .py(20.0)
+                    .px(24.0),
+            )
+            .children(|ui| {
+                c::card_title(ui, pal, ct.chain_empty);
+                c::muted_caption(ui, pal, ct.chain_empty_desc);
+                create = c::primary_action(ui, ct.chain_new_short, ready);
+            });
+        });
+        if create {
+            st.chain.open_new();
+            st.editing_chain = true;
+            st.error.clear();
+            st.confirm_discard = false;
+        }
+        return;
+    }
     if c::primary_action(ui, ct.new_chain, ready) {
         st.chain.open_new();
         st.editing_chain = true;
         st.error.clear();
         st.confirm_discard = false;
     }
-    if lists.chains.is_empty() {
-        c::card(ui, pal, |ui| {
-            ui.heading(ct.chain_empty.to_owned());
-            ui.text(ct.chain_empty_desc.to_owned())
-                .text_size(crate::ui_shared::tokens::TEXT_BODY)
-                .text_color(pal.muted);
-        });
-        return;
-    }
-    ui.text(ct.chains_hint.to_owned())
-        .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-        .text_color(pal.muted);
+    c::muted_caption(ui, pal, ct.chains_hint);
     c::card(ui, pal, |ui| {
         for (k, ch) in lists.chains.iter().enumerate() {
             if k > 0 {
@@ -1003,15 +1031,9 @@ fn render_chain_list(
             )
             .children(|ui| {
                 ui.column().gap(2.0).children(|ui| {
-                    ui.text(ch.name.clone())
-                        .text_size(crate::ui_shared::tokens::TEXT_BODY)
-                        .text_color(pal.ink);
-                    ui.text(ct.chain_middle_hops(ch.hops.len()))
-                        .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                    ui.text(ch.hops.join(" → "))
-                        .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
+                    c::row_label(ui, pal, &ch.name);
+                    c::muted_caption(ui, pal, &ct.chain_middle_hops(ch.hops.len()));
+                    c::muted_caption(ui, pal, &ch.hops.join(" → "));
                 });
                 if c::action(ui, strings.common.edit, ready) {
                     st.chain.open_edit(k, ch);
@@ -1081,23 +1103,23 @@ fn render_group_editor(
     let ct = &strings.custom;
     let draft = &mut st.group;
     c::card(ui, pal, |ui| {
-        ui.heading(
+        c::card_title(
+            ui,
+            pal,
             if draft.editing.is_some() {
                 ct.edit_group
             } else {
                 ct.new_group
-            }
-            .to_owned(),
+            },
         );
-        ui.text(ct.group_name.to_owned())
-            .text_size(crate::ui_shared::tokens::TEXT_BODY);
+        c::row_label(ui, pal, ct.group_name);
         c::field(ui, pal, &mut draft.name, ct.group_name_placeholder, false);
         if !st.error.is_empty() {
             ui.text(st.error.clone())
                 .text_size(crate::ui_shared::tokens::TEXT_SMALL)
                 .text_color(pal.danger);
         }
-        ui.text(ct.group_strategy_label.to_owned());
+        c::row_label(ui, pal, ct.group_strategy_label);
         let labels: Vec<&str> = GROUP_KINDS.iter().map(|k| strategy_label(k)).collect();
         c::segmented_bar(
             ui,
@@ -1107,31 +1129,25 @@ fn render_group_editor(
             &labels,
         );
         let kind = GROUP_KINDS[draft.kind_idx.min(GROUP_KINDS.len() - 1)];
-        ui.text(strategy_hint(kind).to_owned())
-            .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-            .text_color(pal.muted);
+        c::muted_caption(ui, pal, strategy_hint(kind));
         if kind != "select" {
-            ui.text(ct.group_probe_settings.to_owned());
-            ui.text(ct.group_test_url_label.to_owned());
+            c::section_label(ui, pal, ct.group_probe_settings);
+            c::row_label(ui, pal, ct.group_test_url_label);
             c::field(ui, pal, &mut draft.url, ct.test_url, false);
-            ui.text(ct.group_interval_label.to_owned());
+            c::row_label(ui, pal, ct.group_interval_label);
             c::field(ui, pal, &mut draft.interval, "300", false);
         }
-        ui.text(ct.members(draft.members.len())).text_color(pal.ink);
+        c::section_label(ui, pal, &ct.members(draft.members.len()));
         // Selected members in priority order, with reorder/remove controls
         // (static counterpart of NSH drag handles).
         if draft.members.is_empty() {
-            ui.text(ct.group_empty_selected.to_owned())
-                .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-            ui.text(ct.group_empty_selected_hint.to_owned())
-                .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                .text_color(pal.muted);
+            c::muted_caption(ui, pal, ct.group_empty_selected);
+            c::muted_caption(ui, pal, ct.group_empty_selected_hint);
         } else {
             let members = draft.members.clone();
             for (i, name) in members.iter().enumerate() {
-                ui.row().gap(6.0).children(|ui| {
-                    ui.text(name.clone());
+                ui.row().gap(6.0).items_center().children(|ui| {
+                    c::row_label(ui, pal, name);
                     if c::compact(ui, "↑", i > 0) {
                         draft.members.swap(i, i - 1);
                     }
@@ -1144,7 +1160,7 @@ fn render_group_editor(
                 });
             }
         }
-        ui.text(ct.group_available.to_owned()).text_color(pal.ink);
+        c::section_label(ui, pal, ct.group_available);
         c::search_field(ui, pal, &mut draft.search, ct.group_search_placeholder);
         let tabs = [
             ct.group_tab_all,
@@ -1158,29 +1174,28 @@ fn render_group_editor(
         let candidates = build_candidates(snap, lists, &self_names);
         let filtered = filter_candidates(&candidates, draft.tab, &draft.search);
         if filtered.is_empty() {
-            ui.text(ct.group_no_match.to_owned())
-                .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                .text_color(pal.muted);
+            c::muted_caption(ui, pal, ct.group_no_match);
         }
         for cand in &filtered {
             let name = cand.name.clone();
             let mut on = draft.members.contains(&name);
-            if c::switch(ui, pal, &name, &mut on, true) {
-                if on {
-                    if !draft.members.contains(&name) {
-                        draft.members.push(name);
+            ui.row().gap(8.0).items_center().children(|ui| {
+                if c::toggle(ui, pal, &name, &mut on, true) {
+                    if on {
+                        if !draft.members.contains(&name) {
+                            draft.members.push(name.clone());
+                        }
+                    } else {
+                        draft.members.retain(|m| m != &name);
                     }
-                } else {
-                    draft.members.retain(|m| m != &name);
                 }
-            }
+                c::row_label(ui, pal, &name);
+            });
         }
         if c::ghost_action(ui, ct.group_clear_selected, !draft.members.is_empty()) {
             draft.members.clear();
         }
-        ui.text(ct.group_local_only.to_owned())
-            .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-            .text_color(pal.muted);
+        c::muted_caption(ui, pal, ct.group_local_only);
     });
 
     if st.confirm_discard {
@@ -1261,31 +1276,32 @@ fn render_chain_editor(
     let draft = &mut st.chain;
     let (concrete, entry) = chain_candidates(snap, lists, draft.name.trim());
     c::card(ui, pal, |ui| {
-        ui.heading(
+        c::card_title(
+            ui,
+            pal,
             if draft.editing.is_some() {
                 ct.edit_chain
             } else {
                 ct.new_chain
-            }
-            .to_owned(),
+            },
         );
-        ui.text(ct.chain_name.to_owned());
+        c::row_label(ui, pal, ct.chain_name);
         c::field(ui, pal, &mut draft.name, ct.chain_name_placeholder, false);
         if !st.error.is_empty() {
             ui.text(st.error.clone())
                 .text_size(crate::ui_shared::tokens::TEXT_SMALL)
                 .text_color(pal.danger);
         }
-        ui.text(ct.chain_hops_ratio(draft.hops.len(), MAX_CHAIN_HOPS))
-            .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        ui.text(ct.chain_entry_hint.to_owned())
-            .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-            .text_color(pal.muted);
+        c::muted_caption(
+            ui,
+            pal,
+            &ct.chain_hops_ratio(draft.hops.len(), MAX_CHAIN_HOPS),
+        );
+        c::muted_caption(ui, pal, ct.chain_entry_hint);
         let len = draft.hops.len();
         for idx in 0..len {
             let role = hop_label(idx, len);
-            ui.text(role.to_owned()).text_color(pal.ink);
+            c::row_label(ui, pal, role);
             let options: Vec<String> = if idx == 0 {
                 entry.clone()
             } else {
@@ -1314,9 +1330,8 @@ fn render_chain_editor(
                 draft.hops[idx] = chosen.clone();
             }
             if !draft.hops[idx].is_empty() {
-                ui.text(draft.hops[idx].clone())
-                    .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
+                let hop = draft.hops[idx].clone();
+                c::muted_caption(ui, pal, &hop);
             }
             ui.row().gap(6.0).children(|ui| {
                 if c::compact(ui, ct.chain_move_up, idx > 0) {
@@ -1340,12 +1355,8 @@ fn render_chain_editor(
             let at = draft.hops.len().saturating_sub(1).max(1);
             draft.hops.insert(at, String::new());
         }
-        ui.text(ct.chain_local_only.to_owned())
-            .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        ui.text(ct.chain_local_only_tip.to_owned())
-            .text_size(crate::ui_shared::tokens::TEXT_SMALL)
-            .text_color(pal.muted);
+        c::muted_caption(ui, pal, ct.chain_local_only);
+        c::muted_caption(ui, pal, ct.chain_local_only_tip);
     });
 
     if st.confirm_discard {
