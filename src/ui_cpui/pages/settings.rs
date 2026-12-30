@@ -357,17 +357,7 @@ fn modal(
     meta: Option<&str>,
     content: impl FnOnce(&mut Ui<'_>),
 ) {
-    ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .max_w(580.0)
-            .p(20.0)
-            .gap(12.0)
-            .rounded(tokens::CARD_RADIUS)
-            .bg(pal.surface)
-            .border(1.0, pal.edge),
-    )
-    .children(|ui| {
+    c::overlay_panel(ui, pal, 580.0, |ui| {
         ui.row()
             .w(Sizing::FILL)
             .gap(8.0)
@@ -383,6 +373,17 @@ fn modal(
             });
         content(ui);
     });
+}
+
+/// DNS policy / Fake-IP filter dialogs, rendered by the shell's top overlay
+/// layer so they cover the window instead of following the settings scroll.
+pub fn render_dialogs(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
+    if app.drafts.dialog_open("dns-policy") {
+        policy_modal(ui, app, pal);
+    }
+    if app.drafts.dialog_open("dns-filter") {
+        filter_modal(ui, app, pal);
+    }
 }
 
 fn dropdown_index(
@@ -458,14 +459,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             });
         });
 
-    // Sub-dialogs render before the scroll body so they stay inside the
-    // window instead of landing below the folded content.
-    if app.drafts.dialog_open("dns-policy") {
-        policy_modal(ui, app, pal);
-    }
-    if app.drafts.dialog_open("dns-filter") {
-        filter_modal(ui, app, pal);
-    }
 
     // Bounded scroll viewport (the shell column sizes to content, so a fill
     // height would grow past the window); below the fixed header/tabs.

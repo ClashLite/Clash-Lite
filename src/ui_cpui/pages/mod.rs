@@ -29,10 +29,19 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         Page::Test => probes::render(ui, app, pal),
         Page::Settings => settings::render(ui, app, pal),
     }
+}
+
+/// Modal dialogs owned by `drafts.dialog`, drawn by the shell's top overlay
+/// layer (window-covering scrim, centered, Esc closes) instead of trailing
+/// the current page below the fold.
+pub fn render_dialogs(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     if app.drafts.dialog_open("update") {
         update::render(ui, app, pal);
     }
     if app.drafts.dialog_open("custom") {
-        custom::render(ui, app, pal);
+        crate::ui_cpui::components::overlay_panel(ui, pal, 760.0, |ui| {
+            custom::render(ui, app, pal);
+        });
     }
+    settings::render_dialogs(ui, app, pal);
 }

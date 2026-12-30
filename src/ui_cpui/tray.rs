@@ -81,6 +81,7 @@ mod imp {
                         }
                         "system" => super::toggle_command("system", status),
                         "tun" => super::toggle_command("tun", status),
+                        "copy_env" => super::copy_env(status),
                         other => {
                             if let Some(mode) = other
                                 .strip_prefix("mode-")
@@ -127,6 +128,10 @@ mod imp {
             )
             .item(TrayItem::new("tun", strings.common.tun_mode).checked(status.network.tun()))
             .separator()
+            .item(
+                TrayItem::new("copy_env", t.copy_env)
+                    .disabled(!running || status.http_port.is_none()),
+            )
             .item(TrayItem::new("quit", t.quit))
     }
 }
@@ -158,12 +163,13 @@ impl TrayState {
 pub fn menu_hash(status: &Status) -> u64 {
     let mut hasher = DefaultHasher::new();
     format!(
-        "{:?}|{}|{}|{}|{}",
+        "{:?}|{}|{}|{}|{}|{:?}",
         status.phase,
         status.network.system(),
         status.network.tun(),
         status.mode.label(),
-        status.yaml
+        status.yaml,
+        status.http_port
     )
     .hash(&mut hasher);
     hasher.finish()
@@ -172,6 +178,22 @@ pub fn menu_hash(status: &Status) -> u64 {
 fn toggle_command(key: &str, status: &Status) {
     if let Some(msg) = clashlite::commands::command(key, status) {
         clashlite::session::send(msg);
+    }
+}
+
+/// Mirrors the NSH tray's "copy proxy environment variables" item; on macOS
+/// the agent tray owns this action (`mac_agent_tray::AgentAction::CopyEnv`).
+#[cfg(not(target_os = "macos"))]
+fn copy_env(status: &Status) {
+    let Some(port) = (status.phase == clashlite::service::Phase::Running)
+        .then_some(status.http_port)
+        .flatten()
+    else {
+        return;
+    };
+    let text = clashlite::commands::proxy_env_command(port, status.prefs.env_type);
+    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+        let _ = clipboard.set_text(text);
     }
 }
 

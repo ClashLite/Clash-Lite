@@ -178,6 +178,7 @@ mod tests {
         let url = "https://sub.example.test/api/v1/client?token=demo123";
         let svg = encode_svg(url).unwrap();
         assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>"));
+        #[cfg(feature = "ui")]
         assert!(nsh_core::svg::drawing(&svg).is_ok());
 
         let png = synthetic_qr_png(url);

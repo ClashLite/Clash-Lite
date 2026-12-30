@@ -5,7 +5,7 @@
 
 use crate::ui_cpui::theme::Palette;
 use crate::ui_shared::tokens;
-use cpui::{Bitmap, Color, Rect, Sizing, Style, Ui};
+use cpui::{Bitmap, Color, Place, Rect, Sizing, Style, Ui};
 use std::collections::HashMap;
 
 fn col(rgb: u32) -> Color {
@@ -498,17 +498,7 @@ pub fn modal_shell(
     content: impl FnOnce(&mut Ui<'_>),
     footer: impl FnOnce(&mut Ui<'_>),
 ) {
-    ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .max_w(560.0)
-            .p(20.0)
-            .gap(16.0)
-            .rounded(tokens::CARD_RADIUS)
-            .bg(pal.surface)
-            .border(1.0, pal.edge),
-    )
-    .children(|ui| {
+    overlay_panel(ui, pal, 560.0, |ui| {
         ui.heading(title.to_owned());
         content(ui);
         dialog_footer(ui, pal, footer);

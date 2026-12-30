@@ -6,9 +6,13 @@ use crate::ui_cpui::theme::Palette;
 use crate::ui_cpui::{CpuiApp, pages, toast};
 use crate::ui_shared::{ids, tokens};
 use clashlite::preferences::Page;
-use cpui::{Color, Rect, Sizing, Style, Ui};
+use cpui::{Color, Key, Rect, Sizing, Style, Ui};
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
+    // Esc closes the top modal dialog before any widget claims the key.
+    if app.drafts.dialog.is_some() && ui.take_key(Key::Escape) {
+        app.drafts.close_dialog();
+    }
     let (width, _height) = ui.window_size();
     let collapsed = app.sidebar_collapsed || width < tokens::NARROW_WINDOW;
     let insets = ui.title_bar_insets();
@@ -76,6 +80,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         });
                 });
         });
+
+        // Top overlay layer: modal dialogs cover the whole window.
+        pages::render_dialogs(ui, app, pal);
     });
 }
 

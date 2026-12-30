@@ -296,7 +296,7 @@ fn note_icon(module: &str) -> &'static str {
         "代理组" | "代理" | "节点" | "Proxies" | "Proxy groups" => "◎", // l10n: data
         "订阅" | "订阅扩展" | "自定义分组" | "Subscriptions" | "Subscription extensions" => {
             "⧉"
-        } // l10n: data
+        }
         "规则" | "分流" | "路由" | "Rules" => "➤",                      // l10n: data
         "连接" | "网络" | "链式代理" | "Connections" | "Network" => "⑂", // l10n: data
         "设置" | "Settings" => "⚙",                                     // l10n: data
@@ -494,17 +494,7 @@ fn version_header(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, pkg: &Packa
 }
 
 fn modal(ui: &mut Ui<'_>, pal: &Palette, max_w: f32, content: impl FnOnce(&mut Ui<'_>)) {
-    ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .max_w(max_w)
-            .p(20.0)
-            .gap(16.0)
-            .rounded(tokens::CARD_RADIUS)
-            .bg(pal.surface)
-            .border(1.0, pal.edge),
-    )
-    .children(content);
+    c::overlay_panel(ui, pal, max_w, content);
 }
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {

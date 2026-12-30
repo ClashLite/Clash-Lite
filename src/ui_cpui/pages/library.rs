@@ -935,17 +935,7 @@ fn render_manage_dialog(
     } else {
         clashlite::i18n::t().files.manage_subscription.to_owned()
     };
-    ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .max_w(560.0)
-            .p(20.0)
-            .gap(16.0)
-            .rounded(tokens::CARD_RADIUS)
-            .bg(pal.surface)
-            .border(1.0, pal.edge),
-    )
-    .children(|ui| {
+    c::overlay_panel(ui, pal, 560.0, |ui| {
         ui.heading(title.clone());
         {
             let f = &clashlite::i18n::t().files;
