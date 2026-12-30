@@ -15,7 +15,6 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Default)]
 struct LogsState {
     core: bool,
     ascending: bool,
@@ -25,9 +24,26 @@ struct LogsState {
     expanded: Option<usize>,
 }
 
+impl Default for LogsState {
+    fn default() -> Self {
+        Self {
+            core: true,
+            ascending: false,
+            frozen_events: None,
+            frozen_core: None,
+            page_limit: 0,
+            expanded: None,
+        }
+    }
+}
+
 thread_local! {
     static STATE: RefCell<LogsState> = RefCell::new(LogsState::default());
 }
+
+const ICON_CORE_LOGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>"##;
+const ICON_APP_EVENTS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6q5 0 5 5v8q0 5-5 5H9q-5 0-5-5V8q0-5 5-5Z"/><path d="M8 9h8M8 12.5h8M8 16h5"/></svg>"##;
+const ICON_FILTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h6M15 8h6"/><circle cx="12" cy="8" r="2.5"/><path d="M3 16h10M19 16h2"/><circle cx="16" cy="16" r="2.5"/></svg>"##;
 
 fn with_state<R>(f: impl FnOnce(&mut LogsState) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
@@ -139,38 +155,8 @@ fn export_text(rows: &[(u64, String, String)]) -> String {
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let l = &strings.logs;
-    ui.heading(strings.pages.logs.to_owned());
-
     let (core, ascending, limit_page) = with_state(|s| (s.core, s.ascending, s.page_limit));
     let paused = app.drafts.logs_paused;
-
-    // Source tabs.
-    ui.row().gap(6.0).children(|ui| {
-        if c::filter_chip(ui, pal, l.app_events, !core, true) {
-            with_state(|s| {
-                s.core = false;
-                s.page_limit = 0;
-            });
-        }
-        if c::filter_chip(ui, pal, l.core_logs, core, true) {
-            with_state(|s| {
-                s.core = true;
-                s.page_limit = 0;
-            });
-        }
-        ui.spacer();
-        let status_label = if paused {
-            l.paused
-        } else if core {
-            l.live
-        } else {
-            l.updating
-        };
-        ui.text(status_label.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-    });
-
     let (rows, total) = collect_rows(app);
     let shown = rows.len();
     let count_label = if core {
@@ -179,30 +165,17 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         l.session_count(l.session.to_owned(), total).to_owned()
     };
 
-    // Toolbar: level chips, search, pause, export, clear, order, copy-all.
-    c::toolbar(ui, pal, |ui| {
-        ui.row().gap(6.0).items_center().children(|ui| {
-            let levels: &[&str] = if core {
-                &[l.all_levels, "DEBUG", "INFO", "WARN", "ERROR"]
-            } else {
-                &[l.all_levels, "INFO", "WARN", "ERROR"]
-            };
-            for (i, label) in levels.iter().enumerate() {
-                let idx = if core {
-                    i
-                } else if i == 0 {
-                    0
-                } else {
-                    i + 1
-                };
-                if c::filter_chip(ui, pal, label, app.drafts.logs_level == idx, true) {
-                    app.drafts.logs_level = idx;
-                    with_state(|s| s.page_limit = 0);
-                }
-            }
-        });
-        ui.row().gap(6.0).items_center().children(|ui| {
-            c::search_field(ui, pal, &mut app.drafts.logs_search, l.search);
+    // Header: title + count subtitle, pause/export/clear, search (NSH layout).
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(8.0)
+        .items_center()
+        .children(|ui| {
+            ui.heading(strings.pages.logs.to_owned());
+            ui.text(count_label.clone())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+            ui.spacer();
             if c::compact(ui, if paused { l.resume } else { l.pause }, true) {
                 app.drafts.logs_paused = !paused;
                 if app.drafts.logs_paused {
@@ -236,84 +209,185 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 app.drafts.logs_paused = false;
                 app.notify(ToastLevel::Success, l.clear);
             }
-            if c::compact(ui, clashlite::i18n::t().common.copy, !rows.is_empty()) {
-                ui.copy_text(export_text(&rows));
-                app.notify(ToastLevel::Success, clashlite::i18n::t().groups.copied);
-            }
-            if c::compact(ui, if ascending { l.oldest } else { l.newest }, true) {
-                with_state(|s| s.ascending = !s.ascending);
-            }
+            ui.container(Style::row().w(200.0)).children(|ui| {
+                c::search_field(ui, pal, &mut app.drafts.logs_search, l.search);
+            });
         });
-        if let Some(paths) = ui
-            .file_dialog_result("logs-export")
-            .map(<[PathBuf]>::to_vec)
-            && let Some(path) = paths.into_iter().next()
-        {
-            let text = export_text(&rows);
-            match std::fs::write(&path, &text) {
-                Ok(()) => app.notify(ToastLevel::Success, l.exported(rows.len())),
-                Err(_) => app.notify(ToastLevel::Error, l.export_failed),
-            }
+    if let Some(paths) = ui
+        .file_dialog_result("logs-export")
+        .map(<[PathBuf]>::to_vec)
+        && let Some(path) = paths.into_iter().next()
+    {
+        let text = export_text(&rows);
+        match std::fs::write(&path, &text) {
+            Ok(()) => app.notify(ToastLevel::Success, l.exported(rows.len())),
+            Err(_) => app.notify(ToastLevel::Error, l.export_failed),
         }
-    });
-
-    ui.row().gap(12.0).items_center().children(|ui| {
-        ui.text(count_label)
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        let hint = if core {
-            if app.status.phase == Phase::Running {
-                l.live.to_owned()
-            } else {
-                l.not_running.to_owned()
-            }
-        } else {
-            l.session.to_owned()
-        };
-        ui.text(hint)
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        ui.text(l.copy_hint.to_owned())
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(pal.muted);
-    });
-
-    if rows.is_empty() {
-        c::card(ui, pal, |ui| {
-            let msg = if core && app.status.phase != Phase::Running {
-                l.not_running.to_owned()
-            } else {
-                clashlite::i18n::t().common.no_records.to_owned()
-            };
-            ui.text(msg)
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-        });
-        return;
     }
 
-    // Column header.
-    ui.container(
-        Style::row()
-            .w(Sizing::FILL)
-            .h(32.0)
-            .px(12.0)
-            .gap(8.0)
-            .items_center()
-            .bg(pal.surface_alt)
-            .rounded(tokens::CONTROL_RADIUS),
-    )
-    .children(|ui| {
-        ui.text(l.col_time.to_owned())
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(pal.muted);
-        ui.text(l.col_level.to_owned())
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(pal.muted);
-        ui.text(l.col_message.to_owned())
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(pal.muted);
-    });
+    // Source tabs with sliding underline + level dropdown (right).
+    let specs: [(&str, &str, bool); 2] = [
+        (l.core_logs, ICON_CORE_LOGS, true),
+        (l.app_events, ICON_APP_EVENTS, false),
+    ];
+    let widths: Vec<f32> = specs
+        .iter()
+        .map(|(label, _, _)| {
+            let text_w: f32 = label
+                .chars()
+                .map(|ch| if ch.is_ascii() { 7.6 } else { 13.8 })
+                .sum();
+            (17.0 + 7.0 + text_w + 6.0).ceil().max(84.0)
+        })
+        .collect();
+    let active_idx = usize::from(!core);
+    let indicator_x = if active_idx == 0 {
+        0.0
+    } else {
+        widths[0] + 25.0
+    };
+    let level_options: Vec<(usize, String)> = if core {
+        vec![
+            (0, l.all_levels.to_owned()),
+            (1, "DEBUG".to_owned()),
+            (2, "INFO".to_owned()),
+            (3, "WARN".to_owned()),
+            (4, "ERROR".to_owned()),
+        ]
+    } else {
+        vec![
+            (0, l.all_levels.to_owned()),
+            (1, "INFO".to_owned()),
+            (2, "WARN".to_owned()),
+            (3, "ERROR".to_owned()),
+        ]
+    };
+    let level_label = level_options
+        .iter()
+        .find(|(idx, _)| *idx == app.drafts.logs_level)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| l.all_levels.to_owned());
+    ui.container(Style::column().w(Sizing::FILL).h(42.0))
+        .children(|ui| {
+            ui.row()
+                .w(Sizing::FILL)
+                .h(42.0)
+                .gap(25.0)
+                .items_center()
+                .children(|ui| {
+                    for (idx, (label, icon, value)) in specs.iter().enumerate() {
+                        let active = core == *value;
+                        let tint = if active { pal.accent } else { pal.muted };
+                        let bitmap = app.assets.bitmap(label, icon, 36, Some(tint));
+                        let mut clicked = false;
+                        ui.container(
+                            Style::row()
+                                .w(widths[idx])
+                                .h(42.0)
+                                .gap(8.0)
+                                .items_center()
+                                .justify_center(),
+                        )
+                        .children(|ui| {
+                            if let Some(bitmap) = &bitmap {
+                                ui.image(bitmap).size(17.0, 17.0).alt((*label).to_owned());
+                            }
+                            ui.text((*label).to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .text_color(tint)
+                                .font_medium();
+                            ui.container(Style::default().absolute().inset(0.0))
+                                .children(|ui| {
+                                    clicked = ui
+                                        .button("")
+                                        .ghost()
+                                        .w(Sizing::FILL)
+                                        .aria_label((*label).to_owned())
+                                        .clicked();
+                                });
+                        });
+                        if clicked {
+                            with_state(|s| {
+                                s.core = *value;
+                                s.page_limit = 0;
+                                s.expanded = None;
+                            });
+                        }
+                    }
+                    ui.spacer();
+                    // Level dropdown trigger + menu.
+                    let filter_icon =
+                        app.assets
+                            .bitmap("logs-filter", ICON_FILTER, 32, Some(pal.muted));
+                    let chev_icon = app.assets.bitmap(
+                        "chevron-down",
+                        include_str!("../../../assets/ui/chevron-down.svg"),
+                        32,
+                        Some(pal.muted),
+                    );
+                    let mut trigger = ui
+                        .button(level_label.clone())
+                        .ghost()
+                        .small()
+                        .aria_label(level_label.clone())
+                        .tooltip(level_label.clone());
+                    if let Some(bitmap) = &filter_icon {
+                        trigger = trigger.icon(bitmap);
+                    }
+                    if let Some(bitmap) = &chev_icon {
+                        trigger = trigger.icon_end(bitmap);
+                    }
+                    let resp = trigger.response();
+                    ui.dropdown_menu(&resp).children(|ui| {
+                        for (idx, label) in &level_options {
+                            let is_active = app.drafts.logs_level == *idx;
+                            let text = if is_active {
+                                format!("✓ {label}")
+                            } else {
+                                label.clone()
+                            };
+                            if ui.menu_item(text).clicked() {
+                                app.drafts.logs_level = *idx;
+                                with_state(|s| s.page_limit = 0);
+                            }
+                        }
+                    });
+                });
+            ui.container(
+                Style::default()
+                    .absolute()
+                    .bottom(0.0)
+                    .left(indicator_x)
+                    .w(widths[active_idx])
+                    .h(2.0)
+                    .rounded(tokens::PILL_RADIUS)
+                    .bg(pal.accent),
+            )
+            .children(|_| {});
+        });
+
+    if rows.is_empty() {
+        let msg = if core && app.status.phase != Phase::Running {
+            l.not_running.to_owned()
+        } else {
+            clashlite::i18n::t().common.no_records.to_owned()
+        };
+        ui.container(
+            Style::column()
+                .w(Sizing::FILL)
+                .h(320.0)
+                .items_center()
+                .justify_center()
+                .gap(12.0),
+        )
+        .children(|ui| {
+            ui.text(msg)
+                .text_size(tokens::TEXT_BODY)
+                .text_color(pal.muted);
+        });
+        bottom_bar(ui, app, pal, core, ascending, paused, &count_label);
+        return;
+    }
 
     let rows_rc = std::rc::Rc::new(rows);
     let expanded = with_state(|s| s.expanded);
@@ -341,7 +415,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 c::status_dot(ui, color, 6.0);
                 ui.text(time_only(*time))
                     .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.muted);
+                    .text_color(pal.muted)
+                    .mono();
                 c::tag(ui, pal, level, color);
                 let text = if is_open {
                     msg.clone()
@@ -350,7 +425,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 };
                 ui.text(text)
                     .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink);
+                    .text_color(pal.ink)
+                    .mono();
                 ui.spacer();
                 if c::compact(ui, "⧉", true) {
                     ui.copy_text(format!("{} {} {}", stamp(*time), level, msg));
@@ -373,6 +449,50 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             }
         });
     }
+
+    bottom_bar(ui, app, pal, core, ascending, paused, &count_label);
+    let _ = Level::Info;
+}
+
+fn bottom_bar(
+    ui: &mut Ui<'_>,
+    app: &CpuiApp,
+    pal: &Palette,
+    core: bool,
+    ascending: bool,
+    paused: bool,
+    count_label: &str,
+) {
+    let l = &clashlite::i18n::t().logs;
+    // Bottom status bar: live state (left), count + order toggle (right).
+    c::divider(ui, pal);
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(8.0)
+        .items_center()
+        .children(|ui| {
+            let status_text = if paused {
+                l.paused.to_owned()
+            } else if core {
+                if app.status.phase == Phase::Running {
+                    l.live.to_owned()
+                } else {
+                    l.not_running.to_owned()
+                }
+            } else {
+                l.updating.to_owned()
+            };
+            ui.text(status_text)
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+            ui.spacer();
+            ui.text(count_label)
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+            if c::compact(ui, if ascending { l.oldest } else { l.newest }, true) {
+                with_state(|s| s.ascending = !s.ascending);
+            }
+        });
     let _ = Level::Info;
 }
 
@@ -412,10 +532,15 @@ mod tests {
     fn level_filter_selects_error_rows() {
         let mut h = Harness::new(CpuiApp::for_test());
         h.app.page = clashlite::preferences::Page::Logs;
-        h.app.drafts.logs_level = 3;
         h.frame();
-        assert_eq!(h.app.drafts.logs_level, 3);
-        h.click(Role::Button, clashlite::i18n::t().logs.all_levels);
+        let l = &clashlite::i18n::t().logs;
+        // Level dropdown trigger (named by the current level) opens the menu.
+        h.click(Role::Button, l.all_levels);
+        h.click(Role::MenuItem, "ERROR");
+        assert_eq!(h.app.drafts.logs_level, 4);
+        // Back to all levels via the trigger (now named ERROR) + menu item.
+        h.click(Role::Button, "ERROR");
+        h.click(Role::MenuItem, l.all_levels);
         assert_eq!(h.app.drafts.logs_level, 0);
     }
 }
