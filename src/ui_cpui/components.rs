@@ -491,6 +491,45 @@ pub fn b4_info_row(ui: &mut Ui<'_>, pal: &Palette, label: &str, value: &str) {
 
 // --- Dialogs / badges / rows ----------------------------------------------
 
+/// Window-covering modal layer: translucent scrim over the whole window,
+/// panel centered horizontally and vertically, scrolling internally when
+/// taller than the window (mirrors the NSH `modal_frame`). Declaring it
+/// anywhere places it over the page, independent of scroll position.
+pub fn overlay_panel(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    max_w: f32,
+    content: impl FnOnce(&mut Ui<'_>),
+) {
+    let (ww, wh) = ui.window_size();
+    let panel_w = max_w.min((ww - 32.0).max(240.0));
+    let max_h = (wh - 32.0).max(200.0);
+    ui.overlay(Place::Fill)
+        .w(Sizing::FILL)
+        .h(Sizing::FILL)
+        .bg(Color::hex(0x000000).alpha(0.47))
+        .items_center()
+        .justify_center()
+        .p(16.0)
+        .children(|ui| {
+            ui.container(
+                Style::column()
+                    .w(panel_w)
+                    .max_h(max_h)
+                    .p(20.0)
+                    .gap(16.0)
+                    .rounded(tokens::CARD_RADIUS)
+                    .bg(pal.surface)
+                    .border(1.0, pal.edge),
+            )
+            .children(|ui| {
+                ui.scroll().w(Sizing::FILL).h(max_h - 40.0).children(|ui| {
+                    ui.column().w(Sizing::FILL).gap(16.0).children(content);
+                });
+            });
+        });
+}
+
 pub fn modal_shell(
     ui: &mut Ui<'_>,
     pal: &Palette,

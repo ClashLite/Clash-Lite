@@ -459,7 +459,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             });
         });
 
-
     // Bounded scroll viewport (the shell column sizes to content, so a fill
     // height would grow past the window); below the fixed header/tabs.
     let (_, window_h) = ui.window_size();
