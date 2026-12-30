@@ -1,8 +1,8 @@
 //! CPUI theme built from `ui_shared::tokens` and `ui_shared::motion`.
-//! Live themes run with `motion = 1.0` so hover fades, popups, springs and
-//! `animate_with` transitions play (idle CPU stays 0% once settled);
-//! `to_theme_static` keeps `motion = 0.0` for deterministic preview
-//! screenshots and tests.
+//! Live themes run with `motion = motion::MOTION_TAP_SECS` (0.12s, matching
+//! `cpui`'s default and NSH `MOTION_TAP`) so hover fades and overlays stay
+//! snappy instead of taking 1.0s; `to_theme_static` keeps `motion = 0.0` for
+//! deterministic preview screenshots and tests.
 
 use crate::ui_shared::motion;
 use crate::ui_shared::tokens;
@@ -127,9 +127,11 @@ impl Palette {
         palette
     }
 
-    /// Live theme: motion enabled (`motion = 1.0`).
+    /// Live theme: motion enabled at `MOTION_TAP_SECS` (0.12s, matching
+    /// `cpui`'s default and NSH `MOTION_TAP`). `theme.motion` is measured in
+    /// seconds, so `1.0` made overlays and hover fades crawl for a full second.
     pub fn to_theme(self) -> Theme {
-        self.to_theme_with_motion(1.0)
+        self.to_theme_with_motion(motion::MOTION_TAP_SECS)
     }
 
     /// Static theme: motion hard-off (`motion = 0.0`), so every animated
@@ -277,10 +279,13 @@ mod tests {
     #[test]
     fn themes_have_motion_on_and_shared_sizes() {
         let (light, dark) = build_themes(None);
-        assert_eq!(light.motion, 1.0);
-        assert_eq!(dark.motion, 1.0);
+        assert_eq!(light.motion, motion::MOTION_TAP_SECS);
+        assert_eq!(dark.motion, motion::MOTION_TAP_SECS);
         // Static variant (preview screenshots) snaps instantly.
-        assert_eq!(Palette::new(false, None).to_theme().motion, 1.0);
+        assert_eq!(
+            Palette::new(false, None).to_theme().motion,
+            motion::MOTION_TAP_SECS
+        );
         assert_eq!(Palette::new(false, None).to_theme_static().motion, 0.0);
         assert_eq!(Palette::new(true, None).to_theme_static().motion, 0.0);
         // Motion helpers carry the shared NSH tokens.
