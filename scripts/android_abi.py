@@ -1,4 +1,6 @@
 """Shared single-ABI APK size and NDK linkage checks for scripts/android_audit.py. No device, signing or installation."""
+from __future__ import annotations
+
 from functools import lru_cache
 import hashlib
 from pathlib import Path

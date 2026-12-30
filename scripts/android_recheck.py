@@ -1,4 +1,6 @@
 """Run only reviewed Android parity scenarios on the local desktop core. No ADB or system VPN."""
+from __future__ import annotations
+
 import argparse
 import hashlib
 import os

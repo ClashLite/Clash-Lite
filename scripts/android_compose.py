@@ -1,4 +1,6 @@
 """Build a single-ABI Compose runtime using the same prepared inputs as NSH."""
+from __future__ import annotations
+
 import argparse
 import hashlib
 import os

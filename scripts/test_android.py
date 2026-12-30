@@ -488,7 +488,7 @@ class AndroidHelperTests(unittest.TestCase):
 
     def test_isolated_concord_build_never_replaces_the_prepared_aar(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             (root / "Cargo.toml").touch()
             target = "x86_64-linux-android"
             with mock.patch.object(android, "resolve_sdk_and_ndk", return_value=(root, root)), \
@@ -656,7 +656,7 @@ native-code: 'arm64-v8a'
         self.assertNotIn("android26-clang", workflow)
         self.assertIn("api$ANDROID_MIN_API.apk", workflow)
         self.assertIn("from scripts.android import MIN_API", workflow)
-        self.assertIn("clashLiteMinApi=28", (SCRIPTS_DIR.parent / "android/gradle.properties").read_text())
+        self.assertIn("clashLiteMinApi=28", (SCRIPTS_DIR.parent / "android/gradle.properties").read_text(encoding="utf-8"))
         gradle = (SCRIPTS_DIR.parent / "android/app/build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn('gradleProperty("clashLiteMinApi")', gradle)
         self.assertNotIn("hev-socks5-tunnel.aar", gradle)

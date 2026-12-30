@@ -251,6 +251,7 @@ fn fixture(dir: &Path, options: &Options) -> Result<service::Status, String> {
         ];
         state.dns = clashlite::dns::Settings {
             custom: true,
+            explicit_mode: false,
             nameserver: vec![
                 "https://1.1.1.1/dns-query".into(),
                 "tls://1.0.0.1:853".into(),
