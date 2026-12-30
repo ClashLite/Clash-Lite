@@ -1139,10 +1139,12 @@ fn hero_enter_spec(delay_ms: f32, scale_from: Option<f32>) -> nsh_core::animatio
 
 const UP_TO_DATE_HOLD_MS: u64 = 1800;
 
-/// Centered About brand header with one-shot staggered entrance and an
-/// animated update-check button bound to the real updater lifecycle.
-/// Release-only update UI is also shown in the synthetic preview so its
-/// screenshots can cover the full About page without changing real builds.
+/// About brand header card: logo, name, version and the update-check button
+/// on the left, a faint layered scene clipped to the card on the right.
+/// The button binds to the real updater lifecycle; in development builds it
+/// renders disabled instead of being hidden. Release-only update UI is also
+/// shown in the synthetic preview so its screenshots can cover the full
+/// About page without changing real builds.
 pub(super) fn preview_release() -> bool {
     #[cfg(feature = "ui-preview")]
     {
@@ -1158,7 +1160,6 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
     let manual_pending = signal(false);
     let hold_up_to_date = signal(false);
     let hold_gen = signal(0u64);
-    let hovered = signal(false);
 
     // Cancel any pending up-to-date hold when leaving the About tab.
     cleanup(move || {
@@ -1213,10 +1214,10 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
 
     let logo = view()
         .bind_motion(&logo_motion)
-        .child(svg(cached_svg(LOGO)).w(px(64.)).h(px(64.)));
+        .child(svg(cached_svg(LOGO)).w(px(56.)).h(px(56.)));
 
     let app_name = text("Clash Lite")
-        .text_size(px(22.))
+        .text_size(px(TEXT_PAGE))
         .font_weight(crate::ui::components::weight_bold())
         .text_color(ink())
         .number_of_lines(1)
@@ -1236,9 +1237,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
     });
 
     let action_slot = view()
-        .when(clashlite::IS_RELEASE || preview_release(), |v| {
-            v.mt(px(15.))
-        })
+        .mt(px(10.))
         .items_start()
         .bind_motion(&btn_motion)
         .child(dynamic(move || {
@@ -1248,10 +1247,12 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
             let u = &t().update;
             let status = session::status();
             let state = &status.update;
-            if !clashlite::IS_RELEASE && !preview_release() {
-                return view().into_element();
-            }
-            let visual = check_button_visual(state.as_ref(), hold_up_to_date.get());
+            let dev_build = !clashlite::IS_RELEASE && !preview_release();
+            let visual = if dev_build {
+                CheckVisual::Idle
+            } else {
+                check_button_visual(state.as_ref(), hold_up_to_date.get())
+            };
             let (bg, hover_bg, border, fg, label, icon_svg, clickable, spins, check_pop) =
                 match visual {
                     CheckVisual::Idle => (
@@ -1375,7 +1376,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 );
             }
 
-            let can_tilt = clickable && !spins && !check_pop;
+            let clickable = clickable && !dev_build;
             let icon_node = view()
                 .w(px(15.))
                 .h(px(15.))
@@ -1383,24 +1384,13 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .bind_motion(&icon_motion)
-                .transition()
-                .duration(140.)
-                .ease_out()
-                .rotate(move || {
-                    if can_tilt && hovered.get() && !reduce_motion() {
-                        nsh_core::geometry::deg(18.)
-                    } else {
-                        nsh_core::geometry::deg(0.)
-                    }
-                })
                 .child(symbol(icon_svg, 15., fg));
 
-            button()
+            let btn = button()
                 .test_id("about-check-update")
-                .h(px(33.))
-                .min_w(px(124.))
-                .px(px(15.))
-                .rounded(px(9.))
+                .h(px(BTN_H))
+                .px(px(14.))
+                .rounded(px(CONTROL_RADIUS))
                 .border_1()
                 .border_color(border)
                 .bg(bg)
@@ -1415,28 +1405,25 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 .ease_out()
                 .when(clickable, move |b| {
                     b.cursor_pointer()
-                        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-                        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
                         .hover(move |s| s.bg(hover_bg))
-                        .active(|s| {
-                            if reduce_motion() {
-                                s.opacity(PRESSED_OPACITY)
-                            } else {
-                                s.opacity(0.92).scale(0.97)
-                            }
-                        })
+                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                 })
-                .on_press(move || match visual {
-                    CheckVisual::Idle | CheckVisual::Error => {
-                        hold_up_to_date.set(false);
-                        hold_gen.set(hold_gen.get_untracked().wrapping_add(1));
-                        manual_pending.set(true);
-                        session::send(Message::Update(clashlite::updater::Action::Check));
+                .on_press(move || {
+                    if dev_build {
+                        return;
                     }
-                    CheckVisual::Available | CheckVisual::Downloading | CheckVisual::Ready => {
-                        session::send(Message::Update(clashlite::updater::Action::Details));
+                    match visual {
+                        CheckVisual::Idle | CheckVisual::Error => {
+                            hold_up_to_date.set(false);
+                            hold_gen.set(hold_gen.get_untracked().wrapping_add(1));
+                            manual_pending.set(true);
+                            session::send(Message::Update(clashlite::updater::Action::Check));
+                        }
+                        CheckVisual::Available | CheckVisual::Downloading | CheckVisual::Ready => {
+                            session::send(Message::Update(clashlite::updater::Action::Details));
+                        }
+                        CheckVisual::Checking | CheckVisual::UpToDate | CheckVisual::Verifying => {}
                     }
-                    CheckVisual::Checking | CheckVisual::UpToDate | CheckVisual::Verifying => {}
                 })
                 .child(icon_node)
                 .child(
@@ -1446,59 +1433,83 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                         .font_weight(crate::ui::components::weight_semibold())
                         .text_color(fg)
                         .bind_motion(&label_motion),
-                )
-                .into_element()
+                );
+            let btn = if dev_build {
+                btn.opacity(DISABLED_OPACITY)
+            } else {
+                btn
+            };
+            btn.into_element()
         }));
 
-    let scene_dark = session::status().prefs.dark == Some(true);
-    let scene = view()
-        .test_id("about-scene")
-        .flex_1()
-        .min_w(px(240.))
-        .h(px(150.))
-        .rounded(px(CONTROL_RADIUS))
-        .overflow_hidden()
-        .flex_shrink(0.)
-        .child(
-            svg(cached_svg(if scene_dark {
-                ABOUT_SCENE_DARK
-            } else {
-                ABOUT_SCENE_LIGHT
-            }))
-            .w_full()
-            .h(px(150.)),
-        );
+    let scene = dynamic(move || {
+        let scene_dark = nsh_core::prelude::dark();
+        let bg = surface();
+        view()
+            .test_id("about-scene")
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .pointer_events(PointerEvents::None)
+            .child(
+                view()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(460.))
+                    .child(
+                        svg(cached_svg(if scene_dark {
+                            ABOUT_SCENE_DARK
+                        } else {
+                            ABOUT_SCENE_LIGHT
+                        }))
+                        .w_full()
+                        .h_full(),
+                    ),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .bg_linear_to_r()
+                    .gradient_from(bg)
+                    .gradient_via(bg)
+                    .gradient_via_position(nsh_core::geometry::Percentage(0.36))
+                    .gradient_to(with_alpha(bg, 0)),
+            )
+    })
+    .into_element();
 
     view()
+        .test_id("about-hero")
         .w_full()
+        .mb(px(6.))
         .flex_row()
-        .flex_wrap()
         .items_center()
-        .gap(px(20.))
-        .pt(px(6.))
-        .pb(px(18.))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(with_alpha(edge(), 140))
+        .bg(surface())
+        .overflow_hidden()
+        .child(scene)
         .child(
             view()
-                .flex_1()
-                .min_w(px(240.))
-                .gap(px(4.))
+                .flex_row()
+                .items_center()
+                .gap(px(20.))
+                .px(px(24.))
+                .py(px(22.))
+                .flex_shrink(0.)
+                .child(logo)
                 .child(
                     view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(logo)
-                        .child(app_name),
-                )
-                .child(
-                    view()
-                        .mt(px(2.))
-                        .bind_motion(&ver_motion)
-                        .child(version_line),
-                )
-                .child(action_slot),
+                        .gap(px(2.))
+                        .child(app_name)
+                        .child(view().bind_motion(&ver_motion).child(version_line))
+                        .child(action_slot),
+                ),
         )
-        .child(scene)
         .into_element()
 }
 

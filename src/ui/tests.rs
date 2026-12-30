@@ -801,11 +801,23 @@ fn history_reply_survives_popup_and_check_update_takes_one_click() {
         );
     } else {
         app.wait_for(tr.update.latest).unwrap();
+        app.wait_for("id:about-check-update").unwrap();
         assert!(
             app.screen()
                 .layout("id:about-check-update")
                 .unwrap()
-                .is_none()
+                .is_some()
+        );
+        assert!(
+            app.press("id:about-check-update").is_err(),
+            "development builds render the check button disabled"
+        );
+        assert_eq!(
+            rx.try_iter()
+                .filter(|m| matches!(m, Message::Update(clashlite::updater::Action::Check)))
+                .count(),
+            0,
+            "development builds render the check button disabled"
         );
     }
     session::note_status(initial.as_ref().clone());
@@ -1950,7 +1962,9 @@ fn local_editor_save_and_update_dialogs() {
         &[tr.update.notes, tr.update.check]
     } else {
         assert!(!app.shows(tr.update.notes));
-        assert!(!app.shows(tr.update.check));
+        // The hero check button stays visible but disabled in dev builds.
+        assert!(app.shows(tr.update.check));
+        assert!(app.press("id:about-check-update").is_err());
         &[
             tr.settings.about.website,
             tr.settings.about.source,
