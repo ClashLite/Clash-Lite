@@ -160,6 +160,7 @@ public final class AndroidBridge {
         if (!prefs.edit().putBoolean(BootCompletedReceiver.KEY_AUTO_CONNECT_BOOT, enabled).commit()) {
             throw new IllegalStateException("boot preference write failed");
         }
+        if (!enabled) BootCompletedReceiver.clearReminder(context);
     }
 
     public static boolean verifyUpdate(Context context, String name, String version, boolean open) {

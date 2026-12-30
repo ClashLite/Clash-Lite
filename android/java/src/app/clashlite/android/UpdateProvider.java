@@ -25,14 +25,7 @@ public final class UpdateProvider extends ContentProvider {
     private static final String APK = "application/vnd.android.package-archive";
 
     private static File resolve(Context context, String name) throws IOException {
-        if (name == null || !name.matches("ClashLite-[A-Za-z0-9.+_-]+-android-(arm64-v8a|armeabi-v7a|x86_64)\\.apk")) {
-            throw new FileNotFoundException();
-        }
-        File file = new File(new File(context.getFilesDir(), "updates"), name);
-        if (!file.isFile() || !file.getCanonicalFile().equals(file.getAbsoluteFile())) {
-            throw new FileNotFoundException();
-        }
-        return file;
+        return UpdateArchive.resolve(context.getFilesDir(), name);
     }
 
     @SuppressWarnings("deprecation")

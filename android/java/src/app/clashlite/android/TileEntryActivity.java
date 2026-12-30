@@ -26,7 +26,7 @@ public final class TileEntryActivity extends Activity {
         }
     }
 
-    public static long takeRequest() {
-        return request.take(SystemClock.elapsedRealtime());
+    public static long takeRequest(long pending, boolean launcher) {
+        return TileRequest.merge(pending, request.take(SystemClock.elapsedRealtime()), launcher);
     }
 }

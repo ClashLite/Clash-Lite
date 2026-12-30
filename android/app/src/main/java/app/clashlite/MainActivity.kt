@@ -33,9 +33,9 @@ class MainActivity : ComponentActivity() {
     private fun receive(intent: Intent) {
         // Ignore all external extras for connection control. Only the
         // non-exported tile destination can create this in-process receipt.
-        val issued = TileEntryActivity.takeRequest()
-        tileStart = if (intent.action == Intent.ACTION_MAIN) issued else 0L
-        if (intent.getBooleanExtra(NodePickerActivity.SHOW_NODES, false)) {
+        val nodes = intent.getBooleanExtra(NodePickerActivity.SHOW_NODES, false)
+        tileStart = TileEntryActivity.takeRequest(tileStart, intent.action == Intent.ACTION_MAIN && !nodes)
+        if (nodes) {
             showNodes = true
             intent.removeExtra(NodePickerActivity.SHOW_NODES)
         }

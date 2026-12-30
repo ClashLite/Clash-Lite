@@ -104,7 +104,9 @@ internal fun AppUpdateDialog(client: ServiceClient) {
                             val intent = client.installIntent(context, update.version)
                             if (intent == null || runCatching { context.startActivity(intent) }.isFailure) {
                                 client.problem(context.getString(R.string.upgrade_invalid))
-                            } else client.updateAction("dismiss")
+                            }
+                            // 打开系统安装器不代表安装成功。取消后保留已校验的版本，
+                            // 再次点安装仍需重新校验文件和签名。
                         } finally {
                             installing = false
                         }

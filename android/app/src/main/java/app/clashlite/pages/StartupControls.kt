@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -69,11 +71,27 @@ private fun BootReminder(client: ServiceClient, policy: MutableState<JSONObject?
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) update(true) else client.problem(blocked)
     }
-    Toggle(tr(R.string.mobile_boot_reminder), policy.value?.optBoolean("boot") == true,
+    val enabled = policy.value?.optBoolean("boot") == true
+    Toggle(tr(R.string.mobile_boot_reminder), enabled,
         tr(R.string.mobile_boot_detail), enabled = policy.value != null && client.ready) { enable ->
         if (enable && Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) permission.launch(Manifest.permission.POST_NOTIFICATIONS) else update(enable)
+    }
+    if (!enabled) return
+    // 部分系统会在广播到达应用之前拦截开机启动。只提供本机可用的系统入口。
+    val management = remember(context) {
+        val intent = Intent("miui.intent.action.OP_AUTO_START").setPackage("com.miui.securitycenter")
+        val target = intent.resolveActivityInfo(context.packageManager, PackageManager.MATCH_SYSTEM_ONLY)
+        intent.takeIf { target != null && target.exported &&
+            target.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0 }
+    } ?: return
+    SettingDivider()
+    SettingAction(tr(R.string.mobile_allow_boot), tr(R.string.upgrade_settings),
+        tr(R.string.mobile_allow_boot_detail)) {
+        runCatching { context.startActivity(management) }.onFailure {
+            client.problem(context.getString(R.string.mobile_external_failed))
+        }
     }
 }
 

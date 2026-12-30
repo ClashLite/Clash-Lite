@@ -1,5 +1,9 @@
 package app.clashlite.android;
 
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -8,6 +12,21 @@ import java.util.zip.ZipFile;
 /** Structural preflight only. The provider also verifies platform signatures and version codes. */
 final class UpdateArchive {
     private UpdateArchive() {}
+
+    static File resolve(File files, String name) throws IOException {
+        if (name == null || !name.matches("ClashLite-[A-Za-z0-9.+_-]+-android-(arm64-v8a|armeabi-v7a|x86_64)\\.apk")) {
+            throw new FileNotFoundException();
+        }
+        // Android can alias /data/user/0 to /data/data. Normalize only the
+        // trusted root. A linked updates directory or APK must still fail.
+        File directory = new File(files.getCanonicalFile(), "updates");
+        File file = new File(directory, name);
+        if (Files.isSymbolicLink(directory.toPath()) || Files.isSymbolicLink(file.toPath())
+                || !file.isFile() || !file.getCanonicalFile().equals(file)) {
+            throw new FileNotFoundException();
+        }
+        return file;
+    }
 
     private static final String[] CORE = {
             "libconcord.so", "libconcord_mobile.so", "liblite.so", "libenhance.so"

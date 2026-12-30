@@ -19,6 +19,17 @@ class QuickControlsTest {
         assertEquals(0L, pending.take(30L))
     }
 
+    @Test fun duplicateLauncherDeliveryKeepsOnlyThePendingTileTap() {
+        val request = TileRequest()
+        request.arm(42)
+        val pending = TileRequest.merge(0, request.take(43), true)
+        assertEquals(42L, TileRequest.merge(pending, request.take(44), true))
+        assertEquals(0L, TileRequest.merge(0, request.take(45), true))
+        assertEquals(0L, TileRequest.merge(pending, 42, false))
+        assertEquals(0L, TileRequest.merge(0, 0, true))
+        assertFalse(Overview(phase = "idle", id = "qa").canStartFromTile(pending, 30_043))
+    }
+
     @Test fun lateConsentOrAnActiveServiceNeverInvertsTheTileAction() {
         val idle = Overview(phase = "idle", id = "qa")
         assertTrue(idle.canStartFromTile(100, 101))

@@ -248,6 +248,7 @@ public final class ClashLiteVpnService extends VpnService {
                 if (vpnInterface != newIface) return;
                 releaseWakeLock();
                 running = true;
+                BootCompletedReceiver.clearReminder(this);
                 refreshTileState();
                 NativeBridge.notifyVpnStarted(generation, true, "");
                 postStatus();

@@ -43,6 +43,15 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
         }
     }
 
+    static void clearReminder(Context context) {
+        try {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager != null) manager.cancel(NOTIFICATION_ID);
+        } catch (RuntimeException ignored) {
+            // Notification availability must not affect the running tunnel.
+        }
+    }
+
     static boolean canNotify(Context context) {
         return VpnNotice.canNotify(context.getSystemService(NotificationManager.class), CHANNEL_ID);
     }

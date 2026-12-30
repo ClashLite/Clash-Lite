@@ -203,6 +203,8 @@
     <string name="mobile_startup">启动与后台</string>
     <string name="mobile_start_page">默认启动页</string>
     <string name="mobile_boot_reminder">开机提醒</string>
+    <string name="mobile_allow_boot">系统自启动</string>
+    <string name="mobile_allow_boot_detail">如未收到开机提醒，请在系统中允许本应用自启动。</string>
     <string name="mobile_boot_detail">已授权 VPN 时，重启后通知我手动连接。</string>
     <string name="mobile_battery">电池优化</string>
     <string name="mobile_unrestricted">不受限</string>

@@ -207,6 +207,8 @@
     <string name="mobile_startup">Startup and background</string>
     <string name="mobile_start_page">Start page</string>
     <string name="mobile_boot_reminder">Reminder after reboot</string>
+    <string name="mobile_allow_boot">System autostart</string>
+    <string name="mobile_allow_boot_detail">If the reminder is missing after reboot, allow this app to start automatically.</string>
     <string name="mobile_boot_detail">If VPN permission is active, remind me to reconnect after a restart.</string>
     <string name="mobile_battery">Battery optimization</string>
     <string name="mobile_unrestricted">Unrestricted</string>
