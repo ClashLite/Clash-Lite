@@ -3873,11 +3873,13 @@ mod tests {
 
         harness.click(Role::RadioButton, s.settings.tab_network);
         assert_eq!(harness.app.settings_tab, 1);
-        assert!(
-            harness
-                .find(Role::Label, s.settings.network.bypass)
-                .is_some()
-        );
+        if clashlite::network::supported() {
+            assert!(
+                harness
+                    .find(Role::Label, s.settings.network.bypass)
+                    .is_some()
+            );
+        }
 
         harness.click(Role::RadioButton, s.settings.tab_security);
         assert_eq!(harness.app.settings_tab, 2);
@@ -3932,6 +3934,9 @@ mod tests {
 
     #[test]
     fn bypass_save_validates_and_confirms() {
+        if !clashlite::network::supported() {
+            return;
+        }
         use cpui_test::Role;
         let s = clashlite::i18n::t();
         let mut harness = settings_harness();
