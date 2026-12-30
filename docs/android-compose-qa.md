@@ -76,6 +76,7 @@ M261DB 和 24129PN74C，Android 17，ARM64。只在独立 Dev 与 QA 包内使�
 | [x] | 节点单行 | Dev 02699c1e 覆盖安装后保留 QA-1200。长短名字在应用行文字均高 59 px，点击区均高 156 px，下拉项文字均高 78 px。节点页单列、双列各比较 QA-0003 与 QA-0004，文字均高 62 px。长名省略，完整值仍可搜索和指派。见 second/m01-line-final、m01-final-bounds、m01-menu-row-compare、m13-single-final、m13-double-final、m13-filter-final。 |
 | 部分 | M13 | 1,200 个节点分成 4 × 200、2 × 199 和其他地区 2 个。首屏计数 48/1200，选日本为 48/200，再搜美国 QA-1200 为 0/0，清除后为 48/1200。当前选中节点保持，重启后保留单列。见 second/m13-country、m13-japan、m13-japan-negative、m13-all-again、m13-initial-final。 |
 | 部分 | M04 | 未作过决定的新配置首次连接询问出口查询方式。“仅本次”遇到测试出口拒绝外网显示重试，再连不重复询问。见 second/m04-first、m04-once、m13-start。只在合成环境验证，未向外部服务发送个人地址。 |
+| [x] | M13 | 24129PN74C，Dev 04e12c1c。原分组和规则均引用 WebExit，替换前原版无法启用副本。新版选择 AppExit 后预览 1 个分组、2 条规则，两个包三路回包从 90/91/90 变为 90/90/90，撤销重启用恢复 90/91/90。三次通过 Android Binder 拒绝离页和重开后的过期确认，旧关闭不影响新编辑器。链 AppExit → WebExit 在首跳日志确认双跳，Alpha 与 Beta 分别为 91、90。存在指派时禁止删除，清除后删除并回到 90、90。见 second/m13-replace-preview、m13-changed-replies-fixed、m13-undo-replies-fixed、m13-stale-a 至 c、m13-hop-replies、m13-guard-hop、m13-chain-after。 |
 
 ## 验证样本与环境
 

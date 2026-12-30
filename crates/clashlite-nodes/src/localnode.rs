@@ -1347,15 +1347,12 @@ pub fn groups_referencing_node(profile: &Profile, node_id: &str) -> Vec<String> 
     out
 }
 
-/// Number of saved rules whose target is this node. Rules store canonical
-/// references, so a deleted node must be rewritten here just like a group.
+/// Includes the original subscription rules as well as editor-owned rules.
 pub fn rules_referencing_node(profile: &Profile, node_id: &str) -> usize {
-    let needle = format!("n:{node_id}");
-    profile
-        .local_rules
-        .iter()
-        .filter(|rule| rule.target == needle)
-        .count()
+    super::source_refs::counts(profile)
+        .get(node_id)
+        .copied()
+        .unwrap_or_default()
 }
 
 pub fn rules_referencing_group(profile: &Profile, name: &str) -> usize {
@@ -1423,7 +1420,7 @@ fn validate_replacement(
         )]);
     }
     match profile.nodes.get(replacement) {
-        Some(r) if !r.deleted && !r.disabled => Ok(()),
+        Some(r) if r.active() => Ok(()),
         _ => Err(vec![error(
             "node_replacement_invalid",
             "payload.replacement_node_id",
@@ -1493,9 +1490,13 @@ pub fn delete_node_with_replacement(
         };
         validate_replacement(profile, node_id, rep)?;
         rewritten = rewrite_group_references(profile, node_id, rep);
-        rewritten += rewrite_rule_target(profile, &format!("n:{node_id}"), &format!("n:{rep}"));
+        rewrite_rule_target(profile, &format!("n:{node_id}"), &format!("n:{rep}"));
+        rewritten += rule_refs;
     } else if let Some(rep) = replacement {
         validate_replacement(profile, node_id, rep)?;
+    }
+    if let Some(rep) = replacement {
+        super::source_refs::redirect(profile, std::iter::once(node_id), rep);
     }
     match record.origin {
         NodeOrigin::Local => {
@@ -1504,6 +1505,7 @@ pub fn delete_node_with_replacement(
             profile.local.edits.remove(node_id);
             profile.local.disabled.remove(node_id);
             profile.local.deleted.remove(node_id);
+            profile.local.source_replacements.remove(node_id);
             profile.nodes.remove(node_id);
             profile.node_order.retain(|id| id != node_id);
         }
@@ -1552,6 +1554,7 @@ fn restore_node(
         )]);
     }
     profile.local.deleted.remove(node_id);
+    profile.local.source_replacements.remove(node_id);
     if let Some(rec) = profile.nodes.get_mut(node_id) {
         rec.deleted = false;
     }
@@ -1644,6 +1647,7 @@ pub fn transition_node(profile: &mut Profile, payload: &Value) -> Result<(), Vec
             profile.local.edits.remove(&node_id);
             profile.local.disabled.remove(&node_id);
             profile.local.deleted.remove(&node_id);
+            profile.local.source_replacements.remove(&node_id);
             let name = node_name(&baseline);
             let kind = node_kind(&baseline);
             let fp = fingerprint(&record.provider, &baseline);
@@ -1934,7 +1938,7 @@ pub fn normalize_rules(profile: &Profile, raw: &Value) -> Result<Vec<LocalRule>,
             Some(k) => k.trim().to_ascii_uppercase(),
             None => String::new(),
         };
-        if !RULE_KINDS.contains(&kind.as_str()) {
+        if !RULE_KINDS.contains(&kind.as_str()) || (kind == "MATCH" && i + 1 != items.len()) {
             diags.push(error(
                 "rule_invalid_type",
                 format!("{path}.kind"),
@@ -2339,9 +2343,13 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
             }
             // Validate every target before restoring any of them so one
             // referenced node cannot leave the batch half-applied.
+            let rule_counts = super::source_refs::counts(profile);
             for record in &targets {
                 let refs = groups_referencing_node(profile, &record.node_id);
-                let rule_refs = rules_referencing_node(profile, &record.node_id);
+                let rule_refs = rule_counts
+                    .get(&record.node_id)
+                    .copied()
+                    .unwrap_or_default();
                 if !refs.is_empty() || rule_refs > 0 {
                     return Err(vec![error(
                         "node_reference_exists",
@@ -2356,6 +2364,7 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
             }
             for record in targets {
                 profile.local.deleted.remove(&record.node_id);
+                profile.local.source_replacements.remove(&record.node_id);
                 if let Some(rec) = profile.nodes.get_mut(&record.node_id) {
                     rec.deleted = false;
                 }
@@ -2370,24 +2379,9 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
                 "replacement_node_id",
                 "payload.replacement_node_id",
             )?;
-            let mut total_refs = 0usize;
-            for record in &matched {
-                let refs = groups_referencing_node(profile, &record.node_id);
-                let rule_refs = rules_referencing_node(profile, &record.node_id);
-                if refs.is_empty() && rule_refs == 0 {
-                    continue;
-                }
-                let Some(rep) = replacement.as_deref() else {
-                    return Err(vec![error(
-                        "node_reference_exists",
-                        "groups",
-                        "err.node_reference_exists",
-                        &[
-                            ("name", record.name.clone()),
-                            ("groups", reference_summary(&refs, rule_refs)),
-                        ],
-                    )]);
-                };
+            let rule_counts = super::source_refs::counts(profile);
+            if let Some(rep) = replacement.as_deref() {
+                // Even a group-only replacement cannot be part of the deletion.
                 if ids.iter().any(|id| id == rep) {
                     return Err(vec![error(
                         "node_replacement_invalid",
@@ -2396,24 +2390,37 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
                         &[],
                     )]);
                 }
-                validate_replacement(profile, &record.node_id, rep)?;
-                total_refs += refs.len() + rule_refs;
-            }
-            if let Some(rep) = replacement.as_deref()
-                && !ids.is_empty()
-            {
                 validate_replacement(profile, &ids[0], rep)?;
+            } else {
+                for record in &matched {
+                    let refs = groups_referencing_node(profile, &record.node_id);
+                    let rule_refs = rule_counts
+                        .get(&record.node_id)
+                        .copied()
+                        .unwrap_or_default();
+                    if !refs.is_empty() || rule_refs > 0 {
+                        return Err(vec![error(
+                            "node_reference_exists",
+                            "groups",
+                            "err.node_reference_exists",
+                            &[
+                                ("name", record.name.clone()),
+                                ("groups", reference_summary(&refs, rule_refs)),
+                            ],
+                        )]);
+                    }
+                }
             }
             // All references were validated before this point; rewrites and
             // deletions now run together without a failing intermediate state.
-            for node_id in &ids {
-                if let Some(rep) = replacement.as_deref()
-                    && (!groups_referencing_node(profile, node_id).is_empty()
-                        || rules_referencing_node(profile, node_id) > 0)
-                {
+            if let Some(rep) = replacement.as_deref() {
+                super::source_refs::redirect(profile, ids.iter().map(String::as_str), rep);
+                for node_id in &ids {
                     report.references_rewritten += rewrite_group_references(profile, node_id, rep);
-                    report.references_rewritten +=
+                    if let Some(count) = rule_counts.get(node_id) {
                         rewrite_rule_target(profile, &format!("n:{node_id}"), &format!("n:{rep}"));
+                        report.references_rewritten += count;
+                    }
                 }
             }
             for node_id in ids {
@@ -2427,6 +2434,7 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
                         profile.local.edits.remove(&node_id);
                         profile.local.disabled.remove(&node_id);
                         profile.local.deleted.remove(&node_id);
+                        profile.local.source_replacements.remove(&node_id);
                         profile.nodes.remove(&node_id);
                         profile.node_order.retain(|id| id != &node_id);
                     }
@@ -2440,7 +2448,6 @@ pub fn bulk_apply(profile: &mut Profile, payload: &Value) -> Result<BulkReport, 
                 report.changed += 1;
                 report.node_ids.push(node_id);
             }
-            let _ = total_refs;
         }
         _ => {
             return Err(vec![error(
