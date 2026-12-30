@@ -156,34 +156,51 @@ pub fn dialog_open(app: &CpuiApp) -> bool {
 /// so every editor stays reachable from any entry point.
 pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
-    let mut tab = with_state(|s| s.tab);
+    let tab = std::cell::Cell::new(with_state(|s| s.tab));
+    let mut close_clicked = false;
     let labels = [
         strings.studio.enhance_global,
         strings.studio.network,
         strings.studio.nodes,
         strings.studio.migration,
     ];
-    c::overlay_panel(ui, pal, 860.0, |ui| {
-        ui.row()
-            .w(Sizing::FILL)
-            .gap(12.0)
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                if c::segmented_bar(ui, pal, strings.settings.tab_advanced, &mut tab, &labels) {
-                    with_state(|s| s.tab = tab);
-                }
-                if c::close_button(ui, pal, strings.common.close) {
-                    app.drafts.close_dialog();
-                }
-            });
-        match tab {
+    c::overlay_panel_with_header(
+        ui,
+        pal,
+        860.0,
+        |ui| {
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    let mut current = tab.get();
+                    if c::segmented_bar(
+                        ui,
+                        pal,
+                        strings.settings.tab_advanced,
+                        &mut current,
+                        &labels,
+                    ) {
+                        tab.set(current);
+                        with_state(|s| s.tab = current);
+                    }
+                    if c::close_button(ui, pal, strings.common.close) {
+                        close_clicked = true;
+                    }
+                });
+        },
+        |ui| match tab.get() {
             0 => enhance::render(ui, app, pal),
             1 => network::render(ui, app, pal),
             2 => nodes::render(ui, app, pal),
             _ => migration::render(ui, app, pal),
-        }
-    });
+        },
+    );
+    if close_clicked {
+        app.drafts.close_dialog();
+    }
 }
 
 /// Editor (modal) title: NSH `section_header` typography via

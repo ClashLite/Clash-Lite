@@ -518,7 +518,11 @@ pub fn icon_button(
     } else {
         button.ghost()
     };
-    button.small().clicked()
+    let r = button.small().response();
+    if enabled && r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.clicked()
 }
 
 /// Crisp 28×28 modal close button with clear border and ink glyph.
@@ -565,7 +569,18 @@ pub fn filter_chip(
     } else {
         button.outline()
     };
-    button.clicked()
+    let r = button.response();
+    if enabled && r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.clicked()
+}
+
+/// Sets `CursorIcon::Pointer` when an interactive widget response is hovered.
+pub fn pointer_cursor(ui: &mut Ui<'_>, resp: &Response, enabled: bool) {
+    if enabled && resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
 }
 
 // --- Selection controls ---------------------------------------------------
@@ -1238,6 +1253,48 @@ pub fn overlay_panel(
                 ui.scroll()
                     .w(Sizing::FILL)
                     .max_h(max_h - 40.0)
+                    .children(|ui| {
+                        ui.column().w(Sizing::FILL).gap(16.0).children(content);
+                    });
+            });
+        });
+}
+
+/// Like [`overlay_panel`], but keeps `header` fixed above the scrolling body
+/// (matching NSH modal_shell headers that never scroll away).
+pub fn overlay_panel_with_header(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    max_w: f32,
+    header: impl FnOnce(&mut Ui<'_>),
+    content: impl FnOnce(&mut Ui<'_>),
+) {
+    let (ww, wh) = ui.window_size();
+    let panel_w = max_w.min((ww - 48.0).max(240.0));
+    let max_h = (wh * 0.88).min((wh - 64.0).max(200.0));
+    ui.overlay(Place::Fill)
+        .w(Sizing::FILL)
+        .h(Sizing::FILL)
+        .bg(Color::hex(0x000000).alpha(0.47))
+        .items_center()
+        .justify_center()
+        .p(24.0)
+        .children(|ui| {
+            ui.container(
+                Style::column()
+                    .w(panel_w)
+                    .max_h(max_h)
+                    .p(20.0)
+                    .gap(16.0)
+                    .rounded(tokens::CARD_RADIUS)
+                    .bg(pal.surface)
+                    .border(1.0, pal.edge),
+            )
+            .children(|ui| {
+                header(ui);
+                ui.scroll()
+                    .w(Sizing::FILL)
+                    .max_h((max_h - 104.0).max(120.0))
                     .children(|ui| {
                         ui.column().w(Sizing::FILL).gap(16.0).children(content);
                     });

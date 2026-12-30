@@ -987,15 +987,16 @@ fn hero(
                     }
                 });
             world_map(ui, pal, pin_code.as_deref());
-            if empty
-                && s.phase == Phase::Idle
-                && ui
+            if empty && s.phase == Phase::Idle {
+                let r = ui
                     .button(strings.common.import_subscription.to_owned())
                     .primary()
                     .aria_label(strings.common.import_subscription.to_owned())
-                    .clicked()
-            {
-                app.navigate(Page::Files);
+                    .response();
+                c::pointer_cursor(ui, &r, true);
+                if r.clicked() {
+                    app.navigate(Page::Files);
+                }
             }
         });
 
@@ -1362,18 +1363,21 @@ fn delay_control(
             include_str!("../../../assets/ui/refresh.svg"),
             32,
             Some(pal.muted),
-        ) && ui
-            .button(tip.to_owned())
-            .ghost()
-            .small()
-            .icon(&bitmap)
-            .icon_only()
-            .disabled(!enabled)
-            .aria_label(tip.to_owned())
-            .tooltip(tip.to_owned())
-            .clicked()
-        {
-            probe(ui);
+        ) {
+            let r = ui
+                .button(tip.to_owned())
+                .ghost()
+                .small()
+                .icon(&bitmap)
+                .icon_only()
+                .disabled(!enabled)
+                .aria_label(tip.to_owned())
+                .tooltip(tip.to_owned())
+                .response();
+            c::pointer_cursor(ui, &r, enabled);
+            if r.clicked() {
+                probe(ui);
+            }
         }
     });
 }
@@ -1392,18 +1396,21 @@ fn port_control(ui: &mut Ui<'_>, pal: &Palette, app: &mut CpuiApp, port: Option<
                     include_str!("../../../assets/ui/copy.svg"),
                     32,
                     Some(pal.muted),
-                ) && ui
-                    .button(h.copy_port.to_owned())
-                    .ghost()
-                    .small()
-                    .icon(&bitmap)
-                    .icon_only()
-                    .aria_label(h.copy_port.to_owned())
-                    .tooltip(h.copy_port.to_owned())
-                    .clicked()
-                {
-                    ui.copy_text(p.to_string());
-                    app.notify(ToastLevel::Info, h.port_copied(p));
+                ) {
+                    let r = ui
+                        .button(h.copy_port.to_owned())
+                        .ghost()
+                        .small()
+                        .icon(&bitmap)
+                        .icon_only()
+                        .aria_label(h.copy_port.to_owned())
+                        .tooltip(h.copy_port.to_owned())
+                        .response();
+                    c::pointer_cursor(ui, &r, true);
+                    if r.clicked() {
+                        ui.copy_text(p.to_string());
+                        app.notify(ToastLevel::Info, h.port_copied(p));
+                    }
                 }
             });
         }
@@ -2143,7 +2150,7 @@ fn ip_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
         }
         ui.spacer();
         if !has_ip && let Some(route) = route {
-            ip_refresh_button(ui, app, busy, route);
+            ip_refresh_button(ui, app, pal, busy, route);
         }
     });
     match (route, &result) {
@@ -2192,19 +2199,36 @@ fn ip_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
                         .text_size(tokens::TEXT_TITLE)
                         .font_bold()
                         .text_color(pal.ink);
-                    let eye = if masked { "🙈" } else { "👁" };
-                    if ui
-                        .button(eye.to_owned())
-                        .ghost()
-                        .small()
-                        .aria_label("home-ip-mask-toggle".to_owned())
-                        .tooltip("home-ip-mask-toggle".to_owned())
-                        .clicked()
-                    {
+                    let (eye_key, eye_svg) = if masked {
+                        ("eye-off", include_str!("../../../assets/ui/eye-off.svg"))
+                    } else {
+                        ("eye", include_str!("../../../assets/ui/eye.svg"))
+                    };
+                    let mut eye_clicked = false;
+                    c::hover_fill_look(
+                        ui.container(
+                            Style::row()
+                                .w(28.0)
+                                .h(28.0)
+                                .rounded(tokens::CONTROL_RADIUS)
+                                .items_center()
+                                .justify_center(),
+                        ),
+                        pal,
+                    )
+                    .children(|ui| {
+                        if let Some(bitmap) =
+                            app.assets.bitmap(eye_key, eye_svg, 28, Some(pal.muted))
+                        {
+                            ui.image(&bitmap).size(16.0, 16.0).alt(eye_key.to_owned());
+                        }
+                        eye_clicked = c::overlay_click(ui, "", true);
+                    });
+                    if eye_clicked {
                         with_home(|state| state.ip_masked = !state.ip_masked);
                     }
                     if let Some(route) = route {
-                        ip_refresh_button(ui, app, busy, route);
+                        ip_refresh_button(ui, app, pal, busy, route);
                     }
                 });
                 ui.row().gap(6.0).items_center().children(|ui| {
@@ -2221,17 +2245,38 @@ fn ip_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
     }
 }
 
-fn ip_refresh_button(ui: &mut Ui<'_>, app: &CpuiApp, busy: bool, route: clashlite::ipinfo::Route) {
+fn ip_refresh_button(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    busy: bool,
+    route: clashlite::ipinfo::Route,
+) {
     let tip = clashlite::i18n::t().exit_ip.refresh_tooltip;
-    if ui
-        .button("↻".to_owned())
-        .ghost()
-        .small()
-        .disabled(busy)
-        .aria_label(tip.to_owned())
-        .tooltip(tip.to_owned())
-        .clicked()
-    {
+    let mut clicked = false;
+    c::hover_fill_look(
+        ui.container(
+            Style::row()
+                .w(28.0)
+                .h(28.0)
+                .rounded(tokens::CONTROL_RADIUS)
+                .items_center()
+                .justify_center(),
+        ),
+        pal,
+    )
+    .children(|ui| {
+        if let Some(bitmap) = app.assets.bitmap(
+            "refresh",
+            include_str!("../../../assets/ui/refresh.svg"),
+            28,
+            Some(pal.muted),
+        ) {
+            ui.image(&bitmap).size(16.0, 16.0).alt(tip.to_owned());
+        }
+        clicked = c::overlay_response(ui, tip, !busy, Some(tip.to_owned())).clicked();
+    });
+    if clicked {
         with_home(|state| {
             state.ip_result = None;
             state.ip_retried = false;
@@ -2325,20 +2370,35 @@ fn subscription_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Stat
                     let refreshing = s.library.refreshing == Some(card.id);
                     let ready = !s.library.busy && s.phase != Phase::Starting;
                     let tip = clashlite::i18n::t().home.refresh_profile;
-                    if ui
-                        .button("↻".to_owned())
-                        .ghost()
-                        .small()
-                        .disabled(!ready)
-                        .aria_label(tip.to_owned())
-                        .tooltip(tip.to_owned())
-                        .clicked()
-                    {
+                    let mut refresh_clicked = false;
+                    c::hover_fill_look(
+                        ui.container(
+                            Style::row()
+                                .w(28.0)
+                                .h(28.0)
+                                .rounded(tokens::CONTROL_RADIUS)
+                                .items_center()
+                                .justify_center(),
+                        ),
+                        pal,
+                    )
+                    .children(|ui| {
+                        if let Some(bitmap) = app.assets.bitmap(
+                            "refresh",
+                            include_str!("../../../assets/ui/refresh.svg"),
+                            28,
+                            Some(if refreshing { pal.accent } else { pal.muted }),
+                        ) {
+                            ui.image(&bitmap).size(16.0, 16.0).alt(tip.to_owned());
+                        }
+                        refresh_clicked =
+                            c::overlay_response(ui, tip, ready, Some(tip.to_owned())).clicked();
+                    });
+                    if refresh_clicked {
                         clashlite::session::send(Message::Subscription(
                             clashlite::subscriptions::Operation::Update(card.id),
                         ));
                     }
-                    let _ = refreshing;
                 }
             });
             if let Some(u) = card.usage.filter(|u| u.total > 0) {

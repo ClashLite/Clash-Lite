@@ -1124,7 +1124,9 @@ fn svg_icon_button(
     } else {
         button.ghost()
     };
-    button.clicked()
+    let r = button.response();
+    c::pointer_cursor(ui, &r, enabled);
+    r.clicked()
 }
 
 /// Transparent button covering its (relative) parent container; returns the
@@ -1361,17 +1363,19 @@ fn group_board(
                     }
                 });
             }
-            if !q.is_empty()
-                && ui
+            if !q.is_empty() {
+                let r = ui
                     .button("✕".to_owned())
                     .ghost()
                     .small()
                     .aria_label(clashlite::i18n::t().common.clear.to_owned())
-                    .clicked()
-            {
-                with_groups(|state| {
-                    state.queries.remove(&g_name);
-                });
+                    .response();
+                c::pointer_cursor(ui, &r, true);
+                if r.clicked() {
+                    with_groups(|state| {
+                        state.queries.remove(&g_name);
+                    });
+                }
             }
             if group.fixed && running && c::compact(ui, gt.unpin, true) {
                 clashlite::session::send(Message::Proxy(Request::Unpin(g_name.clone())));
@@ -1808,13 +1812,14 @@ fn region_bar(
         }
         if layout.show_more {
             let open = with_groups(|state| state.region_panel_open);
-            if ui
-                .button(format!("🌐 {}", gt.more_regions))
+            let r = ui
+                .button(gt.more_regions.to_owned())
                 .ghost()
                 .small()
                 .aria_label(gt.more_regions.to_owned())
-                .clicked()
-            {
+                .response();
+            c::pointer_cursor(ui, &r, true);
+            if r.clicked() {
                 with_groups(|state| state.region_panel_open = !state.region_panel_open);
             }
             let _ = open;

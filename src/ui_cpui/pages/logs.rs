@@ -523,6 +523,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         trigger = trigger.icon_end(bitmap);
                     }
                     let level_resp = trigger.response();
+                    c::pointer_cursor(ui, &level_resp, true);
                     {
                         ui.dropdown_menu(&level_resp)
                             .align(cpui::Align::End)

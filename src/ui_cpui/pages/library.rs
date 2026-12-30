@@ -481,7 +481,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         32,
                         Some(pal.muted),
                     ) {
-                        let paste_clicked = ui
+                        let paste_resp = ui
                             .button(f.paste.to_owned())
                             .ghost()
                             .small()
@@ -490,7 +490,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .disabled(!ready)
                             .aria_label(f.paste.to_owned())
                             .tooltip(f.paste.to_owned())
-                            .clicked();
+                            .response();
+                        c::pointer_cursor(ui, &paste_resp, ready);
+                        let paste_clicked = paste_resp.clicked();
                         if paste_clicked {
                             if let Some(text) = ui.clipboard_text() {
                                 let trimmed = text.trim().to_owned();
@@ -513,7 +515,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     Some(pal.on_primary),
                 ) {
                     Some(bitmap) => {
-                        if ui
+                        let r = ui
                             .button(f.import.to_owned())
                             .primary()
                             .icon(&bitmap)
@@ -521,8 +523,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .disabled(!ready)
                             .aria_label(f.import.to_owned())
                             .tooltip(f.import.to_owned())
-                            .clicked()
-                        {
+                            .response();
+                        c::pointer_cursor(ui, &r, ready);
+                        if r.clicked() {
                             do_import(app);
                         }
                     }
@@ -1018,7 +1021,7 @@ fn render_card(
                             Some(if spinning { pal.accent } else { pal.muted }),
                         ) {
                             Some(bitmap) => {
-                                if ui
+                                let r = ui
                                     .button(update_label.to_owned())
                                     .ghost()
                                     .small()
@@ -1027,8 +1030,9 @@ fn render_card(
                                     .disabled(!ready)
                                     .aria_label(update_label.to_owned())
                                     .tooltip(update_label.to_owned())
-                                    .clicked()
-                                {
+                                    .response();
+                                c::pointer_cursor(ui, &r, ready);
+                                if r.clicked() {
                                     submit(Operation::Update(card.id));
                                 }
                             }
@@ -1038,7 +1042,24 @@ fn render_card(
                                 }
                             }
                         }
-                        let more_resp = ui.button("•••").ghost().small().response();
+                        let more_resp = match app.assets.bitmap(
+                            "more-horizontal",
+                            include_str!("../../../assets/ui/more-horizontal.svg"),
+                            32,
+                            Some(pal.muted),
+                        ) {
+                            Some(bitmap) => ui
+                                .button("...".to_owned())
+                                .ghost()
+                                .small()
+                                .icon(&bitmap)
+                                .icon_only()
+                                .aria_label("...".to_owned())
+                                .tooltip("...".to_owned())
+                                .response(),
+                            None => ui.button("•••").ghost().small().response(),
+                        };
+                        c::pointer_cursor(ui, &more_resp, true);
                         ui.dropdown_menu(&more_resp)
                             .align(cpui::Align::End)
                             .children(|ui| {
