@@ -544,8 +544,13 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let count = move || data.with(|d| d.0.len());
             if running {
                 let rows = nsh_core::element::list(count, move |at| {
+                    // A recycled cell must follow its new position, but changes
+                    // to another connection should not replace its controls.
+                    let current = nsh_core::element::computed(move || {
+                        data.with(|d| d.0.get(at.index()).cloned())
+                    });
                     dynamic(move || {
-                        let Some(flow) = data.with(|d| d.0.get(at.index()).cloned()) else {
+                        let Some(flow) = current.get() else {
                             return view();
                         };
                         let open_detail = {
@@ -705,6 +710,14 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                         .child(content),
                                 ),
                         )
+                    })
+                })
+                .key_at(move |idx| {
+                    data.with(|d| {
+                        d.0.get(idx)
+                            .filter(|f| !f.id.is_empty())
+                            .map(|f| f.id.clone())
+                            .ok_or(idx)
                     })
                 })
                 .element_ref(&table_ref)

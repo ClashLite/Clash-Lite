@@ -4216,3 +4216,78 @@ fn settings_dns_mode_and_editors_open_and_close() {
     .unwrap();
     session::note_status(initial.as_ref().clone());
 }
+
+#[test]
+fn flow_refresh_preserves_other_visible_rows() {
+    use clashlite::connections::Flow;
+    #[component]
+    fn FlowPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .on_press(move || i.flow_rev.set(i.flow_rev.get_untracked() + 1))
+                    .child(text("refresh flows")),
+            )
+            .child(pages::links(i, signal(Page::Links)))
+    }
+    let _session = preview_session();
+    install_demo_session();
+    let old = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Running,
+        ..Default::default()
+    });
+    let flows = |step| {
+        (0..1000)
+            .map(|index| Flow {
+                id: format!("id-{index}"),
+                host: if index == 1 {
+                    format!("changed-{step}.test")
+                } else {
+                    format!("host-{index}.test")
+                },
+                network: "TCP".into(),
+                ..Default::default()
+            })
+            .collect()
+    };
+    session::note_flows((0, Ok(flows(0))));
+    session::note_flows((0, Ok(flows(0))));
+    let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FlowPreview>())
+    })
+    .unwrap();
+    app.wait_for("host-0.test").unwrap();
+    app.settle();
+    let unchanged = app.screen().press_target("host-0.test").unwrap().unwrap();
+    let creates = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = creates.clone();
+    app.observe(move |_, batch| {
+        observed.fetch_add(
+            batch
+                .items
+                .iter()
+                .filter(|item| matches!(item, nsh_core::MountItem::Create { .. }))
+                .count(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    });
+    for step in 1..=31 {
+        session::note_flows((0, Ok(flows(step))));
+        let start = std::time::Instant::now();
+        app.press("refresh flows").unwrap();
+        app.wait_for(&format!("changed-{step}.test")).unwrap();
+        println!(
+            "FLOW_SAMPLE,{step},{},{}",
+            start.elapsed().as_micros(),
+            creates.swap(0, std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+    let current = app.screen().press_target("host-0.test").unwrap().unwrap();
+    session::note_flows((0, Ok(Vec::new())));
+    session::note_status((*old).clone());
+    assert_eq!(current, unchanged);
+}
