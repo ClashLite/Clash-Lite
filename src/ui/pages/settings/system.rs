@@ -814,7 +814,7 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
             let hint = if !active && !writable {
                 ft.portable_readonly.to_owned()
             } else {
-                ft.portable_hint(&session::data_dir().display().to_string())
+                ft.portable_hint(session::data_dir().display().to_string())
             };
             let exe_for_apply = exe_dir.clone();
             folders_body = folders_body

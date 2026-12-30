@@ -186,14 +186,16 @@ pub fn primary(
 /// Waits briefly for a previous Clash Lite instance (`pid`) to exit before
 /// taking the single-instance lock after a storage-switch relaunch.
 pub fn wait_pid(pid: u32, timeout: std::time::Duration) {
-    use windows_sys::Win32::System::Threading::{OpenProcess, SYNCHRONIZE, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
     if pid == 0 || pid == std::process::id() {
         return;
     }
     let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
     // SAFETY: `OpenProcess` returns NULL on failure (e.g. process already exited);
     // otherwise the returned handle is wrapped in `OwnedHandle` and closed on drop.
-    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
         return;
     }

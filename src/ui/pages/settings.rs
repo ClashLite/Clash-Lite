@@ -50,7 +50,7 @@ pub(in crate::ui) fn settings(
     let scroll_ref = element_ref();
     #[cfg(feature = "ui-preview")]
     if crate::ui::preview::scroll_bottom() {
-        let bottom_ref = scroll_ref.clone();
+        let bottom_ref = scroll_ref;
         set_timeout(std::time::Duration::from_millis(400), move || {
             bottom_ref.scroll_to_offset(px(100000.), false);
         });
