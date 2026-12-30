@@ -7,6 +7,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -24,9 +25,21 @@ internal val supportsAppRoutes: Boolean get() = android.os.Build.VERSION.SDK_INT
 
 @Composable
 internal fun ApplicationRules(
-    client: ServiceClient, bottom: Dp, targets: Map<String, String>, scope: AppScopeState, edit: (String) -> Unit
+    client: ServiceClient, bottom: Dp, scope: AppScopeState,
+    overrides: Overrides? = null, choices: Targets? = null
 ) {
     val draft = scope.draft
+    val context = LocalContext.current
+    val targets = overrides?.rows.orEmpty()
+    // 保存状态放在列表上层，滚出可见区域不会取消已提交的修改。
+    var opened by remember(client.generation, client.state.id, draft?.mode) {
+        mutableStateOf<AppSelection?>(null)
+    }
+    val choice = opened
+    val save = choice?.let {
+        key(it) { rememberRouteSave(client, it.version) { opened = null } }
+    }
+    if (save != null && !save.pending && !save.current) ExpiredEditor(client, { opened = null })
     if (scope.repair) Caption(tr(R.string.mobile_scope_damaged), palette.error)
     if (draft != null) ScopeActions(client, scope, draft)
     else if (!supportsAppRoutes) Caption(tr(R.string.mobile_owner_android10))
@@ -42,23 +55,61 @@ internal fun ApplicationRules(
             }
         } else {
             val target = targets[app.id]
-            val bypassed = scope.saved?.captures(app.id) == false
-            val canEdit = supportsAppRoutes || target != null
-            AppRow(app, icons, { edit(app.id) }, enabled = canEdit) {
+            val captured = effectiveCapture(app, scope.saved, icons)
+            val bypassed = captured == false
+            val unavailable = !supportsAppRoutes || app.missing || app.shared
+            val enabled = (!unavailable || target != null) && !client.state.busy &&
+                save?.pending != true && client.ready && !scope.saving
+            val show = {
+                if (overrides == null || choices == null) client.say(context.getString(R.string.mobile_scope_profile))
+                else opened = AppSelection(app.id, target, overrides.version)
+            }
+            val expanded = choice?.name == app.id && save?.current == true && !save.pending
+            AppRow(app, icons, show, enabled = enabled) {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    val inactive = target == null || bypassed || app.missing || app.shared || scope.repair
                     val label = if (bypassed && target == null) tr(R.string.mobile_scope_bypass) else targetLabel(target)
-                    if (!supportsAppRoutes && target == null) {
-                        if (bypassed) ValueTag(label, TagTone.Muted)
-                        else if (scope.saved != null && !scope.repair) Glyph(R.drawable.ic_tick_02, size = 18.dp, tint = palette.onPrimaryContainer)
-                    } else ValueTag(label, when {
-                        !supportsAppRoutes || inactive -> TagTone.Muted
-                        else -> TagTone.Accent
-                    }, R.drawable.ic_arrow_right_01)
+                    if (unavailable && target == null) {
+                        when {
+                            scope.repair || captured == null || app.missing -> ValueTag(targetLabel(null), TagTone.Muted)
+                            bypassed -> ValueTag(label, TagTone.Muted)
+                            else -> ValueTag(tr(R.string.mobile_scope_captured), TagTone.Accent)
+                        }
+                    } else Box {
+                        SelectTrigger(label, expanded, enabled = enabled, maxLines = 1, onClick = show)
+                        if (expanded && choices != null) {
+                            AppTargetMenu(client, choice, choices, { opened = null }) { next ->
+                                save.submit("route", "id" to client.state.id, "app" to true,
+                                    "value" to choice.name, "target" to next)
+                            }
+                        }
+                    }
                     if (bypassed && target != null) Caption(tr(R.string.mobile_scope_bypass))
                 }
             }
         }
+    }
+}
+
+// 仅为屏幕内的共享 UID 应用按需核实同组包名。刷新应用目录后随图标缓存一同失效。
+@Composable
+private fun effectiveCapture(app: AndroidApp, saved: AppScope?, icons: AppIcons): Boolean? {
+    if (saved == null || app.missing) return null
+    if (!app.shared || saved.mode == CaptureMode.All || app.id in saved.packages) return saved.captures(app.id)
+    val packages = LocalContext.current.packageManager
+    return key(app.id, icons) {
+        val peers by produceState<List<String>?>(null) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    val uid = packages.getPackageUid(app.id, 0)
+                    packages.getPackagesForUid(uid)?.toList()?.takeIf { app.id in it }
+                } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                    null
+                } catch (_: RuntimeException) {
+                    null
+                }
+            }
+        }
+        peers?.let(saved::capturesAny)
     }
 }
 
@@ -125,11 +176,11 @@ internal fun AppPicker(
         verticalAlignment = Alignment.CenterVertically) {
         if (editing != CaptureMode.All) Box(Modifier.weight(1f)) {
             val labels = listOf(tr(R.string.all), tr(if (editing == null) R.string.mobile_hide_app else R.string.mobile_only_selected))
-            ChoiceMenu("", labels, if (activeOnly) 1 else 0) {
+            ChoiceMenu("", labels, if (activeOnly) 1 else 0, onCanvas = true) {
                 if (editing == null) configuredOnly = it == 1 else chosenOnly = it == 1
             }
         } else Spacer(Modifier.weight(1f))
-        if (!activeOnly) LiteFilter(tr(R.string.mobile_include_system), system) { system = !system }
+        if (!activeOnly) LiteFilter(tr(R.string.mobile_include_system), system, onCanvas = true) { system = !system }
         IconTool(R.drawable.ic_refresh, tr(R.string.refresh)) { refresh++ }
     }
     Spacer(Modifier.height(4.dp))
@@ -163,7 +214,7 @@ private fun AppRow(app: AndroidApp, icons: AppIcons, open: () -> Unit,
             AppIcon(app, icons)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(app.label, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (app.label != app.id) Caption(app.id)
                 if (app.missing) Caption(tr(R.string.mobile_missing_app), palette.error)
                 if (app.shared) Caption(tr(if (checked == null) R.string.mobile_shared_uid

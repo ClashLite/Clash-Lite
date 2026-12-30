@@ -36,10 +36,13 @@ internal enum class CaptureMode(val title: Int) {
 
 // VPN 范围是设备级配置，和当前订阅的代理目标独立。切换模式时保留已选集合。
 internal data class AppScope(val mode: CaptureMode, val packages: Set<String>) {
-    fun captures(id: String) = when (mode) {
+    fun captures(id: String) = capturesAny(listOf(id))
+
+    // Builder 按 UID 接管。任一同 UID 的包名在名单中，整组都随之纳入或排除。
+    fun capturesAny(names: List<String>) = when (mode) {
         CaptureMode.All -> true
-        CaptureMode.Include -> id in packages
-        CaptureMode.Exclude -> id !in packages
+        CaptureMode.Include -> names.any(packages::contains)
+        CaptureMode.Exclude -> names.none(packages::contains)
     }
 
     val valid get() = packages.size <= 1024 && (mode != CaptureMode.Include || packages.isNotEmpty())
@@ -106,7 +109,7 @@ internal fun ScopeSelector(client: ServiceClient, model: AppScopeState) {
     var expanded by remember(client.state.scopeLocked, model) { mutableStateOf(false) }
     val label = tr(selection?.mode?.title ?: if (model.failed) R.string.mobile_retry else R.string.mobile_loading)
     Box(Modifier.widthIn(max = 184.dp)) {
-        SelectTrigger(label, expanded, enabled = !model.saving && (selection != null || model.failed),
+        SelectTrigger(label, expanded, onCanvas = true, enabled = !model.saving && (selection != null || model.failed),
             modifier = Modifier.semantics { contentDescription = "$purpose · $label" },
             mark = ChoiceMark.Icon(R.drawable.ic_shield, monochrome = true)) {
             when {

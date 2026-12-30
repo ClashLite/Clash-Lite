@@ -166,7 +166,7 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.weight(1f)) {
-            ChoiceMenu("", labels.map { tr(it) }, filter) { filter = it }
+            ChoiceMenu("", labels.map { tr(it) }, filter, onCanvas = true) { filter = it }
         }
         Caption(if (total == count) count.toString() else "$count / $total")
         if (rows.isNotEmpty()) {

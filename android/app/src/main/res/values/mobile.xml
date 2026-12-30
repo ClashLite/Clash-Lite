@@ -59,6 +59,7 @@
     <string name="mobile_shared_scope">Applies to all apps sharing this UID</string>
     <string name="mobile_check_play_services">Store not loading? Check Google Play services</string>
     <string name="mobile_hide_app">Configured</string>
+    <string name="mobile_clear_app_route">Clear assignment</string>
     <string name="mobile_not_set">Unassigned</string>
     <string name="mobile_inherit">Use subscription</string>
     <string name="mobile_dns_auto">Follow profile</string>
@@ -217,6 +218,7 @@
     <string name="mobile_same_node">This node is already selected</string>
     <string name="mobile_auto_exit">Automatic</string>
     <string name="mobile_no_exit">No active node</string>
+    <string name="mobile_scope_captured">In VPN</string>
     <string name="mobile_scope_bypass">Outside VPN</string>
     <string name="mobile_scope_edit">Edit VPN scope</string>
     <string name="mobile_scope_applied">VPN scope saved</string>

@@ -46,6 +46,7 @@ public final class ClashLiteVpnService extends VpnService {
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
     private Runnable pendingStop;
+    private VpnPackageWatch packageWatch;
     private static final String EXTRA_GENERATION = "vpnGeneration";
     private long activeGeneration;
     private volatile ParcelFileDescriptor vpnInterface;
@@ -116,7 +117,9 @@ public final class ClashLiteVpnService extends VpnService {
             boolean perAppEnable = intent.getBooleanExtra(EXTRA_PER_APP_ENABLE, false);
             boolean perAppWhitelist = intent.getBooleanExtra(EXTRA_PER_APP_WHITELIST, false);
             String[] packages = intent.getStringArrayExtra(EXTRA_PER_APP_PACKAGES);
-            startVpn(intent.getLongExtra(EXTRA_GENERATION, 0L), port, mtu, perAppEnable, perAppWhitelist, packages);
+            VpnPackageScope scope = new VpnPackageScope(
+                    getPackageName(), perAppEnable, perAppWhitelist, packages);
+            startVpn(intent.getLongExtra(EXTRA_GENERATION, 0L), port, mtu, scope);
             return START_STICKY;
         }
         return START_NOT_STICKY;
@@ -146,13 +149,12 @@ public final class ClashLiteVpnService extends VpnService {
         return mtu;
     }
 
-    private void startVpn(
-            long generation,
-            int port,
-            int mtu,
-            boolean perAppEnable,
-            boolean perAppWhitelist,
-            String[] packages) {
+    private void stopWatchingPackages() {
+        if (packageWatch != null) packageWatch.close();
+        packageWatch = null;
+    }
+
+    private void startVpn(long generation, int port, int mtu, VpnPackageScope scope) {
         try {
             // startForegroundService requires promotion even if validation fails
             // (for example when every allowed application has been removed).
@@ -170,18 +172,26 @@ public final class ClashLiteVpnService extends VpnService {
                 stopSelf();
                 return;
             }
+            // Subscribe before looking up names so a concurrent install is not lost.
+            stopWatchingPackages();
+            VpnPackageWatch watch = new VpnPackageWatch(this, scope, main, () -> {
+                if (vpnInterface != null && pendingStop == null) startVpn(generation, port, mtu, scope);
+            });
+            packageWatch = watch;
+            watch.start();
             Builder builder = new Builder()
                     .setSession("Clash Lite")
                     .setMtu(mtu)
                     .addAddress("172.19.0.1", 30);
 
-            if (!configureApps(getPackageName(), perAppEnable, perAppWhitelist, packages,
-                    name -> {
-                        // Some ROMs still accept a removed package in Builder.
-                        // Never count it as a usable allowlist entry.
-                        getPackageManager().getApplicationInfo(name, 0);
-                        builder.addAllowedApplication(name);
-                    }, builder::addDisallowedApplication)) {
+            if (!configureApps(scope, name -> {
+                // Some ROMs still accept a removed package in Builder.
+                watch.resolve(name);
+                builder.addAllowedApplication(name);
+            }, name -> {
+                watch.resolve(name);
+                builder.addDisallowedApplication(name);
+            })) {
                 NativeBridge.notifyVpnStarted(generation, false, "empty_allowlist");
                 stopVpn("empty_allowlist");
                 stopSelf();
@@ -205,7 +215,7 @@ public final class ClashLiteVpnService extends VpnService {
             }
 
             // A proxy hint can bypass per-app routing in HTTP clients.
-            if (core == null && !perAppEnable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (core == null && !scope.enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
             }
 
@@ -265,9 +275,8 @@ public final class ClashLiteVpnService extends VpnService {
     }
 
     // An empty allowlist means all apps to Android. Never establish it.
-    static boolean configureApps(String self, boolean enabled, boolean whitelist, String[] packages,
-            AppRule allow, AppRule deny) throws android.content.pm.PackageManager.NameNotFoundException {
-        return VpnPackageScope.apply(self, enabled, whitelist, packages, (pkg, include) -> {
+    static boolean configureApps(VpnPackageScope scope, AppRule allow, AppRule deny) {
+        return scope.apply((pkg, include) -> {
             try {
                 (include ? allow : deny).add(pkg);
                 return true;
@@ -322,6 +331,7 @@ public final class ClashLiteVpnService extends VpnService {
 
     private void stopVpn(String reason, boolean engineExiting) {
         cancelPendingStop();
+        stopWatchingPackages();
         owner.clear(this, reason, engineExiting);
         ParcelFileDescriptor iface = vpnInterface;
         vpnInterface = null;

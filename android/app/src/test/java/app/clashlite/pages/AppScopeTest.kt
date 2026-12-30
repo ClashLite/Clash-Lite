@@ -21,6 +21,17 @@ class AppScopeTest {
         assertEquals(all, all.toggle("test.gamma"))
     }
 
+    @Test fun sharedUidFollowsEitherSiblingForBothModesWithoutAddingTheSiblingToTheSavedList() {
+        val pair = listOf("test.beta", "test.alpha")
+        val excluded = selected.copy(mode = CaptureMode.Exclude)
+        assertTrue(selected.capturesAny(pair))
+        assertFalse(excluded.capturesAny(pair.reversed()))
+        assertFalse(selected.captures("test.beta"))
+        assertTrue(excluded.captures("test.beta"))
+        assertTrue(selected.copy(mode = CaptureMode.All).capturesAny(pair))
+        assertEquals(setOf("test.alpha"), selected.packages)
+    }
+
     @Test fun onlyEmptyIncludeListIsInvalid() {
         val empty = selected.toggle("test.alpha")
         assertFalse(empty.valid)

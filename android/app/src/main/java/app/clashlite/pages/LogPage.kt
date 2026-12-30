@@ -141,7 +141,7 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
     val single = if (mask.countOneBits() == 1) mask.countTrailingZeroBits() + 1 else 0
     val label = if (single > 0 || mask == LogAll) tr(labels[single]) else quantityText(R.plurals.log_n_levels, mask.countOneBits())
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { ChoiceAnchor("", label, showLevels, { showLevels = true }) {} }
+        Box(Modifier.weight(1f)) { ChoiceAnchor("", label, showLevels, { showLevels = true }, onCanvas = true) {} }
         IconTool(if (ascending) R.drawable.ic_arrow_up_01 else R.drawable.ic_arrow_down_01,
             tr(if (ascending) R.string.log_order_new else R.string.log_order_old)) { ascending = !ascending }
         Caption(quantityText(R.plurals.log_count, snapshot?.total ?: 0))

@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       build_apk:
-        description: Build Android APKs (cross-compiles Bionic Concord from source)
+        description: Build and audit isolated Compose Dev APKs with R8
         type: boolean
         default: true
       abi:
@@ -27,7 +27,7 @@ on:
           - x86_64
         default: all
       concord_ref:
-        description: concord-net/concord git ref/tag matching scripts/concord-android.lock
+        description: Concord tag from scripts/concord-android.lock
         type: string
         default: v0.1.1+3
 concurrency:
@@ -36,14 +36,13 @@ concurrency:
 permissions:
   contents: read
 env:
-  NSH_REV: e89cf5ff3eede5eb614814305775af6fe3307ca0
-  CONCORD_DEFAULT_REF: v0.1.1+3
-  ANDROID_PLATFORM: platforms;android-35
+  CONCORD_COMMIT: fcd534e14290150415c52bff02509ad330499105
+  ANDROID_PLATFORM: platforms;android-36
   ANDROID_BUILD_TOOLS: build-tools;35.0.0
-  ANDROID_NDK_VERSION: 28.2.13676358
+  ANDROID_NDK_VERSION: 27.2.12479018
 jobs:
   check:
-    name: android check & java glue
+    name: Compose, Rust and Java checks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
@@ -55,19 +54,24 @@ jobs:
           persist-credentials: false
       - name: Read app metadata and target ABIs
         id: meta
+        env:
+          REQ: ${{ inputs.abi || 'all' }}
+          CONCORD_REF: ${{ inputs.concord_ref || 'v0.1.1+3' }}
         shell: bash
         run: |
-          VERSION="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
+          test "$CONCORD_REF" = "$(head -1 scripts/concord-android.lock)"
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          REQ="${{ inputs.abi || 'all' }}"
-          if [ "$REQ" = "all" ]; then
-            echo 'abis=["arm64-v8a","armeabi-v7a","x86_64"]' >> "$GITHUB_OUTPUT"
-          else
-            echo "abis=[\"$REQ\"]" >> "$GITHUB_OUTPUT"
-          fi
+          case "$REQ" in
+            all) echo 'abis=["arm64-v8a","armeabi-v7a","x86_64"]' >> "$GITHUB_OUTPUT" ;;
+            arm64-v8a|armeabi-v7a|x86_64) printf 'abis=["%s"]\n' "$REQ" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unsupported ABI" >&2; exit 1 ;;
+          esac
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Install Geo codec
+        run: python3 -m pip install Brotli==1.2.0
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -78,8 +82,9 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+          "$SDKMANAGER" --install "platforms;android-35" "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
           test -d "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
@@ -88,7 +93,7 @@ jobs:
         run: |
           rustup show active-toolchain
           rustup target add aarch64-linux-android x86_64-linux-android
-      - name: Cross-check clashlite core & Android UI crate
+      - name: Cross-check the shared core and Android FFI
         shell: bash
         run: |
           NDK="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -103,15 +108,18 @@ jobs:
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android26-clang" \
           CC_aarch64_linux_android="$NDK/aarch64-linux-android26-clang" \
           AR_aarch64_linux_android="$NDK/llvm-ar" \
-            cargo check --locked --target aarch64-linux-android -p clashlite-android
+            cargo check --locked --target aarch64-linux-android -p clashlite-android-ffi
       - name: Compile Java glue (-Werror) and run helper unit tests
         run: |
-          python3 scripts/android.py prepare --allow-missing-concord --skip-geodata
+          python3 scripts/android.py prepare --allow-missing-concord
           python3 -m unittest scripts/test_android.py
+      - name: Compose unit tests and lint without a device
+        run: |
+          android/gradlew -p android --no-daemon -x :app:prepareEngine :app:testDebugUnitTest :app:lintDebug
   package-apk:
     name: package ${{ matrix.abi }} APK
     needs: check
-    if: ${{ github.event_name == 'push' || inputs.build_apk }}
+    if: inputs.build_apk
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -128,6 +136,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Install Geo codec
+        run: python3 -m pip install Brotli==1.2.0
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -135,14 +145,14 @@ jobs:
       - name: Install SDK, NDK, cmake, ninja and libclang
         shell: bash
         run: |
-          (grep -rls packages.microsoft.com /etc/apt/sources.list.d || true) | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build clang libclang-dev
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+          "$SDKMANAGER" --install "platforms;android-35" "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
           test -d "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
@@ -163,62 +173,42 @@ jobs:
         run: |
           rustup show active-toolchain
           rustup target add "${{ steps.abi.outputs.rust_target }}"
-      - name: Checkout pinned longbridge/nsh
-        run: |
-          rm -rf /tmp/nsh
-          mkdir -p /tmp/nsh
-          git -C /tmp/nsh init
-          git -C /tmp/nsh remote add origin https://github.com/longbridge/nsh.git
-          git -C /tmp/nsh fetch --depth 1 origin "$NSH_REV"
-          git -C /tmp/nsh checkout --detach FETCH_HEAD
-      - name: Cache nsh CLI & Android dex runtime
-        id: nsh-cache
-        uses: actions/cache@v6
+      - name: Check out the locked Concord source
+        uses: actions/checkout@v7
         with:
-          path: |
-            /tmp/nsh/target/release/nsh
-            /tmp/nsh/target/android/release/classes.dex
-          key: nsh-cli-linux-x86_64-${{ env.NSH_REV }}
-      - name: Build nsh CLI and dex runtime from checkout
-        if: steps.nsh-cache.outputs.cache-hit != 'true'
-        working-directory: /tmp/nsh
+          repository: concord-net/concord
+          ref: ${{ env.CONCORD_COMMIT }}
+          path: .local/concord-src
+          persist-credentials: false
+      - name: Cross-compile a single Concord library for CLI and JNI
         run: |
-          CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-            cargo build --release --locked -p nsh-cli
-          cargo xtask android --release --dex-only
-      - name: Cache Bionic Concord (${{ matrix.abi }})
-        id: concord-cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            /tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord
-            /tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/libconcord.so
-          key: concord-bionic-${{ matrix.abi }}-${{ env.CONCORD_REF }}-ndk28-cxxabi-mobile
-      - name: Cross-compile Bionic Concord for ${{ matrix.abi }}
-        if: steps.concord-cache.outputs.cache-hit != 'true'
+          test "$(git -C .local/concord-src rev-parse HEAD)" = "$CONCORD_COMMIT"
+          test "$CONCORD_REF" = "$(head -1 scripts/concord-android.lock)"
+          python3 scripts/android_compact.py --source .local/concord-src --abi "$ANDROID_ABI" --out .local/mobile
+      - name: Build and audit both Compose Dev API levels
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
-          rm -rf /tmp/concord
-          git clone --depth 1 --branch "$CONCORD_REF" https://github.com/concord-net/concord.git /tmp/concord
-          (cd /tmp/concord && rustup target add "${{ steps.abi.outputs.rust_target }}")
-          python3 scripts/android.py build-concord --source /tmp/concord --abi "$ANDROID_ABI"
-      - name: Prepare Android assets and verify Concord
-        run: |
-          CONCORD_BIN="/tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord"
-          python3 scripts/android.py prepare --abi "$ANDROID_ABI" --concord "$CONCORD_BIN"
-      - name: Package Dev APK with NSH
-        run: |
-          CONCORD_BIN="/tmp/concord/target/${{ steps.abi.outputs.rust_target }}/release/concord"
-          CONCORD_SHA="$(sha256sum "$CONCORD_BIN" | awk '{print $1}')"
-          NSH_BIN=/tmp/nsh/target/release/nsh NSH_RUNTIME=/tmp/nsh/target python3 scripts/android.py build --abi "$ANDROID_ABI" --concord-sha256 "$CONCORD_SHA" --package-only
-      - name: Inspect manifest, assets, JNI and ELF architecture
-        run: python3 scripts/android.py inspect --abi "$ANDROID_ABI"
-      - name: Compute verified APK checksum
-        run: |
-          (cd .nsh/out && sha256sum *.apk > SHA256SUMS.txt)
+          python3 scripts/android.py prepare --allow-missing-concord --abi "$ANDROID_ABI"
+          OUTPUT=android/app/build
+          if [ "$ANDROID_ABI" != arm64-v8a ]; then OUTPUT="$OUTPUT/abi/$ANDROID_ABI"; fi
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir verified
+          for API in 26 29; do
+            android/gradlew -p android --no-daemon "-PclashLiteAbi=$ANDROID_ABI" "-PclashLiteMinApi=$API" \
+              -PclashLiteSharedCore=.local/mobile/libconcord.so -PclashLiteMeasureDev=true :app:assembleMeasure
+            APK="verified/ClashLite-$VERSION-dev-android-$ANDROID_ABI-api$API.apk"
+            cp "$OUTPUT/outputs/apk/measure/app-measure.apk" "$APK"
+            "$TOOLS/apksigner" verify --verbose "$APK"
+            "$TOOLS/zipalign" -c -P 16 4 "$APK"
+            python3 scripts/android_audit.py --compose --declared-range "$APK" > "verified/audit-api$API.json"
+          done
+          (cd verified && sha256sum *.apk > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: clashlite-android-v${{ needs.check.outputs.version }}-${{ matrix.abi }}
+          name: clashlite-android-dev-v${{ needs.check.outputs.version }}-${{ matrix.abi }}
           path: |
-            .nsh/out/*.apk
-            .nsh/out/SHA256SUMS.txt
+            verified/*.apk
+            verified/SHA256SUMS.txt
+            verified/audit-api*.json
           if-no-files-found: error

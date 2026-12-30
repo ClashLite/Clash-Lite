@@ -199,8 +199,9 @@ fun EmptyHint(message: String, modifier: Modifier = Modifier, action: (@Composab
 }
 
 @Composable
-fun Caption(value: String, color: Color = palette.onSurfaceVariant) {
-    Text(value, fontSize = 12.5.sp, lineHeight = 18.sp, letterSpacing = 0.sp, color = color)
+fun Caption(value: String, color: Color = palette.onSurfaceVariant, maxLines: Int = Int.MAX_VALUE) {
+    Text(value, fontSize = 12.5.sp, lineHeight = 18.sp, letterSpacing = 0.sp, color = color,
+        maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -300,11 +301,6 @@ internal fun FormSheet(
     LiteSheet(title, close, secure = secure, form = true, footer = footer, body = body)
 }
 
-@Composable
-fun ChoiceMenu(title: String, options: List<String>, selected: Int, choose: (Int) -> Unit) {
-    ChoiceMenu(title, options, selected, false, choose)
-}
-
 // 下拉层会同时跨过卡片和页面。先校正极端自选色，再混合选中底色，避免整行与菜单融为一体。
 internal fun ColorScheme.menuSelection(): Pair<Color, Color> {
     val tint = readableInk(primary, surfaceContainerHigh)
@@ -341,6 +337,7 @@ fun LiteMenuOption(
     selected: Boolean,
     mark: ChoiceMark? = null,
     editSelected: String? = null,
+    maxLines: Int = Int.MAX_VALUE,
     onClick: () -> Unit
 ) {
     val colors = palette
@@ -352,7 +349,7 @@ fun LiteMenuOption(
     val action = if (selected && editSelected != null)
         Modifier.clickable(role = Role.Button, onClickLabel = editSelected, onClick = onClick)
     else Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick)
-    MenuRow(label, mark, ink, fill, selected, action)
+    MenuRow(label, mark, ink, fill, selected, action, maxLines)
 }
 
 internal fun ColorScheme.menuActionInk(danger: Boolean): Color =
@@ -371,7 +368,8 @@ internal fun LiteMenuDivider() {
 
 @Composable
 private fun MenuRow(
-    label: String, mark: ChoiceMark?, ink: Color, fill: Color, selected: Boolean, action: Modifier
+    label: String, mark: ChoiceMark?, ink: Color, fill: Color, selected: Boolean, action: Modifier,
+    maxLines: Int = Int.MAX_VALUE
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp))
@@ -388,18 +386,19 @@ private fun MenuRow(
             Modifier.weight(1f),
             fontSize = 13.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = ink
+            maxLines = maxLines, overflow = TextOverflow.Ellipsis, color = ink
         )
         if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp, tint = ink)
     }
 }
 
 @Composable
-fun ChoiceMenu(title: String, options: List<String>, selected: Int, searchable: Boolean, choose: (Int) -> Unit) {
+fun ChoiceMenu(title: String, options: List<String>, selected: Int, searchable: Boolean = false,
+               onCanvas: Boolean = false, choose: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var width by remember { mutableIntStateOf(0) }
     val trigger = if (title.isBlank()) Modifier.onSizeChanged { width = it.width } else Modifier
-    ChoiceAnchor(title, options.getOrNull(selected) ?: "—", open, { open = true }, trigger) {
+    ChoiceAnchor(title, options.getOrNull(selected) ?: "—", open, { open = true }, trigger, onCanvas) {
         if (open && (searchable || options.size > 32)) {
             LiteDialog(title, { open = false }, stringResource(R.string.cancel), secure = true) {
                 var query by remember { mutableStateOf("") }
@@ -428,16 +427,16 @@ fun ChoiceMenu(title: String, options: List<String>, selected: Int, searchable: 
 @Composable
 internal fun ChoiceAnchor(
     title: String, label: String, open: Boolean, show: () -> Unit,
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier, onCanvas: Boolean = false,
     menu: @Composable () -> Unit
 ) {
     if (title.isBlank()) {
         Box(Modifier.fillMaxWidth().heightIn(min = SettingHeight), contentAlignment = Alignment.CenterStart) {
-            SelectTrigger(label, open, modifier = modifier.fillMaxWidth(), fill = true, onClick = show)
+            SelectTrigger(label, open, modifier = modifier.fillMaxWidth(), fill = true, onCanvas = onCanvas, onClick = show)
             menu()
         }
     } else SettingRow(title, open = show) {
-        SelectTrigger(label, open, modifier = modifier, onClick = show)
+        SelectTrigger(label, open, modifier = modifier, onCanvas = onCanvas, onClick = show)
         menu()
     }
 }

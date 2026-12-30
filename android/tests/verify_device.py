@@ -11,6 +11,7 @@ import time
 DEV = "app.clashlite.android"
 QA = "app.clashlite.qa."
 PACKAGES = ("alpha", "beta")
+TWINS = ("twinone", "twintwo")
 HOSTS = {
     "routes": ("one.test", "two.test", "direct.test"),
     "first": ("one.test",),
@@ -125,15 +126,30 @@ def foreground(shell, package, check, expected, timeout=24):
         time.sleep(0.25)
 
 
-def network_reader(shell, selected):
+def network_reader(shell, selected, *, shared_uid=False):
     ids = {}
-    for pkg in (DEV, *(QA + p for p in PACKAGES)):
+    packages = TWINS if shared_uid else PACKAGES
+    for pkg in (DEV, *(QA + p for p in packages)):
         listing = shell(f"pm list packages -U --user 0 {pkg}")
         matches = re.findall(r"^package:" + re.escape(pkg) + r"\s+uid:(\d+)\s*$", listing, re.M)
         if len(matches) != 1:
             raise ValueError(f"cannot identify {pkg}")
         ids[pkg] = int(matches[0])
-    if len(set(ids.values())) != 3 or any(not 10000 <= uid < 20000 for uid in ids.values()):
+    if any(not 10000 <= uid < 20000 for uid in ids.values()):
+        raise ValueError("expected user 0 app UIDs")
+    if shared_uid:
+        pair = {QA + item for item in TWINS}
+        uid, other = (ids[QA + item] for item in TWINS)
+        if set(selected) != pair or uid != other or uid == ids[DEV]:
+            raise ValueError("the QA pair must share one UID, separate from the owner")
+        # Never assume the shared UID is limited to the two expected test packages.
+        listing = shell(f"pm list packages --user 0 --uid {uid}")
+        # Some package managers imply -U for --uid. Accept only our verified
+        # UID as a suffix and reject a duplicate row or any extra package.
+        rows = [row.removesuffix(f" uid:{uid}") for row in listing.splitlines()]
+        if len(rows) != len(pair) or set(rows) != {"package:" + pkg for pkg in pair}:
+            raise ValueError("unexpected packages in QA UID")
+    elif len(set(ids.values())) != 3:
         raise ValueError("expected independent user 0 package UIDs")
 
     def network():
@@ -143,12 +159,15 @@ def network_reader(shell, selected):
     return network
 
 
-def run(shell, check, specs, *, activity=False):
-    expected = {name: parse(check, spec) for name, spec in zip(PACKAGES, specs)}
+def run(shell, check, specs, *, activity=False, shared_uid=False):
+    if check not in HOSTS or len(specs) != 2 or (activity and shared_uid):
+        raise ValueError("expected two package results for a supported probe")
+    packages = TWINS if shared_uid else PACKAGES
+    expected = {name: parse(check, spec) for name, spec in zip(packages, specs)}
     selected = [QA + name for name, exp in expected.items() if exp]
     if not selected:
         raise ValueError("at least one QA app must be included")
-    network = network_reader(shell, selected)
+    network = network_reader(shell, selected, shared_uid=shared_uid)
     initial = network()
     rows = []
     for name, wanted in expected.items():
@@ -184,6 +203,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--foreground", action="store_true",
                         help="cold start each dedicated QA activity instead of instrumentation")
+    parser.add_argument("--shared-uid", action="store_true",
+                        help="expect both members of the isolated QA pair on a single UID")
     parser.add_argument("--serial", required=True)
     parser.add_argument("check", choices=tuple(HOSTS))
     parser.add_argument("alpha", help="comma-separated 90,91,92 or closed; DNS v4 or dual; traffic bulk; or bypass")
@@ -191,7 +212,8 @@ def main():
     options = parser.parse_args()
     try:
         call = device(options.serial)
-        print(*run(lambda command: call("shell", command), options.check, [options.alpha, options.beta], activity=options.foreground), sep="\n")
+        print(*run(lambda command: call("shell", command), options.check, [options.alpha, options.beta],
+                   activity=options.foreground, shared_uid=options.shared_uid), sep="\n")
     except (ValueError, subprocess.TimeoutExpired) as error:
         detail = str(error) if isinstance(error, ValueError) else "command timed out"
         sys.exit("FAIL " + detail)

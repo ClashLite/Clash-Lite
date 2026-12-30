@@ -88,12 +88,16 @@ public final class HttpSmoke {
         };
         ClashLiteVpnService.AppRule deny = pkg -> calls.add("-" + pkg);
         String[] apps = {"self", null, "", "a", "a", "b"};
-        check(!ClashLiteVpnService.configureApps("self", true, true, null, allow, deny), "empty");
-        check(!ClashLiteVpnService.configureApps("self", true, true,
-                new String[]{"gone", "self"}, allow, deny), "removed");
-        check(ClashLiteVpnService.configureApps("self", true, true, apps, allow, deny), "include");
-        check(ClashLiteVpnService.configureApps("self", true, false, apps, allow, deny), "exclude");
-        check(ClashLiteVpnService.configureApps("self", false, true, apps, allow, deny), "off");
+        check(!ClashLiteVpnService.configureApps(
+                new VpnPackageScope("self", true, true, null), allow, deny), "empty");
+        check(!ClashLiteVpnService.configureApps(
+                new VpnPackageScope("self", true, true, new String[]{"gone", "self"}), allow, deny), "removed");
+        check(ClashLiteVpnService.configureApps(
+                new VpnPackageScope("self", true, true, apps), allow, deny), "include");
+        check(ClashLiteVpnService.configureApps(
+                new VpnPackageScope("self", true, false, apps), allow, deny), "exclude");
+        check(ClashLiteVpnService.configureApps(
+                new VpnPackageScope("self", false, true, apps), allow, deny), "off");
         check(calls.toString().equals("[+a, +b, -self, -a, -b, -self]"), calls.toString());
         System.out.println("PASS VPN package selection " + calls);
         transport(new File(args[0]));

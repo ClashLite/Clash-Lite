@@ -36,7 +36,6 @@ private data class Policies(
 @Composable
 internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     val state = client.state
-    val context = LocalContext.current
     var page by rememberSaveable { mutableIntStateOf(0) }
     var data by remember(state.id) { mutableStateOf<Policies?>(null) }
     var retry by remember(state.id) { mutableIntStateOf(0) }
@@ -70,9 +69,7 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     Spacer(Modifier.height(12.dp))
     if (state.id.isEmpty()) {
         if (scope == null) NoProfile(bottom, go)
-        else ApplicationRules(client, bottom, emptyMap(), scope) {
-            client.say(context.getString(R.string.mobile_scope_profile))
-        }
+        else ApplicationRules(client, bottom, scope)
         return
     }
     if (failed) {
@@ -98,7 +95,7 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     }
     val matches = overrides.rows
     if (scope != null) {
-        ApplicationRules(client, bottom, matches, scope) { edit = it }
+        ApplicationRules(client, bottom, scope, overrides, policies.targets)
     } else {
         if (matches.isEmpty()) EmptyHint(tr(if (query.isEmpty()) R.string.mobile_no_rules else R.string.mobile_none),
             Modifier.fillMaxSize().padding(bottom = bottom))
@@ -116,7 +113,7 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         }
     }
     edit?.let { name ->
-        RouteEditor(client, name, app, policies.targets, matches[name], state.id, overrides.version) { edit = null }
+        RouteEditor(client, name, false, policies.targets, matches[name], state.id, overrides.version) { edit = null }
     }
 }
 

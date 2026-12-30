@@ -173,6 +173,9 @@ fun IconToggleTool(checked: Boolean, icon: Int, label: String, change: (Boolean)
     }
 }
 
+internal fun ColorScheme.canvasChoice(selected: Boolean): Color =
+    if (selected) primaryContainer else surface
+
 @Composable
 fun LiteFilter(
     label: String, active: Boolean, icon: Int? = null,
@@ -180,11 +183,15 @@ fun LiteFilter(
 ) {
     val source = remember { MutableInteractionSource() }
     val rawColor = when {
+        onCanvas -> palette.canvasChoice(active)
         active -> palette.strongTint
-        onCanvas -> palette.surface
         else -> palette.surfaceContainerLow
     }
-    val rawInk = if (active) palette.onPrimaryContainer else palette.onSurfaceVariant
+    val rawInk = when {
+        active -> palette.onPrimaryContainer
+        onCanvas -> palette.onSurface
+        else -> palette.onSurfaceVariant
+    }
     val color by animateColorAsState(rawColor, tween(130), label = "filterBg")
     val ink by animateColorAsState(rawInk, tween(130), label = "filterInk")
     val behavior = if (exclusive) Modifier.selectable(active, source, null, role = Role.RadioButton, onClick = click)
@@ -275,7 +282,6 @@ private fun FieldBody(
     val focused by source.collectIsFocusedAsState()
     val focus = LocalFocusManager.current
     val c = palette
-    val dark = c.isDark
     val accent = if (error) c.error else c.primary
     val shape = if (search) CircleShape else fieldShape
     val edge by animateColorAsState(when {
@@ -284,12 +290,10 @@ private fun FieldBody(
         search -> Color.Transparent
         else -> c.outlineVariant
     }, tween(140), label = "fieldEdge")
-    val baseFill = if (onCanvas) c.surface else c.surfaceContainerLow
-    val fill by animateColorAsState(when {
-        error -> c.error.copy(.06f).compositeOver(baseFill)
-        focused && !onCanvas -> if (dark) c.surfaceContainer else c.surface
-        else -> baseFill
-    }, tween(140), label = "field")
+    val fill by animateColorAsState(
+        if (error) c.error.copy(.06f).compositeOver(c.fieldFill(onCanvas))
+        else c.fieldFill(onCanvas, focused), tween(140), label = "field"
+    )
     val multi = maxLines > 1
     val hint = if (error) stringResource(R.string.invalid) else ""
     val style = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface, letterSpacing = 0.sp,
@@ -414,7 +418,7 @@ fun LiteSegments(
     require(labels.isNotEmpty() && (selected == -1 || selected in labels.indices))
     val trackFill = if (onCanvas) palette.surface else palette.surfaceContainerLow
     val soft = onCanvas || palette.isDark
-    val selectedFill = if (enabled && soft) palette.primaryContainer else palette.surface
+    val selectedFill = palette.canvasChoice(enabled && soft)
     val selectedInk = if (!enabled) palette.onSurfaceVariant else if (soft) palette.onPrimaryContainer else palette.onSurface
     val outerMin = if (compact) 40.dp else 48.dp
     val outerPad = if (compact) 3.dp else 4.dp
@@ -668,19 +672,26 @@ internal fun readableInk(ink: Color, background: Color): Color {
     return result
 }
 
-internal fun ColorScheme.selectColors(enabled: Boolean, highlighted: Boolean): Pair<Color, Color> {
-    val fill = when {
-        !enabled -> surfaceContainerLow
-        highlighted -> lerp(primaryContainer, primary, if (isDark) .14f else .09f)
-        else -> primaryContainer
-    }
-    return readableInk(if (enabled) onPrimaryContainer else onSurfaceVariant, fill) to fill
+// 页面上的输入与选择共用卡片色，卡片内则共用浅一层的表单色。
+internal fun ColorScheme.fieldFill(onCanvas: Boolean, focused: Boolean = false): Color = when {
+    onCanvas -> surface
+    focused -> if (isDark) surfaceContainer else surface
+    else -> surfaceContainerLow
+}
+
+internal fun ColorScheme.selectColors(
+    enabled: Boolean, highlighted: Boolean, onCanvas: Boolean = false
+): Pair<Color, Color> {
+    val base = fieldFill(onCanvas)
+    val fill = if (enabled && highlighted) lerp(base, onSurface, if (isDark) .08f else .06f) else base
+    return readableInk(if (enabled) onSurface else onSurfaceVariant, fill) to fill
 }
 
 @Composable
 internal fun SelectTrigger(
     label: String, expanded: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true,
-    fill: Boolean = false, mark: ChoiceMark? = null, onClick: () -> Unit
+    fill: Boolean = false, mark: ChoiceMark? = null, onCanvas: Boolean = false,
+    maxLines: Int = 2, onClick: () -> Unit
 ) {
     val angle by animateFloatAsState(if (expanded) 180f else 0f, label = "select")
     val source = remember { MutableInteractionSource() }
@@ -689,8 +700,8 @@ internal fun SelectTrigger(
     val pressed by source.collectIsPressedAsState()
     val colors = palette
     val active = expanded || hovered || focused || pressed
-    val (ink, tint) = remember(colors, enabled, active) {
-        colors.selectColors(enabled, active)
+    val (ink, tint) = remember(colors, enabled, active, onCanvas) {
+        colors.selectColors(enabled, active, onCanvas)
     }
     val surface by animateColorAsState(tint, tween(130), label = "select-fill")
     val shape = if (fill) controlShape else RoundedCornerShape(18.dp)
@@ -705,7 +716,7 @@ internal fun SelectTrigger(
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (mark != null) SelectMark(mark, ink)
         Text(label, Modifier.weight(1f, fill = fill), fontSize = 13.sp, lineHeight = 18.sp,
-            color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+            color = ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
         Box(Modifier.graphicsLayer { rotationZ = angle }) {
             Glyph(R.drawable.ic_arrow_down_01, size = 14.dp, tint = ink)
         }

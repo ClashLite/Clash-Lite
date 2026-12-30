@@ -10,10 +10,37 @@ import androidx.compose.ui.unit.dp
 import app.clashlite.ui.flagResource
 import app.clashlite.ui.flaggedNodeLabel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeTest {
+    @Test fun firstConnectionOffersChoiceOnlyOnAnAvailableNetworkUntilDecided() {
+        for (connected in listOf(false, true)) for (online in listOf(false, true)) {
+            assertEquals(connected && online, offerExitLookup(connected, online, false))
+            assertFalse(offerExitLookup(connected, online, true))
+        }
+    }
+
+    @Test fun automaticRetryIsBoundedAndNeverReplaysAManualRefresh() {
+        for (auto in listOf(false, true)) {
+            val view = ExitState(auto)
+            assertFalse(view.takeRefresh())
+            view.refresh++
+            assertTrue(view.takeRefresh())
+            repeat(5) { view.retryAutomatic() }
+            assertEquals(if (auto) 1 else 0, view.recheck)
+            assertFalse(view.takeRefresh())
+            view.toggle()
+            view.show(view.disclosure, "192.0.2.1")
+            view.expire()
+            assertEquals("hidden", view.address("hidden"))
+            assertEquals(if (auto) 2 else 0, view.recheck)
+            view.retryAutomatic()
+            assertEquals(if (auto) 3 else 0, view.recheck)
+        }
+    }
+
     @Test fun everyMapRegionHasABundledFlagAndUnknownRegionsStayNeutral() {
         assertEquals(emptySet<String>(), regionCenters.keys.filter { flagResource(it) == null }.toSet())
         for (code in listOf("", "XX", "ZZ", "jp", "JPN", " 🇯🇵")) assertEquals(null, flagResource(code))

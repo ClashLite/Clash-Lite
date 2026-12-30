@@ -178,7 +178,7 @@ private fun ProbeChoice(client: ServiceClient, page: Members, target: String?, c
     }
     var open by remember(enabled) { mutableStateOf(false) }
     SettingRow(title, page.group) {
-        SelectTrigger(target ?: all, open, enabled = enabled) { open = true }
+        SelectTrigger(target ?: all, open, enabled = enabled, maxLines = 1) { open = true }
     }
     if (!open) return
     LiteDialog(title, { open = false }, tr(R.string.cancel), secure = true) {
@@ -206,7 +206,7 @@ private fun ProbeChoice(client: ServiceClient, page: Members, target: String?, c
                     LiteMenuOption(all, target == null) { open = false; choose(null) }
                 }
                 items(rows, key = Server::name) { node ->
-                    LiteMenuOption(node.name, node.name == target) { open = false; choose(node.name) }
+                    LiteMenuOption(node.name, node.name == target, maxLines = 1) { open = false; choose(node.name) }
                 }
                 if (loading) item(-2) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 else if (rows.isEmpty()) item(-3) { Caption(tr(R.string.no_results)) }

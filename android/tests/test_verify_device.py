@@ -109,6 +109,46 @@ class DeviceVerifier(unittest.TestCase):
         with self.assertRaises(ValueError):
             foreground(lambda _: "", "alpha", "smart", {})
 
+    def test_shared_uid_is_an_explicit_separate_pair_with_no_unexpected_members(self):
+        members = "package:app.clashlite.qa.twinone\npackage:app.clashlite.qa.twintwo"
+        ids = {"android": 11000, "twinone": 11001, "twintwo": 11001}
+        single = ENTRY.replace("11001-11002, 21001-21002", "11001, 21001")
+
+        def shell(command):
+            if "--uid " in command:
+                return members
+            if command.startswith("pm list"):
+                pkg = command.split()[-1]
+                return f"package:{pkg} uid:{ids[pkg.split('.')[-1]]}\n"
+            if command.startswith("dumpsys"):
+                return single
+            for name in ("twinone", "twintwo"):
+                if name in command:
+                    return report(f"{name} one.test reply=90")
+            raise AssertionError(command)
+
+        result = run(shell, "first", ["90", "90"], shared_uid=True)
+        self.assertIn("network=12", result[0])
+        self.assertEqual(len(result), 3)
+        plain = members
+        members = "\n".join(row + " uid:11001" for row in plain.splitlines())
+        self.assertEqual(result, run(shell, "first", ["90", "90"], shared_uid=True))
+        for malformed in (members.replace("11001", "11002"), members + "\n" + members):
+            members = malformed
+            with self.assertRaises(ValueError):
+                run(shell, "first", ["90", "90"], shared_uid=True)
+        members = plain
+        for wrong in (["90", "bypass"], ["90"], ["90", "91"]):
+            with self.assertRaises(ValueError):
+                run(shell, "first", wrong, shared_uid=True)
+        ids["twintwo"] = 11002
+        with self.assertRaises(ValueError):
+            run(shell, "first", ["90", "90"], shared_uid=True)
+        ids["twintwo"] = 11001
+        members += "\npackage:qa.extra"
+        with self.assertRaises(ValueError):
+            run(shell, "first", ["90", "90"], shared_uid=True)
+
     def test_run_rechecks_owner_before_accepting(self):
         networks = iter([ENTRY, ENTRY, ENTRY, ENTRY, ENTRY.replace("network{12}", "network{13}")])
         ids = {"android": 11000, "alpha": 11001, "beta": 11002}

@@ -30,11 +30,40 @@ import java.util.Locale
 private data class ExitRoute(val network: Long, val mode: String, val node: String, val connected: Boolean,
                              val port: Int, val started: Long, val core: Long, val generation: Long)
 
+// 缺少偏好表示尚未询问。明确关闭和「仅本次」都不能因下次连接而变成持续授权。
+internal fun offerExitLookup(connected: Boolean, hasNetwork: Boolean, decided: Boolean): Boolean =
+    connected && hasNetwork && !decided
+
 internal class ExitState(automatic: Boolean = false) {
     var automatic by mutableStateOf(automatic)
     var result by mutableStateOf<JSONObject?>(null)
     var token by mutableLongStateOf(0L)
     var refresh by mutableIntStateOf(0)
+    private var handled = 0
+    var recheck by mutableIntStateOf(0)
+        private set
+    private var retried = false
+
+    fun takeRefresh(): Boolean {
+        if (handled == refresh) return false
+        handled = refresh
+        return true
+    }
+
+    fun retryAutomatic() {
+        if (automatic && !retried) {
+            retried = true
+            recheck++
+        }
+    }
+
+    fun expire() {
+        clearResult()
+        if (automatic) {
+            retried = false
+            recheck++
+        }
+    }
     var loading by mutableStateOf(false)
     var failed by mutableStateOf(false)
     var ask by mutableStateOf(false)
@@ -68,23 +97,23 @@ internal class ExitState(automatic: Boolean = false) {
 }
 
 @Composable
-internal fun rememberExit(client: ServiceClient): ExitState {
+internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
     val state = client.state
     val network = networkHandle()
     val route = ExitRoute(network, state.mode, state.node, state.connected, state.port, state.started,
         state.coreGeneration, client.generation)
-    val canQuery = client.ready && !state.authorizing && state.phase in listOf("running", "idle")
+    val canQuery = foreground && client.ready && !state.authorizing && state.phase in listOf("running", "idle")
     val view = remember(route, state.id, canQuery) { ExitState(prefs.getBoolean("autoIp", false)) }
     StartedEffect(view) { view::hide }
     val chinese = LocalConfiguration.current.locales[0].language == "zh"
     suspend fun fetch(reveal: Boolean): JSONObject? = client.request("exit_result", "token" to view.token,
         "network" to network, "reveal" to reveal, "chinese" to chinese)
     val failure = tr(R.string.mobile_ip_error)
-    LaunchedEffect(view, view.automatic, view.refresh) {
+    LaunchedEffect(view, view.automatic, view.refresh, view.recheck) {
         if (!canQuery) return@LaunchedEffect
-        val manual = view.refresh != 0
+        val manual = view.takeRefresh()
         var pending = 0L
         if (!manual) {
             val cached = client.request("cached_exit", "network" to network, "chinese" to chinese)
@@ -100,7 +129,13 @@ internal fun rememberExit(client: ServiceClient): ExitState {
                     return@LaunchedEffect
                 }
             }
-            if (pending == 0L && (!view.automatic || network == 0L)) return@LaunchedEffect
+            if (pending == 0L && (!view.automatic || network == 0L)) {
+                if (offerExitLookup(state.connected, network != 0L, prefs.contains("autoIp"))) {
+                    delay(650)
+                    if (!prefs.contains("autoIp")) view.ask = true
+                }
+                return@LaunchedEffect
+            }
         }
         view.loading = true
         view.failed = false
@@ -120,21 +155,32 @@ internal fun rememberExit(client: ServiceClient): ExitState {
                             return@LaunchedEffect
                         }
                         "pending" -> continue
-                        "stale" -> return@LaunchedEffect
+                        "stale" -> {
+                            // 分组快照可能在第一次查询期间才就绪。只补查一次当前出口。
+                            view.retryAutomatic()
+                            return@LaunchedEffect
+                        }
                         else -> break
                     }
                 }
             }
             view.failed = true
-            if (view.refresh != 0) client.problem(failure)
+            if (manual) client.problem(failure)
         } finally { view.loading = false }
+    }
+    LaunchedEffect(view, view.failed) {
+        if (canQuery && view.automatic && view.failed && state.connected) {
+            // 等内核的 30 秒失败缓存失效，不在后台或首次单次授权后重试。
+            delay(31_000)
+            view.retryAutomatic()
+        }
     }
     val masked = view.result
     LaunchedEffect(view, masked) {
         if (masked == null) return@LaunchedEffect
         val seconds = masked.optLong("ttl").coerceIn(0, 900)
         delay(seconds * 1000)
-        if (view.result === masked) view.clearResult()
+        if (view.result === masked) view.expire()
     }
     val request = view.disclosure
     LaunchedEffect(view, request) {
@@ -144,15 +190,16 @@ internal fun rememberExit(client: ServiceClient): ExitState {
         if (reply?.text("state") == "ready") view.show(request, reply.text("address"))
         else { view.clearResult(); view.failed = true }
     }
-    if (view.ask) LiteDialog(tr(R.string.mobile_ip_lookup), { view.ask = false }) {
+    fun decide(automatic: Boolean) {
+        prefs.edit { putBoolean("autoIp", automatic) }
+        view.automatic = automatic
+        view.ask = false
+    }
+    if (view.ask) LiteDialog(tr(R.string.mobile_ip_lookup), { decide(false) }) {
         Text(tr(R.string.ip_source))
         DialogFooter {
-            DialogAction({ view.ask = false; view.refresh++ }, tone = Tone.Secondary) { Text(tr(R.string.mobile_ip_once)) }
-            DialogAction({
-                view.ask = false
-                view.automatic = true
-                prefs.edit { putBoolean("autoIp", true) }
-            }) { Text(tr(R.string.mobile_ip_always)) }
+            DialogAction({ decide(false); view.refresh++ }, tone = Tone.Secondary) { Text(tr(R.string.mobile_ip_once)) }
+            DialogAction({ decide(true) }) { Text(tr(R.string.mobile_ip_always)) }
         }
     }
     return view

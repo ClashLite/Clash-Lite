@@ -57,6 +57,7 @@
     <string name="mobile_shared_scope">同一 UID 下的应用会一起生效</string>
     <string name="mobile_check_play_services">商店加载失败？查看 Google Play 服务</string>
     <string name="mobile_hide_app">已设置</string>
+    <string name="mobile_clear_app_route">清除指派</string>
     <string name="mobile_not_set">未设置</string>
     <string name="mobile_inherit">跟随订阅</string>
     <string name="mobile_dns_auto">跟随配置</string>
@@ -214,6 +215,7 @@
     <string name="mobile_same_node">已选择该节点</string>
     <string name="mobile_auto_exit">自动调度</string>
     <string name="mobile_no_exit">暂无可用节点</string>
+    <string name="mobile_scope_captured">已接管</string>
     <string name="mobile_scope_bypass">未接管</string>
     <string name="mobile_scope_edit">编辑 VPN 范围</string>
     <string name="mobile_scope_applied">VPN 接管范围已保存</string>

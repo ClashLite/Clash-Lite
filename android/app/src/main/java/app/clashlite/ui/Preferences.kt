@@ -41,7 +41,7 @@ internal fun AdaptiveTabs(labels: List<String>, selected: Int, choose: (Int) -> 
             tabColumns(constraints.maxWidth - 6.dp.roundToPx(), maxOf(48.dp.roundToPx(), widest + 15.dp.roundToPx()), labels.size)
         }
         if (columns == 1) {
-            ChoiceMenu("", labels, selected, choose)
+            ChoiceMenu("", labels, selected, onCanvas = true, choose = choose)
         } else Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             labels.chunked(columns).forEachIndexed { row, items ->
                 val start = row * columns
@@ -55,7 +55,8 @@ internal fun AdaptiveTabs(labels: List<String>, selected: Int, choose: (Int) -> 
 @Composable
 internal fun SettingRow(
     title: String, detail: String? = null, icon: Int? = null,
-    open: (() -> Unit)? = null, mark: ChoiceMark? = null, trailing: @Composable () -> Unit
+    open: (() -> Unit)? = null, mark: ChoiceMark? = null, detailLines: Int = Int.MAX_VALUE,
+    trailing: @Composable () -> Unit
 ) {
     val interaction = if (open == null) Modifier else Modifier.optionHover().clickable(role = Role.Button, onClick = open)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -66,7 +67,7 @@ internal fun SettingRow(
             else if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-                if (!detail.isNullOrBlank()) Caption(detail)
+                if (!detail.isNullOrBlank()) Caption(detail, maxLines = detailLines)
             }
             Box(Modifier.widthIn(max = limit), contentAlignment = Alignment.CenterEnd) { trailing() }
         }

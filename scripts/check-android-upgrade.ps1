@@ -64,7 +64,7 @@ if ($CandidateApk) {
     $newCode = $new.Code
     if ($newCode -le $minimum) { throw "Candidate versionCode must exceed $minimum." }
     if ($new.MinApi -gt $old.MinApi) {
-        Write-Warning "Android API $($old.MinApi) through $($new.MinApi - 1) cannot install this update."
+        throw "Android API $($old.MinApi) through $($new.MinApi - 1) cannot install this update."
     }
     Write-Output "Upgrade identity verified ($oldCode -> $newCode). Data migration still requires device testing."
 }

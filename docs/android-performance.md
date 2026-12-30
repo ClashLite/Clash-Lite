@@ -1,18 +1,18 @@
 # Android 体积、内存、滚动和耗电复测
 
-设备只安装独立 Dev 身份的测试包。记录 git 提交、构建参数、系统版本、屏幕刷新率、网络和设备温度。对比组保持 APK 摘要相同。发行参数测量和日常 Dev 基线分开记录。采集脚本只读 Dev 状态，不开关 VPN，也不重置系统统计。
+性能采样只使用独立 Dev，迁移验收使用单独的合成测试包。记录 git 提交、构建参数、系统版本、屏幕刷新率、网络和设备温度。对比组保持 APK 摘要相同。发行参数测量和日常 Dev 基线分开记录。采集脚本只读 Dev 状态，不开关 VPN，也不重置系统统计。
 
 ## 发布前验收
 
-以下八项在准备发布时单独验收。当前 Dev 的最低系统为 Android 10。构建低版本实验包仅证明可打包。
+以下八项在准备发布时单独验收。日常 Dev 默认 API 29。0.1.x 迁移候选保留 API 26 下限，低版本构建与静态检查不替代设备验收。
 
 | 状态 | 编号 | 检查项 | 验收条件 | 原项 |
 | --- | --- | --- | --- | --- |
 | [ ] | R01 | 构建矩阵与 CI | 按 ABI 核对资源、原生库、打包、压缩、摘要及产物。ARM64 首发，其他架构分别验证。获准触发 CI 后单独记录 | A1–A5 |
-| [ ] | R02 | 正式签名和版本 | 正式包 `app.clashlite` 对比 0.1.2 证书，版本码高于已发布最高值。Dev 与正式版隔离，仓库无私钥 | G1 |
+| [x] | R02 | 正式签名和版本 | 正式包 `app.clashlite` 对比 0.1.2 证书，版本码高于已发布最高值。Dev 与正式版隔离，仓库无私钥 | G1 |
 | [ ] | R03 | 无损迁移 | 隔离环境旧版加密订阅、节点、分流、主题和语言免卸载升级。验证幂等、失败回滚和外部规则重试 | G2 |
 | [ ] | R04 | Android 8 兼容 | API 26–28 分开核对 Compose、JNI、内核、TUN 与包名能力。无能力时有明确降级，未经实测不宣称支持 | G5 |
-| [ ] | R05 | 包体 | ARM64 Release 目标 ≤ 30 MB。列出库、资源、Geo 和签名占比，记录 R8、资源压缩、分 ABI 与 Baseline Profile 状态 | H1 |
+| [x] | R05 | 包体 | ARM64 Release 目标 ≤ 30 MB。列出库、资源、Geo 和签名占比，记录 R8、资源压缩、分 ABI 与 Baseline Profile 状态 | H1 |
 | [ ] | R06 | 内存 | 同包按进程记录后台代理 PSS 目标 ≤ 40 MB，开窗目标 ≤ 100 MB，含内核。重绑不重复加载 | H2、H3 |
 | [ ] | R07 | 帧率 | 120 与 1,200 节点单双列，记录 Perfetto 帧时间、卡顿与刷新率，目标流畅 60 FPS 和高刷适配 | H4 |
 | [ ] | R08 | 耗电 | 同一设备和测试时长，对比断开、后台空闲、持续传输，记录温度、流量与电量 | H5 |
@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | 1 | 版本 | 从主仓库 `android` 分支准备 Compose 代码。正式发布在 `main` 核对发布计划为 `v0.6.2`。分支版本已是 0.6.2，直接再升一次补丁号会得到 0.6.3 |
 | 2 | 构建 | 使用正式身份 `app.clashlite`、版本码 8、0.1.2 同一签名。复核 R01–R08。现有 NSH 检查包、独立 Dev 和体积测量包均不用于迁移 |
-| 3 | 覆盖升级 | 旧 ARM64 包最低 API 26，当前正式候选配置最低 API 29。旧更新器不检查系统下限。先解决 26–28 兼容并逐版实测，再向旧客户端开放。隔离环境用合成订阅验证安装拒绝重试、免卸载迁移、重启及实际回包 |
+| 3 | 覆盖升级 | 旧更新器只筛选架构和通道。候选包必须保留 API 26，预检拒绝提高系统下限。API 26–28 的构建和设备验收分列。隔离环境用合成订阅验证安装拒绝重试、免卸载迁移、重启及实际回包 |
 | 4 | 同一份 APK | 从主仓库构建并签名一次。把 `ClashLite-0.6.2-android-arm64-v8a.apk` 同时放到 `ClashLite/Clash-Lite` 和 `ClashLite/ClashLite-Android` 的 `v0.6.2` 稳定发布中。旧仓库说明链接指向主仓库对应源码。分别回读两处 APK 和摘要 |
 | 5 | 官网和客户端 | 官网下载优先主仓库。合并清单，检查新旧两个入口、版本和最低系统要求。0.1.x 从旧仓库升级一次，0.6.2 后从主仓库更新。旧仓库保留最后一次发布，后续只更新主仓库 |
 
@@ -37,30 +37,77 @@ python scripts/update_manifest.py --android --tag v0.6.2 --dir primary --legacy-
 
 后续 Android 版本省略 `--legacy-apk`，仍合并官网完整清单，保留旧仓库 0.6.2 的固定地址。官网同步后用 `python scripts/update_manifest.py --android --tag v0.6.2 --expected candidate.json --verify-live https://clashlite.github.io/ClashLite-web/update.json` 复核本次迁移清单。
 
+## 0.6.2 正式候选包
+
+| 状态 | 核对项 | 本地结果 |
+| --- | --- | --- |
+| [x] | R02 | 正式包 `app.clashlite`，0.6.2，版本码 8，最低 API 26，目标 API 36，ARM64。与 0.1.2、0.1.4 的单一签名者证书相同。APK 签名 v2 和 v3 通过 |
+| [x] | R05 | 共 26,318,475 字节。R8 和资源压缩已启用。核对 `baseline.prof` 和 `baseline.profm` 存在、头部有效且未压缩。未测编译配置在设备上的生效情况 |
+| [x] | 升级清单演练 | 用同一候选包的两份本地副本合并官网清单。28 条桌面记录保持原样，Android 生成主仓库和旧仓库两个下载入口，大小和摘要一致。未发布 |
+
+SHA-256 `d089ea4f5e49bbbfcd88be9d386ded9f38383aa6b668825db5514ceee8a094f4`。仅适用于这次生成的候选文件。重新构建后须重新验证并记录摘要。
+
+| 类型 | 字节 | 占比 |
+| --- | ---: | ---: |
+| 原生库 | 20,695,947 | 78.64% |
+| 离线 Geo | 3,354,491 | 12.75% |
+| DEX | 1,559,976 | 5.93% |
+| 资源与其他 assets | 590,389 | 2.24% |
+| 签名 | 42,401 | 0.16% |
+| 元数据与 ZIP 开销 | 75,271 | 0.29% |
+
 ## 包体与系统兼容性
 
 ```powershell
-python scripts/android_audit.py ".local/validated/arm64-v8a/Clash Lite.apk"
+python -B scripts/android_audit.py --compose --declared-range --framework-sdk 36 .local/measure-arm64.apk
 ```
 
-按 ZIP 条目压缩后字节数计，安装包总量包含签名和 ZIP 元数据。字体为独立资源条目，编入原生库的字体随库统计。对照本机 NDK API 26–29 的直接依赖导出表，静态检查不验证间接依赖、动态加载、Java API、内核回调或实机启动。保留 Android 10 下限，应用归属依赖 API 29。低版本另需核对隧道库的 ELF TLS、更新包签名接口及网络行为。
+按 ZIP 条目压缩后的字节计，APK 总量含签名和 ZIP 元数据。逐库对照 NDK API 26–29 的直接导入，检查 ELF TLS、编译版本和 16 KiB 对齐。框架调用清单列出需要核对的系统版本判断。静态检查不能证明反射、间接依赖、内核回调或实际启动。
 
-## 可选的共享内核与离线资源压缩
+## Compose 构建与迁移包
 
-默认打包仍使用独立 CLI 和移动内核。对比构建使用同一锁定版本 Concord 的新副本，将 CLI 和移动接口编入同一个动态库。CLI 仍由独立进程启动，两个进程的可写状态不会共享。需要仓库指定的 Android NDK、NSH 工具链和 Python brotli。输出及同级的 -build 临时目录应是新路径。
+- [Android checks](../.github/workflows/android.yml) 读取 `Cargo.toml` 的版本，编译共享 Rust 与 Android FFI，执行 Java、JVM 单测和 Lint。每种 ABI 产出 API 26、29 两份 R8 测量包、审计报告和摘要。仅使用独立 Dev 身份和调试证书。
+- 环境使用 JDK 17、平台 35 和 36、构建工具 35.0.0、NDK 27.2.12479018、仓库 Rust 工具链和 Python Brotli。Concord `v0.1.1+3` 对应 `fcd534e14290150415c52bff02509ad330499105`。使用原始源码和空输出目录。
+- CLI 与 JNI 共用同一份 Concord 库，CLI 子进程和 VPN 进程的可写内存仍独立。Geo 根据 `scripts/geodata.lock` 校验后以 CLB1 压缩，展开上限 64 MiB。API 29 的备用转发库固定为 2.21.0，下载和已有文件均校验 SHA-256。
+- 用 `-PclashLiteMinApi=26 -PclashLiteSharedCore=.local/shared/libconcord.so :app:assembleDebug` 复核同一套库和压缩 Geo，保留可调试的独立 Dev 身份。
+- 先测独立 Dev 的首次启动、离线 Geo、订阅校验、脚本、VPN、应用分流与双栈 DNS。用同一 ABI、同一最低版本的测量 APK 读取库摘要，正式候选打包前后再次校验。正式包不混用日常 Dev 的生成目录。
 
 ```powershell
-python scripts/android_compact.py --source .local/concord-src --abi arm64-v8a --out .local/shared
+python -B scripts/android.py prepare --allow-missing-concord
+if ($LASTEXITCODE) { throw "Android inputs" }
+python -B scripts/android_compact.py --source .local/concord-src --abi arm64-v8a --out .local/shared
 if ($LASTEXITCODE) { throw "Shared engine build failed" }
-$env:CLASHLITE_CONCORD_SHA256 = (Get-FileHash .local/shared/concord).Hash.ToLowerInvariant()
-python scripts/android.py prepare --abi arm64-v8a --concord .local/shared/concord --compact-geo
-if ($LASTEXITCODE) { throw "Bundle preparation failed" }
-python scripts/android.py build --abi arm64-v8a --out .local/shared-apk
+$core = '-PclashLiteSharedCore=.local/shared/libconcord.so'
+& .\android\gradlew.bat -p android $core '-PclashLiteMinApi=26' '-PclashLiteMeasureDev=true' :app:assembleMeasure
+if ($LASTEXITCODE) { throw "Measure" }
+Copy-Item -LiteralPath android/app/build/outputs/apk/measure/app-measure.apk -Destination .local/measure-arm64.apk
+$digest = python -c "import hashlib,zipfile;print(hashlib.sha256(zipfile.ZipFile('.local/measure-arm64.apk').read('lib/arm64-v8a/libconcord_mobile.so')).hexdigest())"
+if ($LASTEXITCODE) { throw "Library digest" }
+& .\android\gradlew.bat -p android $core "-PclashLiteSharedDigest=$digest" '-PclashLiteUpgradeCode=8' :app:assembleRelease :app:lintRelease
+if ($LASTEXITCODE) { throw "Candidate" }
 ```
 
-若已编译共享库，可用 `--library PATH_TO_LIBCONCORD_MOBILE_SO` 替代 `--source` 单独构建启动器。CLI 摘要只覆盖启动器，需另存共享库与 APK 摘要。压缩 Geo 采用 CLB1 标记、四字节大端原始长度和 Brotli 数据。应用限制展开大小为 64 MiB，再按原始资源摘要验证，验证完成后才替换文件。普通包也支持未压缩资源。
+未签名包在 `android/app/build/migration/arm64-v8a/outputs/apk/release/`。签名后对照 0.1.2 及上一正式版，复核包名、版本码、最低系统版本、证书、资源、ABI、对齐和最终摘要。不得向外分发未签名包、测量包或独立迁移测试包。
 
-分别复测首次启动、旧数据目录重启、离线 Geo、订阅校验、脚本扩展、普通 VPN、按应用分流和双栈 DNS。通过前保留默认构建路径。实验和常规构建共用 AAR 目录，切换前重新运行 prepare，避免串包。
+### 0.6.2 本地构建矩阵
+
+| 状态 | 复核点 | 结果 |
+| --- | --- | --- |
+| [x] | R01 本地 | Gradle 测量变体。每包仅含指定 ABI，逐包核对名称、版本、启动 Activity、DEX、JNI、Geo、R8、基准配置、签名、16 KiB 对齐及 SHA-256。工作流 YAML、13 个 Shell 代码块和 6 种架构输入在本地检查通过 |
+| [ ] | R01 远程 | 本轮未触发 GitHub Actions |
+| [x] | R04 静态 | 三种架构的 API 26 包逐级对照 Android 8.0、8.1、9、10，缺失必需导入均为 0，无 ELF TLS 或过高的编译版本。ARM64 测量包 Lint 为 0 错误、10 警告 |
+| [ ] | R04 设备 | Android 8.0、8.1、9 的首次启动、系统授权、JNI 加载和 TUN 回包待真机。静态扫描每包列出 379 处高版本引用，包含 Compose 和 R8 合并的调用点，不能据此认定全部路径可运行 |
+
+| ABI | 最低 API | 原生库数 | Dev APK 字节 | SHA-256 前 12 位 |
+| --- | --- | --- | --- | --- |
+| arm64-v8a | 26 | 6 | 26,268,968 | `3686b501f3fe` |
+| arm64-v8a | 29 | 7 | 27,990,095 | `47e4ad0e64ff` |
+| armeabi-v7a | 26 | 6 | 23,417,896 | `84a83c5b8520` |
+| armeabi-v7a | 29 | 7 | 25,119,229 | `fd35ce58c918` |
+| x86_64 | 26 | 6 | 27,406,930 | `822625a115f8` |
+| x86_64 | 29 | 7 | 29,133,134 | `374ceb9f4fb9` |
+
+API 26–28 由 Concord 直接接管 TUN，保留系统 VPN 的按应用包含与排除。逐连接包名匹配从 API 29 起支持，旧系统不能新增这类规则。已有需要包名或 UID 的规则会提示能力不足，避免静默改变出口。升级文件在 API 26、27 读旧版签名字段，API 28 起读当前签名者。
 
 ### Compose 单架构与低版本复核
 
@@ -154,7 +201,7 @@ foreach ($mode in 'twin', 'shared') {
 
 两包相差 17,926,012 字节。逐项解压后仅 CLI、移动内核、含摘要的 Rust 桥及两份 Geo 不同。DEX、界面资源、Baseline Profile 和元数据匹配。两份 CLB1 均通过 Rust 原始数据比对。APK SHA-256 依次为 `3a6866bc2561a1e005c062c7ba4af573aa6dd6f5d086ac832aec41903d1a056a`、`e89286a8c54e5d0db75244b9b94b4f9f40b3f39d2312b45594921a68910680c9`。
 
-共享库在此路径仅供 Dev 对照。切回日常构建时移除测量参数并重新执行 `:app:assembleDebug`。首次加载、CLI 配置校验、JNI 启停、迁移、应用分流与重连均需在真机复核。正式版体积另计。
+表中共享库样本只作 Dev 对照。切回日常构建时移除测量参数并重新执行 `:app:assembleDebug`。首次加载、CLI 配置校验、JNI 启停、迁移、应用分流与重连均需在真机复核。正式版体积另计。
 
 ### Dev 二次压缩
 

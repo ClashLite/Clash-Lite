@@ -24,11 +24,17 @@ val concordCli = providers.gradleProperty("clashLiteConcord").orNull?.let {
 val upgradeCode = providers.gradleProperty("clashLiteUpgradeCode").orNull?.toInt()?.also {
     require(it in 8..2_100_000_000) { "Upgrade versionCode must be greater than 7" }
 }
-// Use one experimental Dev APK on Android 8.0, 8.1 and 9. Production still requires API 29.
-val runtimeApi = providers.gradleProperty("clashLiteMinApi").orNull?.toInt() ?: 29
-require(runtimeApi == 29 || (upgradeCode == null && runtimeApi == 26)) {
-    "Only the isolated Dev build supports the API 26 experiment"
+if (upgradeCode != null) {
+    // Never let a later incremental Dev task reuse release-only JNI inputs.
+    // AIDL writes the path verbatim into Java comments. On Windows a folder
+    // beginning with lowercase u can become an invalid Unicode escape.
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/migration/$runtimeAbi"))
 }
+// Preserve the API 26 floor of 0.1.x on upgrades. A 29-only APK would still
+// be offered by old clients, which filter updates by channel and ABI only.
+val runtimeApi = providers.gradleProperty("clashLiteMinApi").orNull?.toInt()
+    ?: if (upgradeCode != null) 26 else 29
+require(runtimeApi == 29 || runtimeApi == 26) { "Unsupported minimum API" }
 // Side-by-side size measurements use the Dev application ID and Android debug
 // certificate. The shared runtime path is opt-in, never inferred from disk.
 val measureDev = providers.gradleProperty("clashLiteMeasureDev").orNull?.toBooleanStrict() ?: false
@@ -37,7 +43,19 @@ val sharedCore = providers.gradleProperty("clashLiteSharedCore").orNull?.let {
 }
 require(sharedCore == null || concordCli == null) { "Select one Concord source" }
 require(!measureDev || upgradeCode == null) { "Dev measurements cannot use the upgrade identity" }
-require(sharedCore == null || measureDev) { "Shared Concord requires -PclashLiteMeasureDev=true" }
+require(upgradeCode == null || (runtimeApi == 26 && sharedCore != null)) {
+    "0.1.x upgrades require API 26 and the verified shared Concord runtime"
+}
+val sharedDigest = providers.gradleProperty("clashLiteSharedDigest").orNull
+// An explicit shared library can also exercise the migration runtime in
+// debuggable Dev without changing its package ID, certificate or update source.
+if (sharedCore != null && upgradeCode != null) {
+    require(sharedDigest != null && Regex("[0-9a-f]{64}").matches(sharedDigest)) {
+        "Pass the SHA-256 of libconcord_mobile.so from the matching Dev APK"
+    }
+} else {
+    require(sharedDigest == null) { "A measured digest is only used for a shared upgrade" }
+}
 val clientVersion = rootDir.parentFile.resolve("Cargo.toml").readLines()
     .dropWhile { it.trim() != "[workspace.package]" }.first { it.startsWith("version = ") }
     .substringAfter('=').trim().removeSurrounding("\"")
@@ -163,18 +181,30 @@ val prepareEngine by tasks.registering(Exec::class) {
         "--output", layout.buildDirectory.dir("generated/engine").get().asFile)
     if (upgradeCode != null) args("--upgrade-code", upgradeCode.toString())
     if (sharedCore != null) args("--shared-core", sharedCore)
+    if (sharedDigest != null) args("--shared-digest", sharedDigest)
     if (concordCli != null) args("--concord", concordCli)
 }
 tasks.named("preBuild") { dependsOn(prepareEngine, androidAssets, androidFlags) }
 
-val devVariant = if (measureDev) "measure" else "debug"
-val variantSuffix = devVariant.replaceFirstChar { it.uppercase() }
-val verifyDevRuntime by tasks.registering(Exec::class) {
-    dependsOn("package$variantSuffix")
-    workingDir(rootDir.parentFile)
-    commandLine(providers.gradleProperty("python").orElse("python").get(), "scripts/android_compose.py",
-        "--abi", runtimeAbi, "--min-api", runtimeApi.toString(),
-        "--output", layout.buildDirectory.dir("generated/engine").get().asFile,
-        "--verify-apk", layout.buildDirectory.file("outputs/apk/$devVariant/app-$devVariant.apk").get().asFile)
+// Check the final manifest and archive of each enabled variant, including
+// unsigned migration candidates. Only a later signing step may distribute one.
+val variants = when {
+    upgradeCode != null -> listOf("release")
+    measureDev -> listOf("measure")
+    else -> listOf("debug", "release")
 }
-tasks.matching { it.name == "assemble$variantSuffix" }.configureEach { dependsOn(verifyDevRuntime) }
+for (variant in variants) {
+    val suffix = variant.replaceFirstChar { it.uppercase() }
+    val filename = if (variant == "release") "app-release-unsigned.apk" else "app-$variant.apk"
+    val verifyRuntime = tasks.register<Exec>("verify${suffix}Runtime") {
+        dependsOn("package$suffix")
+        workingDir(rootDir.parentFile)
+        commandLine(providers.gradleProperty("python").orElse("python").get(), "scripts/android_compose.py",
+            "--abi", runtimeAbi, "--min-api", runtimeApi.toString(), "--version", clientVersion,
+            "--output", layout.buildDirectory.dir("generated/engine").get().asFile,
+            "--verify-apk", layout.buildDirectory.file("outputs/apk/$variant/$filename").get().asFile)
+        if (upgradeCode != null) args("--upgrade-code", upgradeCode.toString())
+        if (variant != "debug") args("--minified")
+    }
+    tasks.matching { it.name == "assemble$suffix" }.configureEach { dependsOn(verifyRuntime) }
+}

@@ -41,10 +41,20 @@ class ThemeTest {
         for (dark in listOf(false, true)) {
             for (accent in listOf(0L, 0xff000000, 0xffffffff, 0xffec4899, 0xff00bcdf)) {
                 val scheme = liteColors(dark, accent.toInt())
+                assertEquals(scheme.fieldFill(true), scheme.canvasChoice(false))
+                assertEquals(scheme.primaryContainer, scheme.canvasChoice(true))
                 val normal = scheme.selectColors(true, false)
                 val active = scheme.selectColors(true, true)
                 val disabled = scheme.selectColors(false, false)
-                assertEquals(scheme.primaryContainer, normal.second)
+                for (canvas in listOf(true, false)) {
+                    val field = scheme.fieldFill(canvas)
+                    val selection = scheme.selectColors(true, false, canvas)
+                    assertEquals(if (canvas) scheme.surface else scheme.surfaceContainerLow, field)
+                    assertEquals(field, selection.second)
+                    assertEquals(scheme.onSurface, selection.first)
+                    assertTrue(field != scheme.selectColors(true, true, canvas).second)
+                    assertEquals(field, scheme.selectColors(false, true, canvas).second)
+                }
                 assertEquals(disabled, scheme.selectColors(false, true))
                 assertEquals(scheme.surfaceContainerLow, disabled.second)
                 val pairs = TagTone.entries.map { scheme.tagColors(it) } + listOf(normal, active, disabled)

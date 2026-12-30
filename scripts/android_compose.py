@@ -11,7 +11,8 @@ import zipfile
 
 import android_compact
 from android import (
-    ABI_TARGETS, CONCORD_AAR, LAST_RELEASE_CODE, SHARED_JNI_SYMBOLS, ROOT,
+    ABI_TARGETS, CONCORD_AAR, DEV_PACKAGE, HEV_AAR, LAST_RELEASE_CODE, SHARED_JNI_SYMBOLS, ROOT,
+    UPGRADE_PACKAGE, checked_hev_aar, find_build_tool,
     find_readelf, resolve_sdk_and_ndk, verify_concord_binary, package_runtime,
     _read_geodata_lock, package_geodata_aar, sha256_file, validate_android_concord_elf,
 )
@@ -115,9 +116,50 @@ def check_payload(bundle: zipfile.ZipFile, min_api: int) -> None:
             raise SystemExit(f"Geo digest differs from geodata.lock: {name}")
 
 
-def verify_packaged(output: Path, apk: Path, abi: str = ABI, min_api: int = 29) -> None:
+def check_manifest(badging: str, abi: str, minimum: int, version: str,
+                   upgrade_code: int | None, *, minified: bool) -> None:
+    """Read the packaged manifest, not just the intended Gradle variant."""
+    package = DEV_PACKAGE if upgrade_code is None else UPGRADE_PACKAGE
+    identity = re.findall(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
+    if identity != [(package, str(5 if upgrade_code is None else upgrade_code), version)]:
+        raise SystemExit("Unexpected Compose package name, versionCode or versionName")
+    for field, value in (("sdkVersion", str(minimum)), ("targetSdkVersion", "36"),
+                         ("native-code", abi)):
+        if re.findall(rf"^{field}:\s*'(.+)'[ \t]*$", badging, re.M) != [value]:
+            raise SystemExit(f"Unexpected Compose {field}")
+    if re.findall(r"^launchable-activity: name='([^']+)'", badging, re.M) != ["app.clashlite.MainActivity"]:
+        raise SystemExit("Missing or ambiguous Compose launcher")
+    if (minified or upgrade_code is not None) and "application-debuggable" in badging.splitlines():
+        raise SystemExit("Minified Compose APK is debuggable")
+    installer = "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" in badging
+    if installer != (upgrade_code is not None):
+        raise SystemExit("Unexpected package installation permission")
+
+
+def check_profiles(bundle: zipfile.ZipFile) -> None:
+    for suffix, magic in (("prof", b"pro\0"), ("profm", b"prm\0")):
+        name = "assets/dexopt/baseline." + suffix
+        if bundle.namelist().count(name) != 1:
+            raise SystemExit(f"Expected exactly one {name}")
+        info = bundle.getinfo(name)
+        with bundle.open(info) as src:
+            header = src.read(8)
+        if (info.compress_type != zipfile.ZIP_STORED or info.file_size <= 8 or
+                not header.startswith(magic) or not header[4:7].isdigit() or header[7:] != b"\0"):
+            raise SystemExit(f"Invalid packaged baseline profile: {name}")
+
+
+def verify_packaged(output: Path, apk: Path, abi: str = ABI, min_api: int = 29, *,
+                    version: str | None = None, upgrade_code: int | None = None, minified: bool = False) -> None:
     """AGP must not rewrite the binaries after Rust has pinned the engine digest."""
+    if version is not None:
+        sdk, _ = resolve_sdk_and_ndk()
+        badging = subprocess.check_output([find_build_tool(sdk, "aapt"), "dump", "badging", apk],
+                                          text=True, encoding="utf-8", errors="replace")
+        check_manifest(badging, abi, min_api, version, upgrade_code, minified=minified)
     with zipfile.ZipFile(apk) as bundle:
+        if minified or upgrade_code is not None:
+            check_profiles(bundle)
         check_payload(bundle, min_api)
         entries = bundle.namelist()
         native = [e for e in entries if e.startswith("lib/") and e.endswith(".so")]
@@ -144,9 +186,10 @@ def engine_environment(source: dict[str, str], upgrade_code: int | None) -> dict
     return {**source, "CLASHLITE_OFFICIAL_RELEASE": "1" if upgrade_code is not None else "0"}
 
 
-def engine_toolchain(tools: Path, min_api: int, upgrade_code: int | None, abi: str = ABI) -> dict[str, str]:
-    if min_api != 29 and not (min_api == 26 and upgrade_code is None):
-        raise SystemExit("Only the isolated Compose Dev supports the API 26 experiment")
+def engine_toolchain(tools: Path, min_api: int, upgrade_code: int | None, abi: str = ABI, *,
+                     shared_runtime: bool = False) -> dict[str, str]:
+    if min_api != 29 and not (min_api == 26 and (upgrade_code is None or shared_runtime)):
+        raise SystemExit("API 26 upgrades require a verified shared Concord runtime")
     target, prefix = ABI_TARGETS[abi]
     key = target.replace("-", "_")
     suffix = ".cmd" if os.name == "nt" else ""
@@ -173,7 +216,9 @@ def compact_geo(output: Path) -> None:
 
 
 def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: int | None,
-                   abi: str = ABI, concord: Path | None = None) -> Path:
+                   abi: str = ABI, concord: Path | None = None, *, shared_digest: str | None = None) -> Path:
+    if shared_digest is not None and (shared is None or upgrade_code is None):
+        raise SystemExit("A measured digest requires a shared upgrade build")
     if concord is not None:
         if shared is not None:
             raise SystemExit("Select one Concord source")
@@ -183,19 +228,23 @@ def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: in
         return archive
     if shared is None:
         return CONCORD_AAR
-    if upgrade_code is not None:
-        raise SystemExit("The shared engine experiment is limited to the isolated Dev")
+    # Official builds must reuse the exact library tested in the matching Dev APK.
+    if upgrade_code is not None and (not re.fullmatch(r"[0-9a-f]{64}", shared_digest or "")
+                                     or sha256_file(shared) != shared_digest):
+        raise SystemExit("Shared Concord must match the measured Dev library SHA-256")
     # Reuse the NSH CLI launcher, JNI bridge and export checks. All generated
     # paths are private to this invocation. Never overwrite android/libs.
     linked = stage / "linked"
     android_compact.link(shared.resolve(strict=True), linked, abi, ndk)
+    if shared_digest is not None and sha256_file(linked / "libconcord.so") != shared_digest:
+        raise SystemExit("Shared Concord changed while staging the runtime")
     archive = stage / "shared.aar"
     package_runtime(linked / "concord", abi, ndk, out_aar=archive)
     return archive
 
 
 def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shared: Path | None = None,
-          abi: str = ABI, concord: Path | None = None) -> None:
+          abi: str = ABI, concord: Path | None = None, *, shared_digest: str | None = None) -> None:
     if shared is None and concord is None and not CONCORD_AAR.is_file():
         raise SystemExit("Prepare Concord, Geo and hev inputs with scripts/android.py prepare first")
     _, ndk = resolve_sdk_and_ndk()
@@ -205,11 +254,13 @@ def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shar
     tools = readelf.parent
     target, prefix = ABI_TARGETS[abi]
     suffix = ".exe" if os.name == "nt" else ""
-    compilers = engine_toolchain(tools, min_api, upgrade_code, abi)
+    if min_api >= 29:
+        checked_hev_aar(HEV_AAR)
+    compilers = engine_toolchain(tools, min_api, upgrade_code, abi, shared_runtime=shared is not None)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp)
-        archive = engine_archive(stage, ndk, shared, upgrade_code, abi, concord)
+        archive = engine_archive(stage, ndk, shared, upgrade_code, abi, concord, shared_digest=shared_digest)
         with zipfile.ZipFile(archive) as bundle:
             for lib in PREBUILT:
                 entry = f"jni/{abi}/{lib}"
@@ -220,6 +271,8 @@ def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shar
                 checksum = verify_concord_binary(stage / lib, abi, ndk)
                 if lib == "libconcord.so":
                     digest = checksum
+                if lib == "libconcord_mobile.so" and shared_digest is not None and checksum != shared_digest:
+                    raise SystemExit("Packaged Concord differs from the measured Dev library")
         env = engine_environment(dict(os.environ), upgrade_code)
         env.update({
             "CLASHLITE_CONCORD_SHA256": digest,
@@ -256,17 +309,22 @@ if __name__ == "__main__":
     parser.add_argument("--abi", default=ABI, choices=tuple(ABI_TARGETS))
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--verify-apk", type=Path)
-    actions.add_argument("--compact-geo", action="store_true", help="Write a separate AAR for Dev measurement")
+    actions.add_argument("--compact-geo", action="store_true", help="Write a separate AAR from the locked Geo inputs")
     actions.add_argument("--concord", type=Path, help="Target ABI CLI with sibling libconcord.so")
     actions.add_argument("--shared-core", type=Path, help="Trusted local CLI + JNI library from android_compact.py")
     parser.add_argument("--upgrade-code", type=int, help="Explicit official identity for an unsigned upgrade candidate")
+    parser.add_argument("--shared-digest", help="SHA-256 of the measured libconcord_mobile.so for an upgrade")
     parser.add_argument("--min-api", type=int, choices=(26, 29), default=29)
+    parser.add_argument("--version", help="Expected version name when verifying the packaged manifest")
+    parser.add_argument("--minified", action="store_true", help="Check packaged Baseline Profiles")
     args = parser.parse_args()
     if args.compact_geo:
         if args.upgrade_code is not None:
             raise SystemExit("Geo experiment is limited to the isolated Dev")
         compact_geo(args.output)
     elif args.verify_apk:
-        verify_packaged(args.output, args.verify_apk, args.abi, args.min_api)
+        verify_packaged(args.output, args.verify_apk, args.abi, args.min_api,
+                        version=args.version, upgrade_code=args.upgrade_code, minified=args.minified)
     else:
-        build(args.output, args.upgrade_code, args.min_api, args.shared_core, args.abi, args.concord)
+        build(args.output, args.upgrade_code, args.min_api, args.shared_core, args.abi, args.concord,
+              shared_digest=args.shared_digest)

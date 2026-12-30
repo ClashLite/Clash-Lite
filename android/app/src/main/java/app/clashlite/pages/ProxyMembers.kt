@@ -158,7 +158,7 @@ private fun ProxyStep(name: String, index: Int, count: Int, group: Boolean, cont
             count - 1 -> R.string.overlay_end
             else -> R.string.overlay_pass
         })
-        NodeLabel(targetLabel(name), role, Modifier.weight(1f), maxLines = 3)
+        NodeLabel(targetLabel(name), role, Modifier.weight(1f), maxLines = 1)
         controls()
     }
 }

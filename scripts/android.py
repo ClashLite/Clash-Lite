@@ -41,7 +41,8 @@ VPN_JAR = ANDROID_LIBS_DIR / "clashlite-vpn.jar"
 HEV_AAR = ANDROID_LIBS_DIR / "hev-socks5-tunnel.aar"
 CONCORD_AAR = ANDROID_LIBS_DIR / "concord-bundle.aar"
 GEODATA_AAR = ANDROID_LIBS_DIR / "geodata-bundle.aar"
-HEV_URL = "https://github.com/heiher/hev-socks5-tunnel/releases/latest/download/hev-socks5-tunnel.aar"
+HEV_URL = "https://github.com/heiher/hev-socks5-tunnel/releases/download/2.21.0/hev-socks5-tunnel.aar"
+HEV_SHA256 = "1bbdf035cf1185bcff63a3c8396b4949cff8cf385023d3f4d16dff786902ad34"
 DEFAULT_SDK = Path.home() / "dev" / "android-sdk"
 GEO_SOURCE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/ad186cc553e5e0a9158cc2cb0174d50696516b9d"
 CONCORD_CA_URL = "https://curl.se/ca/cacert-2026-09-25.pem"
@@ -330,17 +331,26 @@ def verify_hev_aar(path: Path) -> list[str]:
     return sos
 
 
+def checked_hev_aar(path: Path) -> list[str]:
+    if sha256_file(path) != HEV_SHA256:
+        raise SystemExit("Tunnel AAR digest mismatch. Re-run prepare with the pinned input.")
+    return verify_hev_aar(path)
+
+
 def ensure_hev_aar() -> None:
     if HEV_AAR.is_file():
-        sos = verify_hev_aar(HEV_AAR)
+        sos = checked_hev_aar(HEV_AAR)
         print(f"Verified existing {HEV_AAR.relative_to(ROOT)}: {sos}")
         return
     ANDROID_LIBS_DIR.mkdir(parents=True, exist_ok=True)
     tmp = HEV_AAR.with_suffix(".aar.tmp")
     print(f"Downloading {HEV_URL}")
-    download_file(HEV_URL, tmp, timeout=120)
-    sos = verify_hev_aar(tmp)
-    tmp.replace(HEV_AAR)
+    try:
+        download_file(HEV_URL, tmp, timeout=120)
+        sos = checked_hev_aar(tmp)
+        tmp.replace(HEV_AAR)
+    finally:
+        tmp.unlink(missing_ok=True)
     print(f"Downloaded {HEV_AAR.relative_to(ROOT)}: {sos}")
 
 

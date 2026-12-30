@@ -60,7 +60,7 @@
 
 ## 0.6.2 真机与构建复核
 
-M261DB，Android 17，ARM64。只在独立 Dev 与 QA 包内使用合成数据。图号和日志名为本地验收记录。
+M261DB 和 24129PN74C，Android 17，ARM64。只在独立 Dev 与 QA 包内使用合成数据。图号和日志名为本地验收记录，前缀 second 表示第二台手机。
 
 | 状态 | 编号 | 本轮结果 |
 | --- | --- | --- |
@@ -68,6 +68,14 @@ M261DB，Android 17，ARM64。只在独立 Dev 与 QA 包内使用合成数据�
 | [x] | M07 | 通过订阅页导入两个同名回环地址。137,672 字节 YAML 另存本地后摘要和末尾标记一致，三份配置分别切换，冷启仍选中第二个远程来源。点眼睛后退到后台，重开操作页链接恢复遮蔽。1 分钟更新在熄屏期间实际请求，写入时间推进 60 秒，服务进程和测试 VPN 未变。关闭间隔后不再请求。见 m07-lock-due-1798620683、m07-remask、m07-select-local、m07-select-long、m07-restarted。 |
 | [x] | 订阅抽屉 | 从订阅操作进入四个表单，实测取消与确认的可点击区域均为 240 × 144 像素。取消回到操作列表且点选行位置不变。滚动正文不关闭抽屉，下拉顶部把手可关闭。编辑表单两栏复核通过。另用独立合成表单检验 320 dp 宽、1.42 倍字号、英文深色下的选择器和按钮。见 `cs35-positions`、`cs35-main-bounds`、`cs35-filter-bounds`、`cs35-scroll-back`、`cs35-downclose`、`form35-en-scroll`。 |
 | [x] | 首页地球 | 未连接、无出口查询时，间隔约 2.5 秒同位置截图，球面区域有 59,133 个像素颜色通道变化超过 18，下方对照区域没有变化。查询、定位和暂停另有时钟单测。见 `globe-dev-a`、`globe-dev-b`。 |
+| [x] | R02 | 本地 0.6.2 ARM64 候选，包名 `app.clashlite`、版本码 8、最低 API 26。回读 0.1.2 与 0.1.4 发布资产摘要，分别验证版本码 5 → 8、7 → 8，证书与 0.1.2 一致。v2、v3 签名校验通过，未跟踪私钥。数据迁移另验。 |
+| [x] | R05 | 同一正式签名候选包 26,318,475 字节，满足 ≤ 30 MB。已核对 R8、资源压缩、单 ABI、两份基准配置、16 KiB 对齐、Geo 及 5 个运行库。详见[正式候选包](android-performance.md#062-正式候选包)。 |
+| [x] | M01 | 同名 QA Alpha 与 Beta 按包名分别指派。系统应用筛选、智能出口重选和取消通过。Beta 卸载后显示缺失，删除后重开仍为未设置。重装换 UID 后恢复识别。新下拉中清除再选 WebExit，不出现保存对话框，Alpha 保持 AppExit。两包各访问三个测试域名，回包分别为 90、91。见 `m01-missing`、`m01-return`、`m01-reinstalled`、`m01-row36`、`m01-clear36`、`m01-back36` 和 `m02-live-original`。 |
+| [x] | M02 | M261DB 卸载 Beta 后仅余 Alpha 且三路回包均为 90，启动时缺失的 Beta 重装后，新 UID 自动加入隧道，Alpha 与 Beta 各三路回包为 90、91。共享 UID 测试仅选 twinone，两个包均收到 90、91、92。24129PN74C 排除 Beta 后，系统仅在两个 QA 包中接管 Alpha，Beta 报告 bypass，Alpha 收到 90。测试前后网络编号一致，随后断开并恢复 QA 白名单。见 `m02-live-uid2-tun`、`m02-missing-after-tun`、`m02-missing-routes`、`m02-shared-vpn`、`second/m02-exclude-*`。 |
+| [x] | 应用分流选项 | 24129PN74C 的“系统应用”未选中为白底深字，选中为浅蓝底蓝字。在应用行打开节点列表，首次出现在下方，软键盘弹起后移到上方，滚动保留搜索框。搜索 QA-1200 并保存，Alpha 和 Beta 的三条回包分别为 91、90。见 second/m01-select-off、m01-select-on、m01-scroll-first、m01-lookup-ime、m01-lookup-end、m01-last-replies。 |
+| [x] | 节点单行 | Dev 02699c1e 覆盖安装后保留 QA-1200。长短名字在应用行文字均高 59 px，点击区均高 156 px，下拉项文字均高 78 px。节点页单列、双列各比较 QA-0003 与 QA-0004，文字均高 62 px。长名省略，完整值仍可搜索和指派。见 second/m01-line-final、m01-final-bounds、m01-menu-row-compare、m13-single-final、m13-double-final、m13-filter-final。 |
+| 部分 | M13 | 1,200 个节点分成 4 × 200、2 × 199 和其他地区 2 个。首屏计数 48/1200，选日本为 48/200，再搜美国 QA-1200 为 0/0，清除后为 48/1200。当前选中节点保持，重启后保留单列。见 second/m13-country、m13-japan、m13-japan-negative、m13-all-again、m13-initial-final。 |
+| 部分 | M04 | 未作过决定的新配置首次连接询问出口查询方式。“仅本次”遇到测试出口拒绝外网显示重试，再连不重复询问。见 second/m04-first、m04-once、m13-start。只在合成环境验证，未向外部服务发送个人地址。 |
 
 ## 验证样本与环境
 

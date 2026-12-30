@@ -294,9 +294,9 @@ internal fun PingButton(client: ServiceClient, group: String, node: String? = nu
 }
 
 @Composable
-private fun NodeName(node: Server, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+private fun NodeName(node: Server, modifier: Modifier = Modifier) {
     NodeLabel(flaggedNodeLabel(node.name, node.region), nodeDetails(groupType(node.kind), node.udp),
-        modifier, node.selected, node.favorite, maxLines)
+        modifier, node.selected, node.favorite, maxLines = 1)
 }
 
 // 节点卡片、分组和代理链沿用同一套标题和辅助行，避免继承正文的额外字距。
@@ -476,7 +476,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
                     }.heightIn(min = 46.dp).padding(vertical = 6.dp, horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     RegionBadge(node.region)
-                    NodeName(node, Modifier.weight(1f), maxLines = 2)
+                    NodeName(node, Modifier.weight(1f))
                     if (target == node.name) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
                     else DelayLabel(node.ms)
                 }

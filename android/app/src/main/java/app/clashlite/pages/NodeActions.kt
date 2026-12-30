@@ -79,7 +79,7 @@ internal fun NodeFilters(
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     LiteSheet(page.group, close) {
         SettingRow(groupType(page.kind), page.current.takeIf(String::isNotBlank),
-            R.drawable.ic_layers) {
+            R.drawable.ic_layers, detailLines = 1) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (page.fixed) LiteTool(restore) { Text(tr(R.string.node_unpin)) }
                 if (!page.empty) PingButton(client, page.group)

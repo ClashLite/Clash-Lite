@@ -86,7 +86,6 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
         }
         return
     }
-    val exit = rememberExit(client)
     val blocked = state.nodeEntryNotice(client.ready)?.let { tr(it) }
     var expanded by remember(state.id, state.mode, blocked) { mutableStateOf(false) }
     var traffic by remember { mutableStateOf(false) }
@@ -98,6 +97,7 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
         val stop = { foreground = false }
         stop
     }
+    val exit = rememberExit(client, foreground)
     val motionActive = client.ready && foreground && !expanded && !traffic && LocalWindowInfo.current.isWindowFocused
     val pulse = if (state.connected && motionActive) {
         rememberInfiniteTransition(label = "home").animateFloat(0f, 1f,
