@@ -90,6 +90,7 @@ struct DisplayRow {
     open: bool,
 }
 
+#[cfg(test)]
 fn matching_rows<'a>(
     entries: impl Iterator<Item = (u64, u64, &'a str, &'a str)>,
     accepts: impl Fn(&str) -> bool,
@@ -341,36 +342,35 @@ impl LogViewCache {
                 });
             if can_append {
                 let retained = retained.unwrap();
-                if let Some(view) = &self.view {
-                    if view.core == core
-                        && view.query == query
-                        && view.level_key == level_key
-                        && view.ascending == ascending
-                        && view.limit == limit
-                    {
-                        let new_matches: Vec<(u64, LogRow)> = entries[..appended_len]
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(idx, &(time, level, text))| {
-                                let candidate = CachedEntry {
-                                    id: head.wrapping_sub(idx as u64),
-                                    time,
-                                    level: level.to_owned(),
-                                    text: text.to_owned(),
-                                    lower: text.to_lowercase(),
-                                };
-                                entry_matches_view(core, level_key, query, &candidate).then_some((
-                                    candidate.id,
-                                    (time, level.to_owned(), text.to_owned()),
-                                ))
-                            })
-                            .collect();
-                        let evicted_matches = src.entries[retained..]
-                            .iter()
-                            .filter(|e| entry_matches_view(core, level_key, query, e))
-                            .count();
-                        delta = Some((new_matches, evicted_matches));
-                    }
+                if let Some(view) = &self.view
+                    && view.core == core
+                    && view.query == query
+                    && view.level_key == level_key
+                    && view.ascending == ascending
+                    && view.limit == limit
+                {
+                    let new_matches: Vec<(u64, LogRow)> = entries[..appended_len]
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, &(time, level, text))| {
+                            let candidate = CachedEntry {
+                                id: head.wrapping_sub(idx as u64),
+                                time,
+                                level: level.to_owned(),
+                                text: text.to_owned(),
+                                lower: text.to_lowercase(),
+                            };
+                            entry_matches_view(core, level_key, query, &candidate).then_some((
+                                candidate.id,
+                                (time, level.to_owned(), text.to_owned()),
+                            ))
+                        })
+                        .collect();
+                    let evicted_matches = src.entries[retained..]
+                        .iter()
+                        .filter(|e| entry_matches_view(core, level_key, query, e))
+                        .count();
+                    delta = Some((new_matches, evicted_matches));
                 }
                 let mut old = std::mem::take(&mut src.entries);
                 let evicted: Vec<CachedEntry> = old.drain(retained..).collect();
@@ -1423,6 +1423,7 @@ mod tests {
         assert_eq!(repeat_runs(&rows), vec![0..1, 1..3]);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn reference_model(
         core: bool,
         head: u64,
@@ -1456,6 +1457,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assert_parity(
         cache: &mut LogViewCache,
         core: bool,

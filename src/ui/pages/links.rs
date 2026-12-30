@@ -28,6 +28,7 @@ fn metric(flow: &Flow, index: usize) -> u64 {
         _ => 0,
     }
 }
+#[cfg(test)]
 fn matches_flow(flow: &Flow, q: &str) -> bool {
     [&flow.process, &flow.host, &flow.ip, &flow.chain, &flow.rule]
         .iter()
@@ -1075,6 +1076,8 @@ fn sparkline_handles_empty_flat_and_live_samples() {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn arc_flow(
     id: &str,
     host: &str,
@@ -1101,6 +1104,7 @@ fn arc_flow(
         ..Default::default()
     })
 }
+#[cfg(test)]
 fn baseline_ids(
     snapshot: &[std::sync::Arc<Flow>],
     q: &str,
@@ -1123,6 +1127,7 @@ fn baseline_ids(
     }
     filtered.iter().map(|f| f.id.clone()).collect()
 }
+#[cfg(test)]
 fn cached_ids(
     cache: &mut LinkViewCache,
     snapshot: &std::sync::Arc<Vec<std::sync::Arc<Flow>>>,
@@ -1137,6 +1142,7 @@ fn cached_ids(
         .map(|f| f.id.clone())
         .collect()
 }
+#[cfg(test)]
 fn parity_fixture() -> Vec<std::sync::Arc<Flow>> {
     vec![
         arc_flow(

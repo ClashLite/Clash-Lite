@@ -134,6 +134,7 @@ pub(super) fn poll_delay(snap: &Value) -> Option<Duration> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn should_poll(snap: &Value) -> bool {
     poll_delay(snap).is_some()
 }

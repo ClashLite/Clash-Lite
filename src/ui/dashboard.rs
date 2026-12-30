@@ -177,12 +177,11 @@ fn traffic(i: Inputs) -> View {
         // stay pixel-identical under the same theme and colors, so later idle
         // ticks skip redrawing to keep idle CPU and GPU churn at 0.
         let idle = visible_len == 0 || (all_zero && visible_len == visible);
-        if idle {
-            if let Some((prev_key, drawing)) = &*last_chart.borrow() {
-                if *prev_key == key {
-                    return drawing.clone();
-                }
-            }
+        if idle
+            && let Some((prev_key, drawing)) = &*last_chart.borrow()
+            && *prev_key == key
+        {
+            return drawing.clone();
         }
         let drawing = traffic_drawing(&s.samples, secs, edge_rgb, accent_rgb, mint_rgb);
         *last_chart.borrow_mut() = Some((key, drawing.clone()));
