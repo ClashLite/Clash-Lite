@@ -72,7 +72,8 @@ pub(super) fn lookup(code: &str) -> Option<ImageSrc> {
 }
 
 fn raster(svg: &[u8]) -> Option<ImageSrc> {
-    let tree = usvg::Tree::from_data(svg, &usvg::Options::default()).ok()?;
+    let tree =
+        usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let mut pixmap = Pixmap::new(RASTER_W, RASTER_H)?;
     let sx = RASTER_W as f32 / tree.size().width();
     let sy = RASTER_H as f32 / tree.size().height();
