@@ -3479,7 +3479,8 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, _width: f32) {
     ui.container(
         Style::column()
             .w(Sizing::FILL)
-            .mb(6.0)
+            .h(136.0)
+            .mb(8.0)
             .rounded(tokens::CARD_RADIUS)
             .bg(pal.surface)
             .border(1.0, pal.edge.alpha(140.0 / 255.0))
@@ -3492,29 +3493,35 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, _width: f32) {
                     .absolute()
                     .right(0.0)
                     .top(0.0)
-                    .bottom(0.0)
                     .w(460.0)
+                    .h(136.0)
                     .overflow_hidden(),
             )
             .children(|ui| {
                 ui.image(bitmap)
-                    .size(460.0, Sizing::FILL)
+                    .size(460.0, 136.0)
                     .alt("about-scene".to_owned());
             });
         }
         // Seamless left fade: solid surface through 36%, then to transparent.
         ui.container(
-            Style::default().absolute().inset(0.0).bg_gradient(
-                Gradient::linear(90.0, pal.surface, pal.surface.alpha(0.0))
-                    .via(pal.surface)
-                    .via_at(0.36),
-            ),
+            Style::default()
+                .absolute()
+                .left(0.0)
+                .top(0.0)
+                .right(0.0)
+                .h(136.0)
+                .bg_gradient(
+                    Gradient::linear(90.0, pal.surface, pal.surface.alpha(0.0))
+                        .via(pal.surface)
+                        .via_at(0.36),
+                ),
         )
         .children(|_| {});
         ui.row()
             .w(Sizing::FILL)
+            .h(136.0)
             .px(24.0)
-            .py(22.0)
             .gap(20.0)
             .items_center()
             .children(|ui| {

@@ -930,7 +930,7 @@ fn render_card(
         // card in `context_menu`); later siblings paint and hit-test above.
         card_resp = Some(c::overlay_response(ui, &card.name, true, None));
         // Title + meta grouped tight (4px) like NSH.
-        ui.column().gap(4.0).children(|ui| {
+        ui.column().w(Sizing::FILL).gap(4.0).children(|ui| {
             // Header: name (opens manage), active mark, refresh icon, overflow menu.
             ui.row()
                 .w(Sizing::FILL)

@@ -1987,26 +1987,30 @@ fn node_card(
                 name_response = Some(resp);
             });
             // Bottom: kind / chain tag / UDP + favorite + delay badge.
-            ui.row().gap(6.0).items_center().children(|ui| {
-                ui.text(kind.clone())
-                    .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.muted);
-                if is_chain {
-                    c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
-                }
-                if udp {
-                    ui.text("UDP".to_owned())
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(6.0)
+                .items_center()
+                .children(|ui| {
+                    ui.text(kind.clone())
                         .text_size(tokens::TEXT_CAPTION)
                         .text_color(pal.muted);
-                } else if is_chain {
-                    ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.muted);
-                }
-                ui.spacer();
-                fav_button(ui, app, pal, ctx, n);
-                delay_badge(ui, pal, ctx, n, running);
-            });
+                    if is_chain {
+                        c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
+                    }
+                    if udp {
+                        ui.text("UDP".to_owned())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.muted);
+                    } else if is_chain {
+                        ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.muted);
+                    }
+                    ui.spacer();
+                    fav_button(ui, app, pal, ctx, n);
+                    delay_badge(ui, pal, ctx, n, running);
+                });
         });
     });
     if let Some(resp) = &name_response {

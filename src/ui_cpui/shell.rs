@@ -121,13 +121,15 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                     .pb(20.0)
                             };
                             ui.container(pad).children(|ui| {
-                                ui.container(
+                                let col = if app.page == Page::Settings {
+                                    Style::column().w(Sizing::FILL).gap(0.0)
+                                } else {
                                     Style::column()
                                         .w(Sizing::FILL)
                                         .max_w(tokens::CONTENT_MAX_WIDTH)
-                                        .gap(12.0),
-                                )
-                                .children(|ui| {
+                                        .gap(12.0)
+                                };
+                                ui.container(col).children(|ui| {
                                     pages::render(ui, app, pal);
                                 });
                             });
