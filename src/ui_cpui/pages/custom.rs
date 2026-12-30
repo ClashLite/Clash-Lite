@@ -1584,7 +1584,7 @@ mod tests {
         with_state(|s| *s = UiState::default());
         let _ = clashlite::session::groups();
         // Seed the session snapshot so candidates include concrete nodes.
-        let _ = clashlite::session::note_groups(Ok(snap(&["cpui-node-a", "cpui-node-b"], &[])));
+        clashlite::session::note_groups(Ok(snap(&["cpui-node-a", "cpui-node-b"], &[])));
         let mut status = Status::default();
         status.library.cards = vec![Card {
             draft: None,
