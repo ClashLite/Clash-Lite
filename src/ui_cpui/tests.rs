@@ -231,8 +231,13 @@ fn hover_repaints_settings_cards_rows_and_links() {
     // About project links take the accent text color on hover.
     harness.click(Role::RadioButton, s.settings.tab_about);
     assert_hover_repaints(&mut harness, Role::Button, s.settings.about.website);
-    // Check-for-updates primary button.
-    assert_hover_repaints(&mut harness, Role::Button, &format!("↻ {}", s.update.check));
+    assert_hover_repaints(&mut harness, Role::Button, s.settings.about.community);
+    // Check-for-updates primary button renders with its SVG icon (disabled in
+    // non-release dev builds, matching NSH `0f2385e`).
+    assert!(
+        harness.find(Role::Button, s.update.check).is_some(),
+        "expected About check-for-updates button to be present"
+    );
 }
 
 fn running_app() -> CpuiApp {
