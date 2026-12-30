@@ -863,8 +863,64 @@ fn group_keycap(
         })
 }
 
-/// Memoized `(member fingerprint, region counts)` for [`group_board`].
-type RegionsCache = std::rc::Rc<std::cell::RefCell<Option<(u64, Vec<(String, usize)>)>>>;
+// Each board owns a fixed group. Keep only a weak reference so an old
+// delay snapshot cannot keep its node map alive between searches.
+#[derive(Default)]
+struct RegionsCache {
+    snapshot: std::sync::Weak<Snapshot>,
+    counts: Vec<(String, usize)>,
+}
+
+impl RegionsCache {
+    fn get(&mut self, snapshot: &Arc<Snapshot>, group: &Group) -> &[(String, usize)] {
+        let key = Arc::downgrade(snapshot);
+        if !self.snapshot.ptr_eq(&key) {
+            self.counts = group_regions(group, &snapshot.nodes).1;
+            self.snapshot = key;
+        }
+        &self.counts
+    }
+}
+
+#[test]
+fn region_counts_follow_snapshot_changes_between_searches() {
+    let group = Group {
+        members: (0..1000).map(|i| format!("HK-{i:04}")).collect(),
+        ..Default::default()
+    };
+    let mut snapshot = Arc::new(Snapshot {
+        nodes: group
+            .members
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    clashlite::proxy::Node {
+                        kind: "Shadowsocks".into(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let mut cache = RegionsCache::default();
+    let expected = group_regions(&group, &snapshot.nodes).1;
+    assert!(!expected.is_empty());
+    for _ in 0..50 {
+        assert_eq!(cache.get(&snapshot, &group), expected);
+    }
+    Arc::make_mut(&mut snapshot).nodes.insert(
+        group.members[0].clone(),
+        clashlite::proxy::Node {
+            kind: "Selector".into(),
+            ..Default::default()
+        },
+    );
+    let updated = group_regions(&group, &snapshot.nodes).1;
+    assert_ne!(expected, updated);
+    assert_eq!(cache.get(&snapshot, &group), updated);
+}
 
 fn group_board(
     i: Inputs,
@@ -1090,10 +1146,7 @@ fn group_board(
                 .child(test_btn),
         );
 
-    // Region counts depend only on member names/kinds, not on delays or
-    // filters, so memoize them by a member fingerprint: typing in the search
-    // box or toggling filters must not rescan every member on each keystroke.
-    let regions_cache: RegionsCache = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let regions_cache = std::cell::RefCell::new(RegionsCache::default());
     let region_state = region_bar::RegionBarState::new();
     let body = dynamic(move || {
         let g = source.group();
@@ -1118,29 +1171,7 @@ fn group_board(
             .get(&g.name)
             .map(|s| s.trim().to_lowercase())
             .unwrap_or_default();
-        let regions = {
-            use std::hash::{Hash, Hasher};
-            let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
-            // Kinds participate because region detection reads them too.
-            for member in &g.members {
-                member.hash(&mut fingerprint);
-                current_snap
-                    .nodes
-                    .get(member)
-                    .map_or("", |v| v.kind.as_str())
-                    .hash(&mut fingerprint);
-            }
-            let fingerprint = fingerprint.finish();
-            let mut cache = regions_cache.borrow_mut();
-            match cache.as_ref() {
-                Some((cached, regions)) if *cached == fingerprint => regions.clone(),
-                _ => {
-                    let (_, regions) = group_regions(g, &current_snap.nodes);
-                    *cache = Some((fingerprint, regions.clone()));
-                    regions
-                }
-            }
-        };
+        let regions = regions_cache.borrow_mut().get(&current_snap, g).to_vec();
         let region = i
             .group_regions
             .get()
