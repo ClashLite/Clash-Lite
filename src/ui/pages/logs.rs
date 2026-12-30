@@ -77,12 +77,12 @@ fn core_level_label(mask: u8, all_label: &'static str) -> String {
 struct LogModel {
     counts: Vec<usize>,
     total: usize,
-    rows: Vec<LogRow>,
-    ids: Vec<u64>,
-    visible: Vec<DisplayRow>,
+    rows: std::sync::Arc<Vec<LogRow>>,
+    ids: std::sync::Arc<Vec<u64>>,
+    visible: std::sync::Arc<Vec<DisplayRow>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct DisplayRow {
     index: usize,
     key: u64,
@@ -142,11 +142,423 @@ fn count_levels<'a>(entries: impl IntoIterator<Item = &'a str>, levels: &[&str])
     counts
 }
 
-pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
-    dynamic(move || logs(i, rev))
+fn build_visible(
+    rows: &[LogRow],
+    ids: &[u64],
+    ascending: bool,
+    expanded: Option<u64>,
+) -> Vec<DisplayRow> {
+    let mut visible = Vec::with_capacity(rows.len());
+    for run in repeat_runs(rows) {
+        let key = ids[if ascending { run.start } else { run.end - 1 }];
+        let open = expanded == Some(key);
+        let count = run.len();
+        for (offset, index) in run.enumerate() {
+            if offset > 0 && !open {
+                break;
+            }
+            visible.push(DisplayRow {
+                index,
+                key,
+                count: if offset == 0 { count } else { 1 },
+                open,
+            });
+        }
+    }
+    visible
 }
 
-fn logs(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+/// Position 0 is the all-levels total; the rest follow `CORE_LEVELS` order
+/// for core logs and INFO/WARN/ERROR for app events.
+fn level_labels(core: bool) -> Vec<&'static str> {
+    if core {
+        vec!["", "DEBUG", "INFO", "WARN", "ERROR"]
+    } else {
+        vec!["", "INFO", "WARN", "ERROR"]
+    }
+}
+
+/// `level_key` is the core-level mask for core logs, the tab index otherwise.
+fn level_accepts(core: bool, level_key: u64, level: &str) -> bool {
+    if core {
+        (level_key as u8) & core_level_bit(level) != 0
+    } else {
+        match level_key {
+            0 => true,
+            1 => level == "INFO",
+            2 => level == "WARN",
+            3 => level == "ERROR",
+            _ => false,
+        }
+    }
+}
+
+fn bump_count(counts: &mut [usize], labels: &[&str], level: &str, delta: isize) {
+    if counts.is_empty() {
+        return;
+    }
+    for (idx, &label) in labels.iter().enumerate().skip(1) {
+        if level == label {
+            counts[idx] = (counts[idx] as isize + delta).max(0) as usize;
+            return;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CachedEntry {
+    id: u64,
+    time: u64,
+    level: String,
+    text: String,
+    lower: String,
+}
+
+#[derive(Default)]
+struct CachedSource {
+    core: bool,
+    head: u64,
+    arc_id: usize,
+    revision: u64,
+    /// Newest-first, mirroring the snapshot deque.
+    entries: Vec<CachedEntry>,
+    counts: Vec<usize>,
+}
+
+struct CachedView {
+    core: bool,
+    query: String,
+    level_key: u64,
+    ascending: bool,
+    limit: usize,
+    revision: u64,
+    total: usize,
+    rows: std::sync::Arc<Vec<LogRow>>,
+    ids: std::sync::Arc<Vec<u64>>,
+    expanded: Option<u64>,
+    visible: std::sync::Arc<Vec<DisplayRow>>,
+}
+
+/// Derived log view, reused while the snapshot is unchanged and updated
+/// from the cached per-entry data when entries are only appended (the
+/// common live case). Any other change falls back to a rescan of the
+/// cached entries, which never re-lowercases unchanged messages.
+#[derive(Default)]
+struct LogViewCache {
+    source: Option<CachedSource>,
+    view: Option<CachedView>,
+}
+
+fn cached_entry(id: u64, time: u64, level: &str, text: &str) -> CachedEntry {
+    CachedEntry {
+        id,
+        time,
+        level: level.to_owned(),
+        text: text.to_owned(),
+        lower: text.to_lowercase(),
+    }
+}
+
+fn rebuild_source(
+    src: &mut CachedSource,
+    core: bool,
+    head: u64,
+    arc_id: usize,
+    entries: &[(u64, &str, &str)],
+) {
+    let labels = level_labels(core);
+    src.counts = count_levels(entries.iter().map(|&(_, level, _)| level), &labels);
+    src.entries = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, &(time, level, text))| {
+            cached_entry(head.wrapping_sub(idx as u64), time, level, text)
+        })
+        .collect();
+    src.core = core;
+    src.head = head;
+    src.arc_id = arc_id;
+    src.revision += 1;
+}
+
+fn entry_matches_view(core: bool, level_key: u64, query: &str, entry: &CachedEntry) -> bool {
+    level_accepts(core, level_key, &entry.level)
+        && (query.is_empty() || entry.lower.contains(query))
+}
+
+impl LogViewCache {
+    /// `entries` is newest-first. `query` must already be trimmed and
+    /// lowercased, matching the search normalization at the call site.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve(
+        &mut self,
+        core: bool,
+        head: u64,
+        arc_id: usize,
+        entries: &[(u64, &str, &str)],
+        query: &str,
+        level_key: u64,
+        ascending: bool,
+        limit: usize,
+        expanded: Option<u64>,
+    ) -> LogModel {
+        let labels = level_labels(core);
+        let mut src = self.source.take().unwrap_or_default();
+        let mut changed = false;
+        // Appended-only delta, precomputed against the old view before the
+        // source cache mutates: new matches in newest-first (deque) order
+        // and how many evicted entries matched.
+        let mut delta: Option<(Vec<(u64, LogRow)>, usize)> = None;
+
+        let same_head_len = src.core == core
+            && src.head == head
+            && src.entries.len() == entries.len()
+            && src.counts.len() == labels.len();
+        if same_head_len
+            && src
+                .entries
+                .iter()
+                .zip(entries.iter())
+                .all(|(c, &(time, level, text))| {
+                    c.time == time && c.level == level && c.text == text
+                })
+        {
+            src.arc_id = arc_id;
+        } else if src.core == core && src.counts.len() == labels.len() {
+            let appended = head.wrapping_sub(src.head);
+            let appended_len = usize::try_from(appended).ok().unwrap_or(usize::MAX);
+            let retained = entries.len().checked_sub(appended_len);
+            let can_append = appended > 0
+                && retained.is_some_and(|retained| {
+                    retained > 0
+                        && retained <= src.entries.len()
+                        && src.entries[..retained]
+                            .iter()
+                            .zip(entries[appended_len..].iter())
+                            .all(|(c, &(time, level, text))| {
+                                c.time == time && c.level == level && c.text == text
+                            })
+                });
+            if can_append {
+                let retained = retained.unwrap();
+                if let Some(view) = &self.view {
+                    if view.core == core
+                        && view.query == query
+                        && view.level_key == level_key
+                        && view.ascending == ascending
+                        && view.limit == limit
+                    {
+                        let new_matches: Vec<(u64, LogRow)> = entries[..appended_len]
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, &(time, level, text))| {
+                                let candidate = CachedEntry {
+                                    id: head.wrapping_sub(idx as u64),
+                                    time,
+                                    level: level.to_owned(),
+                                    text: text.to_owned(),
+                                    lower: text.to_lowercase(),
+                                };
+                                entry_matches_view(core, level_key, query, &candidate).then_some((
+                                    candidate.id,
+                                    (time, level.to_owned(), text.to_owned()),
+                                ))
+                            })
+                            .collect();
+                        let evicted_matches = src.entries[retained..]
+                            .iter()
+                            .filter(|e| entry_matches_view(core, level_key, query, e))
+                            .count();
+                        delta = Some((new_matches, evicted_matches));
+                    }
+                }
+                let mut old = std::mem::take(&mut src.entries);
+                let evicted: Vec<CachedEntry> = old.drain(retained..).collect();
+                for entry in &evicted {
+                    bump_count(&mut src.counts, &labels, &entry.level, -1);
+                }
+                let mut fresh: Vec<CachedEntry> = entries[..appended_len]
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &(time, level, text))| {
+                        cached_entry(head.wrapping_sub(idx as u64), time, level, text)
+                    })
+                    .collect();
+                for entry in &fresh {
+                    bump_count(&mut src.counts, &labels, &entry.level, 1);
+                }
+                fresh.extend(old);
+                src.entries = fresh;
+                src.counts[0] = src.entries.len();
+                src.head = head;
+                src.arc_id = arc_id;
+                src.revision += 1;
+                changed = true;
+            } else {
+                rebuild_source(&mut src, core, head, arc_id, entries);
+                changed = true;
+            }
+        } else {
+            rebuild_source(&mut src, core, head, arc_id, entries);
+            changed = true;
+        }
+        let revision = src.revision;
+
+        let key_matches = self.view.as_ref().is_some_and(|view| {
+            view.core == core
+                && view.query == query
+                && view.level_key == level_key
+                && view.ascending == ascending
+                && view.limit == limit
+        });
+
+        let mut view = self.view.take().unwrap_or(CachedView {
+            core,
+            query: query.to_owned(),
+            level_key,
+            ascending,
+            limit,
+            revision: 0,
+            total: 0,
+            rows: std::sync::Arc::new(Vec::new()),
+            ids: std::sync::Arc::new(Vec::new()),
+            expanded: None,
+            visible: std::sync::Arc::new(Vec::new()),
+        });
+
+        if key_matches && !changed {
+            if view.expanded != expanded {
+                view.visible =
+                    std::sync::Arc::new(build_visible(&view.rows, &view.ids, ascending, expanded));
+                view.expanded = expanded;
+            }
+        } else if changed && key_matches {
+            if let Some((new_matches, evicted_matches)) = delta {
+                let old_total = view.total;
+                let incremental = if ascending {
+                    // Old rows must hold every remaining match to refill
+                    // from the front after eviction.
+                    evicted_matches == 0 || old_total <= limit
+                } else {
+                    true
+                };
+                if incremental {
+                    let mut rows: Vec<LogRow> = Vec::new();
+                    let mut ids: Vec<u64> = Vec::new();
+                    if ascending {
+                        let keep_from = if old_total <= limit {
+                            evicted_matches.min(view.rows.len())
+                        } else {
+                            0
+                        };
+                        rows.extend(view.rows[keep_from.min(view.rows.len())..].iter().cloned());
+                        ids.extend(view.ids[keep_from.min(view.ids.len())..].iter().copied());
+                        for (id, row) in new_matches.iter().rev() {
+                            rows.push(row.clone());
+                            ids.push(*id);
+                        }
+                    } else {
+                        for (id, row) in &new_matches {
+                            rows.push(row.clone());
+                            ids.push(*id);
+                        }
+                        let drop_tail = if old_total <= limit {
+                            evicted_matches.min(view.rows.len())
+                        } else {
+                            0
+                        };
+                        let keep = view.rows.len() - drop_tail;
+                        rows.extend(view.rows[..keep].iter().cloned());
+                        ids.extend(view.ids[..keep].iter().copied());
+                    }
+                    rows.truncate(limit);
+                    ids.truncate(limit);
+                    view.total = old_total - evicted_matches + new_matches.len();
+                    view.rows = std::sync::Arc::new(rows);
+                    view.ids = std::sync::Arc::new(ids);
+                    view.visible = std::sync::Arc::new(build_visible(
+                        &view.rows, &view.ids, ascending, expanded,
+                    ));
+                    view.expanded = expanded;
+                    view.revision = revision;
+                } else {
+                    rescan_view(
+                        &mut view, &src, core, query, level_key, ascending, limit, expanded,
+                    );
+                }
+            } else {
+                rescan_view(
+                    &mut view, &src, core, query, level_key, ascending, limit, expanded,
+                );
+            }
+        } else {
+            rescan_view(
+                &mut view, &src, core, query, level_key, ascending, limit, expanded,
+            );
+        }
+
+        let model = LogModel {
+            counts: src.counts.clone(),
+            total: view.total,
+            rows: view.rows.clone(),
+            ids: view.ids.clone(),
+            visible: view.visible.clone(),
+        };
+        self.source = Some(src);
+        self.view = Some(view);
+        model
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rescan_view(
+    view: &mut CachedView,
+    src: &CachedSource,
+    core: bool,
+    query: &str,
+    level_key: u64,
+    ascending: bool,
+    limit: usize,
+    expanded: Option<u64>,
+) {
+    let len = src.entries.len();
+    let mut rows: Vec<LogRow> = Vec::with_capacity(limit.min(LOG_PAGE));
+    let mut ids: Vec<u64> = Vec::with_capacity(rows.capacity());
+    let mut total = 0usize;
+    for at in 0..len {
+        let entry = &src.entries[if ascending { len - 1 - at } else { at }];
+        if !entry_matches_view(core, level_key, query, entry) {
+            continue;
+        }
+        total += 1;
+        if rows.len() < limit {
+            rows.push((entry.time, entry.level.clone(), entry.text.clone()));
+            ids.push(entry.id);
+        }
+    }
+    view.core = core;
+    view.query = query.to_owned();
+    view.level_key = level_key;
+    view.ascending = ascending;
+    view.limit = limit;
+    view.revision = src.revision;
+    view.total = total;
+    view.visible = std::sync::Arc::new(build_visible(&rows, &ids, ascending, expanded));
+    view.expanded = expanded;
+    view.rows = std::sync::Arc::new(rows);
+    view.ids = std::sync::Arc::new(ids);
+}
+
+pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+    let cache = std::rc::Rc::new(std::cell::RefCell::new(LogViewCache::default()));
+    dynamic(move || logs(i, rev, cache.clone()))
+}
+
+fn logs(
+    i: Inputs,
+    rev: Signal<u64>,
+    cache: std::rc::Rc<std::cell::RefCell<LogViewCache>>,
+) -> impl IntoElement {
     let f = i.logs;
     let l = &t().logs;
     let core = i.log_core.get();
@@ -161,8 +573,6 @@ fn logs(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
         &[l.all_levels, "INFO", "WARN", "ERROR"]
     };
     let tab = f.tab.get().min(levels.len() - 1);
-    let level = (tab != 0).then(|| levels[tab]);
-    let count_labels = levels.to_vec();
     let model = computed(move || {
         let snapshot = paused.clone().unwrap_or_else(|| {
             rev.get();
@@ -172,63 +582,32 @@ fn logs(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
         let query = f.query.get().trim().to_lowercase();
         let limit = LOG_PAGE * (f.page.get() + 1);
         let head = snapshot.heads[usize::from(core)];
-        let len = if core {
-            snapshot.core.len()
+        let arc_id = if core {
+            std::sync::Arc::as_ptr(&snapshot.core) as usize
         } else {
-            snapshot.events.len()
+            std::sync::Arc::as_ptr(&snapshot.events) as usize
         };
-        let counts = if core {
-            count_levels(snapshot.core.iter().map(|e| e.level.badge()), &count_labels)
+        let entries: Vec<(u64, &str, &str)> = if core {
+            snapshot
+                .core
+                .iter()
+                .map(|e| (e.time, e.level.badge(), e.text.as_str()))
+                .collect()
         } else {
-            count_levels(snapshot.events.iter().map(|e| e.1.as_str()), &count_labels)
+            snapshot
+                .events
+                .iter()
+                .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str()))
+                .collect()
         };
-        let entries = (0..len).map(|at| {
-            let index = if ascending { len - 1 - at } else { at };
-            let id = head.wrapping_sub(index as u64);
-            if core {
-                let e = &snapshot.core[index];
-                (id, e.time, e.level.badge(), e.text.as_str())
-            } else {
-                let (time, lvl, msg) = &snapshot.events[index];
-                (id, *time, lvl.as_str(), msg.as_str())
-            }
-        });
-        let (total, rows, ids) = matching_rows(
-            entries,
-            |lvl| {
-                if core {
-                    core_mask & core_level_bit(lvl) != 0
-                } else {
-                    level.is_none_or(|l| l == lvl)
-                }
-            },
-            &query,
-            limit,
-        );
-        let mut visible = Vec::with_capacity(rows.len());
-        for run in repeat_runs(&rows) {
-            let key = ids[if ascending { run.start } else { run.end - 1 }];
-            let open = expanded == Some(key);
-            let count = run.len();
-            for (offset, index) in run.enumerate() {
-                if offset > 0 && !open {
-                    break;
-                }
-                visible.push(DisplayRow {
-                    index,
-                    key,
-                    count: if offset == 0 { count } else { 1 },
-                    open,
-                });
-            }
-        }
-        LogModel {
-            counts,
-            total,
-            rows,
-            ids,
-            visible,
-        }
+        let level_key = if core {
+            u64::from(core_mask)
+        } else {
+            tab as u64
+        };
+        cache.borrow_mut().resolve(
+            core, head, arc_id, &entries, &query, level_key, ascending, limit, expanded,
+        )
     });
     let level_count = move |index: usize| move || model.with(|m| m.counts[index].to_string());
 
@@ -1042,5 +1421,352 @@ mod tests {
             row(20, "INFO", "second"),
         ];
         assert_eq!(repeat_runs(&rows), vec![0..1, 1..3]);
+    }
+
+    fn reference_model(
+        core: bool,
+        head: u64,
+        entries: &[(u64, &str, &str)],
+        query: &str,
+        level_key: u64,
+        ascending: bool,
+        limit: usize,
+        expanded: Option<u64>,
+    ) -> LogModel {
+        let labels = level_labels(core);
+        let counts = count_levels(entries.iter().map(|&(_, level, _)| level), &labels);
+        let len = entries.len();
+        let display = (0..len).map(|at| {
+            let index = if ascending { len - 1 - at } else { at };
+            let (time, level, text) = entries[index];
+            (head.wrapping_sub(index as u64), time, level, text)
+        });
+        let (total, rows, ids) = matching_rows(
+            display,
+            |level| level_accepts(core, level_key, level),
+            query,
+            limit,
+        );
+        LogModel {
+            visible: std::sync::Arc::new(build_visible(&rows, &ids, ascending, expanded)),
+            counts,
+            total,
+            rows: std::sync::Arc::new(rows),
+            ids: std::sync::Arc::new(ids),
+        }
+    }
+
+    fn assert_parity(
+        cache: &mut LogViewCache,
+        core: bool,
+        head: u64,
+        arc_id: usize,
+        entries: &[(u64, &str, &str)],
+        query: &str,
+        level_key: u64,
+        ascending: bool,
+        limit: usize,
+        expanded: Option<u64>,
+    ) -> LogModel {
+        let expected = reference_model(
+            core, head, entries, query, level_key, ascending, limit, expanded,
+        );
+        let got = cache.resolve(
+            core, head, arc_id, entries, query, level_key, ascending, limit, expanded,
+        );
+        assert_eq!(got.counts, expected.counts, "counts");
+        assert_eq!(got.total, expected.total, "total");
+        assert_eq!(*got.rows, *expected.rows, "rows");
+        assert_eq!(*got.ids, *expected.ids, "ids");
+        assert_eq!(*got.visible, *expected.visible, "visible");
+        got
+    }
+
+    #[test]
+    fn log_view_cache_hits_unchanged_and_invalidates_on_key_change() {
+        let entries: [(u64, &str, &str); 3] = [
+            (30, "ERROR", "Alpha newest"),
+            (20, "WARN", "alpha middle"),
+            (10, "INFO", "other oldest"),
+        ];
+        let mut cache = LogViewCache::default();
+        let first = assert_parity(
+            &mut cache, true, 3, 10, &entries, "alpha", 0b1110, false, 200, None,
+        );
+        let revision = cache.source.as_ref().unwrap().revision;
+        let second = assert_parity(
+            &mut cache, true, 3, 10, &entries, "alpha", 0b1110, false, 200, None,
+        );
+        assert_eq!(cache.source.as_ref().unwrap().revision, revision);
+        assert!(std::sync::Arc::ptr_eq(&first.rows, &second.rows));
+        assert!(std::sync::Arc::ptr_eq(&first.visible, &second.visible));
+
+        // Query, level mask, direction and limit changes rescan but keep
+        // the per-entry cache (no revision bump, no re-lowercasing).
+        assert_parity(
+            &mut cache, true, 3, 10, &entries, "", 0b1110, false, 200, None,
+        );
+        assert_parity(
+            &mut cache, true, 3, 10, &entries, "", 0b1000, false, 200, None,
+        );
+        assert_parity(
+            &mut cache, true, 3, 10, &entries, "", 0b1110, true, 200, None,
+        );
+        assert_parity(
+            &mut cache,
+            true,
+            3,
+            10,
+            &entries,
+            "",
+            0b1110,
+            true,
+            1,
+            Some(2),
+        );
+        assert_eq!(cache.source.as_ref().unwrap().revision, revision);
+
+        // Switching source invalidates and rebuilds counts for its labels.
+        assert_parity(&mut cache, false, 3, 20, &entries, "", 0, false, 200, None);
+        assert_parity(&mut cache, false, 3, 20, &entries, "", 2, false, 200, None);
+
+        // Same head/length but different text (a different snapshot Arc
+        // with mutated content) is detected and rebuilt.
+        let mutated: [(u64, &str, &str); 3] = [
+            (30, "ERROR", "changed"),
+            (20, "WARN", "alpha middle"),
+            (10, "INFO", "other oldest"),
+        ];
+        let got = assert_parity(
+            &mut cache, true, 3, 30, &mutated, "", 0b1111, false, 200, None,
+        );
+        assert_eq!(got.rows[0].2, "changed");
+        assert!(cache.source.as_ref().unwrap().revision > revision);
+    }
+
+    #[test]
+    fn log_view_cache_incremental_append_matches_recompute_with_eviction_and_folding() {
+        // Newest-first snapshots over a simulated ring of capacity 6.
+        let cache = LogViewCache::default();
+        let all: u64 = 0b1111;
+        let initial: [(u64, &str, &str); 4] = [
+            (100, "INFO", "repeat"),
+            (100, "INFO", "repeat"),
+            (99, "WARN", "repeat"),
+            (98, "INFO", "alpha start"),
+        ];
+        for ascending in [false, true] {
+            let mut fresh_cache = LogViewCache::default();
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                4,
+                1,
+                &initial,
+                "",
+                all,
+                ascending,
+                3,
+                None,
+            );
+            // Same-second identical messages separated by another level
+            // stay in separate repeat groups.
+            let stepped: [(u64, &str, &str); 6] = [
+                (101, "INFO", "repeat"),
+                (100, "INFO", "repeat"),
+                (100, "INFO", "repeat"),
+                (99, "WARN", "repeat"),
+                (98, "INFO", "alpha start"),
+                (97, "ERROR", "tail"),
+            ];
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                6,
+                2,
+                &stepped,
+                "",
+                all,
+                ascending,
+                3,
+                None,
+            );
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                6,
+                2,
+                &stepped,
+                "repeat",
+                all,
+                ascending,
+                10,
+                Some(6),
+            );
+            // Full-ring eviction: two appended, two oldest evicted.
+            let evicted: [(u64, &str, &str); 6] = [
+                (103, "WARN", "repeat"),
+                (102, "INFO", "repeat"),
+                (101, "INFO", "repeat"),
+                (100, "INFO", "repeat"),
+                (100, "INFO", "repeat"),
+                (99, "WARN", "repeat"),
+            ];
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                8,
+                3,
+                &evicted,
+                "",
+                all,
+                ascending,
+                3,
+                None,
+            );
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                8,
+                3,
+                &evicted,
+                "ALPHA".to_lowercase().as_str(),
+                all,
+                ascending,
+                3,
+                None,
+            );
+            // Appending a whole new ring (retained == 0) rebuilds.
+            let replaced: [(u64, &str, &str); 6] = [
+                (109, "ERROR", "new ring"),
+                (108, "INFO", "repeat"),
+                (107, "INFO", "repeat"),
+                (106, "DEBUG", "dbg"),
+                (105, "WARN", "repeat"),
+                (104, "INFO", "repeat"),
+            ];
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                14,
+                4,
+                &replaced,
+                "",
+                all,
+                ascending,
+                4,
+                None,
+            );
+            // Clear: head unchanged, contents dropped, then refilled.
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                14,
+                5,
+                &[],
+                "",
+                all,
+                ascending,
+                4,
+                None,
+            );
+            let refilled: [(u64, &str, &str); 2] =
+                [(116, "INFO", "after clear"), (115, "INFO", "after clear")];
+            assert_parity(
+                &mut fresh_cache,
+                true,
+                16,
+                6,
+                &refilled,
+                "",
+                all,
+                ascending,
+                4,
+                None,
+            );
+        }
+        let _ = cache;
+    }
+
+    #[test]
+    fn log_view_cache_same_key_append_with_eviction_in_both_directions() {
+        // Descending, total beyond the limit: evicted tail matches were
+        // never on screen, so only the prepended matches shift rows.
+        let mut cache = LogViewCache::default();
+        let initial: [(u64, &str, &str); 4] = [
+            (40, "INFO", "a"),
+            (30, "INFO", "a"),
+            (20, "WARN", "b"),
+            (10, "INFO", "tail"),
+        ];
+        assert_parity(&mut cache, true, 4, 1, &initial, "", 0b1111, false, 2, None);
+        let appended: [(u64, &str, &str); 4] = [
+            (50, "INFO", "a"),
+            (40, "INFO", "a"),
+            (30, "INFO", "a"),
+            (20, "WARN", "b"),
+        ];
+        let got = assert_parity(
+            &mut cache, true, 5, 2, &appended, "", 0b1111, false, 2, None,
+        );
+        assert_eq!(
+            got.visible.iter().map(|r| r.count).collect::<Vec<_>>(),
+            vec![2]
+        );
+
+        // Descending, everything on screen: evicted matches drop off the
+        // tail of the cached rows.
+        let mut cache = LogViewCache::default();
+        assert_parity(
+            &mut cache, true, 4, 1, &initial, "", 0b1111, false, 10, None,
+        );
+        assert_parity(
+            &mut cache, true, 5, 2, &appended, "", 0b1111, false, 10, None,
+        );
+
+        // Ascending with eviction past the limit rescans from cached
+        // entries; parity with a full recompute is the contract.
+        let mut cache = LogViewCache::default();
+        assert_parity(&mut cache, true, 4, 1, &initial, "", 0b1111, true, 2, None);
+        assert_parity(&mut cache, true, 5, 2, &appended, "", 0b1111, true, 2, None);
+        // Ascending append without eviction extends the cached rows.
+        let grown: [(u64, &str, &str); 5] = [
+            (60, "ERROR", "c"),
+            (50, "INFO", "a"),
+            (40, "INFO", "a"),
+            (30, "INFO", "a"),
+            (20, "WARN", "b"),
+        ];
+        assert_parity(&mut cache, true, 6, 3, &grown, "", 0b1111, true, 2, None);
+        assert_parity(&mut cache, true, 6, 3, &grown, "", 0b1111, true, 10, None);
+    }
+
+    #[test]
+    fn log_view_cache_incremental_append_keeps_counts_and_lowercase() {
+        let mut cache = LogViewCache::default();
+        let initial: [(u64, &str, &str); 2] = [(20, "WARN", "Ärger"), (10, "INFO", "plain")];
+        let first = assert_parity(
+            &mut cache, true, 2, 1, &initial, "ärger", 0b1111, false, 200, None,
+        );
+        assert_eq!(first.counts, vec![2, 0, 1, 1, 0]);
+        let appended: [(u64, &str, &str); 3] = [
+            (30, "ERROR", "new ÄRGER"),
+            (20, "WARN", "Ärger"),
+            (10, "INFO", "plain"),
+        ];
+        let got = assert_parity(
+            &mut cache, true, 3, 2, &appended, "ärger", 0b1111, false, 200, None,
+        );
+        assert_eq!(got.counts, vec![3, 0, 1, 1, 1]);
+        assert_eq!(got.total, 2);
+        let cached_lower: Vec<&str> = cache
+            .source
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.lower.as_str())
+            .collect();
+        assert_eq!(cached_lower, vec!["new ärger", "ärger", "plain"]);
     }
 }

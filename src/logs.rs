@@ -126,16 +126,122 @@ pub fn export<'a>(entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>) ->
 const MAX_LINE: usize = 4096;
 const FLUSH: Duration = Duration::from_millis(250);
 
+/// A JSON field captured without building a DOM: `Some` only for strings.
+/// Non-string values become `None`, matching a `Value` lookup's `as_str`.
+struct Grab<'a>(Option<std::borrow::Cow<'a, str>>);
+
+struct GrabVisitor;
+
+impl<'de> serde::de::Visitor<'de> for GrabVisitor {
+    type Value = Grab<'de>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(Grab(Some(std::borrow::Cow::Owned(v.to_owned()))))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+        Ok(Grab(Some(std::borrow::Cow::Owned(v))))
+    }
+
+    fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+        Ok(Grab(Some(std::borrow::Cow::Borrowed(v))))
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(Grab(None))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(Grab(None))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(Grab(None))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(Grab(None))
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(Grab(None))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Grab(None))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(Grab(None))
+    }
+}
+
+impl<'de> Deserialize<'de> for Grab<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(GrabVisitor)
+    }
+}
+
+/// One core log line. Duplicate keys keep the last value, as a `Value`
+/// lookup does; unknown fields are skipped without allocating.
+struct RawLine<'a> {
+    kind: Option<std::borrow::Cow<'a, str>>,
+    payload: Option<std::borrow::Cow<'a, str>>,
+}
+
+struct RawLineVisitor;
+
+impl<'de> serde::de::Visitor<'de> for RawLineVisitor {
+    type Value = RawLine<'de>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a log object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut access: A,
+    ) -> Result<Self::Value, A::Error> {
+        let mut kind = None;
+        let mut payload = None;
+        while let Some(key) = access.next_key::<std::borrow::Cow<'de, str>>()? {
+            match key.as_ref() {
+                "type" => kind = access.next_value::<Grab<'de>>()?.0,
+                "payload" => payload = access.next_value::<Grab<'de>>()?.0,
+                _ => {
+                    access.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(RawLine { kind, payload })
+    }
+}
+
+impl<'de> Deserialize<'de> for RawLine<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_map(RawLineVisitor)
+    }
+}
+
 fn parse(line: &str) -> Option<Entry> {
-    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-    let level = match v["type"].as_str()? {
+    let raw: RawLine = serde_json::from_str(line.trim()).ok()?;
+    let level = match raw.kind.as_deref()? {
         "error" => Level::Error,
         "warning" => Level::Warning,
         "info" => Level::Info,
         "debug" => Level::Debug,
         _ => return None,
     };
-    let mut text: String = v["payload"].as_str()?.chars().take(MAX_LINE).collect();
+    let mut text: String = raw.payload.as_deref()?.chars().take(MAX_LINE).collect();
     text.retain(|c| !c.is_control() || c == '\t');
     Some(Entry {
         time: crate::subscriptions::now(),
@@ -326,6 +432,60 @@ mod tests {
     }
 
     #[test]
+    fn parser_keeps_value_lookup_parity_on_edge_shapes() {
+        let got = |line: &str| parse(line).map(|e| (e.level, e.text));
+        assert_eq!(got(""), None);
+        assert_eq!(got("   "), None);
+        assert_eq!(got("not json"), None);
+        assert_eq!(got(r#"{"type":"debug","payload":"partial"#), None);
+        assert_eq!(got(r#"{"type":"debug","payload":"x"} trailing"#), None);
+        assert_eq!(got(r#"["info","x"]"#), None);
+        assert_eq!(got(r#""just a string""#), None);
+        assert_eq!(got("42"), None);
+        assert_eq!(got("null"), None);
+        assert_eq!(got(r#"{"payload":"x"}"#), None);
+        assert_eq!(got(r#"{"type":"info"}"#), None);
+        assert_eq!(got(r#"{"type":42,"payload":"x"}"#), None);
+        assert_eq!(got(r#"{"type":"info","payload":42}"#), None);
+        assert_eq!(got(r#"{"type":"info","payload":null}"#), None);
+        assert_eq!(got(r#"{"type":"info","payload":["x"]}"#), None);
+        assert_eq!(got(r#"{"type":"info","payload":{"a":1}}"#), None);
+        assert_eq!(got(r#"{"type":"trace","payload":"x"}"#), None);
+        // Unknown fields (including nested) are skipped.
+        assert_eq!(
+            got(r#"{"type":"info","extra":{"n":[1,true,null]},"payload":"kept"}"#),
+            Some((Level::Info, "kept".to_owned()))
+        );
+        // Duplicate keys keep the last value, as a Value lookup does.
+        assert_eq!(
+            got(r#"{"type":"debug","type":"error","payload":"x","payload":"last"}"#),
+            Some((Level::Error, "last".to_owned()))
+        );
+        assert_eq!(
+            got(r#"{"type":"info","payload":42,"payload":"later"}"#),
+            Some((Level::Info, "later".to_owned()))
+        );
+        assert_eq!(
+            got(r#"{"type":"info","payload":"first","payload":42}"#),
+            None
+        );
+        assert_eq!(got(r#"{"type":"info","type":42,"payload":"x"}"#), None);
+        // Escaped keys/values and multibyte UTF-8 survive unchanged.
+        assert_eq!(
+            got(r#"{"type":"inf\u006f","payload":"\u754c\u754c tab\tend"}"#),
+            Some((Level::Info, "界界 tab\tend".to_owned()))
+        );
+        assert_eq!(
+            got(r#"{"type":"warning","payload":"ünïcödé \u001b[0m"}"#),
+            Some((Level::Warning, "ünïcödé [0m".to_owned()))
+        );
+        // Oversized payloads truncate by char, not by byte.
+        let line =
+            serde_json::json!({"type":"info","payload":"é".repeat(MAX_LINE + 5)}).to_string();
+        assert_eq!(got(&line), Some((Level::Info, "é".repeat(MAX_LINE))));
+    }
+
+    #[test]
     #[ignore = "requires packaged Concord"]
     fn live_core_reports_matched_connections() {
         use std::io::Read;
@@ -376,6 +536,89 @@ mod tests {
             }
             assert!(start.elapsed() < Duration::from_secs(5));
         }
+    }
+
+    fn parse_typed_bench(line: &str) -> Option<(Level, String)> {
+        let e = parse(line)?;
+        Some((e.level, e.text))
+    }
+    fn parse_value_bench(line: &str) -> Option<(Level, String)> {
+        let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        let level = match v["type"].as_str()? {
+            "error" => Level::Error,
+            "warning" => Level::Warning,
+            "info" => Level::Info,
+            "debug" => Level::Debug,
+            _ => return None,
+        };
+        let mut text: String = v["payload"].as_str()?.chars().take(MAX_LINE).collect();
+        text.retain(|c| !c.is_control() || c == '\t');
+        Some((level, text))
+    }
+
+    /// Synthetic 1,000-line fixture (valid, invalid, UTF-8, long, partial);
+    /// 1 warmup + 30 samples. Run with `--release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_value_vs_typed() {
+        let mut lines: Vec<String> = Vec::new();
+        for i in 0..1000 {
+            match i % 10 {
+                0 => lines.push("not json".into()),
+                1 => lines.push(r#"{"type":"debug","payload":"partial"#.into()),
+                2 => lines.push(format!(
+                    "{{\"type\":\"info\",\"payload\":\"{}\"}}",
+                    "长".repeat(500)
+                )),
+                3 => lines.push(r#"{"type":"trace","payload":"x"}"#.into()),
+                4 => lines.push(r#"{"type":"error","payload":42}"#.into()),
+                5 => lines.push(format!(
+                    "{{\"type\":\"warning\",\"payload\":\"[TCP] 10.0.0.{i} --> example.com:443\\u001b[0m match ünïcödé\"}}"
+                )),
+                _ => lines.push(format!(
+                    "{{\"type\":\"{}\",\"payload\":\"[TCP] conn {i} DEBUG mode mix\"}}",
+                    ["info", "debug", "warning", "error"][i % 4]
+                )),
+            }
+        }
+        for line in &lines {
+            assert_eq!(
+                parse_value_bench(line),
+                parse_typed_bench(line),
+                "parity: {line:?}"
+            );
+        }
+        let run = |f: &dyn Fn(&str) -> Option<(Level, String)>| -> (f64, f64, usize, usize) {
+            for line in &lines {
+                std::hint::black_box(f(line));
+            }
+            let mut samples = Vec::new();
+            let mut ok = 0usize;
+            for _ in 0..30 {
+                let t = Instant::now();
+                let mut c = 0usize;
+                let mut bytes = 0usize;
+                for line in &lines {
+                    if let Some((_, text)) = f(line) {
+                        c += 1;
+                        bytes += text.len();
+                    }
+                }
+                std::hint::black_box((c, bytes));
+                ok = c;
+                samples.push(t.elapsed().as_secs_f64() * 1e6);
+            }
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let median = samples[samples.len() / 2];
+            let p95 = samples[((samples.len() as f64 * 0.95).ceil() as usize).min(30) - 1];
+            (median, p95, ok, lines.len())
+        };
+        let (vm, vp, vok, n) = run(&parse_value_bench);
+        let (tm, tp, tok, _) = run(&parse_typed_bench);
+        eprintln!(
+            "BENCH n={n} ok_value={vok} ok_typed={tok} value_median_us={vm:.1} value_p95_us={vp:.1} typed_median_us={tm:.1} typed_p95_us={tp:.1} speedup={:.2}x",
+            vm / tm
+        );
     }
 
     #[test]
