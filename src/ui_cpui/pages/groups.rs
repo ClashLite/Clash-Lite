@@ -570,16 +570,48 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     } else {
         format!("{} {}", strings.custom.groups_title, custom_groups.len())
     };
-    ui.row().gap(8.0).items_center().children(|ui| {
-        ui.heading(strings.pages.proxy.to_owned());
-        ui.spacer();
-        if c::ghost_action(ui, &chains_label, true) {
-            app.drafts.open_dialog("custom");
-        }
-        if c::ghost_action(ui, &groups_label, true) {
-            app.drafts.open_dialog("custom");
-        }
-    });
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(8.0)
+        .items_center()
+        .children(|ui| {
+            ui.heading(strings.groups.title.to_owned());
+            ui.spacer();
+            if header_pill(
+                ui,
+                app,
+                pal,
+                &chains_label,
+                "split",
+                include_str!("../../../assets/ui/split.svg"),
+            ) {
+                app.drafts.open_dialog("custom");
+            }
+            if header_pill(
+                ui,
+                app,
+                pal,
+                &groups_label,
+                "layers",
+                include_str!("../../../assets/ui/layers.svg"),
+            ) {
+                app.drafts.open_dialog("custom");
+            }
+            let mut mode_idx = clashlite::proxy::ProxyMode::ALL
+                .iter()
+                .position(|m| *m == mode)
+                .unwrap_or(0);
+            let mode_items: Vec<&str> = clashlite::proxy::ProxyMode::ALL
+                .iter()
+                .map(|m| m.label())
+                .collect();
+            if c::segmented_bar(ui, pal, strings.mode.title, &mut mode_idx, &mode_items)
+                && running
+                && let Some(next) = clashlite::proxy::ProxyMode::ALL.get(mode_idx)
+            {
+                clashlite::session::send(Message::Proxy(Request::Mode(*next)));
+            }
+        });
 
     if mode == ProxyMode::Direct {
         direct_mode_view(ui, pal, running);
@@ -678,22 +710,27 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let active_idx = sources.iter().position(|g| g.name == picked).unwrap_or(0);
     let active = sources[active_idx].clone();
 
-    ui.container(Style::row().w(Sizing::FILL).gap(8.0).flex_wrap())
-        .children(|ui| {
-            for (idx, group) in sources.iter().enumerate() {
-                group_keycap(
-                    ui,
-                    app,
-                    pal,
-                    group,
-                    idx,
-                    idx == active_idx,
-                    &snapshot,
-                    &s,
-                    running,
-                );
-            }
-        });
+    let fixed_caps = sources.len() > 5;
+    let mut caps_style = Style::row().w(Sizing::FILL).gap(8.0);
+    if fixed_caps {
+        caps_style = caps_style.flex_wrap();
+    }
+    ui.container(caps_style).children(|ui| {
+        for (idx, group) in sources.iter().enumerate() {
+            group_keycap(
+                ui,
+                app,
+                pal,
+                group,
+                idx,
+                idx == active_idx,
+                &snapshot,
+                &s,
+                running,
+                fixed_caps,
+            );
+        }
+    });
 
     group_board(ui, app, pal, &active, &snapshot, &s, running);
     if running {
@@ -816,17 +853,121 @@ fn providers_card(ui: &mut Ui<'_>, pal: &Palette) {
 // Group keycaps
 // ---------------------------------------------------------------------------
 
+const ICON_LAYOUT_GRID: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>"#;
+const ICON_LAYOUT_LIST: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>"#;
+const ICON_STAR: &str = include_str!("../../../assets/ui/star.svg");
+const ICON_STAR_FILLED: &str = include_str!("../../../assets/ui/star-filled.svg");
+const ICON_SORT: &str = include_str!("../../../assets/ui/arrow-up-down.svg");
+const ICON_EYE: &str = include_str!("../../../assets/ui/eye.svg");
+const ICON_EYE_OFF: &str = include_str!("../../../assets/ui/eye-off.svg");
+const ICON_ZAP: &str = include_str!("../../../assets/ui/zap.svg");
+
+fn keycap_icon(g: &Group) -> &'static str {
+    match g.kind.as_str() {
+        "URLTest" => return include_str!("../../../assets/ui/auto-gauge.svg"),
+        "LoadBalance" => return include_str!("../../../assets/ui/sliders-horizontal.svg"),
+        "Fallback" => return include_str!("../../../assets/ui/route.svg"),
+        _ => {}
+    }
+    let lower = g.name.to_lowercase();
+    if lower.contains("流媒体") || lower.contains("media") || lower.contains("stream") {
+        // l10n: data
+        return include_str!("../../../assets/ui/media-play.svg");
+    }
+    if lower.contains("全球") || lower.contains("global") || lower.contains("other") {
+        // l10n: data
+        return include_str!("../../../assets/ui/earth.svg");
+    }
+    if lower.contains("自动") || lower.contains("auto") {
+        // l10n: data
+        return include_str!("../../../assets/ui/auto-gauge.svg");
+    }
+    include_str!("../../../assets/ui/select-cursor.svg")
+}
+
+/// Pill header button with a leading SVG icon (chains / custom groups).
+fn header_pill(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    label: &str,
+    key: &str,
+    svg: &str,
+) -> bool {
+    match app.assets.bitmap(key, svg, 32, Some(pal.muted)) {
+        Some(bitmap) => ui
+            .button(label.to_owned())
+            .outline()
+            .icon(&bitmap)
+            .aria_label(label.to_owned())
+            .clicked(),
+        None => c::action(ui, label, true),
+    }
+}
+
+/// Icon-only SVG button (NSH toolset buttons); `boxed` adds the bordered
+/// square chrome the proxy toolbar uses, node-card favorites stay bare.
+#[allow(clippy::too_many_arguments)]
+fn svg_icon_button(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    key: &str,
+    svg: &str,
+    label: &str,
+    enabled: bool,
+    selected: bool,
+    boxed: bool,
+) -> bool {
+    let tint = if selected { pal.accent } else { pal.muted };
+    let Some(bitmap) = app.assets.bitmap(key, svg, 32, Some(tint)) else {
+        return false;
+    };
+    let mut button = ui
+        .button(label.to_owned())
+        .small()
+        .icon(&bitmap)
+        .icon_only()
+        .disabled(!enabled)
+        .aria_label(label.to_owned())
+        .tooltip(label.to_owned());
+    button = if boxed {
+        button.outline()
+    } else {
+        button.ghost()
+    };
+    button.clicked()
+}
+
+/// Transparent button covering its (relative) parent container; returns the
+/// click. Used for whole-row/card click targets over styled content.
+fn overlay_click(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
+    let mut clicked = false;
+    ui.container(Style::default().absolute().inset(0.0))
+        .children(|ui| {
+            clicked = ui
+                .button("")
+                .ghost()
+                .w(Sizing::FILL)
+                .disabled(!enabled)
+                .aria_label(label.to_owned())
+                .clicked();
+        });
+    clicked
+}
+
 #[allow(clippy::too_many_arguments)]
 fn group_keycap(
     ui: &mut Ui<'_>,
     app: &mut CpuiApp,
-    _pal: &Palette,
+    pal: &Palette,
     g: &Group,
     idx: usize,
     chosen: bool,
     snapshot: &Arc<Snapshot>,
     s: &Arc<Status>,
     running: bool,
+    fixed_w: bool,
 ) {
     let gt = &clashlite::i18n::t().groups;
     let has_members = !g.members.is_empty();
@@ -854,17 +995,51 @@ fn group_keycap(
             gt.node_count(g.members.len())
         )
     };
-    let mut button = ui
-        .button(g.name.clone())
-        .aria_label(g.name.clone())
-        .tooltip(tip)
-        .w(150.0);
-    button = if chosen {
-        button.primary()
+    let tint = if chosen { pal.accent } else { pal.muted };
+    let icon = app.assets.bitmap(&g.name, keycap_icon(g), 32, Some(tint));
+    let cap = Style::row()
+        .gap(6.0)
+        .items_center()
+        .justify_center()
+        .rounded(tokens::SUBCARD_RADIUS)
+        .bg(if chosen {
+            pal.selected_fill
+        } else {
+            pal.surface
+        })
+        .border(1.0, if chosen { pal.selected_edge } else { pal.edge });
+    let cap = if fixed_w {
+        cap.w(150.0).h(38.0)
     } else {
-        button.outline()
+        cap.w_fill().h(38.0)
     };
-    let response = button.response();
+    let mut response = None;
+    ui.container(cap).children(|ui| {
+        if let Some(bitmap) = &icon {
+            ui.image(bitmap).size(16.0, 16.0).alt(g.name.clone());
+        }
+        {
+            let text = ui
+                .text(g.name.clone())
+                .text_size(tokens::TEXT_BODY)
+                .text_color(if chosen { pal.accent } else { pal.ink });
+            if chosen {
+                text.font_medium();
+            }
+        }
+        ui.container(Style::default().absolute().inset(0.0))
+            .children(|ui| {
+                let resp = ui
+                    .button("")
+                    .ghost()
+                    .w(Sizing::FILL)
+                    .aria_label(g.name.clone())
+                    .tooltip(tip.clone())
+                    .response();
+                response = Some(resp);
+            });
+    });
+    let response = response.expect("keycap overlay button");
     if response.clicked() {
         app.drafts.selected_group = g.name.clone();
     }
@@ -949,109 +1124,139 @@ fn group_board(
     let group_q = query.trim().to_lowercase();
 
     // --- Toolbar -----------------------------------------------------------
-    ui.row().gap(12.0).items_center().children(|ui| {
-        let mut q = query.clone();
-        if c::search_field(ui, pal, &mut q, gt.search_nodes_proto) {
-            with_groups(|state| {
-                if q.trim().is_empty() {
-                    state.queries.remove(&g_name);
-                } else {
-                    state.queries.insert(g_name.clone(), q.clone());
-                }
-            });
-        }
-        if !q.is_empty()
-            && ui
-                .button("✕".to_owned())
-                .ghost()
-                .small()
-                .aria_label(clashlite::i18n::t().common.clear.to_owned())
-                .clicked()
-        {
-            with_groups(|state| {
-                state.queries.remove(&g_name);
-            });
-        }
-        if group.fixed && running && c::compact(ui, gt.unpin, true) {
-            clashlite::session::send(Message::Proxy(Request::Unpin(g_name.clone())));
-        }
-        ui.spacer();
-        // Favorite-only toggle.
-        if c::icon_button(
-            ui,
-            pal,
-            if only_fav { "★" } else { "☆" },
-            gt.only_favorites,
-            true,
-            only_fav,
-        ) {
-            with_groups(|state| toggle_set(&mut state.only_favorites, &g_name));
-        }
-        // Sort toggle.
-        if c::icon_button(
-            ui,
-            pal,
-            "⇅",
-            if by_delay {
-                gt.sort_default
-            } else {
-                gt.sort_delay
-            },
-            true,
-            by_delay,
-        ) {
-            with_groups(|state| toggle_set(&mut state.sort_delay, &g_name));
-        }
-        // Hide-timeouts toggle.
-        if c::icon_button(
-            ui,
-            pal,
-            if hide { "🙈" } else { "👁" },
-            if hide {
-                gt.show_timeouts
-            } else {
-                gt.hide_timeouts
-            },
-            true,
-            hide,
-        ) {
-            with_groups(|state| toggle_set(&mut state.hide_timeouts, &g_name));
-        }
-        // Card/list view toggle.
-        if c::icon_button(
-            ui,
-            pal,
-            if list_view { "▦" } else { "☰" },
-            if list_view {
-                gt.view_cards
-            } else {
-                gt.view_list
-            },
-            true,
-            list_view,
-        ) {
-            let next = !list_view;
-            with_groups(|state| state.list_override = Some(next));
-            clashlite::session::send(Message::Set(Change::NodeListView(next)));
-        }
-        // Separator + whole-group delay test.
-        let testing_this = s.delay_group.as_deref() == Some(g_name.as_str());
-        let any_testing = s.delay_group.is_some() || s.delay_node.is_some();
-        if testing_this {
-            if c::icon_button(ui, pal, "✕", gt.cancel_delay, true, true) {
-                clashlite::session::send(Message::Proxy(Request::CancelDelay));
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(12.0)
+        .items_center()
+        .children(|ui| {
+            let mut q = query.clone();
+            if c::search_field(ui, pal, &mut q, gt.search_nodes_proto) {
+                with_groups(|state| {
+                    if q.trim().is_empty() {
+                        state.queries.remove(&g_name);
+                    } else {
+                        state.queries.insert(g_name.clone(), q.clone());
+                    }
+                });
             }
-        } else if c::icon_button(
-            ui,
-            pal,
-            "⚡",
-            gt.test_delay,
-            can_test && !any_testing,
-            false,
-        ) {
-            clashlite::session::send(Message::Proxy(Request::Delay(g_name.clone())));
-        }
-    });
+            if !q.is_empty()
+                && ui
+                    .button("✕".to_owned())
+                    .ghost()
+                    .small()
+                    .aria_label(clashlite::i18n::t().common.clear.to_owned())
+                    .clicked()
+            {
+                with_groups(|state| {
+                    state.queries.remove(&g_name);
+                });
+            }
+            if group.fixed && running && c::compact(ui, gt.unpin, true) {
+                clashlite::session::send(Message::Proxy(Request::Unpin(g_name.clone())));
+            }
+            // Favorite-only toggle.
+            if svg_icon_button(
+                ui,
+                app,
+                pal,
+                if only_fav { "star-filled" } else { "star" },
+                if only_fav {
+                    ICON_STAR_FILLED
+                } else {
+                    ICON_STAR
+                },
+                gt.only_favorites,
+                true,
+                only_fav,
+                true,
+            ) {
+                with_groups(|state| toggle_set(&mut state.only_favorites, &g_name));
+            }
+            // Sort toggle.
+            if svg_icon_button(
+                ui,
+                app,
+                pal,
+                "arrow-up-down",
+                ICON_SORT,
+                if by_delay {
+                    gt.sort_default
+                } else {
+                    gt.sort_delay
+                },
+                true,
+                by_delay,
+                true,
+            ) {
+                with_groups(|state| toggle_set(&mut state.sort_delay, &g_name));
+            }
+            // Hide-timeouts toggle.
+            if svg_icon_button(
+                ui,
+                app,
+                pal,
+                if hide { "eye" } else { "eye-off" },
+                if hide { ICON_EYE } else { ICON_EYE_OFF },
+                if hide {
+                    gt.show_timeouts
+                } else {
+                    gt.hide_timeouts
+                },
+                true,
+                hide,
+                true,
+            ) {
+                with_groups(|state| toggle_set(&mut state.hide_timeouts, &g_name));
+            }
+            // Card/list view toggle.
+            if svg_icon_button(
+                ui,
+                app,
+                pal,
+                if list_view {
+                    "layout-grid"
+                } else {
+                    "layout-list"
+                },
+                if list_view {
+                    ICON_LAYOUT_GRID
+                } else {
+                    ICON_LAYOUT_LIST
+                },
+                if list_view {
+                    gt.view_cards
+                } else {
+                    gt.view_list
+                },
+                true,
+                list_view,
+                true,
+            ) {
+                let next = !list_view;
+                with_groups(|state| state.list_override = Some(next));
+                clashlite::session::send(Message::Set(Change::NodeListView(next)));
+            }
+            // Separator + whole-group delay test.
+            let testing_this = s.delay_group.as_deref() == Some(g_name.as_str());
+            let any_testing = s.delay_group.is_some() || s.delay_node.is_some();
+            if testing_this {
+                if c::icon_button(ui, pal, "✕", gt.cancel_delay, true, true) {
+                    clashlite::session::send(Message::Proxy(Request::CancelDelay));
+                }
+            } else if svg_icon_button(
+                ui,
+                app,
+                pal,
+                "zap",
+                ICON_ZAP,
+                gt.test_delay,
+                can_test && !any_testing,
+                false,
+                true,
+            ) {
+                clashlite::session::send(Message::Proxy(Request::Delay(g_name.clone())));
+            }
+        });
 
     // --- Body --------------------------------------------------------------
     let regions = group_regions(group, &snapshot.nodes);
@@ -1149,7 +1354,7 @@ fn group_board(
                 }
             });
     } else if list_view {
-        ui.column().gap(6.0).children(|ui| {
+        ui.column().w(Sizing::FILL).gap(6.0).children(|ui| {
             let ctx = NodeCtx {
                 group_name: g_name.clone(),
                 group_now: group.now.clone(),
@@ -1197,39 +1402,56 @@ fn group_board(
 
     // Footer: current node chip (click clears filters) + ratio.
     c::divider(ui, pal);
-    ui.row().gap(8.0).items_center().children(|ui| {
-        if !group.now.is_empty() {
-            ui.text(gt.current_node.to_owned())
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(8.0)
+        .items_center()
+        .children(|ui| {
+            if !group.now.is_empty() {
+                ui.text(gt.current_node.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+                let flag = node_flag(
+                    &group.now,
+                    snapshot.nodes.get(&group.now).map(|v| v.kind.as_str()),
+                );
+                let shown = if flag.is_some() {
+                    without_flag(&group.now).to_owned()
+                } else {
+                    group.now.clone()
+                };
+                let chip_label = match &flag {
+                    Some(flag) => format!("{flag} {shown}"),
+                    None => shown,
+                };
+                ui.container(
+                    Style::row()
+                        .h(28.0)
+                        .px(10.0)
+                        .items_center()
+                        .rounded(tokens::PILL_RADIUS)
+                        .bg(pal.selected_fill)
+                        .border(1.0, pal.selected_edge),
+                )
+                .children(|ui| {
+                    ui.text(chip_label)
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.ink)
+                        .font_medium();
+                    if overlay_click(
+                        ui,
+                        &format!("{} {}", gt.current_node, without_flag(&group.now)),
+                        true,
+                    ) {
+                        clear_filters(&g_name);
+                    }
+                });
+            }
+            ui.spacer();
+            ui.text(gt.nodes_ratio(total_filtered, group.members.len()))
                 .text_size(tokens::TEXT_SMALL)
                 .text_color(pal.muted);
-            let flag = node_flag(
-                &group.now,
-                snapshot.nodes.get(&group.now).map(|v| v.kind.as_str()),
-            );
-            let shown = if flag.is_some() {
-                without_flag(&group.now).to_owned()
-            } else {
-                group.now.clone()
-            };
-            let chip_label = match &flag {
-                Some(flag) => format!("{flag} {shown}"),
-                None => shown,
-            };
-            if ui
-                .button(chip_label)
-                .small()
-                .primary()
-                .aria_label(format!("{} {}", gt.current_node, without_flag(&group.now)))
-                .clicked()
-            {
-                clear_filters(&g_name);
-            }
-        }
-        ui.spacer();
-        ui.text(gt.nodes_ratio(total_filtered, group.members.len()))
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-    });
+        });
 }
 
 fn content_width(ui: &Ui<'_>, app: &CpuiApp) -> f32 {
@@ -1259,6 +1481,40 @@ fn region_chip_label(code: &str) -> String {
     format!("{} {}", flag_emoji(code), region_short_label(code))
 }
 
+/// Plain region chip (NSH region bar): selected gets the pale selected fill,
+/// unselected is bare muted text with no box.
+fn region_chip(ui: &mut Ui<'_>, pal: &Palette, label: &str, selected: bool) -> bool {
+    let transparent = Color::hex(0x000000).alpha(0.0);
+    let mut clicked = false;
+    ui.container(
+        Style::row()
+            .h(26.0)
+            .px(10.0)
+            .items_center()
+            .rounded(tokens::PILL_RADIUS)
+            .bg(if selected {
+                pal.selected_fill
+            } else {
+                transparent
+            })
+            .border(
+                1.0,
+                if selected {
+                    pal.selected_edge
+                } else {
+                    transparent
+                },
+            ),
+    )
+    .children(|ui| {
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(if selected { pal.ink } else { pal.muted });
+        clicked = overlay_click(ui, label, true);
+    });
+    clicked
+}
+
 fn region_bar(
     ui: &mut Ui<'_>,
     app: &mut CpuiApp,
@@ -1279,7 +1535,7 @@ fn region_bar(
         region_short_label,
     );
     ui.row().gap(4.0).items_center().flex_wrap().children(|ui| {
-        if c::filter_chip(ui, pal, gt.all_regions, selected.is_none(), true) {
+        if region_chip(ui, pal, gt.all_regions, selected.is_none()) {
             with_groups(|state| {
                 state.regions.remove(group_name);
                 state.region_panel_open = false;
@@ -1288,7 +1544,7 @@ fn region_bar(
         for code in &layout.visible {
             let active = selected == Some(code.as_str());
             let label = region_chip_label(code);
-            if c::filter_chip(ui, pal, &label, active, true) {
+            if region_chip(ui, pal, &label, active) {
                 with_groups(|state| {
                     if active {
                         state.regions.remove(group_name);
@@ -1408,7 +1664,7 @@ fn node_card(
     let bg = if selected {
         pal.selected_fill
     } else {
-        pal.surface_alt
+        pal.surface
     };
     let border = if selected {
         pal.selected_edge
@@ -1427,17 +1683,6 @@ fn node_card(
             .items_center(),
     )
     .children(|ui| {
-        if selected {
-            ui.container(
-                Style::column()
-                    .w(3.0)
-                    .h(30.0)
-                    .ml(3.0)
-                    .rounded(tokens::PILL_RADIUS)
-                    .bg(pal.accent),
-            )
-            .children(|_| {});
-        }
         ui.container(
             Style::column()
                 .fill()
@@ -1457,20 +1702,27 @@ fn node_card(
                 if let Some(flag) = &flag {
                     ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
                 }
-                let resp = ui
-                    .button(shown.to_owned())
-                    .ghost()
-                    .small()
-                    .disabled(!enabled)
-                    .aria_label(shown.to_owned())
-                    .response();
-                if resp.clicked() && enabled {
-                    clashlite::session::send(Message::Proxy(Request::Select(
-                        ctx.group_name.clone(),
-                        n.to_owned(),
-                    )));
-                }
-                name_response = Some(resp);
+                ui.text(shown.to_owned())
+                    .text_size(tokens::TEXT_BODY)
+                    .text_color(pal.ink)
+                    .font_medium();
+                ui.container(Style::default().absolute().inset(0.0))
+                    .children(|ui| {
+                        let resp = ui
+                            .button("")
+                            .ghost()
+                            .w(Sizing::FILL)
+                            .disabled(!enabled)
+                            .aria_label(shown.to_owned())
+                            .response();
+                        if resp.clicked() && enabled {
+                            clashlite::session::send(Message::Proxy(Request::Select(
+                                ctx.group_name.clone(),
+                                n.to_owned(),
+                            )));
+                        }
+                        name_response = Some(resp);
+                    });
             });
             // Bottom: kind / chain tag / UDP + favorite + delay badge.
             ui.row().gap(6.0).items_center().children(|ui| {
@@ -1490,7 +1742,7 @@ fn node_card(
                         .text_color(pal.muted);
                 }
                 ui.spacer();
-                fav_button(ui, pal, ctx, n);
+                fav_button(ui, app, pal, ctx, n);
                 delay_badge(ui, pal, ctx, n, running);
             });
         });
@@ -1522,7 +1774,7 @@ fn node_row(
     let bg = if selected {
         pal.selected_fill
     } else {
-        pal.surface_alt
+        pal.surface
     };
     let border = if selected {
         pal.selected_edge
@@ -1541,17 +1793,6 @@ fn node_row(
             .items_center(),
     )
     .children(|ui| {
-        if selected {
-            ui.container(
-                Style::column()
-                    .w(3.0)
-                    .h(22.0)
-                    .ml(3.0)
-                    .rounded(tokens::PILL_RADIUS)
-                    .bg(pal.accent),
-            )
-            .children(|_| {});
-        }
         ui.row()
             .fill()
             .items_center()
@@ -1566,20 +1807,27 @@ fn node_row(
                 if let Some(flag) = &flag {
                     ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
                 }
-                let resp = ui
-                    .button(shown.to_owned())
-                    .ghost()
-                    .small()
-                    .disabled(!enabled)
-                    .aria_label(shown.to_owned())
-                    .response();
-                if resp.clicked() && enabled {
-                    clashlite::session::send(Message::Proxy(Request::Select(
-                        ctx.group_name.clone(),
-                        n.to_owned(),
-                    )));
-                }
-                name_response = Some(resp);
+                ui.text(shown.to_owned())
+                    .text_size(tokens::TEXT_BODY)
+                    .text_color(pal.ink)
+                    .font_medium();
+                ui.container(Style::default().absolute().inset(0.0))
+                    .children(|ui| {
+                        let resp = ui
+                            .button("")
+                            .ghost()
+                            .w(Sizing::FILL)
+                            .disabled(!enabled)
+                            .aria_label(shown.to_owned())
+                            .response();
+                        if resp.clicked() && enabled {
+                            clashlite::session::send(Message::Proxy(Request::Select(
+                                ctx.group_name.clone(),
+                                n.to_owned(),
+                            )));
+                        }
+                        name_response = Some(resp);
+                    });
                 ui.spacer();
                 ui.text(kind.clone())
                     .text_size(tokens::TEXT_CAPTION)
@@ -1596,7 +1844,7 @@ fn node_row(
                         .text_size(tokens::TEXT_CAPTION)
                         .text_color(pal.muted);
                 }
-                fav_button(ui, pal, ctx, n);
+                fav_button(ui, app, pal, ctx, n);
                 delay_badge(ui, pal, ctx, n, running);
             });
     });
@@ -1605,16 +1853,19 @@ fn node_row(
     }
 }
 
-fn fav_button(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str) {
+fn fav_button(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, ctx: &NodeCtx, n: &str) {
     let gt = &clashlite::i18n::t().groups;
     let is_fav = ctx.status.favorites.contains(n);
-    if c::icon_button(
+    if svg_icon_button(
         ui,
+        app,
         pal,
-        if is_fav { "★" } else { "☆" },
+        if is_fav { "star-filled" } else { "star" },
+        if is_fav { ICON_STAR_FILLED } else { ICON_STAR },
         gt.favorite_toggle,
         true,
         is_fav,
+        false,
     ) {
         clashlite::session::send(Message::Proxy(Request::ToggleFavorite(n.to_owned())));
     }
@@ -1635,18 +1886,23 @@ fn delay_badge(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str, running: 
         format_delay(ms)
     };
     let color = delay_color(pal, ms);
-    if ui
-        .button(label)
-        .ghost()
-        .small()
-        .disabled(!can_probe || pending)
-        .aria_label(gt.test_delay.to_owned())
-        .tooltip(gt.test_delay.to_owned())
-        .clicked()
-    {
-        clashlite::session::send(Message::Proxy(Request::NodeDelay(n.to_owned())));
-    }
-    let _ = color;
+    ui.container(
+        Style::row()
+            .w(60.0)
+            .items_center()
+            .justify_end()
+            .px(4.0)
+            .h(26.0),
+    )
+    .children(|ui| {
+        ui.text(label)
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(color)
+            .font_medium();
+        if overlay_click(ui, gt.test_delay, can_probe && !pending) {
+            clashlite::session::send(Message::Proxy(Request::NodeDelay(n.to_owned())));
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

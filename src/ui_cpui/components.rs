@@ -350,7 +350,10 @@ pub fn masked_field(ui: &mut Ui<'_>, pal: &Palette, value: &mut String, hint: &s
 }
 
 pub fn search_field(ui: &mut Ui<'_>, _pal: &Palette, value: &mut String, hint: &str) -> bool {
-    ui.text_input(value).placeholder(hint.to_owned()).changed()
+    ui.text_input(value)
+        .placeholder(hint.to_owned())
+        .w(Sizing::FILL)
+        .changed()
 }
 
 pub fn multiline_field(
