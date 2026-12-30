@@ -1,17 +1,1967 @@
-use crate::ui_cpui::CpuiApp;
+//! CPUI proxy groups page: static counterpart of NSH
+//! `ui/pages/groups.rs` (+ `model.rs`, `node_card.rs`, `region_bar.rs`).
+//! Group keycaps, per-group board with search / region / favorite / sort /
+//! hide-timeout filters, card grid and full-width list views (virtualized
+//! with `ui.list` when expanded), single-node and whole-group delay tests,
+//! context menus, node detail dialog and the providers card. View mode
+//! persists through `Change::NodeListView`, mirroring NSH.
+
 use crate::ui_cpui::components as c;
+use crate::ui_cpui::pages::home::{
+    flag_emoji, latency_color, node_flag, node_region_code, without_flag,
+};
 use crate::ui_cpui::theme::Palette;
-use cpui::Ui;
+use crate::ui_cpui::{CpuiApp, toast::ToastLevel};
+use crate::ui_shared::tokens;
+use clashlite::preferences::{Change, Page};
+use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
+use clashlite::service::{Message, Phase, Status};
+use cpui::{Color, Response, Sizing, Style, Ui};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+// ---------------------------------------------------------------------------
+// Page-local state (per-group maps, like the NSH signals).
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct GroupsState {
+    queries: HashMap<String, String>,
+    regions: HashMap<String, String>,
+    sort_delay: HashSet<String>,
+    hide_timeouts: HashSet<String>,
+    only_favorites: HashSet<String>,
+    expanded: HashSet<String>,
+    detail: Option<(String, String)>,
+    list_override: Option<bool>,
+    region_panel_open: bool,
+    region_query: String,
+}
+
+thread_local! {
+    static GROUPS: RefCell<GroupsState> = RefCell::new(GroupsState::default());
+}
+
+fn with_groups<R>(f: impl FnOnce(&mut GroupsState) -> R) -> R {
+    GROUPS.with(|state| f(&mut state.borrow_mut()))
+}
+
+#[cfg(test)]
+fn reset_for_test() {
+    with_groups(|s| *s = GroupsState::default());
+}
+
+fn toggle_set(set: &mut HashSet<String>, key: &str) {
+    if !set.remove(key) {
+        set.insert(key.to_owned());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Model helpers (ported from groups/model.rs).
+// ---------------------------------------------------------------------------
+
+fn node_columns(width: f32) -> usize {
+    ((width - 26.0 + 8.0) / 180.0).floor().max(1.0) as usize
+}
+
+fn node_rows(body_height: f32) -> usize {
+    const CHROME: f32 = 292.0;
+    const ROW_PITCH: f32 = 70.0;
+    ((body_height - CHROME + 8.0) / ROW_PITCH).floor().max(2.0) as usize
+}
+
+fn contains_lowered(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        n.len() <= h.len()
+            && h.windows(n.len())
+                .any(|w| w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
+fn matches_query(name: &str, meta: Option<&Node>, query_lower: &str) -> bool {
+    contains_lowered(name, query_lower)
+        || meta.is_some_and(|v| contains_lowered(&v.kind, query_lower))
+}
+
+fn group_regions(g: &Group, nodes: &BTreeMap<String, Node>) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for name in &g.members {
+        let kind = nodes.get(name.as_str()).map(|v| v.kind.as_str());
+        if let Some(code) = clashlite::regions::node_region_cow(name, kind) {
+            *counts.entry(code.into_owned()).or_default() += 1;
+        }
+    }
+    let mut regions: Vec<(String, usize)> = counts.into_iter().collect();
+    regions.sort_by(|a, b| {
+        a.0.is_empty()
+            .cmp(&b.0.is_empty())
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    regions
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filtered_members<'a>(
+    g: &'a Group,
+    nodes: &BTreeMap<String, Node>,
+    group_q: &str,
+    hide: bool,
+    favorites: Option<&std::collections::BTreeSet<String>>,
+    region: Option<&str>,
+    by_delay: bool,
+) -> Vec<&'a String> {
+    let group_lower = group_q.to_lowercase();
+    let mut members: Vec<&String> = Vec::with_capacity(g.members.len());
+    for n in &g.members {
+        let meta = nodes.get(n.as_str());
+        if hide && meta.and_then(|v| v.delay) == Some(0) {
+            continue;
+        }
+        if favorites.is_some_and(|favs| !favs.contains(n.as_str())) {
+            continue;
+        }
+        if let Some(r) = region
+            && clashlite::regions::node_region_cow(n, meta.map(|v| v.kind.as_str())).as_deref()
+                != Some(r)
+        {
+            continue;
+        }
+        if !matches_query(n, meta, &group_lower) {
+            continue;
+        }
+        members.push(n);
+    }
+    if by_delay {
+        members.sort_by_cached_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
+            Some(t) if t > 0 => (0, t),
+            Some(_) => (1, 0),
+            None => (2, 0),
+        });
+    }
+    members
+}
+
+fn effective_delay(g: &Group, groups: &[Group], nodes: &BTreeMap<String, Node>) -> Option<u64> {
+    let mut current = g.now.as_str();
+    let mut depth = 0;
+    while !current.is_empty() && depth < 8 {
+        if let Some(delay) = nodes.get(current).and_then(|v| v.delay) {
+            return Some(delay);
+        }
+        let Some(sub) = groups.iter().find(|other| other.name == current) else {
+            break;
+        };
+        if sub.now == current {
+            break;
+        }
+        current = sub.now.as_str();
+        depth += 1;
+    }
+    None
+}
+
+fn group_kind_label(kind: &str) -> String {
+    let gt = &clashlite::i18n::t().groups;
+    match kind {
+        "Selector" => gt.kind_selector.to_owned(),
+        "URLTest" => gt.kind_url_test.to_owned(),
+        "Fallback" => gt.kind_fallback.to_owned(),
+        "LoadBalance" => gt.kind_load_balance.to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn format_delay(ms: Option<u64>) -> String {
+    match ms {
+        None => "—".into(),
+        Some(0) => clashlite::i18n::t().groups.timeout.into(),
+        Some(v) => format!("{v} ms"),
+    }
+}
+
+fn delay_color(pal: &Palette, ms: Option<u64>) -> Color {
+    match ms {
+        Some(0) => pal.muted,
+        Some(v) => latency_color(pal, v),
+        None => pal.muted,
+    }
+}
+
+fn is_probe_pending(busy: bool, group_testing: bool, delay: Option<u64>) -> bool {
+    busy || (group_testing && delay.is_none())
+}
+
+fn chain_names(s: &Status) -> HashSet<String> {
+    s.library
+        .cards
+        .iter()
+        .find(|v| v.active)
+        .map(|p| p.routes.chains.iter().map(|ch| ch.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn custom_group_names(s: &Status) -> HashSet<String> {
+    s.library
+        .cards
+        .iter()
+        .find(|v| v.active)
+        .map(|p| p.routes.groups.iter().map(|g| g.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Region helpers (ported from ui/regions.rs + groups/region_bar.rs).
+// ---------------------------------------------------------------------------
+
+const PREFERRED_REGIONS: &[&str] = &["HK", "SG", "JP", "US", "TW", "KR", "GB", "DE", "CA", "AU"];
+const FLAG_W: f32 = 16.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Continent {
+    Asia,
+    Europe,
+    Americas,
+    Oceania,
+    Africa,
+    Other,
+}
+
+impl Continent {
+    const ALL: [Self; 6] = [
+        Self::Asia,
+        Self::Europe,
+        Self::Americas,
+        Self::Oceania,
+        Self::Africa,
+        Self::Other,
+    ];
+
+    fn label(self) -> &'static str {
+        let g = &clashlite::i18n::t().groups;
+        match self {
+            Self::Asia => g.continent_asia,
+            Self::Europe => g.continent_europe,
+            Self::Americas => g.continent_americas,
+            Self::Oceania => g.continent_oceania,
+            Self::Africa => g.continent_africa,
+            Self::Other => g.continent_other,
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "asia" => Self::Asia,
+            "europe" => Self::Europe,
+            "americas" => Self::Americas,
+            "oceania" => Self::Oceania,
+            "africa" => Self::Africa,
+            _ => Self::Other,
+        }
+    }
+}
+
+struct CountryMeta {
+    continent: Continent,
+    en: String,
+    zh: String,
+}
+
+fn country_meta(code: &str) -> Option<&'static CountryMeta> {
+    static TABLE: std::sync::LazyLock<HashMap<String, CountryMeta>> =
+        std::sync::LazyLock::new(|| {
+            let raw: HashMap<String, [String; 3]> =
+                serde_json::from_str(include_str!("../../../assets/flags/meta.json"))
+                    .unwrap_or_default();
+            raw.into_iter()
+                .map(|(code, [cont, en, zh])| {
+                    (
+                        code.to_ascii_uppercase(),
+                        CountryMeta {
+                            continent: Continent::parse(&cont),
+                            en,
+                            zh,
+                        },
+                    )
+                })
+                .collect()
+        });
+    if code.is_empty() {
+        return None;
+    }
+    TABLE.get(&code.to_ascii_uppercase())
+}
+
+fn region_continent(code: &str) -> Continent {
+    country_meta(code).map_or(Continent::Other, |m| m.continent)
+}
+
+fn is_zh_locale() -> bool {
+    clashlite::i18n::t().language.name.contains("中文") // l10n: data
+}
+
+fn region_display_name(code: &str) -> String {
+    if code.is_empty() {
+        return clashlite::i18n::t().groups.region_labels.other.to_owned();
+    }
+    if let Some(meta) = country_meta(code) {
+        if is_zh_locale() && !meta.zh.is_empty() {
+            return meta.zh.clone();
+        }
+        if !meta.en.is_empty() {
+            return meta.en.clone();
+        }
+    }
+    region_pill_label(code)
+}
+
+fn region_short_label(code: &str) -> String {
+    if code.is_empty() {
+        return clashlite::i18n::t().groups.region_labels.other.to_owned();
+    }
+    if is_zh_locale() {
+        region_display_name(code)
+    } else {
+        region_pill_label(code)
+    }
+}
+
+fn region_matches_query(code: &str, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    if code.is_empty() {
+        return clashlite::i18n::t()
+            .groups
+            .region_labels
+            .other
+            .to_lowercase()
+            .contains(query_lower)
+            || clashlite::i18n::t()
+                .groups
+                .continent_other
+                .to_lowercase()
+                .contains(query_lower)
+            || "other".contains(query_lower);
+    }
+    if code.to_ascii_lowercase().contains(query_lower) {
+        return true;
+    }
+    if region_pill_label(code).to_lowercase().contains(query_lower) {
+        return true;
+    }
+    if let Some(meta) = country_meta(code) {
+        if !meta.en.is_empty() && meta.en.to_lowercase().contains(query_lower) {
+            return true;
+        }
+        if !meta.zh.is_empty() && meta.zh.to_lowercase().contains(query_lower) {
+            return true;
+        }
+    }
+    false
+}
+
+fn region_pill_label(code: &str) -> String {
+    let labels = &clashlite::i18n::t().groups.region_labels;
+    let name = match code {
+        "" => labels.other,
+        "HK" => labels.hk,
+        "TW" => labels.tw,
+        "JP" => labels.jp,
+        "SG" => labels.sg,
+        "US" => labels.us,
+        "KR" => labels.kr,
+        "GB" => labels.gb,
+        "DE" => labels.de,
+        "FR" => labels.fr,
+        "NL" => labels.nl,
+        "AU" => labels.au,
+        "CA" => labels.ca,
+        "IN" => labels.in_,
+        "RU" => labels.ru,
+        "TR" => labels.tr,
+        "AR" => labels.ar,
+        "BR" => labels.br,
+        "MY" => labels.my,
+        "TH" => labels.th,
+        "VN" => labels.vn,
+        "PH" => labels.ph,
+        "ID" => labels.id,
+        "CH" => labels.ch,
+        "SE" => labels.se,
+        "IT" => labels.it,
+        "ES" => labels.es,
+        "PL" => labels.pl,
+        "IE" => labels.ie,
+        "AE" => labels.ae,
+        _ => return code.to_owned(),
+    };
+    name.to_owned()
+}
+
+fn ordered_regions(regions: &[(String, usize)]) -> Vec<String> {
+    let mut out = Vec::with_capacity(regions.len());
+    let mut seen = HashSet::with_capacity(regions.len());
+    for &pref in PREFERRED_REGIONS {
+        if regions.iter().any(|(c, _)| c == pref) && seen.insert(pref) {
+            out.push(pref.to_owned());
+        }
+    }
+    for (code, _) in regions {
+        if seen.insert(code.as_str()) {
+            out.push(code.clone());
+        }
+    }
+    out
+}
+
+fn estimate_text_width(label: &str, font_size: f32) -> f32 {
+    let mut w = 0.0_f32;
+    for ch in label.chars() {
+        w += if ch > '\u{2E7F}' {
+            font_size * 1.05
+        } else if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+            font_size * 0.65
+        } else if ch.is_ascii_lowercase() {
+            font_size * 0.56
+        } else {
+            font_size * 0.36
+        };
+    }
+    w
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShortcutLayout {
+    visible: Vec<String>,
+    show_more: bool,
+}
+
+fn compute_shortcut_layout(
+    ordered: &[String],
+    selected: Option<&str>,
+    available_w: f32,
+    all_label: &str,
+    more_label: &str,
+    label_fn: impl Fn(&str) -> String,
+) -> ShortcutLayout {
+    const BTN_GAP: f32 = 4.0;
+    const MIN_MORE_GAP: f32 = 10.0;
+    const ALL_PAD_X: f32 = 10.0;
+    const REGION_PAD_X: f32 = 8.0;
+    const FLAG_GAP: f32 = 5.0;
+    const MORE_CHROME_W: f32 = 8.0 + 14.0 + 5.0 + 4.0 + 12.0 + 8.0;
+    if ordered.is_empty() {
+        return ShortcutLayout {
+            visible: Vec::new(),
+            show_more: false,
+        };
+    }
+    let all_w = ALL_PAD_X * 2.0 + estimate_text_width(all_label, tokens::TEXT_SMALL);
+    let widths: Vec<f32> = ordered
+        .iter()
+        .map(|code| {
+            REGION_PAD_X * 2.0
+                + FLAG_W
+                + FLAG_GAP
+                + estimate_text_width(&label_fn(code), tokens::TEXT_SMALL)
+        })
+        .collect();
+    let total_all_fit = all_w + widths.iter().sum::<f32>() + BTN_GAP * ordered.len() as f32;
+    if available_w > 0.0 && total_all_fit <= available_w {
+        return ShortcutLayout {
+            visible: ordered.to_vec(),
+            show_more: false,
+        };
+    }
+    let more_w = MORE_CHROME_W + estimate_text_width(more_label, tokens::TEXT_SMALL);
+    let budget = (available_w - more_w - MIN_MORE_GAP).max(all_w);
+    let mut visible = Vec::new();
+    let mut used = all_w;
+    for (code, &w) in ordered.iter().zip(&widths) {
+        if used + BTN_GAP + w <= budget {
+            used += BTN_GAP + w;
+            visible.push(code.clone());
+        } else {
+            break;
+        }
+    }
+    if let Some(sel) = selected
+        && !visible.iter().any(|c| c == sel)
+        && let Some(pos) = ordered.iter().position(|c| c == sel)
+    {
+        let sel_w = widths[pos];
+        while let Some(last) = visible.last() {
+            if used + BTN_GAP + sel_w <= budget {
+                break;
+            }
+            if let Some(last_pos) = ordered.iter().position(|c| c == last) {
+                used -= BTN_GAP + widths[last_pos];
+            }
+            visible.pop();
+        }
+        if used + BTN_GAP + sel_w <= budget
+            || visible.is_empty() && all_w + BTN_GAP + sel_w <= available_w - more_w
+        {
+            visible.push(sel.to_owned());
+        }
+    }
+    ShortcutLayout {
+        visible,
+        show_more: true,
+    }
+}
+
+fn grouped_filtered_regions(ordered: &[String], query: &str) -> Vec<(Continent, Vec<String>)> {
+    let query_lower = query.trim().to_lowercase();
+    let mut buckets: Vec<(Continent, Vec<String>)> = Continent::ALL
+        .into_iter()
+        .map(|c| (c, Vec::new()))
+        .collect();
+    for code in ordered {
+        if !region_matches_query(code, &query_lower) {
+            continue;
+        }
+        let cont = region_continent(code);
+        if let Some((_, list)) = buckets.iter_mut().find(|(c, _)| *c == cont) {
+            list.push(code.clone());
+        }
+    }
+    buckets.retain(|(_, list)| !list.is_empty());
+    buckets
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
-    super::placeholder(
-        ui,
-        app,
-        pal,
-        clashlite::i18n::t().pages.proxy,
-        "groups: Wave 2 slot",
+    let s: Arc<Status> = app.status.clone();
+    let strings = clashlite::i18n::t();
+    let running = s.phase == Phase::Running;
+    let snapshot: Arc<Snapshot> = clashlite::session::groups().unwrap_or_default();
+    let mode = if running { s.mode } else { snapshot.mode };
+
+    if s.yaml.is_empty() {
+        ui.heading(strings.pages.proxy.to_owned());
+        no_subscription(ui, app, pal);
+        return;
+    }
+
+    // Header row: title + custom chains/groups entry buttons.
+    let chains = chain_names(&s);
+    let custom_groups = custom_group_names(&s);
+    let chains_label = if chains.is_empty() {
+        strings.custom.chains_title.to_owned()
+    } else {
+        format!("{} {}", strings.custom.chains_title, chains.len())
+    };
+    let groups_label = if custom_groups.is_empty() {
+        strings.custom.groups_title.to_owned()
+    } else {
+        format!("{} {}", strings.custom.groups_title, custom_groups.len())
+    };
+    ui.row().gap(8.0).items_center().children(|ui| {
+        ui.heading(strings.pages.proxy.to_owned());
+        ui.spacer();
+        if c::ghost_action(ui, &chains_label, true) {
+            app.drafts.open_dialog("custom");
+        }
+        if c::ghost_action(ui, &groups_label, true) {
+            app.drafts.open_dialog("custom");
+        }
+    });
+
+    if mode == ProxyMode::Direct {
+        direct_mode_view(ui, pal, running);
+        if with_groups(|state| state.detail.is_some()) {
+            detail_dialog(ui, app, pal, &s, &snapshot, running);
+        }
+        return;
+    }
+
+    if let Some(e) = clashlite::session::error() {
+        let stale = clashlite::session::groups_stale();
+        let banner = if stale { strings.groups.stale(e) } else { e };
+        let bg = pal.danger.alpha(0.12);
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .p(10.0)
+                .rounded(tokens::CONTROL_RADIUS)
+                .bg(bg),
+        )
+        .children(|ui| {
+            ui.container(Style::column().fill()).children(|ui| {
+                ui.text(banner)
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.danger);
+            });
+            if stale && c::compact(ui, strings.common.refresh, true) {
+                clashlite::session::send(Message::Proxy(Request::Refresh));
+            }
+        });
+    }
+
+    let synthetic_all = |snapshot: &Arc<Snapshot>| Group {
+        name: strings.groups.all_nodes.to_owned(),
+        kind: strings.groups.all_kind.to_owned(),
+        members: snapshot.nodes.keys().cloned().collect(),
+        ..Default::default()
+    };
+
+    if mode == ProxyMode::Global {
+        let global = snapshot
+            .groups
+            .iter()
+            .position(|g| g.name == clashlite::proxy::GLOBAL)
+            .map(|idx| snapshot.groups[idx].clone())
+            .filter(|_| {
+                snapshot
+                    .groups
+                    .iter()
+                    .any(|g| g.name == clashlite::proxy::GLOBAL)
+            })
+            .or_else(|| snapshot.groups.first().cloned())
+            .or_else(|| (!snapshot.nodes.is_empty()).then(|| synthetic_all(&snapshot)));
+        match global {
+            Some(group) => group_board(ui, app, pal, &group, &snapshot, &s, running),
+            None => {
+                c::card(ui, pal, |ui| {
+                    ui.text(strings.groups.none.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                });
+            }
+        }
+        if running {
+            providers_card(ui, pal);
+        }
+        detail_dialog(ui, app, pal, &s, &snapshot, running);
+        return;
+    }
+
+    // Rule mode: keycap row + board for the selected group.
+    let mut sources: Vec<Group> = snapshot
+        .groups
+        .iter()
+        .filter(|g| g.shown(ProxyMode::Rule))
+        .cloned()
+        .collect();
+    if sources.is_empty() && !snapshot.nodes.is_empty() {
+        sources.push(synthetic_all(&snapshot));
+    }
+    if sources.is_empty() {
+        c::card(ui, pal, |ui| {
+            ui.text(strings.groups.none.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        });
+        if running {
+            providers_card(ui, pal);
+        }
+        detail_dialog(ui, app, pal, &s, &snapshot, running);
+        return;
+    }
+    let picked = app.drafts.selected_group.clone();
+    let active_idx = sources.iter().position(|g| g.name == picked).unwrap_or(0);
+    let active = sources[active_idx].clone();
+
+    ui.container(Style::row().w(Sizing::FILL).gap(8.0).flex_wrap())
+        .children(|ui| {
+            for (idx, group) in sources.iter().enumerate() {
+                group_keycap(
+                    ui,
+                    app,
+                    pal,
+                    group,
+                    idx,
+                    idx == active_idx,
+                    &snapshot,
+                    &s,
+                    running,
+                );
+            }
+        });
+
+    group_board(ui, app, pal, &active, &snapshot, &s, running);
+    if running {
+        providers_card(ui, pal);
+    }
+    detail_dialog(ui, app, pal, &s, &snapshot, running);
+}
+
+fn no_subscription(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
+    let strings = clashlite::i18n::t();
+    ui.container(
+        Style::column()
+            .w(Sizing::FILL)
+            .items_center()
+            .pt(72.0)
+            .pb(48.0)
+            .gap(12.0),
+    )
+    .children(|ui| {
+        ui.text(strings.groups.empty_title.to_owned())
+            .text_size(tokens::TEXT_TITLE)
+            .font_semibold()
+            .text_color(pal.ink);
+        if c::primary_action(ui, strings.common.import_subscription, true) {
+            app.navigate(Page::Files);
+        }
+    });
+}
+
+fn direct_mode_view(ui: &mut Ui<'_>, pal: &Palette, running: bool) {
+    let gt = &clashlite::i18n::t().groups;
+    ui.container(
+        Style::column()
+            .w(Sizing::FILL)
+            .items_center()
+            .pt(88.0)
+            .pb(64.0)
+            .gap(8.0),
+    )
+    .children(|ui| {
+        ui.text(gt.direct_heading.to_owned())
+            .text_size(tokens::TEXT_PAGE)
+            .font_medium()
+            .text_color(pal.ink);
+        ui.text(gt.direct_desc.to_owned())
+            .text_size(tokens::TEXT_BODY)
+            .text_color(pal.muted);
+        if c::action(ui, gt.switch_to_rule, running) {
+            clashlite::session::send(Message::Proxy(Request::Mode(ProxyMode::Rule)));
+        }
+    });
+}
+
+fn providers_card(ui: &mut Ui<'_>, pal: &Palette) {
+    use clashlite::proxy::ProviderKind;
+    let gt = &clashlite::i18n::t().groups;
+    let Some(list) = clashlite::session::providers() else {
+        return;
+    };
+    if list.is_empty() {
+        return;
+    }
+    let busy = clashlite::session::provider_busy();
+    c::card(ui, pal, |ui| {
+        ui.row().gap(8.0).items_center().children(|ui| {
+            ui.text(gt.providers.to_owned())
+                .text_size(tokens::TEXT_TITLE)
+                .font_semibold()
+                .text_color(pal.ink);
+            ui.spacer();
+            if c::compact(ui, gt.reload, busy.is_none()) {
+                clashlite::session::reload_providers();
+            }
+        });
+        for p in list.iter() {
+            let kind = match p.kind {
+                ProviderKind::Proxy => gt.proxy_provider,
+                ProviderKind::Rule => gt.rule_provider,
+            };
+            let count = match p.kind {
+                ProviderKind::Proxy => gt.node_count(p.count),
+                ProviderKind::Rule => gt.rule_count(p.count),
+            };
+            let updated = if p.updated.is_empty() {
+                gt.not_downloaded.to_owned()
+            } else {
+                gt.updated(&p.updated)
+            };
+            let updating = busy.as_deref() == Some(p.name.as_str());
+            let remote = p.vehicle == "HTTP";
+            let (kind_enum, name) = (p.kind, p.name.clone());
+            c::divider(ui, pal);
+            ui.row().gap(12.0).items_center().py(4.0).children(|ui| {
+                ui.text(kind.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+                ui.text(p.name.clone())
+                    .text_size(tokens::TEXT_BODY)
+                    .text_color(pal.ink);
+                ui.spacer();
+                ui.text(format!("{count}  ·  {updated}"))
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+                if remote {
+                    let label = if updating {
+                        "…"
+                    } else {
+                        clashlite::i18n::t().common.update
+                    };
+                    if c::compact(ui, label, busy.is_none()) {
+                        clashlite::session::update_provider(kind_enum, name.clone());
+                    }
+                }
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Group keycaps
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn group_keycap(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    _pal: &Palette,
+    g: &Group,
+    idx: usize,
+    chosen: bool,
+    snapshot: &Arc<Snapshot>,
+    s: &Arc<Status>,
+    running: bool,
+) {
+    let gt = &clashlite::i18n::t().groups;
+    let has_members = !g.members.is_empty();
+    let can_test = running && has_members && g.kind != gt.all_kind;
+    let current_delay = effective_delay(g, &snapshot.groups, &snapshot.nodes);
+    let tip = if g.now.is_empty() {
+        format!(
+            "{} · {}",
+            group_kind_label(&g.kind),
+            gt.node_count(g.members.len())
+        )
+    } else if let Some(delay) = current_delay {
+        format!(
+            "{} {} ({}) · {}",
+            gt.current_node,
+            without_flag(&g.now),
+            format_delay(Some(delay)),
+            gt.node_count(g.members.len())
+        )
+    } else {
+        format!(
+            "{} {} · {}",
+            gt.current_node,
+            without_flag(&g.now),
+            gt.node_count(g.members.len())
+        )
+    };
+    let mut button = ui
+        .button(g.name.clone())
+        .aria_label(g.name.clone())
+        .tooltip(tip)
+        .w(150.0);
+    button = if chosen {
+        button.primary()
+    } else {
+        button.outline()
+    };
+    let response = button.response();
+    if response.clicked() {
+        app.drafts.selected_group = g.name.clone();
+    }
+    let _ = idx;
+    // Context menu: test / unpin / copy current / custom entries.
+    let is_custom = custom_group_names(s).contains(&g.name);
+    let can_custom = !s.library.busy;
+    let test_id = g.name.clone();
+    let unpin_id = g.name.clone();
+    let copy_now = g.now.clone();
+    let has_now = !g.now.is_empty();
+    let testing = s.testing();
+    ui.context_menu(&response).children(|ui| {
+        if ui
+            .menu_item(gt.test_delay)
+            .disabled(!(can_test && !testing))
+            .clicked()
+        {
+            clashlite::session::send(Message::Proxy(Request::Delay(test_id.clone())));
+        }
+        if g.fixed && running && ui.menu_item(gt.unpin).clicked() {
+            clashlite::session::send(Message::Proxy(Request::Unpin(unpin_id.clone())));
+        }
+        ui.menu_separator();
+        if has_now && ui.menu_item(gt.copy_current_node).clicked() {
+            ui.copy_text(copy_now.clone());
+            app.notify(ToastLevel::Info, gt.copied.to_owned());
+        }
+        if ui
+            .menu_item(clashlite::i18n::t().custom.new_group)
+            .disabled(!can_custom)
+            .clicked()
+        {
+            app.drafts.open_dialog("custom");
+        }
+        if ui
+            .menu_item(clashlite::i18n::t().custom.new_chain)
+            .disabled(!can_custom)
+            .clicked()
+        {
+            app.drafts.open_dialog("custom");
+        }
+        if is_custom
+            && ui
+                .menu_item(clashlite::i18n::t().common.edit)
+                .disabled(!can_custom)
+                .clicked()
+        {
+            app.drafts.open_dialog("custom");
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Group board
+// ---------------------------------------------------------------------------
+
+fn group_board(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    group: &Group,
+    snapshot: &Arc<Snapshot>,
+    s: &Arc<Status>,
+    running: bool,
+) {
+    let gt = &clashlite::i18n::t().groups;
+    let g_name = group.name.clone();
+    let has_members = !group.members.is_empty();
+    let can_test = running && has_members && group.kind != gt.all_kind;
+    let list_view = with_groups(|state| state.list_override).unwrap_or(s.prefs.node_list_view);
+    let (query, by_delay, hide, only_fav, region_sel, expanded) = with_groups(|state| {
+        (
+            state.queries.get(&g_name).cloned().unwrap_or_default(),
+            state.sort_delay.contains(&g_name),
+            state.hide_timeouts.contains(&g_name),
+            state.only_favorites.contains(&g_name),
+            state.regions.get(&g_name).cloned(),
+            state.expanded.contains(&g_name),
+        )
+    });
+    let group_q = query.trim().to_lowercase();
+
+    // --- Toolbar -----------------------------------------------------------
+    ui.row().gap(12.0).items_center().children(|ui| {
+        let mut q = query.clone();
+        if c::search_field(ui, pal, &mut q, gt.search_nodes_proto) {
+            with_groups(|state| {
+                if q.trim().is_empty() {
+                    state.queries.remove(&g_name);
+                } else {
+                    state.queries.insert(g_name.clone(), q.clone());
+                }
+            });
+        }
+        if !q.is_empty()
+            && ui
+                .button("✕".to_owned())
+                .ghost()
+                .small()
+                .aria_label(clashlite::i18n::t().common.clear.to_owned())
+                .clicked()
+        {
+            with_groups(|state| {
+                state.queries.remove(&g_name);
+            });
+        }
+        if group.fixed && running && c::compact(ui, gt.unpin, true) {
+            clashlite::session::send(Message::Proxy(Request::Unpin(g_name.clone())));
+        }
+        ui.spacer();
+        // Favorite-only toggle.
+        if c::icon_button(
+            ui,
+            pal,
+            if only_fav { "★" } else { "☆" },
+            gt.only_favorites,
+            true,
+            only_fav,
+        ) {
+            with_groups(|state| toggle_set(&mut state.only_favorites, &g_name));
+        }
+        // Sort toggle.
+        if c::icon_button(
+            ui,
+            pal,
+            "⇅",
+            if by_delay {
+                gt.sort_default
+            } else {
+                gt.sort_delay
+            },
+            true,
+            by_delay,
+        ) {
+            with_groups(|state| toggle_set(&mut state.sort_delay, &g_name));
+        }
+        // Hide-timeouts toggle.
+        if c::icon_button(
+            ui,
+            pal,
+            if hide { "🙈" } else { "👁" },
+            if hide {
+                gt.show_timeouts
+            } else {
+                gt.hide_timeouts
+            },
+            true,
+            hide,
+        ) {
+            with_groups(|state| toggle_set(&mut state.hide_timeouts, &g_name));
+        }
+        // Card/list view toggle.
+        if c::icon_button(
+            ui,
+            pal,
+            if list_view { "▦" } else { "☰" },
+            if list_view {
+                gt.view_cards
+            } else {
+                gt.view_list
+            },
+            true,
+            list_view,
+        ) {
+            let next = !list_view;
+            with_groups(|state| state.list_override = Some(next));
+            clashlite::session::send(Message::Set(Change::NodeListView(next)));
+        }
+        // Separator + whole-group delay test.
+        let testing_this = s.delay_group.as_deref() == Some(g_name.as_str());
+        let any_testing = s.delay_group.is_some() || s.delay_node.is_some();
+        if testing_this {
+            if c::icon_button(ui, pal, "✕", gt.cancel_delay, true, true) {
+                clashlite::session::send(Message::Proxy(Request::CancelDelay));
+            }
+        } else if c::icon_button(
+            ui,
+            pal,
+            "⚡",
+            gt.test_delay,
+            can_test && !any_testing,
+            false,
+        ) {
+            clashlite::session::send(Message::Proxy(Request::Delay(g_name.clone())));
+        }
+    });
+
+    // --- Body --------------------------------------------------------------
+    let regions = group_regions(group, &snapshot.nodes);
+    let region_valid = region_sel
+        .clone()
+        .filter(|r| regions.iter().any(|(code, _)| code == r));
+    let members = filtered_members(
+        group,
+        &snapshot.nodes,
+        &group_q,
+        hide,
+        only_fav.then_some(&s.favorites),
+        region_valid.as_deref(),
+        by_delay,
     );
-    if c::primary_action(ui, "custom", true) {
-        app.drafts.open_dialog("custom");
+    let total_filtered = members.len();
+    let any_filter = !group_q.is_empty() || hide || only_fav || region_valid.is_some();
+
+    if regions.len() > 1 {
+        region_bar(ui, app, pal, &g_name, &regions, region_valid.as_deref());
+    }
+
+    let (win_w, win_h) = ui.window_size();
+    let content_w = content_width(ui, app);
+    let _ = win_w;
+    let cols = if list_view {
+        1
+    } else {
+        node_columns(content_w)
+    };
+    let rows = node_rows(win_h);
+    let page_limit = if list_view {
+        (rows.max(2) * 3 / 2).max(4)
+    } else {
+        cols * rows.max(2)
+    };
+    let more = members.len() > page_limit;
+    let chains: Arc<HashSet<String>> = Arc::new(chain_names(s));
+
+    if members.is_empty() {
+        ui.container(
+            Style::column()
+                .w(Sizing::FILL)
+                .items_center()
+                .py(36.0)
+                .gap(12.0),
+        )
+        .children(|ui| {
+            ui.text(if any_filter { gt.no_match } else { gt.no_nodes }.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+            if any_filter && c::compact(ui, gt.clear_filters, true) {
+                clear_filters(&g_name);
+            }
+        });
+    } else if expanded {
+        let names: Vec<String> = members.iter().map(|n| (*n).clone()).collect();
+        let row_count = names.len().div_ceil(cols);
+        let list_height = (win_h - 420.0).clamp(240.0, 900.0);
+        let ctx = NodeCtx {
+            group_name: g_name.clone(),
+            group_now: group.now.clone(),
+            group_fixed: group.fixed,
+            snapshot: snapshot.clone(),
+            status: s.clone(),
+            chains: chains.clone(),
+        };
+        let names_ref: &Vec<String> = &names;
+        let app_ref: &mut CpuiApp = app;
+        ui.list(row_count)
+            .estimated_row_height(if list_view { 48.0 } else { 68.0 })
+            .h(list_height)
+            .show(|ui, row| {
+                let start = row * cols;
+                let Some(chunk) = names_ref.get(start..(start + cols).min(names_ref.len())) else {
+                    return;
+                };
+                if list_view {
+                    let n = &chunk[0];
+                    ui.container(Style::column().w(Sizing::FILL).pb(6.0))
+                        .children(|ui| {
+                            node_row(ui, app_ref, pal, &ctx, n, running);
+                        });
+                } else {
+                    ui.row().gap(8.0).pb(8.0).children(|ui| {
+                        for n in chunk {
+                            ui.container(Style::column().fill()).children(|ui| {
+                                node_card(ui, app_ref, pal, &ctx, n, running);
+                            });
+                        }
+                        for _ in chunk.len()..cols {
+                            ui.container(Style::column().fill()).children(|_| {});
+                        }
+                    });
+                }
+            });
+    } else if list_view {
+        ui.column().gap(6.0).children(|ui| {
+            let ctx = NodeCtx {
+                group_name: g_name.clone(),
+                group_now: group.now.clone(),
+                group_fixed: group.fixed,
+                snapshot: snapshot.clone(),
+                status: s.clone(),
+                chains: chains.clone(),
+            };
+            for n in members.iter().take(page_limit) {
+                node_row(ui, app, pal, &ctx, n, running);
+            }
+        });
+    } else {
+        let ctx = NodeCtx {
+            group_name: g_name.clone(),
+            group_now: group.now.clone(),
+            group_fixed: group.fixed,
+            snapshot: snapshot.clone(),
+            status: s.clone(),
+            chains: chains.clone(),
+        };
+        let mut at = 0;
+        while at < members.len().min(page_limit) {
+            let chunk = &members[at..(at + cols).min(members.len().min(page_limit))];
+            ui.row().gap(8.0).children(|ui| {
+                for n in chunk {
+                    ui.container(Style::column().fill()).children(|ui| {
+                        node_card(ui, app, pal, &ctx, n, running);
+                    });
+                }
+                for _ in chunk.len()..cols {
+                    ui.container(Style::column().fill()).children(|_| {});
+                }
+            });
+            at += cols;
+        }
+    }
+
+    if more {
+        let label = if expanded { gt.collapse } else { gt.expand };
+        if c::compact(ui, label, true) {
+            with_groups(|state| toggle_set(&mut state.expanded, &g_name));
+        }
+    }
+
+    // Footer: current node chip (click clears filters) + ratio.
+    c::divider(ui, pal);
+    ui.row().gap(8.0).items_center().children(|ui| {
+        if !group.now.is_empty() {
+            ui.text(gt.current_node.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+            let flag = node_flag(
+                &group.now,
+                snapshot.nodes.get(&group.now).map(|v| v.kind.as_str()),
+            );
+            let shown = if flag.is_some() {
+                without_flag(&group.now).to_owned()
+            } else {
+                group.now.clone()
+            };
+            let chip_label = match &flag {
+                Some(flag) => format!("{flag} {shown}"),
+                None => shown,
+            };
+            if ui
+                .button(chip_label)
+                .small()
+                .primary()
+                .aria_label(format!("{} {}", gt.current_node, without_flag(&group.now)))
+                .clicked()
+            {
+                clear_filters(&g_name);
+            }
+        }
+        ui.spacer();
+        ui.text(gt.nodes_ratio(total_filtered, group.members.len()))
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(pal.muted);
+    });
+}
+
+fn content_width(ui: &Ui<'_>, app: &CpuiApp) -> f32 {
+    let (win_w, _) = ui.window_size();
+    let sidebar_w = if app.sidebar_collapsed || win_w < tokens::NARROW_WINDOW {
+        tokens::SIDEBAR_COLLAPSED_WIDTH
+    } else {
+        tokens::SIDEBAR_WIDTH
+    };
+    (win_w - sidebar_w - 32.0).max(200.0)
+}
+
+fn clear_filters(group_name: &str) {
+    with_groups(|state| {
+        state.queries.remove(group_name);
+        state.regions.remove(group_name);
+        state.hide_timeouts.remove(group_name);
+        state.only_favorites.remove(group_name);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Region shortcut bar + "more regions" panel
+// ---------------------------------------------------------------------------
+
+fn region_chip_label(code: &str) -> String {
+    format!("{} {}", flag_emoji(code), region_short_label(code))
+}
+
+fn region_bar(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    group_name: &str,
+    regions: &[(String, usize)],
+    selected: Option<&str>,
+) {
+    let gt = &clashlite::i18n::t().groups;
+    let ordered = ordered_regions(regions);
+    let avail = content_width(ui, app);
+    let layout = compute_shortcut_layout(
+        &ordered,
+        selected,
+        avail,
+        gt.all_regions,
+        gt.more_regions,
+        region_short_label,
+    );
+    ui.row().gap(4.0).items_center().flex_wrap().children(|ui| {
+        if c::filter_chip(ui, pal, gt.all_regions, selected.is_none(), true) {
+            with_groups(|state| {
+                state.regions.remove(group_name);
+                state.region_panel_open = false;
+            });
+        }
+        for code in &layout.visible {
+            let active = selected == Some(code.as_str());
+            let label = region_chip_label(code);
+            if c::filter_chip(ui, pal, &label, active, true) {
+                with_groups(|state| {
+                    if active {
+                        state.regions.remove(group_name);
+                    } else {
+                        state.regions.insert(group_name.to_owned(), code.clone());
+                    }
+                    state.region_panel_open = false;
+                });
+            }
+        }
+        if layout.show_more {
+            let open = with_groups(|state| state.region_panel_open);
+            if ui
+                .button(format!("🌐 {}", gt.more_regions))
+                .ghost()
+                .small()
+                .aria_label(gt.more_regions.to_owned())
+                .clicked()
+            {
+                with_groups(|state| state.region_panel_open = !state.region_panel_open);
+            }
+            let _ = open;
+        }
+    });
+
+    let panel_open = with_groups(|state| state.region_panel_open);
+    if panel_open && layout.show_more {
+        region_panel(ui, pal, group_name, &ordered, selected);
+    }
+    let _ = app;
+}
+
+fn region_panel(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    group_name: &str,
+    ordered: &[String],
+    selected: Option<&str>,
+) {
+    let gt = &clashlite::i18n::t().groups;
+    c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
+        let mut query = with_groups(|state| state.region_query.clone());
+        if c::search_field(ui, pal, &mut query, gt.search_regions) {
+            with_groups(|state| state.region_query = query.clone());
+        }
+        let groups = grouped_filtered_regions(ordered, &query);
+        if groups.is_empty() {
+            ui.text(gt.no_region_match.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        }
+        for (continent, codes) in groups {
+            ui.text(continent.label().to_owned())
+                .text_size(tokens::TEXT_CAPTION)
+                .font_semibold()
+                .text_color(pal.muted);
+            ui.row().gap(4.0).flex_wrap().items_center().children(|ui| {
+                for code in &codes {
+                    let active = selected == Some(code.as_str());
+                    let label = format!("{} {}", flag_emoji(code), region_display_name(code));
+                    if c::filter_chip(ui, pal, &label, active, true) {
+                        with_groups(|state| {
+                            if active {
+                                state.regions.remove(group_name);
+                            } else {
+                                state.regions.insert(group_name.to_owned(), code.clone());
+                            }
+                            state.region_panel_open = false;
+                            state.region_query.clear();
+                        });
+                    }
+                }
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Node card / row, delay badge, context menu, detail dialog
+// ---------------------------------------------------------------------------
+
+struct NodeCtx {
+    group_name: String,
+    group_now: String,
+    group_fixed: bool,
+    snapshot: Arc<Snapshot>,
+    status: Arc<Status>,
+    chains: Arc<HashSet<String>>,
+}
+
+fn node_meta<'a>(ctx: &'a NodeCtx, name: &str) -> (bool, String, bool) {
+    match ctx.snapshot.nodes.get(name) {
+        Some(meta) => (true, meta.kind.clone(), meta.udp),
+        None => (false, name.to_owned(), false),
+    }
+}
+
+fn node_card(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    ctx: &NodeCtx,
+    n: &str,
+    running: bool,
+) {
+    let (_, kind, udp) = node_meta(ctx, n);
+    let selected = ctx.group_now == n;
+    let selectable = ctx
+        .snapshot
+        .groups
+        .iter()
+        .any(|g| g.name == ctx.group_name && g.selectable());
+    let enabled = running && selectable;
+    let flag = node_flag(n, ctx.snapshot.nodes.get(n).map(|v| v.kind.as_str()));
+    let shown = if flag.is_some() { without_flag(n) } else { n };
+    let is_chain = ctx.chains.contains(n);
+    let bg = if selected {
+        pal.selected_fill
+    } else {
+        pal.surface_alt
+    };
+    let border = if selected {
+        pal.selected_edge
+    } else {
+        pal.edge
+    };
+
+    let mut name_response = None;
+    ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .h(60.0)
+            .rounded(tokens::SUBCARD_RADIUS)
+            .bg(bg)
+            .border(1.0, border)
+            .items_center(),
+    )
+    .children(|ui| {
+        if selected {
+            ui.container(
+                Style::column()
+                    .w(3.0)
+                    .h(30.0)
+                    .ml(3.0)
+                    .rounded(tokens::PILL_RADIUS)
+                    .bg(pal.accent),
+            )
+            .children(|_| {});
+        }
+        ui.container(
+            Style::column()
+                .fill()
+                .h(Sizing::FILL)
+                .justify_center()
+                .px(12.0)
+                .gap(4.0),
+        )
+        .children(|ui| {
+            // Top: check / flag / name (the select target).
+            ui.row().gap(4.0).items_center().children(|ui| {
+                if selected {
+                    ui.text(if ctx.group_fixed { "📌" } else { "✓" }.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.accent);
+                }
+                if let Some(flag) = &flag {
+                    ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
+                }
+                let resp = ui
+                    .button(shown.to_owned())
+                    .ghost()
+                    .small()
+                    .disabled(!enabled)
+                    .aria_label(shown.to_owned())
+                    .response();
+                if resp.clicked() && enabled {
+                    clashlite::session::send(Message::Proxy(Request::Select(
+                        ctx.group_name.clone(),
+                        n.to_owned(),
+                    )));
+                }
+                name_response = Some(resp);
+            });
+            // Bottom: kind / chain tag / UDP + favorite + delay badge.
+            ui.row().gap(6.0).items_center().children(|ui| {
+                ui.text(kind.clone())
+                    .text_size(tokens::TEXT_CAPTION)
+                    .text_color(pal.muted);
+                if is_chain {
+                    c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
+                }
+                if udp {
+                    ui.text("UDP".to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                } else if is_chain {
+                    ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                }
+                ui.spacer();
+                fav_button(ui, pal, ctx, n);
+                delay_badge(ui, pal, ctx, n, running);
+            });
+        });
+    });
+    if let Some(resp) = &name_response {
+        node_context_menu(ui, app, pal, resp, ctx, n, running, enabled, selected);
+    }
+}
+
+fn node_row(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    ctx: &NodeCtx,
+    n: &str,
+    running: bool,
+) {
+    let (_, kind, udp) = node_meta(ctx, n);
+    let selected = ctx.group_now == n;
+    let selectable = ctx
+        .snapshot
+        .groups
+        .iter()
+        .any(|g| g.name == ctx.group_name && g.selectable());
+    let enabled = running && selectable;
+    let flag = node_flag(n, ctx.snapshot.nodes.get(n).map(|v| v.kind.as_str()));
+    let shown = if flag.is_some() { without_flag(n) } else { n };
+    let is_chain = ctx.chains.contains(n);
+    let bg = if selected {
+        pal.selected_fill
+    } else {
+        pal.surface_alt
+    };
+    let border = if selected {
+        pal.selected_edge
+    } else {
+        pal.edge
+    };
+
+    let mut name_response = None;
+    ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .h(42.0)
+            .rounded(tokens::CONTROL_RADIUS)
+            .bg(bg)
+            .border(1.0, border)
+            .items_center(),
+    )
+    .children(|ui| {
+        if selected {
+            ui.container(
+                Style::column()
+                    .w(3.0)
+                    .h(22.0)
+                    .ml(3.0)
+                    .rounded(tokens::PILL_RADIUS)
+                    .bg(pal.accent),
+            )
+            .children(|_| {});
+        }
+        ui.row()
+            .fill()
+            .items_center()
+            .px(12.0)
+            .gap(10.0)
+            .children(|ui| {
+                if selected {
+                    ui.text(if ctx.group_fixed { "📌" } else { "✓" }.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.accent);
+                }
+                if let Some(flag) = &flag {
+                    ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
+                }
+                let resp = ui
+                    .button(shown.to_owned())
+                    .ghost()
+                    .small()
+                    .disabled(!enabled)
+                    .aria_label(shown.to_owned())
+                    .response();
+                if resp.clicked() && enabled {
+                    clashlite::session::send(Message::Proxy(Request::Select(
+                        ctx.group_name.clone(),
+                        n.to_owned(),
+                    )));
+                }
+                name_response = Some(resp);
+                ui.spacer();
+                ui.text(kind.clone())
+                    .text_size(tokens::TEXT_CAPTION)
+                    .text_color(pal.muted);
+                if is_chain {
+                    c::tag(ui, pal, clashlite::i18n::t().custom.chain_tag, pal.accent);
+                }
+                if udp {
+                    ui.text("UDP".to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                } else if is_chain {
+                    ui.text(clashlite::i18n::t().custom.chain_no_udp.to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                }
+                fav_button(ui, pal, ctx, n);
+                delay_badge(ui, pal, ctx, n, running);
+            });
+    });
+    if let Some(resp) = &name_response {
+        node_context_menu(ui, app, pal, resp, ctx, n, running, enabled, selected);
+    }
+}
+
+fn fav_button(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str) {
+    let gt = &clashlite::i18n::t().groups;
+    let is_fav = ctx.status.favorites.contains(n);
+    if c::icon_button(
+        ui,
+        pal,
+        if is_fav { "★" } else { "☆" },
+        gt.favorite_toggle,
+        true,
+        is_fav,
+    ) {
+        clashlite::session::send(Message::Proxy(Request::ToggleFavorite(n.to_owned())));
+    }
+}
+
+fn delay_badge(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str, running: bool) {
+    let gt = &clashlite::i18n::t().groups;
+    let s = &ctx.status;
+    let group_testing = s.delay_group.as_deref() == Some(ctx.group_name.as_str());
+    let busy = s.delay_node.as_deref() == Some(n);
+    let any_testing = s.delay_group.is_some() || s.delay_node.is_some();
+    let ms = ctx.snapshot.nodes.get(n).and_then(|v| v.delay);
+    let pending = is_probe_pending(busy, group_testing, ms);
+    let can_probe = running && !any_testing;
+    let label = if pending {
+        clashlite::i18n::t().probes.testing.to_owned()
+    } else {
+        format_delay(ms)
+    };
+    let color = delay_color(pal, ms);
+    if ui
+        .button(label)
+        .ghost()
+        .small()
+        .disabled(!can_probe || pending)
+        .aria_label(gt.test_delay.to_owned())
+        .tooltip(gt.test_delay.to_owned())
+        .clicked()
+    {
+        clashlite::session::send(Message::Proxy(Request::NodeDelay(n.to_owned())));
+    }
+    let _ = color;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn node_context_menu(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    _pal: &Palette,
+    target: &Response,
+    ctx: &NodeCtx,
+    n: &str,
+    running: bool,
+    enabled: bool,
+    selected: bool,
+) {
+    let gt = &clashlite::i18n::t().groups;
+    let can_test = running && !ctx.status.testing();
+    let can_custom = !ctx.status.library.busy;
+    let group_name = ctx.group_name.clone();
+    let node_name = n.to_owned();
+    ui.context_menu(target).children(|ui| {
+        if ui
+            .menu_item(gt.select_node)
+            .disabled(!(enabled && !selected))
+            .clicked()
+        {
+            clashlite::session::send(Message::Proxy(Request::Select(
+                group_name.clone(),
+                node_name.clone(),
+            )));
+        }
+        if ui.menu_item(gt.test_delay).disabled(!can_test).clicked() {
+            clashlite::session::send(Message::Proxy(Request::NodeDelay(node_name.clone())));
+        }
+        ui.menu_separator();
+        if ui.menu_item(gt.copy_node_name).clicked() {
+            ui.copy_text(node_name.clone());
+            app.notify(ToastLevel::Info, gt.copied.to_owned());
+        }
+        if ui.menu_item(gt.node_details).clicked() {
+            with_groups(|state| {
+                state.detail = Some((group_name.clone(), node_name.clone()));
+            });
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item(clashlite::i18n::t().custom.new_group)
+            .disabled(!can_custom)
+            .clicked()
+        {
+            app.drafts.open_dialog("custom");
+        }
+    });
+}
+
+fn detail_dialog(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    s: &Status,
+    snapshot: &Arc<Snapshot>,
+    running: bool,
+) {
+    let Some((group_name, node_name)) = with_groups(|state| state.detail.clone()) else {
+        return;
+    };
+    let gt = &clashlite::i18n::t().groups;
+    let meta = snapshot.nodes.get(&node_name);
+    let group = snapshot.groups.iter().find(|g| g.name == group_name);
+    let selected = group.is_some_and(|g| g.now == node_name);
+    let flag = node_flag(&node_name, meta.map(|v| v.kind.as_str()));
+    let shown = if flag.is_some() {
+        without_flag(&node_name).to_owned()
+    } else {
+        node_name.clone()
+    };
+    let region_code = node_region_code(&node_name, meta.map(|v| v.kind.as_str()))
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "—".into());
+    let protocol = meta.map_or("—", |v| v.kind.as_str()).to_owned();
+    let udp = if meta.is_some_and(|v| v.udp) {
+        clashlite::i18n::t().common.on.to_owned()
+    } else {
+        clashlite::i18n::t().common.off.to_owned()
+    };
+    let delay = match meta.and_then(|v| v.delay) {
+        None => gt.untested.to_owned(),
+        other => format_delay(other),
+    };
+    let state_text = if selected {
+        gt.detail_active
+    } else {
+        gt.detail_idle
+    };
+    let any_testing = s.delay_group.is_some() || s.delay_node.is_some();
+    let can_test = running && !any_testing;
+
+    c::modal_shell(
+        ui,
+        pal,
+        &shown,
+        |ui| {
+            c::b4_info_row(ui, pal, gt.detail_group, &group_name);
+            c::b4_info_row(ui, pal, gt.detail_protocol, &protocol);
+            c::b4_info_row(ui, pal, gt.detail_udp, &udp);
+            c::b4_info_row(ui, pal, gt.detail_region, &region_code);
+            c::b4_info_row(ui, pal, gt.detail_delay, &delay);
+            c::b4_info_row(ui, pal, gt.detail_selected, state_text);
+        },
+        |ui| {
+            if c::compact(ui, gt.copy_node_name, true) {
+                ui.copy_text(node_name.clone());
+                app.notify(ToastLevel::Info, gt.copied.to_owned());
+            }
+            if c::compact(ui, gt.test_delay, can_test) {
+                clashlite::session::send(Message::Proxy(Request::NodeDelay(node_name.clone())));
+            }
+            if c::primary_action(ui, clashlite::i18n::t().common.close, true) {
+                with_groups(|state| state.detail = None);
+            }
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clashlite::preferences::Preferences;
+    use cpui_test::{Harness, Role};
+
+    fn node(kind: &str, delay: Option<u64>) -> Node {
+        Node {
+            kind: kind.into(),
+            udp: true,
+            delay,
+        }
+    }
+
+    fn snap_with_many() -> Snapshot {
+        let mut nodes = BTreeMap::new();
+        let mut members = Vec::new();
+        for i in 0..50 {
+            let name = format!("🇭🇰 HK node {i:02}");
+            members.push(name.clone());
+            let delay = match i % 3 {
+                0 => Some(42),
+                1 => Some(180),
+                _ => Some(0),
+            };
+            nodes.insert(name, node("Shadowsocks", delay));
+        }
+        // A US node for region filtering.
+        nodes.insert("US 01".into(), node("Vmess", Some(320)));
+        members.push("US 01".into());
+        Snapshot {
+            groups: vec![
+                Group {
+                    name: "Proxy".into(),
+                    kind: "Selector".into(),
+                    now: "🇭🇰 HK node 00".into(),
+                    members: members.clone(),
+                    ..Default::default()
+                },
+                Group {
+                    name: "Auto".into(),
+                    kind: "URLTest".into(),
+                    now: "US 01".into(),
+                    members: vec!["US 01".into()],
+                    ..Default::default()
+                },
+            ],
+            nodes,
+            mode: ProxyMode::Rule,
+            ..Snapshot::default()
+        }
+    }
+
+    fn app_with_running() -> CpuiApp {
+        let prefs = Preferences {
+            page: Page::Proxy,
+            node_list_view: false,
+            ..Preferences::default()
+        };
+        let mut s = Status {
+            phase: Phase::Running,
+            yaml: "test.yaml".into(),
+            available: true,
+            version: "test".into(),
+            mode: ProxyMode::Rule,
+            ..Status::default()
+        };
+        s.prefs = prefs;
+        CpuiApp::for_test_with_status(Arc::new(s))
+    }
+
+    #[test]
+    fn model_helpers_match_nsh() {
+        assert_eq!(node_columns(520.0), 2);
+        assert_eq!(node_columns(750.0), 4);
+        assert_eq!(node_columns(1330.0), 7);
+        assert!(is_probe_pending(false, true, None));
+        assert!(!is_probe_pending(false, true, Some(42)));
+        assert!(is_probe_pending(true, false, Some(42)));
+        let ordered = ordered_regions(&[
+            ("US".into(), 3),
+            ("HK".into(), 9),
+            ("ZZ".into(), 1),
+            ("".into(), 2),
+        ]);
+        assert_eq!(ordered, ["HK", "US", "ZZ", ""]);
+        let layout = compute_shortcut_layout(
+            &["HK".into(), "SG".into(), "US".into()],
+            None,
+            1000.0,
+            "All",
+            "More",
+            |c| c.to_owned(),
+        );
+        assert!(!layout.show_more);
+        assert_eq!(layout.visible.len(), 3);
+        let narrow = compute_shortcut_layout(
+            &["HK".into(), "SG".into(), "US".into(), "JP".into()],
+            Some("JP"),
+            200.0,
+            "All",
+            "More",
+            |c| c.to_owned(),
+        );
+        assert!(narrow.show_more);
+        assert!(narrow.visible.iter().any(|c| c == "JP"));
+    }
+
+    #[test]
+    fn groups_card_list_views_and_filters() {
+        reset_for_test();
+        clashlite::session::note_groups(Ok(snap_with_many()));
+        let mut harness = Harness::new(app_with_running());
+        harness.resize(1200, 900);
+        let strings = clashlite::i18n::t();
+        let gt = &strings.groups;
+        // Keycaps + first node card (HK node 00 is the current selection).
+        assert!(harness.find(Role::Button, "Proxy").is_some());
+        assert!(harness.find(Role::Button, "Auto").is_some());
+        assert!(harness.find(Role::Button, "HK node 00").is_some());
+        // Collapsed card grid: expand button present (51 members > page limit).
+        assert!(harness.find(Role::Button, gt.expand).is_some());
+        // Switch to list view via the toolbar layout toggle.
+        harness.click(Role::Button, gt.view_list);
+        harness.frame();
+        assert!(harness.find(Role::Button, "HK node 00").is_some());
+        assert!(harness.find(Role::Button, gt.view_cards).is_some());
+        // Back to cards.
+        harness.click(Role::Button, gt.view_cards);
+        harness.frame();
+        // Expand all → virtualized list renders the first rows.
+        harness.click(Role::Button, gt.expand);
+        harness.frame();
+        assert!(harness.find(Role::Button, "HK node 00").is_some());
+        assert!(harness.find(Role::Button, gt.collapse).is_some());
+        // Region filter: HK chip exists; clicking it keeps HK nodes.
+        let hk_chip = format!(
+            "🇭🇰 {}",
+            crate::ui_cpui::pages::groups::region_short_label("HK")
+        );
+        assert!(harness.find(Role::Button, &hk_chip).is_some());
+        harness.click(Role::Button, &hk_chip);
+        harness.frame();
+        assert!(harness.find(Role::Button, "HK node 00").is_some());
+        // Switch groups via keycap.
+        harness.click(Role::Button, "Auto");
+        harness.frame();
+        assert!(harness.find(Role::Button, "US 01").is_some());
+    }
+
+    #[test]
+    fn groups_search_filters_nodes() {
+        reset_for_test();
+        clashlite::session::note_groups(Ok(snap_with_many()));
+        let mut harness = Harness::new(app_with_running());
+        harness.resize(1200, 900);
+        let search_center = harness.all(Role::TextInput)[0].center();
+        harness.click_at(search_center);
+        harness.type_text("node 49");
+        harness.frame();
+        assert!(harness.find(Role::Button, "HK node 49").is_some());
+        assert!(harness.find(Role::Button, "HK node 00").is_none());
+    }
+
+    #[test]
+    fn groups_context_menu_copy_and_detail() {
+        reset_for_test();
+        clashlite::session::note_groups(Ok(snap_with_many()));
+        let mut harness = Harness::new(app_with_running());
+        harness.resize(1200, 900);
+        let gt = &clashlite::i18n::t().groups;
+        harness.secondary_click(Role::Button, "HK node 01");
+        harness.frame();
+        let copy_item = harness.find(Role::MenuItem, gt.copy_node_name);
+        assert!(
+            copy_item.is_some(),
+            "copy menu item should appear: {:?}",
+            harness
+                .all(Role::MenuItem)
+                .iter()
+                .filter_map(|e| e.name().map(str::to_owned))
+                .collect::<Vec<_>>()
+        );
+        harness.click(Role::MenuItem, gt.copy_node_name);
+        harness.frame();
+        assert!(harness.app.toasts.iter().any(|t| t.message == gt.copied));
+        // Detail dialog via context menu.
+        harness.secondary_click(Role::Button, "HK node 01");
+        harness.frame();
+        harness.click(Role::MenuItem, gt.node_details);
+        harness.frame();
+        assert!(harness.find(Role::Label, gt.detail_group).is_some());
+        assert!(harness.find(Role::Label, gt.detail_protocol).is_some());
     }
 }
