@@ -330,6 +330,7 @@ pub(super) fn shell(
     collapsed: Signal<bool>,
     inputs: Inputs,
 ) -> impl IntoElement {
+    let links_running = pages::links::running(rev);
     let _ = &open;
     effect(move || {
         let _ = inputs.home_tick.get();
@@ -494,11 +495,13 @@ pub(super) fn shell(
                 })
                 .child(dynamic(move || {
                     let current = page.get();
-                    // Settings, Logs, and Proxy manage their own targeted
+                    // Settings, Logs, Links, and Proxy manage their own targeted
                     // revisions and keep their mounted search/scroll controls
                     // across unrelated service updates.
                     if current == Page::Proxy {
                         let _ = inputs.proxy_rev.get();
+                    } else if current == Page::Links {
+                        links_running.get();
                     } else if (current != Page::Settings || sections[1].get().is_some())
                         && current != Page::Logs
                     {

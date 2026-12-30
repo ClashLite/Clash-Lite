@@ -183,11 +183,18 @@ pub(in crate::ui) fn live_status(i: Inputs) -> impl IntoElement {
     })
 }
 
+pub(in crate::ui) fn running(rev: Signal<u64>) -> nsh_core::element::Memo<bool> {
+    nsh_core::element::computed(move || {
+        rev.get();
+        session::status().phase == Phase::Running
+    })
+}
+
 pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+    let active = running(rev);
     dynamic(move || {
-        let _ = rev.get();
         let _ = i.locale_rev.get();
-        let running = session::status().phase == Phase::Running;
+        let running = active.get();
         let l = &t().links;
         let current = i.links_paused.get();
         let pause_btn = compact(
@@ -247,6 +254,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .get()
                 .unwrap_or_else(|| session::home_traffic().samples)
         } else {
+            i.links_tick.get();
             session::home_traffic().samples
         };
         let rate = i.link_rate.get();

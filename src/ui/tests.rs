@@ -4291,3 +4291,50 @@ fn flow_refresh_preserves_other_visible_rows() {
     session::note_status((*old).clone());
     assert_eq!(current, unchanged);
 }
+
+#[test]
+fn links_ignore_unrelated_shell_updates_but_follow_service_stop() {
+    #[component]
+    fn LinkShellPreview() -> impl IntoElement {
+        let mut i = Inputs::new();
+        i.page = signal(Page::Links);
+        let rev = signal(0);
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .on_press(move || rev.set(rev.get_untracked() + 1))
+                    .child(text("publish status")),
+            )
+            .child(shell(signal(true), i.page, rev, signal(false), i))
+    }
+    let _session = preview_session();
+    install_demo_session();
+    let old = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Running,
+        ..Default::default()
+    });
+    session::note_flows((
+        0,
+        Ok(vec![clashlite::connections::Flow {
+            id: "one".into(),
+            host: "visible.test".into(),
+            ..Default::default()
+        }]),
+    ));
+    let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LinkShellPreview>())
+    })
+    .unwrap();
+    app.wait_for("visible.test").unwrap();
+    let before = app.screen().press_target("visible.test").unwrap().unwrap();
+    app.press("publish status").unwrap();
+    let after = app.screen().press_target("visible.test").unwrap().unwrap();
+    session::note_status(Default::default());
+    app.press("publish status").unwrap();
+    app.wait_for(t().links.not_running).unwrap();
+    session::note_status((*old).clone());
+    assert_eq!(before, after);
+}

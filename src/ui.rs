@@ -118,6 +118,7 @@ struct Inputs {
     home_tick: Signal<u64>,
     live_rate: Signal<Option<clashlite::core::Rate>>,
     flow_rev: Signal<u64>,
+    links_tick: Signal<u64>,
     flow_detail: Signal<Option<std::sync::Arc<clashlite::connections::Flow>>>,
     link_rate: Signal<Option<clashlite::core::Rate>>,
     links: Filter,
@@ -546,13 +547,19 @@ pub fn App() -> impl IntoElement {
                     .flow_rev
                     .set(inputs.flow_rev.get_untracked().wrapping_add(1));
             }
+            let sample = session::take_home_sample();
             if session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
                 && page_task.get_untracked() == Page::Links
                 && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
             {
                 inputs.link_rate.set(session::rate());
+                // Consecutive equal rates can still move a peak out of the chart.
+                if sample {
+                    inputs
+                        .links_tick
+                        .set(inputs.links_tick.get_untracked().wrapping_add(1));
+                }
             }
-            let sample = session::take_home_sample();
             if !session::take_shell_change() {
                 if sample && open_task.get_untracked() {
                     // `Signal<Option<Rate>>` checks equality, so repeated idle
@@ -1521,6 +1528,7 @@ impl Inputs {
             home_tick: signal(0),
             live_rate: signal(session::rate()),
             flow_rev: signal(0),
+            links_tick: signal(0),
             flow_detail: signal(None),
             link_rate: signal(session::rate()),
             links: Filter::new(),
