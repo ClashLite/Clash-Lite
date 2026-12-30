@@ -1200,20 +1200,18 @@ fn delay_control(
                 include_str!("../../../assets/ui/refresh.svg"),
                 32,
                 Some(pal.muted),
-            ) {
-                if ui
-                    .button(tip.to_owned())
-                    .ghost()
-                    .small()
-                    .icon(&bitmap)
-                    .icon_only()
-                    .disabled(!enabled)
-                    .aria_label(tip.to_owned())
-                    .tooltip(tip.to_owned())
-                    .clicked()
-                {
-                    probe(ui);
-                }
+            ) && ui
+                .button(tip.to_owned())
+                .ghost()
+                .small()
+                .icon(&bitmap)
+                .icon_only()
+                .disabled(!enabled)
+                .aria_label(tip.to_owned())
+                .tooltip(tip.to_owned())
+                .clicked()
+            {
+                probe(ui);
             }
         });
 }
@@ -1235,20 +1233,18 @@ fn port_control(ui: &mut Ui<'_>, pal: &Palette, app: &mut CpuiApp, port: Option<
                     include_str!("../../../assets/ui/copy.svg"),
                     32,
                     Some(pal.muted),
-                ) {
-                    if ui
-                        .button(h.copy_port.to_owned())
-                        .ghost()
-                        .small()
-                        .icon(&bitmap)
-                        .icon_only()
-                        .aria_label(h.copy_port.to_owned())
-                        .tooltip(h.copy_port.to_owned())
-                        .clicked()
-                    {
-                        ui.copy_text(p.to_string());
-                        app.notify(ToastLevel::Info, h.port_copied(p));
-                    }
+                ) && ui
+                    .button(h.copy_port.to_owned())
+                    .ghost()
+                    .small()
+                    .icon(&bitmap)
+                    .icon_only()
+                    .aria_label(h.copy_port.to_owned())
+                    .tooltip(h.copy_port.to_owned())
+                    .clicked()
+                {
+                    ui.copy_text(p.to_string());
+                    app.notify(ToastLevel::Info, h.port_copied(p));
                 }
             });
         }

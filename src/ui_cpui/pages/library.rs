@@ -444,28 +444,26 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     include_str!("../../../assets/ui/clipboard.svg"),
                     32,
                     Some(pal.muted),
-                ) {
-                    if ui
-                        .button(f.paste.to_owned())
-                        .ghost()
-                        .small()
-                        .icon(&bitmap)
-                        .icon_only()
-                        .disabled(!ready)
-                        .aria_label(f.paste.to_owned())
-                        .tooltip(f.paste.to_owned())
-                        .clicked()
-                    {
-                        if let Some(text) = ui.clipboard_text() {
-                            let trimmed = text.trim().to_owned();
-                            if trimmed.is_empty() {
-                                app.notify(ToastLevel::Warn, f.clipboard_empty);
-                            } else {
-                                app.drafts.subscription_url = trimmed;
-                            }
-                        } else {
+                ) && ui
+                    .button(f.paste.to_owned())
+                    .ghost()
+                    .small()
+                    .icon(&bitmap)
+                    .icon_only()
+                    .disabled(!ready)
+                    .aria_label(f.paste.to_owned())
+                    .tooltip(f.paste.to_owned())
+                    .clicked()
+                {
+                    if let Some(text) = ui.clipboard_text() {
+                        let trimmed = text.trim().to_owned();
+                        if trimmed.is_empty() {
                             app.notify(ToastLevel::Warn, f.clipboard_empty);
+                        } else {
+                            app.drafts.subscription_url = trimmed;
                         }
+                    } else {
+                        app.notify(ToastLevel::Warn, f.clipboard_empty);
                     }
                 }
                 // Import (primary download icon).

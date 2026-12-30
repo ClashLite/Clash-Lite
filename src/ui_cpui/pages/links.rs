@@ -166,6 +166,7 @@ fn split_rate(value: Option<u64>) -> (String, String) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spark_panel(
     ui: &mut Ui<'_>,
     pal: &Palette,

@@ -434,11 +434,10 @@ fn scene_image(ui: &mut Ui<'_>, _app: &mut CpuiApp, key: &str, svg: &str, w: f32
         Some(bitmap) => Some(bitmap),
         None => crate::ui_shared::raster::rasterize_svg(key, svg, pw, ph, None)
             .and_then(|raster| Bitmap::from_rgba(raster.width, raster.height, raster.bytes.clone()))
-            .map(|bitmap| {
+            .inspect(|bitmap| {
                 SCENE_CACHE.with(|c| {
                     c.borrow_mut().insert(cache_key, bitmap.clone());
                 });
-                bitmap
             }),
     };
     if let Some(bitmap) = bitmap {
@@ -452,13 +451,6 @@ fn scene_image(ui: &mut Ui<'_>, _app: &mut CpuiApp, key: &str, svg: &str, w: f32
         .children(|ui| {
             ui.image(&bitmap).size(w, h).alt(key.to_owned());
         });
-    }
-}
-
-fn svg_image(ui: &mut Ui<'_>, app: &mut CpuiApp, key: &str, svg: &str, w: f32, h: f32) {
-    let size = (w.max(h) * 2.0) as u32;
-    if let Some(bitmap) = app.assets.bitmap(key, svg, size.max(1), None) {
-        ui.image(&bitmap).size(w, h).alt(key.to_owned());
     }
 }
 
@@ -513,29 +505,27 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         strings.shell.search_settings,
                     );
                 });
-                if app.drafts.settings_search.is_empty() {
-                    if c::icon_button(ui, pal, "✕", strings.shell.search_settings, true, false) {
-                        set_flag(app, "settings:search_open", false);
-                    }
+                if app.drafts.settings_search.is_empty()
+                    && c::icon_button(ui, pal, "✕", strings.shell.search_settings, true, false)
+                {
+                    set_flag(app, "settings:search_open", false);
                 }
             } else if let Some(bitmap) = app.assets.bitmap(
                 "search",
                 include_str!("../../../assets/ui/search.svg"),
                 32,
                 Some(pal.muted),
-            ) {
-                if ui
-                    .button(strings.shell.search_settings.to_owned())
-                    .ghost()
-                    .small()
-                    .icon(&bitmap)
-                    .icon_only()
-                    .aria_label(strings.shell.search_settings.to_owned())
-                    .tooltip(strings.shell.search_settings.to_owned())
-                    .clicked()
-                {
-                    set_flag(app, "settings:search_open", true);
-                }
+            ) && ui
+                .button(strings.shell.search_settings.to_owned())
+                .ghost()
+                .small()
+                .icon(&bitmap)
+                .icon_only()
+                .aria_label(strings.shell.search_settings.to_owned())
+                .tooltip(strings.shell.search_settings.to_owned())
+                .clicked()
+            {
+                set_flag(app, "settings:search_open", true);
             }
         });
     update_banner(ui, app, pal);

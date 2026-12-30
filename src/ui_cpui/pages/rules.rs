@@ -123,7 +123,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.smart.title,
     ];
     ui.heading(strings.pages.rules.to_owned());
-    if c::segmented_bar(ui, pal, r.title, &mut with_state(|s| s.tab), &tabs) {}
+    c::segmented_bar(ui, pal, r.title, &mut with_state(|s| s.tab), &tabs);
     let tab = with_state(|s| s.tab);
 
     let Some(card) = active_card(app) else {

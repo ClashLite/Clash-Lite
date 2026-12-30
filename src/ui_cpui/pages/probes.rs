@@ -74,6 +74,8 @@ struct Measurement {
     ms: u64,
 }
 
+type PrivacyRx = std::sync::mpsc::Receiver<Result<(String, String, String), String>>;
+
 #[derive(Default)]
 struct ProbeState {
     results: HashMap<usize, Result<Measurement, String>>,
@@ -90,7 +92,7 @@ struct ProbeState {
     stream_pending: HashMap<usize, std::sync::mpsc::Receiver<Result<Measurement, String>>>,
     privacy_busy: bool,
     privacy_summary: Option<String>,
-    privacy_pending: Option<std::sync::mpsc::Receiver<Result<(String, String, String), String>>>,
+    privacy_pending: Option<PrivacyRx>,
 }
 
 const STREAM_SITES: [(&str, &str); 2] = [
@@ -495,10 +497,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     .border(1.0, inv_edge),
             )
             .children(|ui| {
-                if !any_busy {
-                    if let Some(bitmap) = &run_icon {
-                        ui.image(bitmap).size(14.0, 14.0).alt(run_label.to_owned());
-                    }
+                if !any_busy && let Some(bitmap) = &run_icon {
+                    ui.image(bitmap).size(14.0, 14.0).alt(run_label.to_owned());
                 }
                 ui.text(run_label.to_owned())
                     .text_size(tokens::TEXT_SMALL)
