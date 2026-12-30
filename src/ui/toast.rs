@@ -477,13 +477,16 @@ pub(super) fn countdown_border_drawing(
         return drawing;
     }
 
-    let push_half = |drawing: &mut Drawing, side: f32| {
-        let pts = half_path_points(w, h, radius, stroke_w, u, side);
+    // Both strokes travel the same arc length. Reflect the sampled points
+    // instead of sampling both rounded corners a second time.
+    let pts = half_path_points(w, h, radius, stroke_w, u, 1.);
+    let push_half = |drawing: &mut Drawing, mirror: bool| {
         if pts.len() < 2 {
             return;
         }
         let mut ops = Vec::with_capacity(pts.len());
-        for (idx, (x, y)) in pts.into_iter().enumerate() {
+        for (idx, &(x, y)) in pts.iter().enumerate() {
+            let x = if mirror { w - x } else { x };
             ops.push(if idx == 0 {
                 PathOp::MoveTo(Num::Const(x), Num::Const(y))
             } else {
@@ -505,8 +508,8 @@ pub(super) fn countdown_border_drawing(
         .push(CanvasOp::StrokeStyle(Paint::Color(super::color_rgba(
             color_rgb, 1.0,
         ))));
-    push_half(&mut drawing, 1.);
-    push_half(&mut drawing, -1.);
+    push_half(&mut drawing, false);
+    push_half(&mut drawing, true);
     drawing
 }
 
@@ -535,6 +538,20 @@ mod tests {
             for &u in &[0., 0.25, 0.5, 0.75] {
                 let right = half_path_points(w, h, r, sw, u, 1.);
                 let left = half_path_points(w, h, r, sw, u, -1.);
+                let drawing = countdown_border_drawing(w, h, r, sw, u, 0xF2B617, false);
+                let Some(CanvasOp::Stroke(Some(path))) = drawing.ops.last() else {
+                    panic!("missing mirrored stroke");
+                };
+                assert_eq!(path.len(), left.len());
+                for (op, &(x, y)) in path.iter().zip(&left) {
+                    match op {
+                        PathOp::MoveTo(Num::Const(px), Num::Const(py))
+                        | PathOp::LineTo(Num::Const(px), Num::Const(py)) => {
+                            assert!((px - x).abs() < 0.02 && (py - y).abs() < 0.02);
+                        }
+                        _ => panic!("unexpected stroke segment"),
+                    }
+                }
                 assert_eq!(right.len(), left.len(), "u={u} w={w} h={h}");
                 assert!(!right.is_empty());
                 for (rp, lp) in right.iter().zip(left.iter()) {
