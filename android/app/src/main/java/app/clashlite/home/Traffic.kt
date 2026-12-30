@@ -34,8 +34,13 @@ import java.util.Locale
 
 internal fun bytesLabel(count: Long): String = bytesLabel(count.toDouble())
 
-internal fun bytesLabel(count: Double): String {
-    val units = arrayOf("B", "KB", "MB", "GB", "TB", "PB", "EB")
+private val shortUnits = arrayOf("B", "KB", "MB", "GB", "TB", "PB", "EB")
+private val binaryUnits = arrayOf("B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB")
+
+internal fun bytesLabel(count: Double): String = bytesLabel(count, shortUnits)
+internal fun binaryBytesLabel(count: Long): String = bytesLabel(count.toDouble(), binaryUnits)
+
+private fun bytesLabel(count: Double, units: Array<String>): String {
     var n = count.takeIf { it.isFinite() && it > 0 } ?: 0.0
     var i = 0
     while (n >= 1024 && i < units.lastIndex) { n /= 1024; i++ }

@@ -59,6 +59,11 @@ impl VpnWaiter {
         generation != 0 && st.generation == generation
     }
 
+    fn live_generation(&self) -> Option<u64> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (st.generation != 0 && matches!(st.result, Some(Ok(())))).then_some(st.generation)
+    }
+
     fn complete(&self, generation: u64, result: Result<(), String>) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Preserve the first failure when teardown immediately follows it.
@@ -197,6 +202,16 @@ impl Drop for Handoff {
     }
 }
 
+/// The framework owns a second descriptor even if the engine is gone.
+/// Do not issue an unscoped stop intent or consume an external revocation.
+#[cfg(target_os = "android")]
+pub(super) fn release_failed_tun() -> Result<(), &'static str> {
+    let Some(generation) = waiter().live_generation() else {
+        return Ok(());
+    };
+    android::stop_failed_vpn(generation).map_err(|_| crate::i18n::t().network.retry)
+}
+
 /// Starts or stops `ClashLiteVpnService` for the active `core`.
 #[cfg(target_os = "android")]
 pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
@@ -263,6 +278,26 @@ mod tests {
                 Some(Message::Network(crate::network::Mode::Tun))
             ));
         }
+    }
+
+    #[test]
+    fn failed_core_only_targets_an_established_non_revoked_vpn() {
+        let waiter = VpnWaiter::new();
+        assert_eq!(waiter.live_generation(), None);
+        let first = waiter.begin();
+        assert_eq!(waiter.live_generation(), None);
+        assert!(waiter.complete(first, Ok(())));
+        let owner = waiter.live_generation();
+        assert_eq!(owner, Some(first));
+        assert!(waiter.stop(first, "revoked"));
+        assert_eq!(waiter.live_generation(), None);
+        let failed = waiter.begin();
+        assert!(waiter.complete(failed, Err("failed".into())));
+        assert_eq!(waiter.live_generation(), None);
+        let next = waiter.begin();
+        assert!(waiter.complete(next, Ok(())));
+        assert!(!waiter.stop(owner.unwrap(), "late"));
+        assert_eq!(waiter.live_generation(), Some(next));
     }
 
     #[test]

@@ -133,6 +133,29 @@ pub fn export<'a>(entries: impl IntoIterator<Item = (u64, &'a str, &'a str)>) ->
     out
 }
 
+// VpnOwner holds Android's descriptor even if the Rust traffic stream has ended.
+// These are service observations, not a query of the device's other VPNs.
+#[cfg(any(target_os = "android", test))]
+fn android_vpn_snapshot(flags: Option<i32>) -> String {
+    let Some(flags @ 0..=27) = flags else {
+        return "android_vpn=unknown\n".into();
+    };
+    let last = match flags >> 2 {
+        0 => "none",
+        1 => "engine_failure",
+        2 => "revoked",
+        3 => "user_stop",
+        4 => "backend_stop",
+        5 => "destroyed",
+        _ => "other",
+    };
+    format!(
+        "android_tun={}\nandroid_forwarder={}\nandroid_last_stop={last}\n",
+        flags & 1 != 0,
+        flags & 2 != 0
+    )
+}
+
 /// Diagnostic files are shared outside the app. Only write fixed tokens, never
 /// exception strings, provider URLs, process names or user-provided log text.
 pub fn diagnostic<'a>(
@@ -142,6 +165,9 @@ pub fn diagnostic<'a>(
     use std::fmt::Write;
     let strings = crate::i18n::t();
     let known = [
+        (strings.core.lost, "engine.lost"),
+        (strings.service.core_unresponsive, "engine.unresponsive"),
+        (strings.service.restart_exhausted, "engine.retry_limit"),
         (strings.core.invalid_yaml, "parse.invalid_yaml"),
         (strings.core.provider_local, "provider.local"),
         (strings.core.provider_url, "provider.url"),
@@ -201,6 +227,12 @@ pub fn diagnostic<'a>(
         std::env::consts::ARCH,
         status.phase
     );
+    let _ = writeln!(report, "service_tun={}", status.network.tun());
+    let _ = writeln!(report, "retry_limit={}", status.restart_exhausted);
+    #[cfg(target_os = "android")]
+    report.push_str(&android_vpn_snapshot(
+        crate::platform::android::vpn_diagnostic(),
+    ));
     for (stage, message) in [
         (
             "subscription",
@@ -235,6 +267,46 @@ pub fn diagnostic<'a>(
         let _ = writeln!(report, "{time} {source} {level} {category}");
     }
     report
+}
+
+#[test]
+fn diagnostic_distinguishes_engine_and_android_tunnel_ownership() {
+    let mut status = crate::service::Status::default();
+    let messages = crate::i18n::t();
+    for (message, category) in [
+        (messages.core.lost, "engine.lost"),
+        (messages.service.core_unresponsive, "engine.unresponsive"),
+        (messages.service.restart_exhausted, "engine.retry_limit"),
+    ] {
+        status.error = Some(message.into());
+        let text = diagnostic(&status, []);
+        assert!(text.contains("service_tun=false\n"));
+        assert!(text.contains(&format!("service={category}\n")));
+    }
+    status.network = crate::network::Mode::Tun;
+    assert!(diagnostic(&status, []).contains("service_tun=true\n"));
+    for (index, last) in [
+        "none",
+        "engine_failure",
+        "revoked",
+        "user_stop",
+        "backend_stop",
+        "destroyed",
+        "other",
+    ]
+    .iter()
+    .enumerate()
+    {
+        for state in 0..4 {
+            let text = android_vpn_snapshot(Some((index as i32) * 4 + state));
+            assert!(text.contains(&format!("android_tun={}\n", state & 1 != 0)));
+            assert!(text.contains(&format!("android_forwarder={}\n", state & 2 != 0)));
+            assert!(text.contains(&format!("android_last_stop={last}\n")));
+        }
+    }
+    for flags in [None, Some(-1), Some(28), Some(i32::MAX)] {
+        assert_eq!(android_vpn_snapshot(flags), "android_vpn=unknown\n");
+    }
 }
 
 #[test]

@@ -47,7 +47,7 @@ fn key_for_snapshot(
     network: u64,
     snapshot: Option<&clashlite::proxy::Snapshot>,
 ) -> Option<String> {
-    if s.tun_authorizing {
+    if s.tun_authorizing || s.proxy_authorizing {
         return None;
     }
     // 只启停本地控制器不会更换手机的直连出口。
@@ -55,7 +55,9 @@ fn key_for_snapshot(
         Route::Local => "local".to_owned(),
         Route::Proxy(_) => {
             let exit = snapshot.and_then(|groups| super::api::selected_exit(groups, s.mode));
-            ipinfo::lookup_key_for_exit(s, exit.as_deref())?
+            let path = ipinfo::lookup_key_for_exit(s, exit.as_deref())?;
+            let profile = s.library.cards.iter().find(|c| c.active).map(|c| c.id);
+            format!("{}|{profile:?}|{path}", s.core_generation)
         }
     };
     Some(format!("{network}|{path}"))
@@ -142,7 +144,7 @@ impl Lookup {
                 "state":"ready", "ttl":ttl,
                 "address":if reveal { info.ip.to_string() } else { ipinfo::mask_address(info.ip, true) },
                 "location":info.location(chinese),
-                "country":info.country,
+                "country":info.country, "map_point":info.map_point,
                 "mobile":info.mobile, "hosting":info.hosting, "risk":info.risk,
             }),
         }
@@ -249,7 +251,7 @@ mod tests {
         let first = lookup.begin("A".to_owned()).unwrap();
         let next = lookup.begin("B".to_owned()).unwrap();
         assert!(lookup.begin("C".into()).is_none());
-        let info = IpInfo::parse(r#"{"ip":"203.0.113.77","location":{"country_code":"US","city":"Los Angeles"},"risk":{"risk_score":0}}"#).unwrap();
+        let info = IpInfo::parse(r#"{"ip":"203.0.113.77","location":{"country_code":"US","city":"Los Angeles","longitude":-118.24368,"latitude":34.0522},"risk":{"risk_score":0}}"#).unwrap();
         lookup.complete(first, Ok(info.clone()));
         assert_eq!(
             lookup.result(next, Some("B"), true, true)["state"],
@@ -267,6 +269,14 @@ mod tests {
         let masked = lookup.result(next, Some("B"), true, false);
         assert_eq!(masked["address"], "203.0.***.***");
         assert_eq!(masked["risk"], 0);
+        assert_eq!(masked["map_point"], json!([-118, 34]));
+        assert!(!masked.to_string().contains("118.24368"));
+        assert!(
+            lookup
+                .result(first, Some("A"), true, false)
+                .get("map_point")
+                .is_none()
+        );
         assert!(masked["location"].as_str().unwrap().contains("洛杉矶"));
         assert!(!masked.to_string().contains("203.0.113.77"));
         assert_eq!(
@@ -336,6 +346,9 @@ mod tests {
         s.tun_authorizing = true;
         assert!(key_for_snapshot(&s, 17, Some(&snapshot)).is_none());
         s.tun_authorizing = false;
+        s.proxy_authorizing = true;
+        assert!(key_for_snapshot(&s, 17, Some(&snapshot)).is_none());
+        s.proxy_authorizing = false;
         s.network = clashlite::network::Mode::Tun;
         for (name, kind, now) in [("Balance", "LoadBalance", "A"), ("Manual", "Selector", "B")] {
             snapshot.groups.push(Group {
@@ -348,6 +361,10 @@ mod tests {
         }
         let original = key(&s, 17, &snapshot);
         assert_ne!(local, original);
+        // A same-second restart may keep the same port, label and exit name.
+        s.core_generation += 1;
+        assert_ne!(key(&s, 17, &snapshot), original);
+        s.core_generation -= 1;
         snapshot.groups[0].now = "C".into();
         assert_eq!(key(&s, 17, &snapshot), original);
         snapshot.groups[1].now = "C".into();

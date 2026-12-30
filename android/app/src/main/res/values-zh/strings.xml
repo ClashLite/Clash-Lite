@@ -1,5 +1,4 @@
 <resources>
-    <string name="node_region">节点地区</string>
     <string name="home">首页</string>
     <string name="nodes">节点</string>
     <string name="profiles">订阅</string>

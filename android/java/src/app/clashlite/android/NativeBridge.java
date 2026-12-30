@@ -9,6 +9,7 @@ package app.clashlite.android;
 public final class NativeBridge {
     private NativeBridge() {}
 
+    static native void nativeOnEmbeddedStopped(long generation);
     public static native void nativeOnVpnStarted(long generation, boolean ok, String error);
     public static native void nativeOnVpnStopped(long generation, String reason);
     public static native void nativeOnVpnPermissionResult(long generation, boolean granted);

@@ -113,8 +113,11 @@ private fun Track(page: Page, rail: Boolean, menu: Boolean, go: (Page) -> Unit) 
             val selected = item == page
             val tint by animateColorAsState(if (selected || menu && item == Page.More) palette.onPrimaryContainer else palette.onSurfaceVariant,
                 tween(160), label = "tabInk")
+            // “更多”始终打开菜单，即使当前就在其中一个工具页。
+            val action = if (item == Page.More) Modifier.clickable(role = Role.Button) { go(item) }
+                else Modifier.selectable(selected, role = Role.Tab) { go(item) }
             Box(Modifier.offset(if (rail) 0.dp else w * i, if (rail) h * i else 0.dp)
-                .size(w, h).clip(CircleShape).selectable(selected, role = Role.Tab) { go(item) }
+                .size(w, h).clip(CircleShape).then(action)
                 .graphicsLayer {
                     scaleX = 1f + .12f * stretch * (1f - abs(position - i)).coerceAtLeast(0f)
                     scaleY = scaleX

@@ -15,8 +15,31 @@ use std::sync::{
 };
 
 const COUNT: usize = SITES.len() + MEDIA.len();
+// The caller never supplies an address or a port. Only these fixed site probes
+// can explicitly opt out of the active route. Media still requires the core.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SiteRoute {
+    #[default]
+    Auto,
+    Direct,
+    Proxy,
+}
+
+impl SiteRoute {
+    fn resolve(self, active: Option<Route>, proxy: Option<Route>) -> Option<Route> {
+        active?;
+        match self {
+            Self::Auto => active,
+            Self::Direct => Some(Route::Local),
+            Self::Proxy => proxy,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Run {
+    route: SiteRoute,
     key: Option<String>,
     cancel: Arc<AtomicBool>,
     pending: [bool; COUNT],
@@ -33,9 +56,17 @@ impl Run {
             ..Self::default()
         };
     }
-    fn sync(&mut self, key: Option<String>) {
+    fn sync(&mut self, key: Option<String>, route: SiteRoute) {
         if self.key != key {
             self.reset(key);
+        }
+        if self.route != route {
+            // A change between site paths never invalidates a media-only test.
+            if self.pending[..SITES.len()].iter().any(|busy| *busy) {
+                self.stop();
+            }
+            self.rows[..SITES.len()].fill(Value::Null);
+            self.route = route;
         }
     }
     fn begin(&mut self, indices: &[usize]) -> Result<Arc<AtomicBool>> {
@@ -75,15 +106,25 @@ impl Run {
         self.pending.fill(false);
     }
     fn view(&self, route: Option<Route>, media: bool) -> Value {
-        let rows:Vec<_>=SITES.iter().chain(MEDIA.iter()).enumerate().map(|(index,(name,_))|
-            json!({"index":index,"name":name,"busy":self.pending[index],"media":index>=SITES.len(),"result":self.rows[index]})).collect();
-        json!({"rows":rows,"busy":self.workers>0,"available":route.is_some(),"proxy":matches!(route,Some(Route::Proxy(_))),"media":media})
+        let rows: Vec<_> = SITES
+            .iter()
+            .chain(MEDIA.iter())
+            .enumerate()
+            .map(|(index, (name, host))| {
+                json!({"index":index,"name":name,"host":host,"busy":self.pending[index],
+                "media":index>=SITES.len(),"result":self.rows[index]})
+            })
+            .collect();
+        json!({"rows":rows,"route":self.route,"busy":self.workers>0,"available":route.is_some(),
+            "proxy":matches!(route,Some(Route::Proxy(_))),"media":media})
     }
 }
 
 static CHECKS: LazyLock<Mutex<Run>> = LazyLock::new(Mutex::default);
 fn current(s: &Status, network: u64) -> (Option<String>, Option<Route>, Option<Route>) {
-    let route = Route::current(s).filter(|_| !s.tun_authorizing && network != 0);
+    let route = Route::current(s).filter(|r| {
+        network != 0 && !s.tun_authorizing && !s.proxy_authorizing && *r != Route::Proxy(0)
+    });
     let media = route
         .and(s.http_port)
         .filter(|port| *port > 0 && s.phase == Phase::Running)
@@ -94,26 +135,53 @@ fn current(s: &Status, network: u64) -> (Option<String>, Option<Route>, Option<R
             let exit = session::groups()
                 .as_deref()
                 .and_then(|snap| super::selected_exit(snap, s.mode));
-            format!("{v}|{media:?}|{:?}|{exit:?}|{}", s.mode, s.started_at)
+            format!(
+                "{v}|{media:?}|{:?}|{exit:?}|{}|{}",
+                s.mode, s.started_at, s.core_generation
+            )
         });
     (key, route, media)
 }
 
-pub(super) fn status(s: &Status, network: u64) -> Value {
-    let (key, route, media) = current(s, network);
+pub(super) fn status(s: &Status, network: u64, choice: SiteRoute) -> Value {
+    let (key, active, media) = current(s, network);
     let mut run = CHECKS.lock().expect("checks");
-    run.sync(key);
-    run.view(route, media.is_some())
+    run.sync(key, choice);
+    run.view(choice.resolve(active, media), media.is_some())
 }
 
-pub(super) fn start(s: &Status, network: u64, indices: Vec<usize>) -> Result<Value> {
-    let (key, route, media) = current(s, network);
-    let route = route.ok_or("offline")?;
+fn checked_route(
+    s: &Status,
+    network: u64,
+    choice: SiteRoute,
+    indices: &[usize],
+    expect_proxy: Option<bool>,
+) -> Result<(Option<String>, Route, Option<Route>)> {
+    let (key, active, media) = current(s, network);
+    let route = choice.resolve(active, media).ok_or("offline")?;
     if indices.iter().any(|&i| i >= SITES.len()) && media.is_none() {
         return Err("offline");
     }
+    // A tap on “follow” reviewed while the VPN was active must not turn into
+    // a direct request if the tunnel disappears before the command arrives.
+    if indices.iter().any(|&i| i < SITES.len())
+        && expect_proxy.is_some_and(|expected| expected != matches!(route, Route::Proxy(_)))
+    {
+        return Err("stale");
+    }
+    Ok((key, route, media))
+}
+
+pub(super) fn start(
+    s: &Status,
+    network: u64,
+    indices: Vec<usize>,
+    choice: SiteRoute,
+    expect_proxy: Option<bool>,
+) -> Result<Value> {
+    let (key, route, media) = checked_route(s, network, choice, &indices, expect_proxy)?;
     let mut run = CHECKS.lock().expect("checks");
-    run.sync(key);
+    run.sync(key, choice);
     let token = run.begin(&indices)?;
     let workers = run.workers;
     for index in 0..workers {

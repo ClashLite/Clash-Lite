@@ -967,9 +967,21 @@ mod jni_bridge {
         })
     }
 
-    pub struct EmbeddedCore;
+    pub struct EmbeddedCore(i64);
+
+    // One embedded engine per process. Reading the close signal needs no timer
+    // and does not attach the service thread to the JVM for each traffic poll.
+    static CLOSED_ENGINE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
     impl EmbeddedCore {
+        pub fn note_stopped(generation: i64) {
+            CLOSED_ENGINE.fetch_max(generation, std::sync::atomic::Ordering::Release);
+        }
+
+        pub(crate) fn exited(&self) -> bool {
+            CLOSED_ENGINE.load(std::sync::atomic::Ordering::Acquire) >= self.0
+        }
+
         /// Installed relay and connection-owner lookup are independent capabilities.
         pub fn tunnel_capabilities() -> Result<(bool, bool), String> {
             with_bridge(|env, cls, _| {
@@ -1000,11 +1012,12 @@ mod jni_bridge {
                 env.call_static_method(
                     cls,
                     "startEmbedded",
-                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)J",
                     &args,
                 )
-                .map_err(|e| clear_err(env, e))?;
-                Ok(Self)
+                .and_then(|value| value.j())
+                .map(Self)
+                .map_err(|e| clear_err(env, e))
             })
         }
     }
@@ -1012,7 +1025,7 @@ mod jni_bridge {
     impl Drop for EmbeddedCore {
         fn drop(&mut self) {
             let _ = with_bridge(|env, cls, _| {
-                env.call_static_method(cls, "stopEmbedded", "()V", &[])
+                env.call_static_method(cls, "stopEmbedded", "(J)V", &[JValue::Long(self.0)])
                     .map_err(|e| clear_err(env, e))?;
                 Ok(())
             });
@@ -1047,6 +1060,28 @@ mod jni_bridge {
                     JValue::Bool(u8::from(cfg.per_app_whitelist)),
                     JValue::Object(&arr_obj),
                 ],
+            )
+            .map_err(|e| clear_err(env, e))?;
+            Ok(())
+        })
+    }
+
+    pub fn vpn_diagnostic() -> Option<i32> {
+        with_bridge(|env, cls, _| {
+            env.call_static_method(cls, "vpnDiagnostic", "()I", &[])
+                .and_then(|v| v.i())
+                .map_err(|e| clear_err(env, e))
+        })
+        .ok()
+    }
+
+    pub fn stop_failed_vpn(generation: u64) -> Result<(), String> {
+        with_bridge(|env, cls, _| {
+            env.call_static_method(
+                cls,
+                "stopFailedVpn",
+                "(J)V",
+                &[JValue::Long(generation as i64)],
             )
             .map_err(|e| clear_err(env, e))?;
             Ok(())
@@ -1370,8 +1405,8 @@ pub use jni_bridge::{
     is_ignoring_battery_optimizations, legacy_history, legacy_snapshot, list_installed_apps,
     lookup_installed_app, open_document, open_url, package_identity, paths, prepare_vpn_intent,
     probe_http, read_clipboard_text, request_ignore_battery_optimizations, request_vpn_permission,
-    set_auto_connect_on_boot, start_vpn_service, stop_vpn_service, take_share, update_notification,
-    verify_update, vpn_prepared,
+    set_auto_connect_on_boot, start_vpn_service, stop_failed_vpn, stop_vpn_service, take_share,
+    update_notification, verify_update, vpn_diagnostic, vpn_prepared,
 };
 
 #[cfg(not(target_os = "android"))]

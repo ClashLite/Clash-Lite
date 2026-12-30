@@ -9,12 +9,13 @@ import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
 import app.clashlite.android.*
-import app.clashlite.home.bytesLabel
+import app.clashlite.home.binaryBytesLabel
 import app.clashlite.ui.*
 
 @Composable
 private fun CheckRow(row: SiteCheck, enabled: Boolean, test: () -> Unit) {
-    SettingRow(row.name, row.error.takeIf(String::isNotBlank), open = test.takeIf { enabled }) {
+    SettingRow(row.name, row.error.takeIf(String::isNotBlank), open = test.takeIf { enabled },
+        mark = if (row.media) null else probeMark(row.host)) {
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             when {
@@ -34,25 +35,36 @@ private fun CheckRow(row: SiteCheck, enabled: Boolean, test: () -> Unit) {
 internal fun SiteChecks(client: ServiceClient, tools: NetworkTools) {
     val status = tools.checks
     val rows = tools.rows.filterNot { it.media }
-    val enabled = client.ready && !tools.loading && !client.state.bandwidth && status?.optBoolean("available") == true
     val running = tools.checking
+    val available = tools.routeReady && status?.optBoolean("available") == true
+    val canChoose = client.ready && !tools.loading && !client.state.bandwidth && !running
+    val enabled = canChoose && available
     SectionPanel(R.drawable.ic_globe_02, tr(R.string.probe_sites), action = {
         if (running) LiteTool(tools::cancelChecks, enabled = !tools.loading) { Text(tr(R.string.cancel)) }
-        else LiteTool({ tools.check(rows.map(SiteCheck::index)) }, enabled = enabled) { Text(tr(R.string.probe_all)) }
-    }) {
-        SettingRow(tr(when {
-            status?.optBoolean("available") != true -> R.string.probe_no_network
-            status.optBoolean("proxy") -> R.string.probe_proxy
-            else -> R.string.direct
-        })) {
+        else Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             val failed = rows.retryIds()
-            if (!running && failed.isNotEmpty()) LiteTool({ tools.check(failed) },
-                enabled = enabled, tone = Tone.Plain) { Text(tr(R.string.probe_again)) }
+            if (failed.isNotEmpty()) IconTool(R.drawable.ic_refresh, tr(R.string.probe_again),
+                enabled = enabled, compact = true) { tools.check(failed) }
+            LiteTool({ tools.check(rows.map(SiteCheck::index)) }, enabled = enabled) { Text(tr(R.string.probe_all)) }
         }
+    }) {
+        val automatic = if (tools.route == SiteRoute.Auto && available) {
+            val viaProxy = status?.optBoolean("proxy") == true
+            tr(R.string.probe_auto_route, tr(if (viaProxy) R.string.probe_local else R.string.direct))
+        } else null
+        val unavailable = when {
+            !tools.routeReady || available -> null
+            tools.route == SiteRoute.Proxy && (client.state.phase != "running" || client.state.port <= 0) ->
+                tr(R.string.probe_need_core)
+            else -> tr(R.string.probe_no_network)
+        }
+        SettingSelect(tr(R.string.probe_route), listOf(tr(R.string.probe_follow), tr(R.string.direct),
+            tr(R.string.probe_proxy)), tools.route.ordinal, enabled = canChoose,
+            detail = unavailable, selectedText = automatic) { tools.chooseRoute(SiteRoute.entries[it]) }
         if (running && tools.rows.none { it.busy }) Caption(tr(R.string.probe_break))
         rows.forEach { row ->
             SettingDivider()
-            CheckRow(row, enabled && !running) { tools.check(listOf(row.index)) }
+            CheckRow(row, enabled) { tools.check(listOf(row.index)) }
         }
     }
 }
@@ -62,13 +74,11 @@ internal fun MediaChecks(client: ServiceClient, tools: NetworkTools) {
     val available = tools.checks?.optBoolean("media") == true
     SectionPanel(R.drawable.ic_activity, tr(R.string.probe_media)) {
         if (available) {
-            tools.rows.filter { it.media }.forEach { row ->
-                CheckRow(row, client.ready && !tools.loading && !tools.checking && !client.state.bandwidth) {
-                    tools.check(listOf(row.index))
-                }
-                SettingDivider()
+            val enabled = client.ready && tools.routeReady && !tools.loading && !tools.checking && !client.state.bandwidth
+            tools.rows.filter { it.media }.forEachIndexed { i, row ->
+                if (i > 0) SettingDivider()
+                CheckRow(row, enabled) { tools.check(listOf(row.index)) }
             }
-            Caption(tr(R.string.probe_playback))
         } else Caption(tr(R.string.probe_need_core))
     }
 }
@@ -120,7 +130,7 @@ internal fun BandwidthPanel(client: ServiceClient, tools: NetworkTools) {
     }
     if (asking) LiteDialog(tr(R.string.probe_bandwidth), { asking = false }, secure = true) {
         Text(group)
-        Caption(tr(R.string.probe_limit, bytesLabel(data.optLong("estimate"))))
+        Caption(tr(R.string.probe_limit, binaryBytesLabel(data.optLong("estimate"))))
         if (data.optBoolean("selectable")) Toggle(tr(R.string.probe_best), auto) { auto = it }
         Caption(tr(if (auto) R.string.probe_bandwidth_alert else R.string.probe_keep))
         DialogFooter {

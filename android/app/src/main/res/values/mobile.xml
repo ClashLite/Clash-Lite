@@ -446,7 +446,10 @@
     <string name="enhance_no_items">No extensions yet</string>
     <string name="probe_sites">Site connectivity</string>
     <string name="probe_media">Streaming sites</string>
-    <string name="probe_playback">Checks page responses only. Playback is unverified.</string>
+    <string name="probe_route">Test route</string>
+    <string name="probe_follow">Follow connection</string>
+    <string name="probe_auto_route">Auto · %1$s</string>
+    <string name="probe_local">Local proxy</string>
     <string name="probe_start">Start test</string>
     <string name="probe_all">Test all</string>
     <string name="probe_again">Retry failed</string>

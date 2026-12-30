@@ -20,6 +20,8 @@ import org.json.JSONObject;
 /** Android TUN owner. Rust still builds the profile and drives the shared controller. */
 final class Concord {
     private static volatile Concord current;
+    private static final AtomicLong generations = new AtomicLong();
+    final long generation = generations.incrementAndGet();
     private static final java.util.concurrent.ExecutorService tunnels =
             java.util.concurrent.Executors.newSingleThreadExecutor();
 
@@ -27,7 +29,7 @@ final class Concord {
         return current;
     }
 
-    static synchronized void launch(String home, String profile, String address, String secret)
+    static synchronized long launch(String home, String profile, String address, String secret)
             throws Exception {
         if (current != null) throw new IllegalStateException("engine busy");
         System.loadLibrary("concord_mobile");
@@ -36,16 +38,23 @@ final class Concord {
         try {
             next.start(home, profile, address, secret);
             current = next;
+            return next.generation;
         } catch (Exception error) {
             next.close();
             throw error;
         }
     }
 
-    static synchronized void shutdown() {
+    static synchronized void shutdown(long generation) {
         Concord core = current;
+        if (core == null || core.generation != generation) return;
         current = null;
-        if (core != null) core.close();
+        try {
+            // The traffic subscription can outlive its engine. Invalidate only this run.
+            NativeBridge.nativeOnEmbeddedStopped(generation);
+        } finally {
+            core.close();
+        }
     }
 
     // Never wait for the Rust RPC on Android's main thread. A late stop must

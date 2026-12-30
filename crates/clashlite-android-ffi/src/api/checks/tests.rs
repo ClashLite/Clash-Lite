@@ -4,7 +4,7 @@ use super::*;
 fn fixed_targets_only_and_repeated_cancel_cannot_revive_results() {
     let mut run = Run::default();
     assert!(run.begin(&[0]).is_err());
-    run.sync(Some("local".into()));
+    run.sync(Some("local".into()), SiteRoute::Auto);
     for ids in [&[][..], &[1, 1], &[COUNT], &[usize::MAX]] {
         assert!(run.begin(ids).is_err());
     }
@@ -18,7 +18,7 @@ fn fixed_targets_only_and_repeated_cancel_cannot_revive_results() {
     assert!(run.begin(&[1]).is_err());
     run.workers = 0;
     let next = run.begin(&[2]).unwrap();
-    run.sync(Some("proxy".into()));
+    run.sync(Some("proxy".into()), SiteRoute::Auto);
     assert!(next.load(Ordering::Relaxed));
     run.complete(&next, 2, json!({"ms":1}));
     assert!(run.rows.iter().all(Value::is_null));
@@ -30,6 +30,143 @@ fn fixed_targets_only_and_repeated_cancel_cannot_revive_results() {
         10
     );
     release();
+}
+
+#[test]
+fn site_rows_expose_only_their_fixed_host_for_offline_marks() {
+    let view = Run::default().view(Some(Route::Local), false);
+    for (row, (name, host)) in view["rows"].as_array().unwrap().iter().zip(SITES) {
+        assert_eq!(row["name"], name);
+        assert_eq!(row["host"], host);
+        assert!(row["result"].is_null());
+    }
+}
+
+#[test]
+fn checks_accept_only_built_in_routes_and_no_user_supplied_port() {
+    use crate::api::Call;
+    let accepts = |value| serde_json::from_value::<Call>(value).is_ok();
+    assert!(accepts(json!({"op":"checks","network":1})));
+    for mode in ["auto", "direct", "proxy"] {
+        assert!(accepts(json!({"op":"checks","network":1,"route":mode})));
+        assert!(accepts(json!({"op":"run_checks","network":1,"route":mode,
+            "expect_proxy":true,"indices":[1]})));
+    }
+    for invalid in ["", "DIRECT", "127.0.0.1", "other"] {
+        assert!(!accepts(
+            json!({"op":"run_checks","network":1,"route":invalid,"indices":[0]})
+        ));
+    }
+    assert!(!accepts(
+        json!({"op":"run_checks","network":1,"route":"proxy","port":3333,"indices":[0]})
+    ));
+}
+
+#[test]
+fn site_path_is_explicit_and_does_not_change_the_media_proxy() {
+    use SiteRoute::*;
+    let mut s = Status {
+        phase: Phase::Running,
+        http_port: Some(7890),
+        ..Default::default()
+    };
+    let local = Route::Local;
+    let core = Route::Proxy(7890);
+    let pick = |s: &Status, choice, expected| {
+        checked_route(s, 1, choice, &[1], expected).map(|(_, r, m)| (r, m))
+    };
+    assert_eq!(pick(&s, Auto, Some(false)), Ok((local, Some(core))));
+    assert_eq!(pick(&s, Proxy, Some(true)), Ok((core, Some(core))));
+    assert_eq!(pick(&s, Auto, Some(true)), Err("stale"));
+    s.network = clashlite::network::Mode::Tun;
+    assert_eq!(pick(&s, Auto, Some(true)), Ok((core, Some(core))));
+    assert_eq!(pick(&s, Auto, Some(false)), Err("stale"));
+    assert_eq!(pick(&s, Direct, Some(false)), Ok((local, Some(core))));
+    let (_, _, media) = checked_route(&s, 1, Direct, &[SITES.len()], Some(false)).unwrap();
+    assert_eq!(media, Some(core));
+    s.http_port = Some(0);
+    for choice in [Auto, Direct, Proxy] {
+        assert_eq!(pick(&s, choice, None), Err("offline"));
+    }
+}
+
+#[test]
+fn no_route_when_offline_or_recovering_and_no_implicit_direct_on_proxy_loss() {
+    let mut s = Status {
+        phase: Phase::Running,
+        http_port: Some(7890),
+        ..Default::default()
+    };
+    for choice in [SiteRoute::Auto, SiteRoute::Direct, SiteRoute::Proxy] {
+        assert_eq!(checked_route(&s, 0, choice, &[1], None), Err("offline"));
+        for blocked in [
+            Status {
+                recovery: true,
+                ..s.clone()
+            },
+            Status {
+                proxy_authorizing: true,
+                ..s.clone()
+            },
+            Status {
+                tun_authorizing: true,
+                ..s.clone()
+            },
+        ] {
+            assert_eq!(
+                checked_route(&blocked, 1, choice, &[1], None),
+                Err("offline")
+            );
+        }
+    }
+    for (phase, port) in [
+        (Phase::Idle, Some(7890)),
+        (Phase::Running, None),
+        (Phase::Running, Some(0)),
+    ] {
+        s.phase = phase;
+        s.http_port = port;
+        assert_eq!(
+            checked_route(&s, 1, SiteRoute::Proxy, &[0], None),
+            Err("offline")
+        );
+        assert_eq!(
+            checked_route(&s, 1, SiteRoute::Auto, &[SITES.len()], None),
+            Err("offline")
+        );
+        assert_eq!(
+            checked_route(&s, 1, SiteRoute::Direct, &[1], None)
+                .unwrap()
+                .1,
+            Route::Local
+        );
+    }
+}
+
+#[test]
+fn swapping_site_routes_discards_late_site_results_but_preserves_media() {
+    let mut run = Run::default();
+    let key = Some("same".to_owned());
+    let media = SITES.len();
+    run.sync(key.clone(), SiteRoute::Auto);
+    let token = run.begin(&[0, 1]).unwrap();
+    run.complete(&token, 0, json!({"ms":11}));
+    run.rows[media] = json!({"ms":22});
+    run.sync(key.clone(), SiteRoute::Auto);
+    assert_eq!(run.rows[0]["ms"], 11);
+    run.sync(key.clone(), SiteRoute::Proxy);
+    assert!(token.load(Ordering::Acquire));
+    run.complete(&token, 1, json!({"ms":33}));
+    assert!(run.rows[..media].iter().all(Value::is_null));
+    assert_eq!(run.rows[media]["ms"], 22);
+    assert_eq!(run.view(Some(Route::Proxy(7890)), true)["route"], "proxy");
+    run.workers = 0;
+    let token = run.begin(&[media]).unwrap();
+    run.sync(key, SiteRoute::Direct);
+    assert!(run.pending[media]);
+    run.complete(&token, media, json!({"ms":44}));
+    assert_eq!(run.rows[media]["ms"], 44);
+    assert_eq!(run.view(Some(Route::Local), true)["route"], "direct");
 }
 
 #[test]

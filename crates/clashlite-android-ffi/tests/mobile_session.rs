@@ -100,7 +100,8 @@ fn verify_reports(day: &Value) {
         assert_eq!(report["count"], logs["total"]);
         for item in [report, call(json!({"op":"diagnostic"}))] {
             let text = item["text"].as_str().unwrap();
-            assert!(!text.is_empty());
+            assert!(text.contains("service_tun=false\n"));
+            assert!(text.contains("retry_limit=false\n"));
             for forbidden in ["127.0.0.1", "qa-plateau", "qa-a", "qa-b", "qa-source"] {
                 assert!(!text.contains(forbidden));
             }

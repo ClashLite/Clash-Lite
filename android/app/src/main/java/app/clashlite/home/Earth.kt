@@ -2,6 +2,7 @@ package app.clashlite.home
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -24,54 +25,69 @@ import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 
-// An orthographic horizon splits a coastline instead of connecting it across the back of the globe.
-private class StarChart(view: GlobeProjection, data: EarthPoints?, origin: Offset, radius: Float) {
+// Reuse the same paths and packed point buffers through a turn. Only the camera
+// changes. The sky, orbital halo and the rest of Home stay outside this loop.
+private class StarChart(private val data: EarthPoints?, private val origin: Offset, private val radius: Float) {
     val shore = Path()
     val grid = Path()
-    val stars = List(3) { ArrayList<Offset>() }
     val links = Path()
     val lights = ArrayList<Offset>()
+    private val points = Array(3) { FloatArray((data?.stars?.size ?: 0) / 3 * 2) }
+    private val sizes = IntArray(3)
+    private var last = Offset.Unspecified
 
-    init {
-        fun line(path: Path, n: Int, sample: (Int) -> Offset) {
-            var previous = false
-            repeat(n) { i ->
-                val p = sample(i)
-                if (p.isSpecified) {
-                    val v = origin + p * radius
-                    if (previous) path.lineTo(v.x, v.y) else path.moveTo(v.x, v.y)
-                }
-                previous = p.isSpecified
-            }
-        }
-        for (lon in -180 until 180 step 30) line(grid, 61) { view.at(lon.toFloat(), it * 3f - 90f) }
-        for (lat in -60..60 step 30) line(grid, 121) { view.at(it * 3f - 180f, lat.toFloat()) }
-
-        fun sample(points: FloatArray, i: Int) = view.project(points[i], points[i + 1], points[i + 2])
-        data?.coast?.forEach { ring -> line(shore, ring.size / 3) { sample(ring, it * 3) } }
-        data?.stars?.let { points ->
-            for (i in points.indices step 3) {
-                val p = sample(points, i)
-                if (!p.isSpecified) continue
+    private fun line(view: GlobeProjection, path: Path, vertices: FloatArray) {
+        var previous = false
+        for (i in vertices.indices step 3) {
+            val p = view.project(vertices[i], vertices[i + 1], vertices[i + 2])
+            if (p.isSpecified) {
                 val v = origin + p * radius
-                val tier = when {
-                    p.getDistanceSquared() > .87f || i % 5 == 0 -> 0
-                    i % 7 == 0 -> 2
-                    else -> 1
-                }
-                stars[tier].add(v)
-                if (i % 23 != 0 || p.getDistanceSquared() > .92f) continue
-                // Short, sparse constellation edges retain the silhouette at small sizes.
-                var edges = 0
-                for (point in lights) {
-                    if ((v - point).getDistanceSquared() < radius * radius * .074f) {
-                        links.moveTo(point.x, point.y)
-                        links.lineTo(v.x, v.y)
-                        if (++edges == 2) break
-                    }
-                }
-                lights.add(v)
+                if (previous) path.lineTo(v.x, v.y) else path.moveTo(v.x, v.y)
             }
+            // Split at the horizon instead of joining through the hidden hemisphere.
+            previous = p.isSpecified
+        }
+    }
+
+    fun turn(angles: Offset) {
+        if (data == null || last == angles) return
+        last = angles
+        val view = GlobeProjection(angles.x, angles.y)
+        shore.reset()
+        grid.reset()
+        links.reset()
+        lights.clear()
+        sizes.fill(0)
+        for (vertices in data.grid) line(view, grid, vertices)
+        for (vertices in data.coast) line(view, shore, vertices)
+        val stars = data.stars
+        for (i in stars.indices step 3) {
+            val p = view.project(stars[i], stars[i + 1], stars[i + 2])
+            if (!p.isSpecified) continue
+            val v = origin + p * radius
+            val tier = when {
+                p.getDistanceSquared() > .87f || i % 5 == 0 -> 0
+                i % 7 == 0 -> 2
+                else -> 1
+            }
+            points[tier][sizes[tier]++] = v.x
+            points[tier][sizes[tier]++] = v.y
+            if (i % 23 != 0 || p.getDistanceSquared() > .92f) continue
+            var edges = 0
+            for (point in lights) {
+                if ((v - point).getDistanceSquared() < radius * radius * .074f) {
+                    links.moveTo(point.x, point.y)
+                    links.lineTo(v.x, v.y)
+                    if (++edges == 2) break
+                }
+            }
+            lights.add(v)
+        }
+    }
+
+    fun drawStars(canvas: android.graphics.Canvas, paint: Array<android.graphics.Paint>) {
+        for (tier in points.indices) {
+            if (sizes[tier] > 0) canvas.drawPoints(points[tier], 0, sizes[tier], paint[tier])
         }
     }
 }
@@ -86,7 +102,7 @@ private fun DrawScope.spark(p: Offset, radius: Float, color: Color) {
 }
 
 @Composable
-internal fun StarGlobe(view: GlobeProjection, pin: Offset, label: Rect, modifier: Modifier) {
+internal fun StarGlobe(angles: State<Offset>, pin: Offset, label: Rect, modifier: Modifier) {
     val res = LocalContext.current.resources
     val data = produceState<EarthPoints?>(null, res) {
         value = withContext(Dispatchers.Default) { EarthPoints.read(res.openRawResource(R.raw.earth_points)) }
@@ -97,7 +113,14 @@ internal fun StarGlobe(view: GlobeProjection, pin: Offset, label: Rect, modifier
     Spacer(modifier.graphicsLayer().drawWithCache {
         val r = size.height * GlobeRadius
         val origin = size.center
-        val chart = StarChart(view, data, origin, r)
+        val chart = StarChart(data, origin, r)
+        val paints = Array(3) { index ->
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = ink.copy((if (dark) .33f else .27f) + index * .16f).toArgb()
+                strokeWidth = r * (.012f + index * .0065f)
+                strokeCap = android.graphics.Paint.Cap.ROUND
+            }
+        }
         val hair = (r * .0065f).coerceAtLeast(1f)
         val halo = Brush.radialGradient(
             0f to Color.Transparent, .76f to ink.copy(if (dark) .14f else .08f),
@@ -124,6 +147,7 @@ internal fun StarGlobe(view: GlobeProjection, pin: Offset, label: Rect, modifier
                 mapDotVisibility(p, label, hair * 3, hair * 7) > .9f) sky.add(p to (if (i % 9 == 0) .034f else .009f))
         }
         onDrawBehind {
+            chart.turn(angles.value)
             sky.forEach { (p, k) ->
                 if (k > .01f) spark(p, r * k, ink.copy(.6f))
                 else drawCircle(ink.copy(.28f), maxOf(1f, r * k), p)
@@ -133,10 +157,7 @@ internal fun StarGlobe(view: GlobeProjection, pin: Offset, label: Rect, modifier
             drawPath(chart.grid, ink.copy(if (dark) .19f else .14f), style = Stroke(hair))
             drawCircle(ink.copy(if (dark) .46f else .31f), r, origin, style = Stroke(hair * 1.7f))
             drawPath(chart.shore, ink.copy(if (dark) .65f else .50f), style = Stroke(hair * 1.4f, join = StrokeJoin.Round))
-            for ((index, points) in chart.stars.withIndex()) {
-                drawPoints(points, PointMode.Points, ink.copy((if (dark) .33f else .27f) + index * .16f),
-                    strokeWidth = r * (.012f + index * .0065f), cap = StrokeCap.Round)
-            }
+            chart.drawStars(drawContext.canvas.nativeCanvas, paints)
             drawPath(chart.links, ink.copy(.4f), style = Stroke(hair * 1.2f))
             for ((i, p) in chart.lights.withIndex()) {
                 if (i % 6 == 0) spark(p, .047f * r, light)

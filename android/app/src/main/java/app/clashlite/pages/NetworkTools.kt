@@ -6,17 +6,23 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+// 只记住本次进入测试页的选择，离开后恢复跟随连接，避免下次误用直连。
+internal enum class SiteRoute(val wire: String) { Auto("auto"), Direct("direct"), Proxy("proxy") }
+
 internal data class SiteCheck(
     val index: Int, val name: String, val media: Boolean, val busy: Boolean,
-    val code: Int, val ms: Int, val label: String, val error: String,
+    val code: Int, val ms: Int, val label: String, val error: String, val host: String = "",
 ) {
     val failed get() = !busy && (code >= 400 || error.isNotBlank())
+    fun visibleOn(sameRoute: Boolean) = if (sameRoute || media) this
+        else copy(busy = false, code = 0, ms = -1, label = "", error = "")
+
     companion object {
         fun read(row: JSONObject): SiteCheck {
             val result = row.optJSONObject("result")
             return SiteCheck(row.getInt("index"), row.text("name"), row.optBoolean("media"),
                 row.optBoolean("busy"), result?.optInt("code") ?: 0, result?.optInt("ms") ?: -1,
-                result?.text("label").orEmpty(), result?.text("error").orEmpty())
+                result?.text("label").orEmpty(), result?.text("error").orEmpty(), row.text("host"))
         }
     }
 }
@@ -45,7 +51,10 @@ internal class NetworkTools(private val client: ServiceClient, private val scope
     var loading by mutableStateOf(false)
     var refresh by mutableIntStateOf(0)
     var page by mutableStateOf(ResultWindow())
-    val rows get() = checks?.array("rows")?.objects()?.map(SiteCheck::read).orEmpty()
+    var route by mutableStateOf(SiteRoute.Auto)
+        private set
+    val routeReady get() = checks?.text("route") == route.wire
+    val rows get() = checks?.array("rows")?.objects()?.map { SiteCheck.read(it).visibleOn(routeReady) }.orEmpty()
     val checking get() = checks?.optBoolean("busy") == true
     private var transfer = false
 
@@ -57,8 +66,15 @@ internal class NetworkTools(private val client: ServiceClient, private val scope
         }
     }
 
+    fun chooseRoute(choice: SiteRoute) {
+        if (!loading && !checking && client.ready && !client.state.bandwidth) route = choice
+    }
+
     fun check(ids: List<Int>) = command {
-        if (ids.isNotEmpty()) checks = client.request("run_checks", "network" to network, "indices" to JSONArray(ids))
+        val view = checks ?: return@command
+        if (ids.isEmpty() || !routeReady || checking || client.state.bandwidth) return@command
+        checks = client.request("run_checks", "network" to network, "indices" to JSONArray(ids),
+            "route" to route.wire, "expect_proxy" to view.optBoolean("proxy"))
     }
     fun cancelChecks() = command { client.request("cancel_checks") }
 
@@ -81,7 +97,10 @@ internal class NetworkTools(private val client: ServiceClient, private val scope
     }
 
     suspend fun load(group: String) {
-        checks = client.request("checks", "network" to network)
+        val requested = route
+        val view = client.request("checks", "network" to network, "route" to requested.wire)
+        if (requested != route) return
+        checks = view
         if (group.isEmpty()) { bandwidth = null; return }
         val offset = page.offset
         val report = client.request("bandwidth", "group" to group, "offset" to offset)
@@ -105,7 +124,7 @@ internal fun rememberNetworkTools(client: ServiceClient): NetworkTools {
     LaunchedEffect(state.group, state.id, state.coreGeneration, state.mode) { tools.page = ResultWindow() }
     LaunchedEffect(tools, client.generation, client.ready, network, state.connected, state.authorizing, state.id, state.node,
         state.phase, state.mode, state.group, state.bandwidth, state.coreGeneration, state.providersRevision,
-        tools.refresh, tools.page) {
+        tools.refresh, tools.page, tools.route) {
         tools.network = network
         if (!client.ready) { tools.checks = null; tools.bandwidth = null; return@LaunchedEffect }
         val epoch = client.generation

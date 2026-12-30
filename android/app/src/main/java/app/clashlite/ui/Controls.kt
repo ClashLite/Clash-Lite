@@ -624,11 +624,11 @@ sealed interface ChoiceMark {
 }
 
 @Composable
-internal fun SelectMark(mark: ChoiceMark, tint: Color) {
+internal fun SelectMark(mark: ChoiceMark, tint: Color, iconSize: Dp = 16.dp) {
     when (mark) {
         is ChoiceMark.Region -> RegionBadge(mark.code, 18.dp, describe = false)
-        is ChoiceMark.Icon -> if (mark.monochrome) Glyph(mark.id, size = 16.dp, tint = tint)
-            else Image(painterResource(mark.id), null, Modifier.size(16.dp))
+        is ChoiceMark.Icon -> if (mark.monochrome) Glyph(mark.id, size = iconSize, tint = tint)
+            else Image(painterResource(mark.id), null, Modifier.size(iconSize))
     }
 }
 

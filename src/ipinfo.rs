@@ -6,9 +6,23 @@ pub struct IpInfo {
     pub ip: IpAddr,
     pub city: String,
     pub country: String,
+    // Approximate network location in whole degrees [longitude, latitude].
+    // Never carry the original precision into the cache or IPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_point: Option<[i16; 2]>,
     pub hosting: Option<bool>,
     pub mobile: bool,
     pub risk: Option<u8>,
+}
+
+fn map_point(area: &serde_json::Value) -> Option<[i16; 2]> {
+    let lon = area["longitude"].as_f64()?;
+    let lat = area["latitude"].as_f64()?;
+    if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+        return None;
+    }
+    let point = [lon.round() as i16, lat.round() as i16];
+    (point != [0, 0]).then_some(point)
 }
 
 impl IpInfo {
@@ -22,6 +36,7 @@ impl IpInfo {
                 .unwrap_or_default()
                 .to_ascii_uppercase(),
             city: area["city"].as_str().unwrap_or_default().to_owned(),
+            map_point: map_point(area),
             hosting: data["risk"]["is_datacenter"].as_bool(),
             mobile: data["risk"]["is_mobile"].as_bool() == Some(true),
             risk: data["risk"]["risk_score"]
@@ -198,6 +213,37 @@ pub fn lookup(route: Route) -> Result<IpInfo, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn globe_uses_only_a_valid_pair_and_never_keeps_precise_coordinates() {
+        let location = |coords: &str| {
+            let body =
+                format!(r#"{{"ip":"203.0.113.4","location":{{"country_code":"US",{coords}}}}}"#);
+            let parsed = IpInfo::parse(&body).unwrap();
+            let saved = serde_json::to_string(&parsed).unwrap();
+            assert!(!saved.contains("118.24368"));
+            assert_eq!(serde_json::from_str::<IpInfo>(&saved).unwrap(), parsed);
+            serde_json::to_value(&parsed).unwrap()["map_point"].clone()
+        };
+        assert_eq!(
+            location(r#""longitude":-118.24368,"latitude":34.0522"#),
+            serde_json::json!([-118, 34])
+        );
+        assert_eq!(
+            location(r#""latitude":-34.62,"longitude":-58.52"#),
+            serde_json::json!([-59, -35])
+        );
+        for fields in [
+            r#""longitude":-118.24368"#,
+            r#""latitude":34.1"#,
+            r#""longitude":181,"latitude":24"#,
+            r#""longitude":12,"latitude":-90.1"#,
+            r#""longitude":"1","latitude":15"#,
+            r#""longitude":0,"latitude":0"#,
+        ] {
+            assert!(location(fields).is_null());
+        }
+    }
+
     #[test]
     fn lookup_follows_takeover_without_direct_fallback() {
         use crate::{

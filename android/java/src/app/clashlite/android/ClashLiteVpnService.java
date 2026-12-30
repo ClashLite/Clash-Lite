@@ -41,6 +41,7 @@ public final class ClashLiteVpnService extends VpnService {
     private static final int NOTIFICATION_ID = 1001;
 
     private static volatile boolean running;
+    private static final VpnOwner<ClashLiteVpnService> owner = new VpnOwner<>();
     private static final String ACTION_BACKEND_STOP = "app.clashlite.android.action.BACKEND_STOP";
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
@@ -225,6 +226,7 @@ public final class ClashLiteVpnService extends VpnService {
             tunnelCore = core;
             activeGeneration = generation;
             vpnInterface = newIface;
+            owner.bind(this, generation, main::post);
             if (oldIface != null) {
                 try {
                     oldIface.close();
@@ -304,7 +306,23 @@ public final class ClashLiteVpnService extends VpnService {
     }
 
     private void stopVpn(String reason) {
+        stopVpn(reason, false);
+    }
+
+    static int vpnDiagnostic() {
+        return owner.diagnostic(running);
+    }
+
+    static void stopFailedVpn(long generation) {
+        owner.failed(generation, service -> {
+            service.stopVpn("backend_stop", true);
+            service.stopSelf();
+        });
+    }
+
+    private void stopVpn(String reason, boolean engineExiting) {
         cancelPendingStop();
+        owner.clear(this, reason, engineExiting);
         ParcelFileDescriptor iface = vpnInterface;
         vpnInterface = null;
         releaseWakeLock();
@@ -312,8 +330,13 @@ public final class ClashLiteVpnService extends VpnService {
         // a live interface may tear down the process-wide hev instance.
         if (iface != null) {
             running = false;
-            if (tunnelCore == null) Tun2SocksBridge.stopAsync();
-            else tunnelCore.detach(iface);
+            if (tunnelCore == null) {
+                Tun2SocksBridge.stopAsync();
+            } else if (!engineExiting) {
+                // Dropping a failed engine already shuts down its native tunnel.
+                // Normal detach would restart its mixed-port listener.
+                tunnelCore.detach(iface);
+            }
             tunnelCore = null;
             try {
                 iface.close();

@@ -23,6 +23,18 @@ class NetworkToolsTest {
         assertFalse(Overview(phase = "running").ownsDownload("", 0, "", "rule"))
     }
 
+    @Test fun changingRouteHidesAllOldSiteResultsUntilTheNewSnapshot() {
+        assertEquals(listOf("auto", "direct", "proxy"), SiteRoute.entries.map { it.wire })
+        val old = sample.copy(host = "example.test", error = "timeout", code = 403, label = "failure")
+        val media = old.copy(index = 8, media = true)
+        assertEquals(old, old.visibleOn(true))
+        assertEquals(media, media.visibleOn(false))
+        val fresh = old.visibleOn(false)
+        assertEquals(sample.copy(host = old.host, ms = -1, code = 0), fresh)
+        assertFalse(sample.copy(busy = true).visibleOn(false).busy)
+        assertTrue(listOf(fresh, media).retryIds().isEmpty())
+    }
+
     @Test fun failedOnlySkipsPendingUntestedSuccessAndMediaChecks() {
         val items = listOf(sample, sample.copy(index = 2, code = 451),
             sample.copy(index = 3, code = 0, ms = -1, error = "timeout"),

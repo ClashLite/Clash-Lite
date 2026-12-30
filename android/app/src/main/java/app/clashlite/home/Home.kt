@@ -98,8 +98,8 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
         val stop = { foreground = false }
         stop
     }
-    val pulse = if (client.ready && state.connected && foreground && !expanded && !traffic &&
-        LocalWindowInfo.current.isWindowFocused) {
+    val motionActive = client.ready && foreground && !expanded && !traffic && LocalWindowInfo.current.isWindowFocused
+    val pulse = if (state.connected && motionActive) {
         rememberInfiniteTransition(label = "home").animateFloat(0f, 1f,
             infiniteRepeatable(tween(3400, easing = LinearEasing)), label = "breath")
     } else null
@@ -120,7 +120,7 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 3.dp, bottom = 3.dp + lift),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(gap)) {
-                    ExitDetails(state, exit, edge, compact, narrow, lift, pulse)
+                    ExitDetails(state, exit, edge, compact, narrow, lift, pulse, motionActive)
                     if (compact) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

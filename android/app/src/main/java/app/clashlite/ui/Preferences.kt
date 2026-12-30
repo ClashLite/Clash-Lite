@@ -54,14 +54,15 @@ internal fun AdaptiveTabs(labels: List<String>, selected: Int, choose: (Int) -> 
 @Composable
 internal fun SettingRow(
     title: String, detail: String? = null, icon: Int? = null,
-    open: (() -> Unit)? = null, trailing: @Composable () -> Unit
+    open: (() -> Unit)? = null, mark: ChoiceMark? = null, trailing: @Composable () -> Unit
 ) {
     val interaction = if (open == null) Modifier else Modifier.optionHover().clickable(role = Role.Button, onClick = open)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val limit = maxWidth * .54f
         Row(Modifier.fillMaxWidth().then(interaction).heightIn(min = SettingHeight).padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
+            if (mark != null) SelectMark(mark, palette.onSurface, iconSize = 20.dp)
+            else if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
                 if (!detail.isNullOrBlank()) Caption(detail)
@@ -98,11 +99,12 @@ internal fun SettingAction(
 @Composable
 internal fun SettingSelect(
     title: String, labels: List<String>, selected: Int, enabled: Boolean = true,
-    detail: String? = null, marks: List<ChoiceMark?>? = null, choose: (Int) -> Unit
+    detail: String? = null, marks: List<ChoiceMark?>? = null, selectedText: String? = null,
+    choose: (Int) -> Unit
 ) {
     var open by remember(enabled) { mutableStateOf(false) }
     SettingRow(title, detail) {
-        SelectTrigger(labels.getOrNull(selected) ?: "—", open, enabled = enabled && labels.isNotEmpty(),
+        SelectTrigger(selectedText ?: labels.getOrNull(selected) ?: "—", open, enabled = enabled && labels.isNotEmpty(),
             mark = marks?.getOrNull(selected)) { open = true }
         LitePopupMenu(open, { open = false }) {
             labels.forEachIndexed { index, label ->

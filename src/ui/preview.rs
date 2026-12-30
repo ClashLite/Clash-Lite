@@ -181,6 +181,7 @@ fn PreviewWindow() -> impl IntoElement {
                     ip: "203.0.113.4".parse().unwrap(),
                     city: "Shanghai".into(),
                     country: "CN".into(),
+                    map_point: None,
                     hosting: None,
                     mobile: false,
                     risk: None,

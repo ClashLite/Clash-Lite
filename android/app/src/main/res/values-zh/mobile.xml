@@ -437,7 +437,10 @@
     <string name="enhance_no_items">暂无扩展</string>
     <string name="probe_sites">站点连通性</string>
     <string name="probe_media">流媒体连通性</string>
-    <string name="probe_playback">仅检测页面响应，不能判断能否播放。</string>
+    <string name="probe_route">测试线路</string>
+    <string name="probe_follow">跟随当前连接</string>
+    <string name="probe_auto_route">自动 · %1$s</string>
+    <string name="probe_local">本地代理</string>
     <string name="probe_start">开始测试</string>
     <string name="probe_all">全部测试</string>
     <string name="probe_again">重试失败项</string>

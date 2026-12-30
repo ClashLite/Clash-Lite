@@ -143,10 +143,15 @@ enum Call {
     ProbeOptions {},
     Checks {
         network: u64,
+        #[serde(default)]
+        route: checks::SiteRoute,
     },
     RunChecks {
         network: u64,
         indices: Vec<usize>,
+        #[serde(default)]
+        route: checks::SiteRoute,
+        expect_proxy: Option<bool>,
     },
     CancelChecks {},
     Bandwidth {
@@ -1042,12 +1047,17 @@ fn dispatch(call: Call) -> Result<Value> {
                 days,
             ))))
         }
-        Call::Checks { network } => Ok(checks::status(&s, network)),
-        Call::RunChecks { network, indices } => {
+        Call::Checks { network, route } => Ok(checks::status(&s, network, route)),
+        Call::RunChecks {
+            network,
+            indices,
+            route,
+            expect_proxy,
+        } => {
             if s.bandwidth.running {
                 return Err("busy");
             }
-            checks::start(&s, network, indices)
+            checks::start(&s, network, indices, route, expect_proxy)
         }
         Call::CancelChecks {} => {
             checks::cancel();

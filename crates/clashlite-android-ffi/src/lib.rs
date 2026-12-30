@@ -181,6 +181,17 @@ pub extern "C" fn clashlite_android_enhance_worker() {
     clashlite::features::enhance::worker_boot();
 }
 
+/// Called only from the already loaded Concord owner in the VPN process.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeOnEmbeddedStopped(
+    _env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    generation: i64,
+) {
+    platform::android::EmbeddedCore::note_stopped(generation);
+}
+
 /// Called from `app.clashlite.android.NativeBridge.nativeOnVpnStarted`.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]

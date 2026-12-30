@@ -1269,14 +1269,31 @@ impl<'a> Session<'a> {
             self.guard.as_mut().is_none_or(|g| g.exited())
         }
     }
-    /// A dead core has no TUN interface. Keep an owned system proxy configured
-    /// until explicit release when the user opted out of automatic fallback.
+    /// Desktop TUNs die with the engine. Android also owns a framework descriptor.
+    /// Preserve an owned system proxy when automatic fallback is disabled.
     pub fn core_failed(&mut self, protect: bool, core: Option<&Core>) -> Option<&'static str> {
+        #[cfg(target_os = "android")]
+        let cleanup = android::release_failed_tun;
+        #[cfg(not(target_os = "android"))]
+        let cleanup = || Ok(());
+        self.core_failed_with(protect, core, cleanup)
+    }
+    fn core_failed_with(
+        &mut self,
+        protect: bool,
+        core: Option<&Core>,
+        release_tun: impl FnOnce() -> Result<()>,
+    ) -> Option<&'static str> {
+        let tunnel_issue = if self.mode.tun() {
+            release_tun().err()
+        } else {
+            None
+        };
         self.mode = self.mode.with_tun(false);
         if protect && self.mode.system() {
             return Some(crate::i18n::t().network.fail_closed);
         }
-        let issue = self.release(core).err();
+        let issue = self.release(core).err().or(tunnel_issue);
         self.stopped();
         issue
     }
@@ -2023,6 +2040,39 @@ mod tests {
         assert_eq!(session.prepare_shutdown(None), Err(io()));
         assert_eq!(session.mode, Mode::System);
         assert_eq!(std::fs::read(session.path()).unwrap(), b"{");
+    }
+    #[test]
+    fn failed_core_releases_only_a_session_owned_tunnel_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(dir.path());
+        let mut releases = 0;
+        session.mode = Mode::Tun;
+        for _ in 0..2 {
+            assert_eq!(
+                session.core_failed_with(false, None, || {
+                    releases += 1;
+                    Ok(())
+                }),
+                None
+            );
+            assert_eq!(session.mode, Mode::Local);
+        }
+        assert_eq!(releases, 1);
+
+        // A dead desktop engine needs no controller RPC. Android's service
+        // owns its own interface and failures must reach the status snapshot.
+        session.mode = Mode::Tun;
+        assert_eq!(
+            session.core_failed_with(true, None, || Err("release")),
+            Some("release")
+        );
+        assert_eq!(session.mode, Mode::Local);
+        #[cfg(not(target_os = "android"))]
+        {
+            session.mode = Mode::Tun;
+            assert_eq!(session.core_failed(false, None), None);
+            assert_eq!(session.mode, Mode::Local);
+        }
     }
     #[test]
     fn tun_only_shutdown_attempts_release_before_core_teardown() {

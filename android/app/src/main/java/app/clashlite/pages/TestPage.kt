@@ -14,12 +14,17 @@ import app.clashlite.ui.*
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
-// 跟随 Rust ProbeTarget 的稳定 ID，顺序、名称和超时值仍由服务提供。
+// 仅匹配共享服务提供的测速目标 ID 和固定站点域名，不依赖行号、本地化名称或用户流量。
 internal fun probeMark(id: String): ChoiceMark.Icon? = when (id) {
-    "google" -> ChoiceMark.Icon(R.drawable.mark_google)
-    "cloudflare" -> ChoiceMark.Icon(R.drawable.mark_cloudflare)
-    "apple" -> ChoiceMark.Icon(R.drawable.mark_apple, monochrome = true)
-    "microsoft" -> ChoiceMark.Icon(R.drawable.mark_microsoft)
+    "google", "www.google.com" -> ChoiceMark.Icon(R.drawable.mark_google)
+    "cloudflare", "cloudflare.com" -> ChoiceMark.Icon(R.drawable.mark_cloudflare)
+    "apple", "www.apple.com" -> ChoiceMark.Icon(R.drawable.mark_apple, monochrome = true)
+    "microsoft", "www.microsoft.com" -> ChoiceMark.Icon(R.drawable.mark_microsoft)
+    "github.com" -> ChoiceMark.Icon(R.drawable.mark_github, monochrome = true)
+    "www.youtube.com" -> ChoiceMark.Icon(R.drawable.mark_youtube)
+    "x.com" -> ChoiceMark.Icon(R.drawable.mark_x, monochrome = true)
+    "chatgpt.com" -> ChoiceMark.Icon(R.drawable.mark_chatgpt, monochrome = true)
+    "gemini.google.com" -> ChoiceMark.Icon(R.drawable.mark_gemini)
     else -> null
 }
 

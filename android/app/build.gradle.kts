@@ -53,7 +53,7 @@ val androidNotices by tasks.registering(Sync::class) {
     }
 }
 
-// Render the existing 4:3 desktop flags on the build host. R references keep
+// Render desktop flags and site marks on the build host. R references keep
 // resources shrink-safe without reflective lookups or SVG code on the phone.
 val regionAssets = layout.buildDirectory.dir("generated/regionAssets")
 val androidFlags by tasks.registering(Exec::class) {
@@ -61,11 +61,12 @@ val androidFlags by tasks.registering(Exec::class) {
     inputs.files("../../Cargo.lock", "../../crates/clashlite-regions/Cargo.toml",
         "../../crates/clashlite-regions/examples/android_flags.rs")
     inputs.dir("../../assets/flags")
+    inputs.dir("../../assets/marks")
     outputs.dir(regionAssets)
     // Keep previously generated aliases out of incremental builds after deduplication.
     doFirst {
         regionAssets.get().dir("res/drawable-nodpi").asFileTree
-            .matching { include("region_flag_??.png") }.forEach { check(it.delete()) }
+            .matching { include("region_flag_??.png", "mark_*.png") }.forEach { check(it.delete()) }
     }
     commandLine("cargo", "run", "--quiet", "--locked", "-p", "clashlite-regions",
         "--example", "android_flags", "--", regionAssets.get().asFile)

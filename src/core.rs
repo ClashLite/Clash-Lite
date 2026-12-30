@@ -795,9 +795,9 @@ type Runtime = Process;
 
 fn exited(runtime: &mut Runtime) -> Result<bool> {
     #[cfg(all(target_os = "android", not(test)))]
-    let Runtime::Child(runtime) = runtime else {
-        // The authenticated traffic stream reports embedded engine failures.
-        return Ok(false);
+    let runtime = match runtime {
+        Runtime::Child(child) => child,
+        Runtime::Embedded(engine) => return Ok(engine.exited()),
     };
     Ok(runtime.child.try_wait().map_err(|_| lost())?.is_some())
 }

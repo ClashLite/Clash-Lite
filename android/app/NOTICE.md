@@ -8,7 +8,7 @@
 
 通用图标取自 Rain UI 的 icons/hugeicons.json（Hugeicons 4.4），已按 24 dp 网格转换为 Android VectorDrawable，描边统一为 1.75。使用 home-01、globe-02、rss、filter、settings-02、sliders-horizontal、server-stack-01、arrow-right-01、search-01、cancel-01、tick-02、arrow-down-01、arrow-up-01、sorting-05、flash、plus-sign、link-01、code、qr-code、refresh、eye、eye-off、delete-02。许可依据为 Rain UI 的 icons/README.md 和 [Iconify 图标集元数据](https://github.com/iconify/icon-sets/blob/master/collections.json) 的 hugeicons 条目。
 
-GitHub 标记来自桌面 `assets/marks`（Simple Icons，CC0）。Telegram 标记复用官网 `assets/marks`。商标归各自所有者。
+网络测试及项目链接复用桌面 `assets/marks`。Apple、GitHub、YouTube、X 和 Cloudflare 来自 Simple Icons（CC0），Google 来自 Devicon（MIT，随包提供 LICENSE-devicon.txt），其他标识及来源见 `assets/marks/README.md`。Telegram 标记复用官网 `assets/marks`。商标归各自所有者。
 
 ## MIT License
 

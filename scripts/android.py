@@ -59,6 +59,7 @@ FORBIDDEN_ANDROID_NEEDED = (
 SHARED_JNI_SYMBOLS = (
     "clashlite_android_enhance_worker",
     "Java_app_clashlite_android_NativeBridge_nativeExpandGeo",
+    "Java_app_clashlite_android_NativeBridge_nativeOnEmbeddedStopped",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStarted",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnStopped",
     "Java_app_clashlite_android_NativeBridge_nativeOnVpnPermissionResult",

@@ -205,13 +205,13 @@ public final class AndroidBridge {
                 | (android.os.Build.VERSION.SDK_INT >= 29 ? 2 : 0);
     }
 
-    public static void startEmbedded(String home, String profile, String address, String secret)
+    public static long startEmbedded(String home, String profile, String address, String secret)
             throws Exception {
-        Concord.launch(home, profile, address, secret);
+        return Concord.launch(home, profile, address, secret);
     }
 
-    public static void stopEmbedded() {
-        Concord.shutdown();
+    public static void stopEmbedded(long generation) {
+        Concord.shutdown(generation);
     }
 
     public static void startVpnService(
@@ -224,6 +224,14 @@ public final class AndroidBridge {
             String[] packages) {
         ClashLiteVpnService.dispatchStart(
                 context, generation, port, mtu, perAppEnable, perAppWhitelist, packages);
+    }
+
+    public static int vpnDiagnostic() {
+        return ClashLiteVpnService.vpnDiagnostic();
+    }
+
+    public static void stopFailedVpn(long generation) {
+        ClashLiteVpnService.stopFailedVpn(generation);
     }
 
     public static void stopVpnService(Context context) {

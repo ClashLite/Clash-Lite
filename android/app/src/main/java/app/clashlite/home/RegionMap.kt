@@ -37,22 +37,27 @@ internal const val GlobeRadius = .442f
 internal const val GlobeLabelWidth = .278f
 
 @Composable
-internal fun RegionMap(code: String, country: String, connected: Boolean, phase: State<Float>?) {
-    val point = regionCenters[code]
-    val view = remember(point) { GlobeProjection.facing(point) }
-    val pin = remember(view) { point?.let { view.at(it.first, it.second) } ?: Offset.Unspecified }
+internal fun RegionMap(code: String, country: String, point: Pair<Float, Float>?, hint: String,
+                       connected: Boolean, lookup: Boolean, active: Boolean, phase: State<Float>?) {
+    val target = GlobeProjection.direction(point ?: regionCenters[hint])
+    val motion = rememberGlobeMotion(target, lookup, point != null, active)
+    val arrived = !lookup && motion.settled == target
+    val pin = remember(point, arrived) {
+        if (arrived && point != null) GlobeProjection.facing(point).at(point.first, point.second)
+        else Offset.Unspecified
+    }
     val ink = palette.primary
     val ring = palette.surface
     val beacon = if (connected) ink else palette.onSurfaceVariant
     BoxWithConstraints(Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(240f / 108f)) {
-        val labelBounds = remember(code, country) { mutableStateOf(Rect.Zero) }
+        val labelBounds = remember(code, country, arrived) { mutableStateOf(Rect.Zero) }
         val radius = maxHeight * GlobeRadius
         val delta = if (pin.isSpecified) radius * pin.y else 0.dp
-        StarGlobe(view, pin, labelBounds.value, Modifier.matchParentSize())
+        StarGlobe(motion.angles, pin, labelBounds.value, Modifier.matchParentSize())
         if (pin.isSpecified) {
             val extent = radius * .42f
             val x = radius * pin.x
-            // The small foreground layer is the only animated part of the globe.
+            // Once the projection is stationary, only the beacon needs to redraw.
             Canvas(Modifier.align(Alignment.Center).absoluteOffset(x, delta)
                 .size(extent * 2f).graphicsLayer()) {
                 val r = size.minDimension * .5f
@@ -67,7 +72,7 @@ internal fun RegionMap(code: String, country: String, connected: Boolean, phase:
                 drawCircle(beacon, r * (.15f + .036f * step))
             }
         }
-        if (country.isNotBlank()) {
+        if (arrived && country.isNotBlank()) {
             MapLabel(code, country, maxWidth < 260.dp, Modifier.align(AbsoluteAlignment.CenterRight)
                 .absoluteOffset(y = delta)
                 .width(maxWidth * GlobeLabelWidth)

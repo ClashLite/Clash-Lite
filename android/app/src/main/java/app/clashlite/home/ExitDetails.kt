@@ -28,7 +28,7 @@ import org.json.JSONObject
 import java.util.Locale
 
 private data class ExitRoute(val network: Long, val mode: String, val node: String, val connected: Boolean,
-                             val port: Int, val started: Long, val generation: Long)
+                             val port: Int, val started: Long, val core: Long, val generation: Long)
 
 internal class ExitState(automatic: Boolean = false) {
     var automatic by mutableStateOf(automatic)
@@ -73,7 +73,8 @@ internal fun rememberExit(client: ServiceClient): ExitState {
     val prefs = remember { context.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
     val state = client.state
     val network = networkHandle()
-    val route = ExitRoute(network, state.mode, state.node, state.connected, state.port, state.started, client.generation)
+    val route = ExitRoute(network, state.mode, state.node, state.connected, state.port, state.started,
+        state.coreGeneration, client.generation)
     val canQuery = client.ready && !state.authorizing && state.phase in listOf("running", "idle")
     val view = remember(route, state.id, canQuery) { ExitState(prefs.getBoolean("autoIp", false)) }
     StartedEffect(view) { view::hide }
@@ -157,15 +158,28 @@ internal fun rememberExit(client: ServiceClient): ExitState {
     return view
 }
 
+// 星图与地址共享一次查询。节点地区只提供初始朝向，绝不作为出口标注。
+internal fun measuredCountry(status: String, address: String, code: String): String =
+    if (status == "ready" && address.isNotBlank() && flagResource(code) != null) code else ""
+
 @Composable
-internal fun ExitMap(state: Overview, view: ExitState, mapWidth: Dp, pulse: State<Float>?) {
-    val country = view.result?.text("country")?.takeIf { it.isNotBlank() } ?: state.region
+internal fun ExitMap(state: Overview, view: ExitState, mapWidth: Dp, pulse: State<Float>?, active: Boolean) {
+    val country = view.result?.takeUnless { view.loading || view.failed }?.let {
+        measuredCountry(it.text("state"), it.text("address"), it.text("country"))
+    }.orEmpty()
     val locale = LocalConfiguration.current.locales[0]
     val label = remember(locale, country) {
-        if (flagResource(country) != null) Locale.Builder().setRegion(country).build().getDisplayCountry(locale) else ""
+        if (country.isNotEmpty()) Locale.Builder().setRegion(country).build().getDisplayCountry(locale) else ""
     }
+    val point = remember(view.result, country) {
+        val coordinates = view.result?.optJSONArray("map_point")
+        exitPoint(country, coordinates?.optDouble(0), coordinates?.optDouble(1))
+    }
+    val hint = if (state.connected && state.mode != "direct") state.region else ""
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Box(Modifier.widthIn(max = mapWidth)) { RegionMap(country, label, state.connected, pulse) }
+        Box(Modifier.widthIn(max = mapWidth)) {
+            RegionMap(country, label, point, hint, state.connected, view.loading, active, pulse)
+        }
     }
 }
 
@@ -234,8 +248,7 @@ private fun Location(state: Overview, view: ExitState, full: Boolean = false, op
     val source = tr(if (state.connected) R.string.exit_ip else R.string.network_ip)
     val location = info?.text("location").orEmpty()
     val subtitle = if (full) location else location.substringAfterLast(" · ")
-    val detail = if (info == null && state.region.isNotBlank()) tr(R.string.node_region)
-        else listOf(source, subtitle).filter { it.isNotBlank() }.joinToString(" · ")
+    val detail = listOf(source, subtitle).filter { it.isNotBlank() }.joinToString(" · ")
     val network = if (info == null) "" else tr(when {
         info.optBoolean("mobile") -> R.string.mobile_network
         info.optBoolean("hosting") -> R.string.mobile_ip_dc
@@ -262,7 +275,7 @@ private fun AddressDetails(state: Overview, view: ExitState, close: () -> Unit) 
 }
 
 @Composable
-internal fun ExitDetails(state: Overview, view: ExitState, mapWidth: Dp, compact: Boolean, narrow: Boolean, mapLift: Dp, pulse: State<Float>?) {
+internal fun ExitDetails(state: Overview, view: ExitState, mapWidth: Dp, compact: Boolean, narrow: Boolean, mapLift: Dp, pulse: State<Float>?, active: Boolean = true) {
     var details by remember(view) { mutableStateOf(false) }
     val address: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -273,12 +286,12 @@ internal fun ExitDetails(state: Overview, view: ExitState, mapWidth: Dp, compact
     }
     if (narrow) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { ExitMap(state, view, 132.dp, pulse) }
+            Box(Modifier.weight(1f)) { ExitMap(state, view, 132.dp, pulse, active) }
             Box(Modifier.weight(1.6f)) { address() }
         }
     } else {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            ExitMap(state, view, mapWidth, pulse)
+            ExitMap(state, view, mapWidth, pulse, active)
             if (!compact) Spacer(Modifier.height(10.dp + mapLift))
             address()
         }

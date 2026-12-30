@@ -19,6 +19,19 @@ class HomeTest {
         for (code in listOf("", "XX", "ZZ", "jp", "JPN", " 🇯🇵")) assertEquals(null, flagResource(code))
     }
 
+    @Test fun globeRequiresACurrentMeasuredAddressEvenWhenTheNodeHasARegion() {
+        val masked = "203.0.***.***"
+        for (state in listOf("", "empty", "pending", "failed", "stale")) {
+            assertEquals("", measuredCountry(state, masked, "US"))
+        }
+        assertEquals("", measuredCountry("ready", " ", "US"))
+        assertEquals("", measuredCountry("ready", masked, ""))
+        assertEquals("", measuredCountry("ready", masked, "ZZ"))
+        assertEquals("JP", measuredCountry("ready", masked, "JP"))
+        assertEquals("JP", measuredCountry("ready", "203.0.113.42", "JP"))
+        assertEquals("US", measuredCountry("ready", "2001:db8:****:****", "US"))
+    }
+
     @Test fun nodeLabelDoesNotRepeatAnAlreadyDrawnFlag() {
         assertEquals("东京 01", flaggedNodeLabel("🇯🇵 东京 01", "JP"))
         assertEquals("东京 🇯🇵", flaggedNodeLabel("东京 🇯🇵", "JP"))
@@ -123,6 +136,8 @@ class HomeTest {
     }
 
     @Test fun rateLabelKeepsValueAndUnitSeparate() {
+        assertEquals("8.00 MiB", binaryBytesLabel(8 * 1024 * 1024L))
+        assertEquals("4.69 GiB", binaryBytesLabel(1200 * 4 * 1024 * 1024L))
         assertEquals("0 B", bytesLabel(-1))
         assertEquals("0 B", bytesLabel(0))
         assertEquals("1023 B", bytesLabel(1023))

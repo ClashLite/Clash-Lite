@@ -1,10 +1,42 @@
-//! Build-only rasterization of the desktop flag set for Android. Keep SVG
+//! Build-only rasterization of desktop flags and site marks for Android. Keep SVG
 //! parsing and source files out of the app, including the VPN process.
 use resvg::{tiny_skia, usvg};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+
+fn render(svg: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let tree = usvg::Tree::from_data(svg, &usvg::Options::default())?;
+    let mut canvas = tiny_skia::Pixmap::new(width, height).ok_or("invalid image dimensions")?;
+    let transform = tiny_skia::Transform::from_scale(
+        width as f32 / tree.size().width(),
+        height as f32 / tree.size().height(),
+    );
+    resvg::render(&tree, transform, &mut canvas.as_mut());
+    if canvas.pixels().iter().all(|p| p.alpha() == 0) {
+        return Err("empty drawable".into());
+    }
+    Ok(canvas.encode_png()?)
+}
+
+// Apple, Microsoft, Google and GitHub already have Android vector resources.
+// Render the remaining desktop marks here, including Gemini's clipped gradients.
+fn service_marks(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/marks");
+    for id in ["youtube", "x", "chatgpt", "gemini"] {
+        let mut svg = fs::read_to_string(root.join(format!("{id}.svg")))?;
+        if id == "youtube" {
+            // Same fill as the desktop site_icons palette. Other black marks adapt at draw time.
+            svg = svg.replacen("<path ", "<path fill=\"#ff0033\" ", 1);
+        }
+        fs::write(
+            output.join(format!("mark_{id}.png")),
+            render(svg.as_bytes(), 96, 96)?,
+        )?;
+    }
+    Ok(())
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/flags");
@@ -16,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sources = output.join("java/app/clashlite/ui");
     fs::create_dir_all(&drawable)?;
     fs::create_dir_all(&sources)?;
+    service_marks(&drawable)?;
     let mut codes = Vec::new();
     for entry in fs::read_dir(&root)? {
         let path = entry?.path();
@@ -42,18 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut images = BTreeMap::new();
     for code in &codes {
         let svg = fs::read(root.join(format!("{code}.svg")))?;
-        let tree = usvg::Tree::from_data(&svg, &usvg::Options::default())?;
-        let mut canvas = tiny_skia::Pixmap::new(96, 72).ok_or("flag dimensions")?;
-        let transform = tiny_skia::Transform::from_scale(
-            96.0 / tree.size().width(),
-            72.0 / tree.size().height(),
-        );
-        resvg::render(&tree, transform, &mut canvas.as_mut());
-        if canvas.pixels().iter().all(|p| p.alpha() == 0) {
-            return Err(format!("empty flag: {code}").into());
-        }
         let name = images
-            .entry(canvas.encode_png()?)
+            .entry(render(&svg, 96, 72)?)
             .or_insert_with(|| format!("region_flag_{code}"));
         writeln!(
             &mut kotlin,

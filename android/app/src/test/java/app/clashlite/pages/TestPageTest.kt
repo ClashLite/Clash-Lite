@@ -8,6 +8,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TestPageTest {
+    @Test fun allConnectivityRowsUseTheDesktopMarksByExactHost() {
+        val monochrome = mapOf("www.apple.com" to R.drawable.mark_apple, "github.com" to R.drawable.mark_github,
+            "x.com" to R.drawable.mark_x, "chatgpt.com" to R.drawable.mark_chatgpt)
+        val color = mapOf("www.microsoft.com" to R.drawable.mark_microsoft, "www.google.com" to R.drawable.mark_google,
+            "www.youtube.com" to R.drawable.mark_youtube, "gemini.google.com" to R.drawable.mark_gemini)
+        for ((host, id) in monochrome) assertEquals(ChoiceMark.Icon(id, monochrome = true), probeMark(host))
+        for ((host, id) in color) assertEquals(ChoiceMark.Icon(id), probeMark(host))
+        assertNull(probeMark("github.com.example.test"))
+        assertNull(probeMark(""))
+    }
+
     private fun members(vararg names: String, total: Int = names.size, group: String = "group"): Members {
         val rows = names.map { Server(it, "test", 17, false, "", false) }
         return Members(emptyList(), group, "", "", true, rows, total, rows.isEmpty())
