@@ -99,6 +99,8 @@ pub(crate) fn desktop_widget_registry(
 use pages::*;
 use shell::shell;
 use tray::menu;
+type PolicyRows = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
+
 #[derive(Clone, Copy)]
 struct Inputs {
     owner: Owner,
@@ -116,6 +118,7 @@ struct Inputs {
     home_tick: Signal<u64>,
     live_rate: Signal<Option<clashlite::core::Rate>>,
     flow_rev: Signal<u64>,
+    links_tick: Signal<u64>,
     flow_detail: Signal<Option<std::sync::Arc<clashlite::connections::Flow>>>,
     link_rate: Signal<Option<clashlite::core::Rate>>,
     links: Filter,
@@ -133,9 +136,9 @@ struct Inputs {
     /// Multi-select level bitmask for Core logs (`DEBUG=1, INFO=2, WARN=4, ERROR=8`).
     /// Defaults to `INFO | WARN | ERROR` so `DEBUG` stays off until requested.
     log_core_levels: Signal<u8>,
-    log_snapshot: Signal<Option<pages::logs::Snapshot>>,
+    log_snapshot: Signal<Option<session::LogSnapshot>>,
     log_ascending: Signal<bool>,
-    log_expanded: Signal<Option<(u64, String, String)>>,
+    log_expanded: Signal<Option<u64>>,
     proxy_search_open: Signal<bool>,
     proxy_search_focus: Signal<u64>,
     selected_group: Signal<String>,
@@ -154,6 +157,19 @@ struct Inputs {
     dns_policy: Signal<String>,
     dns_filter: Signal<String>,
     dns_error: Signal<String>,
+    /// Draft resolution mode (0 follow, 1 secure, 2 custom); None = saved mode.
+    dns_mode_draft: Signal<Option<u8>>,
+    dns_fake_ip: Signal<bool>,
+    dns_policy_modal: Signal<bool>,
+    dns_policy_batch: Signal<bool>,
+    dns_policy_rows: Signal<PolicyRows>,
+    dns_policy_rev: Signal<u64>,
+    dns_policy_error: Signal<String>,
+    dns_filter_modal: Signal<bool>,
+    dns_filter_draft: Signal<String>,
+    dns_filter_error: Signal<String>,
+    dns_saving: Signal<bool>,
+    port_custom_draft: Signal<Option<bool>>,
     geo_site: Signal<String>,
     geo_mmdb: Signal<String>,
     more: Signal<std::collections::HashSet<String>>,
@@ -198,6 +214,8 @@ struct Inputs {
     settings_open: Signal<u16>,
     /// `true` shows every settings group as an open card, like the home dashboard.
     settings_cards: Signal<bool>,
+    /// `true` renders proxy nodes as full-width list rows instead of multi-column cards.
+    node_list_view: Signal<bool>,
     /// Per-section revision: only the affected section body rebuilds when service
     /// data changes, keeping the rest of the page and its controls intact.
     settings_section_rev: [Signal<u64>; SETTINGS_SECTIONS],
@@ -222,6 +240,10 @@ struct Inputs {
     vault_off: Signal<bool>,
     confirm_fail_open: Signal<bool>,
     confirm_reset: Signal<bool>,
+    #[cfg(windows)]
+    confirm_portable: Signal<Option<bool>>,
+    #[cfg(windows)]
+    portable_busy: Signal<bool>,
     confirm_repair: Signal<bool>,
     generated_config: Signal<Option<String>>,
     #[cfg(windows)]
@@ -415,6 +437,8 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
+            #[cfg(windows)]
+            inputs.confirm_portable.set(None);
         }
         if !visible || page.get() != Page::Proxy {
             inputs.node_detail.set(None);
@@ -465,6 +489,7 @@ pub fn App() -> impl IntoElement {
         let mut previous: Option<(clashlite::preferences::Preferences, bool)> = None;
         let mut last_check = (String::new(), None);
         let mut last_dns = clashlite::dns::Settings::default();
+        let mut last_secure = session::status().prefs.secure_dns;
         let mut last_port = None;
         let mut last_bypass = None;
         let mut last_dark = None;
@@ -479,6 +504,7 @@ pub fn App() -> impl IntoElement {
         let mut last_card_ids: Option<Vec<u64>> = None;
         let mut last_restart_exhausted = false;
         let mut last_batch_failed = false;
+        let mut links_last_saturated = false;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -522,13 +548,29 @@ pub fn App() -> impl IntoElement {
                     .flow_rev
                     .set(inputs.flow_rev.get_untracked().wrapping_add(1));
             }
+            let sample = session::take_home_sample();
             if session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
                 && page_task.get_untracked() == Page::Links
                 && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
             {
-                inputs.link_rate.set(session::rate());
+                // Consecutive equal rates can still move a peak out of the chart,
+                // so publish until the visible window is saturated all-zero;
+                // after that one flat publish, identical ticks skip both signals.
+                // Non-sample wakes keep the previous unconditional `link_rate`.
+                let publish_links = !sample
+                    || links_tick_should_publish(
+                        &session::home_traffic().samples,
+                        &mut links_last_saturated,
+                    );
+                if publish_links {
+                    inputs.link_rate.set(session::rate());
+                    if sample {
+                        inputs
+                            .links_tick
+                            .set(inputs.links_tick.get_untracked().wrapping_add(1));
+                    }
+                }
             }
-            let sample = session::take_home_sample();
             if !session::take_shell_change() {
                 if sample && open_task.get_untracked() {
                     // `Signal<Option<Rate>>` checks equality, so repeated idle
@@ -576,11 +618,12 @@ pub fn App() -> impl IntoElement {
                         .map(|v| v.to_string())
                         .unwrap_or_default(),
                 );
+                inputs.port_custom_draft.set(None);
                 inputs.port_error.set(false);
             }
             if started && last_bypass.as_ref() != Some(&status.bypass) {
                 last_bypass = Some(status.bypass.clone());
-                inputs.bypass.set(status.bypass.join(", "));
+                inputs.bypass.set(status.bypass.join("\n"));
                 inputs.bypass_error.set(false);
             }
             if started && last_dark != Some(status.prefs.dark) {
@@ -629,6 +672,11 @@ pub fn App() -> impl IntoElement {
                 inputs.reset_dns(&status.dns);
                 last_dns = status.dns.clone();
             }
+            if started && status.prefs.secure_dns != last_secure {
+                last_secure = status.prefs.secure_dns;
+                inputs.dns_saving.set(false);
+                inputs.dns_mode_draft.set(None);
+            }
             if status.save_failed != inputs.save_failed.get_untracked() {
                 inputs.save_failed.set(status.save_failed);
             }
@@ -638,6 +686,9 @@ pub fn App() -> impl IntoElement {
                 }
                 if status.prefs.settings_open != inputs.settings_open.get_untracked() {
                     inputs.settings_open.set(status.prefs.settings_open);
+                }
+                if status.prefs.node_list_view != inputs.node_list_view.get_untracked() {
+                    inputs.node_list_view.set(status.prefs.node_list_view);
                 }
                 // Only poll section revisions while Settings is on screen: a
                 // fresh mount reads the current snapshot itself.
@@ -1110,6 +1161,7 @@ impl SettingsSnapshot {
             || old.ipv6 != new.ipv6
             || old.sniffer != new.sniffer
             || old.mixed_port != new.mixed_port
+            || old.env_type != new.env_type
         {
             mask |= 1 << 2;
         }
@@ -1165,6 +1217,34 @@ fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
 #[cfg(target_os = "macos")]
 fn should_show_in_dock(window_open: bool, keep_in_dock: bool) -> bool {
     window_open || keep_in_dock
+}
+/// Visible Links sparkline samples; mirrors `pages::links::SAMPLE_WINDOW`.
+const LINKS_SPARKLINE_WINDOW: usize = 45;
+
+/// Whether the newest [`LINKS_SPARKLINE_WINDOW`] samples are all `(0, 0)`.
+/// Bounded: at most the window length is inspected.
+fn links_window_saturated(samples: &std::collections::VecDeque<(u64, u64)>) -> bool {
+    samples.len() >= LINKS_SPARKLINE_WINDOW
+        && samples
+            .iter()
+            .rev()
+            .take(LINKS_SPARKLINE_WINDOW)
+            .all(|&(down, up)| down == 0 && up == 0)
+}
+
+/// Decides whether a Links traffic sample must publish `link_rate`/`links_tick`.
+/// The first saturated all-zero window still publishes once, so a peak leaving
+/// the tail is redrawn flat; only later identical all-zero ticks are skipped.
+fn links_tick_should_publish(
+    samples: &std::collections::VecDeque<(u64, u64)>,
+    last_published_saturated: &mut bool,
+) -> bool {
+    let saturated = links_window_saturated(samples);
+    let publish = !saturated || !*last_published_saturated;
+    if publish {
+        *last_published_saturated = saturated;
+    }
+    publish
 }
 impl Inputs {
     fn notify(self, msg: &str) {
@@ -1487,6 +1567,7 @@ impl Inputs {
             home_tick: signal(0),
             live_rate: signal(session::rate()),
             flow_rev: signal(0),
+            links_tick: signal(0),
             flow_detail: signal(None),
             link_rate: signal(session::rate()),
             links: Filter::new(),
@@ -1516,11 +1597,25 @@ impl Inputs {
             node_detail: signal(None),
             proxy_modal: signal(None),
             traffic_window: signal(60),
-            dns_main: signal(String::new()),
-            dns_fallback: signal(String::new()),
-            dns_policy: signal(String::new()),
-            dns_filter: signal(String::new()),
+            dns_main: signal(session::status().dns.nameserver.join("\n")),
+            dns_fallback: signal(session::status().dns.fallback.join("\n")),
+            dns_policy: signal(clashlite::dns::format_policy(&session::status().dns.policy)),
+            dns_filter: signal(clashlite::dns::format_filter(
+                &session::status().dns.fake_ip_filter,
+            )),
             dns_error: signal(String::new()),
+            dns_mode_draft: signal(None),
+            dns_fake_ip: signal(session::status().dns.fake_ip),
+            dns_policy_modal: signal(false),
+            dns_policy_batch: signal(false),
+            dns_policy_rows: signal(std::rc::Rc::new(std::cell::RefCell::new(Vec::new()))),
+            dns_policy_rev: signal(0),
+            dns_policy_error: signal(String::new()),
+            dns_filter_modal: signal(false),
+            dns_filter_draft: signal(String::new()),
+            dns_filter_error: signal(String::new()),
+            dns_saving: signal(false),
+            port_custom_draft: signal(None),
             geo_site: signal(String::new()),
             geo_mmdb: signal(String::new()),
             more: signal(Default::default()),
@@ -1547,6 +1642,7 @@ impl Inputs {
             settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),
+            node_list_view: signal(session::status().prefs.node_list_view),
             settings_section_rev: std::array::from_fn(|_| signal(0)),
             speed_group: signal(String::new()),
             test_view: signal(0),
@@ -1569,6 +1665,10 @@ impl Inputs {
             vault_off: signal(false),
             confirm_fail_open: signal(false),
             confirm_reset: signal(false),
+            #[cfg(windows)]
+            confirm_portable: signal(None),
+            #[cfg(windows)]
+            portable_busy: signal(false),
             confirm_repair: signal(false),
             generated_config: signal(None),
             #[cfg(windows)]
@@ -1586,7 +1686,7 @@ impl Inputs {
             accent_error: signal(false),
             shortcut_recording: signal(None),
             shortcut_failed: signal([false; 4]),
-            bypass: signal(String::new()),
+            bypass: signal(session::status().bypass.join("\n")),
             bypass_error: signal(false),
             process: signal(String::new()),
             target: signal(String::new()),
@@ -2086,3 +2186,71 @@ fn mark_login_launch() -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod links_tick_tests {
+    use super::{LINKS_SPARKLINE_WINDOW, links_tick_should_publish, links_window_saturated};
+    use std::collections::VecDeque;
+
+    fn zeros(n: usize) -> VecDeque<(u64, u64)> {
+        (0..n).map(|_| (0, 0)).collect()
+    }
+
+    #[test]
+    fn links_tick_idle_zero_suppression_sequence() {
+        let mut samples: VecDeque<(u64, u64)> = VecDeque::new();
+        let mut saturated = false;
+        // Empty window publishes (nothing saturated yet).
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(!saturated);
+        // First zero and the filling zeros each publish.
+        samples.push_back((0, 0));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        for _ in 1..LINKS_SPARKLINE_WINDOW - 1 {
+            samples.push_back((0, 0));
+            assert!(links_tick_should_publish(&samples, &mut saturated));
+            assert!(!saturated);
+        }
+        samples.push_back((0, 0));
+        // First saturated window publishes once to flush any peak out.
+        assert!(links_window_saturated(&samples));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(saturated);
+        // Repeated saturated all-zero ticks are skipped.
+        samples.push_back((0, 0));
+        assert!(!links_tick_should_publish(&samples, &mut saturated));
+        samples.push_back((0, 0));
+        assert!(!links_tick_should_publish(&samples, &mut saturated));
+        // A non-zero sample wakes publishing and clears the saturated flag.
+        samples.push_back((128, 64));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(!saturated);
+        // While the non-zero sample is in the tail, zeros publish again;
+        // the 45th zero after it flushes once, then suppression resumes.
+        for _ in 0..LINKS_SPARKLINE_WINDOW - 1 {
+            samples.push_back((0, 0));
+            assert!(links_tick_should_publish(&samples, &mut saturated));
+            assert!(!saturated);
+        }
+        samples.push_back((0, 0));
+        assert!(links_window_saturated(&samples));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(saturated);
+        samples.push_back((0, 0));
+        assert!(!links_tick_should_publish(&samples, &mut saturated));
+    }
+
+    #[test]
+    fn links_window_saturated_checks_only_the_tail() {
+        // Filling all-zero window is not saturated until it reaches the width.
+        assert!(!links_window_saturated(&zeros(LINKS_SPARKLINE_WINDOW - 1)));
+        // A non-zero older than the window does not block saturation.
+        let mut older_peak = VecDeque::from([(9, 9)]);
+        older_peak.extend(zeros(LINKS_SPARKLINE_WINDOW));
+        assert!(links_window_saturated(&older_peak));
+        // A non-zero inside the tail (either direction) blocks it.
+        let mut tail_peak = zeros(LINKS_SPARKLINE_WINDOW);
+        tail_peak.push_back((0, 1));
+        assert!(!links_window_saturated(&tail_peak));
+    }
+}

@@ -155,6 +155,7 @@ enum AgentAction {
     /// Resolved against a fresh status at click time, like the old closures.
     Command(String),
     Toggle(&'static str),
+    CopyEnv,
     ToggleSpeed,
     Quit,
 }
@@ -244,6 +245,15 @@ fn execute(action: &AgentAction) {
             }
             if let Some(msg) = commands::command(key, &s) {
                 session::send(msg);
+            }
+        }
+        AgentAction::CopyEnv => {
+            let s = session::status();
+            if s.phase == Phase::Running
+                && let Some(port) = s.http_port
+            {
+                let cmd = commands::proxy_env_command(port, s.prefs.env_type);
+                write_clipboard(&cmd);
             }
         }
         AgentAction::ToggleSpeed => {
@@ -355,6 +365,8 @@ fn build_spec(status: &Status) -> Vec<MenuSpec> {
             AgentAction::ShowChecks(Page::Test),
         )
         .disabled(!running || status.http_port.is_none()),
+        MenuSpec::item(tr.copy_env.to_owned(), AgentAction::CopyEnv)
+            .disabled(!running || status.http_port.is_none()),
         MenuSpec::separator(),
         MenuSpec::item(tr.show_speed.to_owned(), AgentAction::ToggleSpeed).checked(speed),
     ];
@@ -403,6 +415,18 @@ mod tests {
         assert!(spec[show_idx + 1].disabled);
         assert_eq!(spec[show_idx + 2].title, "5.0K/s↓");
         assert!(spec[show_idx + 2].disabled);
+        let copy_env = spec
+            .iter()
+            .find(|s| s.action == Some(AgentAction::CopyEnv))
+            .expect("copy env item");
+        assert!(copy_env.disabled, "disabled without an active http_port");
+        let mut with_port = status.clone();
+        with_port.http_port = Some(7890);
+        let copy_env_ready = build_spec(&with_port)
+            .into_iter()
+            .find(|s| s.action == Some(AgentAction::CopyEnv))
+            .expect("copy env item");
+        assert!(!copy_env_ready.disabled);
         assert_eq!(spec.last().unwrap().action, Some(AgentAction::Quit));
 
         // When menu bar speed view is enabled, duplicate lines are omitted.
@@ -426,9 +450,19 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
-    NSVariableStatusItemLength,
+    NSApplicationTerminateReply, NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard,
+    NSPasteboardTypeString, NSStatusBar, NSVariableStatusItemLength,
 };
+
+fn write_clipboard(text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    let value = NSString::from_str(text);
+    // SAFETY: `NSPasteboardTypeString` is a static Foundation constant valid for
+    // the lifetime of the process, and `write_clipboard` runs on the AppKit main thread.
+    let kind = unsafe { NSPasteboardTypeString };
+    let _ = pb.setString_forType(&value, kind);
+}
 use objc2_foundation::{NSLocale, NSObject, NSObjectProtocol, NSString};
 
 fn sync_language(status: &Status) {

@@ -16,8 +16,68 @@ static UI_REQUEST: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     pub(super) static UI_SNAP: Signal<Value> = Owner::detached().run(|| signal(clashlite::features::enhance::snapshot()));
     static POLL_OWNER: Cell<Option<Owner>> = const { Cell::new(None) };
+    static POLL_TIMER: Cell<bool> = const { Cell::new(false) };
+    static POLL_SETTLE: RefCell<PollSettle> = RefCell::new(PollSettle::new());
     static OPEN_SOURCE: RefCell<Option<Option<(String, String)>>> = const { RefCell::new(None) };
     static ACTIVE_STATE: Cell<Option<EnhanceState>> = const { Cell::new(None) };
+}
+
+/// Poll interval while an async enhance operation is in flight or settling.
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(80);
+/// Post-send settle budget: 375 ticks at 80ms (30s). Covers a script dry-run
+/// (default budget 1s plus worker startup grace) and a multi-source precheck
+/// (per-source chain budget 5s), then stops even if the snapshot never changes.
+const SETTLE_TICKS: u32 = 375;
+/// `activate` completes through the service status publish, not through an
+/// enhance snapshot change, so its settle window only needs to be a safety net.
+const ACTIVATE_SETTLE_TICKS: u32 = 25;
+
+/// Bounded settle state armed by every `send`.
+///
+/// The service processes commands asynchronously, so the snapshot taken right
+/// after `send` usually predates the reply. Polling continues at
+/// `POLL_INTERVAL` while a preview is `running`/`cancelling`, or until the
+/// snapshot differs from the pre-send baseline (the reply landed), or until
+/// the settle budget runs out. When it returns `None` no timer is left
+/// scheduled: idle panels cost nothing until the next render, `send`, or open.
+#[derive(Default)]
+pub(super) struct PollSettle {
+    baseline: Option<Value>,
+    ticks_left: u32,
+}
+
+impl PollSettle {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn kick(&mut self, baseline: &Value, ticks: u32) {
+        self.baseline = Some(baseline.clone());
+        self.ticks_left = ticks;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.baseline = None;
+        self.ticks_left = 0;
+    }
+
+    /// Next delay after observing `fresh`, or `None` to stop scheduling.
+    pub(super) fn on_snapshot(&mut self, fresh: &Value) -> Option<Duration> {
+        if let Some(delay) = poll_delay(fresh) {
+            return Some(delay);
+        }
+        let changed = self.baseline.as_ref().is_some_and(|base| base != fresh);
+        if self.baseline.is_some() && !changed {
+            if self.ticks_left == 0 {
+                self.clear();
+                return None;
+            }
+            self.ticks_left -= 1;
+            return Some(POLL_INTERVAL);
+        }
+        self.clear();
+        None
+    }
 }
 
 pub(crate) fn open(source: Option<(String, String)>) {
@@ -62,26 +122,62 @@ pub(super) fn refresh_ui_snapshot(fresh: Value) -> bool {
     })
 }
 
-pub(super) fn poll_delay(snap: &Value) -> Duration {
+/// `Some(POLL_INTERVAL)` only while a preview runs in the background
+/// (`running`/`cancelling`); `None` when idle. `preview` is the only
+/// snapshot field with an in-flight state: dry-runs and prechecks are
+/// synchronous on the service side and surface only as a changed
+/// `last_dry_run`/`last_precheck`, which the post-send settle window waits for.
+pub(super) fn poll_delay(snap: &Value) -> Option<Duration> {
     match snap["preview"]["status"].as_str() {
-        Some("running" | "cancelling") => Duration::from_millis(80),
-        _ => Duration::from_millis(600),
+        Some("running" | "cancelling") => Some(POLL_INTERVAL),
+        _ => None,
     }
 }
 
-fn poll_tick(owner: Owner) {
+#[cfg(test)]
+pub(super) fn should_poll(snap: &Value) -> bool {
+    poll_delay(snap).is_some()
+}
+
+fn schedule_poll(owner: Owner, delay: Duration) {
+    POLL_TIMER.with(|slot| slot.set(true));
+    owner.run(|| {
+        set_timeout(delay, move || poll_tick(owner));
+    });
+}
+
+/// Arm the bounded settle window with the pre-send snapshot as baseline and
+/// make sure a timer is ticking. A no-op scheduling-wise when one already is.
+fn kick_polling(baseline: &Value, ticks: u32) {
+    let Some(owner) = POLL_OWNER.with(Cell::get) else {
+        return;
+    };
     if !owner.is_live() {
+        return;
+    }
+    POLL_SETTLE.with(|slot| slot.borrow_mut().kick(baseline, ticks));
+    if POLL_TIMER.with(Cell::get) {
+        return;
+    }
+    schedule_poll(owner, POLL_INTERVAL);
+}
+
+fn poll_tick(owner: Owner) {
+    POLL_TIMER.with(|slot| slot.set(false));
+    if !owner.is_live() {
+        POLL_SETTLE.with(|slot| slot.borrow_mut().clear());
         return;
     }
     let fresh = clashlite::features::enhance::snapshot();
     refresh_ui_snapshot(fresh.clone());
     if !owner.is_live() {
+        POLL_SETTLE.with(|slot| slot.borrow_mut().clear());
         return;
     }
-    let delay = poll_delay(&fresh);
-    owner.run(|| {
-        set_timeout(delay, move || poll_tick(owner));
-    });
+    let delay = POLL_SETTLE.with(|slot| slot.borrow_mut().on_snapshot(&fresh));
+    if let Some(delay) = delay {
+        schedule_poll(owner, delay);
+    }
 }
 
 pub(super) fn arm_polling() {
@@ -90,20 +186,27 @@ pub(super) fn arm_polling() {
         return;
     }
     let already_armed = POLL_OWNER.with(|slot| slot.get() == Some(owner));
-    if already_armed {
+    if !already_armed {
+        POLL_OWNER.with(|slot| slot.set(Some(owner)));
+        POLL_TIMER.with(|slot| slot.set(false));
+        POLL_SETTLE.with(|slot| slot.borrow_mut().clear());
+        cleanup(move || {
+            POLL_OWNER.with(|slot| {
+                if slot.get() == Some(owner) {
+                    slot.set(None);
+                    POLL_TIMER.with(|timer| timer.set(false));
+                    POLL_SETTLE.with(|settle| settle.borrow_mut().clear());
+                }
+            });
+        });
+    }
+    // One immediate refresh per render/open while no timer is running. The
+    // tick stops scheduling again when idle, so this never self-sustains:
+    // an unchanged snapshot sets no signal and renders nothing new.
+    if POLL_TIMER.with(Cell::get) {
         return;
     }
-    POLL_OWNER.with(|slot| slot.set(Some(owner)));
-    cleanup(move || {
-        POLL_OWNER.with(|slot| {
-            if slot.get() == Some(owner) {
-                slot.set(None);
-            }
-        });
-    });
-    owner.run(|| {
-        set_timeout(Duration::from_millis(0), move || poll_tick(owner));
-    });
+    schedule_poll(owner, Duration::ZERO);
 }
 
 pub(super) fn send(action: &str, payload: Value, profile_id: Option<&str>) {
@@ -115,6 +218,15 @@ pub(super) fn send(action: &str, payload: Value, profile_id: Option<&str>) {
         "enhance", action, envelope, payload,
     )));
     refresh_ui_snapshot(clashlite::features::enhance::snapshot());
+    // The reply lands asynchronously; keep polling briefly until it changes
+    // the snapshot (or a preview reports busy), then stop. Without this a
+    // dry-run/precheck result would never be picked up while idle.
+    let ticks = if action == "activate" {
+        ACTIVATE_SETTLE_TICKS
+    } else {
+        SETTLE_TICKS
+    };
+    kick_polling(&snap, ticks);
 }
 
 /// Active view inside the v4 single-layer modal container.

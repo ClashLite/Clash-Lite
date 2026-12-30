@@ -5,9 +5,9 @@ use serde_yaml::Value;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-const MAX_SERVERS: usize = 8;
-const MAX_POLICIES: usize = 64;
-pub(crate) const FAKE_IP_FILTER: [&str; 19] = [
+pub const MAX_SERVERS: usize = 8;
+pub const MAX_POLICIES: usize = 64;
+pub const FAKE_IP_FILTER: [&str; 19] = [
     "*.lan",
     "*.local",
     "+.local",

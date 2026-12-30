@@ -4,6 +4,8 @@ use crate::ui::features::Tab;
 const THEME_LIGHT_SVG: &str = include_str!("../../../../assets/settings/theme-light.svg");
 const THEME_DARK_SVG: &str = include_str!("../../../../assets/settings/theme-dark.svg");
 const THEME_SYSTEM_SVG: &str = include_str!("../../../../assets/settings/theme-system.svg");
+const ABOUT_SCENE_LIGHT: &str = include_str!("../../../../assets/settings/about-scene-light.svg");
+const ABOUT_SCENE_DARK: &str = include_str!("../../../../assets/settings/about-scene-dark.svg");
 
 const ICON_CHECK: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>"#;
 const ICON_FOLDER_COLORED: &str = r##"<svg viewBox="0 0 24 24" fill="none"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z" fill="#4895df"/><rect x="3" y="8" width="18" height="9" rx="1" fill="#dcf3ff"/><rect x="1.5" y="9" width="21" height="11.4" rx="2" fill="#78c4fa"/></svg>"##;
@@ -341,12 +343,15 @@ pub(super) fn startup_section(
     let mut body = view()
         .gap(px(2.))
         .child(b4_row(
-            if cfg!(windows) {
-                st.startup.login_window_display
-            } else {
-                st.startup.window_display
-            },
-            None,
+            st.startup.window_display,
+            Some(
+                if cfg!(target_os = "linux") {
+                    st.startup.silent_hint_linux
+                } else {
+                    st.startup.silent_hint
+                }
+                .to_owned(),
+            ),
             mode_dropdown,
         ))
         .child(b4_row(
@@ -690,6 +695,8 @@ pub(super) fn security_section(
                     Some(
                         if cfg!(target_os = "macos") {
                             st.vault_mac
+                        } else if cfg!(target_os = "windows") {
+                            st.vault_windows
                         } else {
                             st.vault_linux
                         }
@@ -789,6 +796,80 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
         );
     }
 
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut folders_body = view().gap(px(4.)).child(folders_row);
+
+    #[cfg(windows)]
+    {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::PathBuf::from));
+        if let Some(exe_dir) = exe_dir
+            && !clashlite::portable::is_installed_dir(&exe_dir)
+        {
+            let ft = &t().settings.folders;
+            let active = clashlite::portable::is_portable_active(&exe_dir);
+            let writable = clashlite::portable::dir_is_writable(&exe_dir);
+            let can_toggle = ready && !i.portable_busy.get() && (active || writable);
+            let hint = if !active && !writable {
+                ft.portable_readonly.to_owned()
+            } else {
+                ft.portable_hint(session::data_dir().display().to_string())
+            };
+            let exe_for_apply = exe_dir.clone();
+            folders_body = folders_body
+                .child(b4_toggle(
+                    ft.portable,
+                    Some(hint),
+                    active,
+                    can_toggle,
+                    move || i.confirm_portable.set(Some(!active)),
+                ))
+                .when_some(i.confirm_portable.get(), |v, target_portable| {
+                    let message = if target_portable {
+                        ft.portable_enable_confirm
+                    } else {
+                        ft.portable_disable_confirm
+                    };
+                    let apply_label = ft.portable_apply;
+                    let exe_dir = exe_for_apply.clone();
+                    v.child(confirm(
+                        message,
+                        apply_label,
+                        move || i.confirm_portable.set(None),
+                        move || {
+                            i.confirm_portable.set(None);
+                            let Some(local_data) = dirs::data_local_dir() else {
+                                i.notify_error(t().settings.folders.portable_failed);
+                                return;
+                            };
+                            let default_dir = clashlite::portable::default_data_dir(
+                                &local_data,
+                                std::env::args_os().any(|a| a == "--dev-host"),
+                            );
+                            i.portable_busy.set(true);
+                            let (tx, rx) = async_channel::bounded(1);
+                            session::send(Message::MigrateStorage {
+                                to_portable: target_portable,
+                                exe_dir: exe_dir.clone(),
+                                default_dir,
+                                reply: tx,
+                            });
+                            run_task(i.owner, async move {
+                                let res = rx.recv().await;
+                                i.portable_busy.set(false);
+                                match res {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(e)) => i.notify_error(&e),
+                                    Err(_) => i.notify_error(t().settings.folders.portable_failed),
+                                }
+                            });
+                        },
+                    ))
+                });
+        }
+    }
+
     view()
         .child(split_section(
             ICON_BACKUP,
@@ -804,7 +885,7 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
             false,
             false,
             narrow,
-            folders_row.into_element(),
+            folders_body.into_element(),
         ))
         .into_element()
 }
@@ -1058,13 +1139,27 @@ fn hero_enter_spec(delay_ms: f32, scale_from: Option<f32>) -> nsh_core::animatio
 
 const UP_TO_DATE_HOLD_MS: u64 = 1800;
 
-/// Centered About brand header with one-shot staggered entrance and an
-/// animated update-check button bound to the real updater lifecycle.
+/// About brand header card: logo, name, version and the update-check button
+/// on the left, a faint layered scene clipped to the card on the right.
+/// The button binds to the real updater lifecycle; in development builds it
+/// renders disabled instead of being hidden. Release-only update UI is also
+/// shown in the synthetic preview so its screenshots can cover the full
+/// About page without changing real builds.
+pub(super) fn preview_release() -> bool {
+    #[cfg(feature = "ui-preview")]
+    {
+        crate::ui::preview::enabled()
+    }
+    #[cfg(not(feature = "ui-preview"))]
+    {
+        false
+    }
+}
+
 pub(super) fn about_hero(i: Inputs) -> AnyElement {
     let manual_pending = signal(false);
     let hold_up_to_date = signal(false);
     let hold_gen = signal(0u64);
-    let hovered = signal(false);
 
     // Cancel any pending up-to-date hold when leaving the About tab.
     cleanup(move || {
@@ -1119,20 +1214,19 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
 
     let logo = view()
         .bind_motion(&logo_motion)
-        .child(svg(cached_svg(LOGO)).w(px(62.)).h(px(62.)));
+        .child(svg(cached_svg(LOGO)).w(px(56.)).h(px(56.)));
 
     let app_name = text("Clash Lite")
-        .mt(px(9.))
-        .text_size(px(22.))
+        .text_size(px(TEXT_PAGE))
         .font_weight(crate::ui::components::weight_bold())
         .text_color(ink())
-        .text_center()
+        .number_of_lines(1)
         .bind_motion(&name_motion);
 
     let version_line = dynamic(move || {
         let _ = i.locale_rev.get();
         let a = &t().settings.about;
-        let ver_str = if clashlite::IS_RELEASE {
+        let ver_str = if clashlite::IS_RELEASE || preview_release() {
             a.version(clashlite::DISPLAY_VERSION)
         } else {
             clashlite::DISPLAY_VERSION.to_owned()
@@ -1140,13 +1234,11 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
         text(format!("{ver_str}  ·  {}", a.tagline))
             .text_size(px(TEXT_SMALL))
             .text_color(muted())
-            .text_center()
     });
 
     let action_slot = view()
-        .when(clashlite::IS_RELEASE, |v| v.mt(px(15.)))
-        .items_center()
-        .justify_center()
+        .mt(px(10.))
+        .items_start()
         .bind_motion(&btn_motion)
         .child(dynamic(move || {
             let _ = i.locale_rev.get();
@@ -1155,10 +1247,12 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
             let u = &t().update;
             let status = session::status();
             let state = &status.update;
-            if !clashlite::IS_RELEASE {
-                return view().into_element();
-            }
-            let visual = check_button_visual(state.as_ref(), hold_up_to_date.get());
+            let dev_build = !clashlite::IS_RELEASE && !preview_release();
+            let visual = if dev_build {
+                CheckVisual::Idle
+            } else {
+                check_button_visual(state.as_ref(), hold_up_to_date.get())
+            };
             let (bg, hover_bg, border, fg, label, icon_svg, clickable, spins, check_pop) =
                 match visual {
                     CheckVisual::Idle => (
@@ -1282,7 +1376,7 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 );
             }
 
-            let can_tilt = clickable && !spins && !check_pop;
+            let clickable = clickable && !dev_build;
             let icon_node = view()
                 .w(px(15.))
                 .h(px(15.))
@@ -1290,24 +1384,13 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .bind_motion(&icon_motion)
-                .transition()
-                .duration(140.)
-                .ease_out()
-                .rotate(move || {
-                    if can_tilt && hovered.get() && !reduce_motion() {
-                        nsh_core::geometry::deg(18.)
-                    } else {
-                        nsh_core::geometry::deg(0.)
-                    }
-                })
                 .child(symbol(icon_svg, 15., fg));
 
-            button()
+            let btn = button()
                 .test_id("about-check-update")
-                .h(px(33.))
-                .min_w(px(124.))
-                .px(px(15.))
-                .rounded(px(9.))
+                .h(px(BTN_H))
+                .px(px(14.))
+                .rounded(px(CONTROL_RADIUS))
                 .border_1()
                 .border_color(border)
                 .bg(bg)
@@ -1322,28 +1405,25 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                 .ease_out()
                 .when(clickable, move |b| {
                     b.cursor_pointer()
-                        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-                        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
                         .hover(move |s| s.bg(hover_bg))
-                        .active(|s| {
-                            if reduce_motion() {
-                                s.opacity(PRESSED_OPACITY)
-                            } else {
-                                s.opacity(0.92).scale(0.97)
-                            }
-                        })
+                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
                 })
-                .on_press(move || match visual {
-                    CheckVisual::Idle | CheckVisual::Error => {
-                        hold_up_to_date.set(false);
-                        hold_gen.set(hold_gen.get_untracked().wrapping_add(1));
-                        manual_pending.set(true);
-                        session::send(Message::Update(clashlite::updater::Action::Check));
+                .on_press(move || {
+                    if dev_build {
+                        return;
                     }
-                    CheckVisual::Available | CheckVisual::Downloading | CheckVisual::Ready => {
-                        session::send(Message::Update(clashlite::updater::Action::Details));
+                    match visual {
+                        CheckVisual::Idle | CheckVisual::Error => {
+                            hold_up_to_date.set(false);
+                            hold_gen.set(hold_gen.get_untracked().wrapping_add(1));
+                            manual_pending.set(true);
+                            session::send(Message::Update(clashlite::updater::Action::Check));
+                        }
+                        CheckVisual::Available | CheckVisual::Downloading | CheckVisual::Ready => {
+                            session::send(Message::Update(clashlite::updater::Action::Details));
+                        }
+                        CheckVisual::Checking | CheckVisual::UpToDate | CheckVisual::Verifying => {}
                     }
-                    CheckVisual::Checking | CheckVisual::UpToDate | CheckVisual::Verifying => {}
                 })
                 .child(icon_node)
                 .child(
@@ -1353,26 +1433,83 @@ pub(super) fn about_hero(i: Inputs) -> AnyElement {
                         .font_weight(crate::ui::components::weight_semibold())
                         .text_color(fg)
                         .bind_motion(&label_motion),
-                )
-                .into_element()
+                );
+            let btn = if dev_build {
+                btn.opacity(DISABLED_OPACITY)
+            } else {
+                btn
+            };
+            btn.into_element()
         }));
 
+    let scene = dynamic(move || {
+        let scene_dark = nsh_core::prelude::dark();
+        let bg = surface();
+        view()
+            .test_id("about-scene")
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .pointer_events(PointerEvents::None)
+            .child(
+                view()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(460.))
+                    .child(
+                        svg(cached_svg(if scene_dark {
+                            ABOUT_SCENE_DARK
+                        } else {
+                            ABOUT_SCENE_LIGHT
+                        }))
+                        .w_full()
+                        .h_full(),
+                    ),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .bg_linear_to_r()
+                    .gradient_from(bg)
+                    .gradient_via(bg)
+                    .gradient_via_position(nsh_core::geometry::Percentage(0.36))
+                    .gradient_to(with_alpha(bg, 0)),
+            )
+    })
+    .into_element();
+
     view()
+        .test_id("about-hero")
         .w_full()
+        .mb(px(6.))
+        .flex_row()
         .items_center()
-        .pt(px(6.))
-        .pb(px(18.))
-        .child(logo)
-        .child(app_name)
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(with_alpha(edge(), 140))
+        .bg(surface())
+        .overflow_hidden()
+        .child(scene)
         .child(
             view()
-                .mt(px(4.))
-                .px_4()
+                .flex_row()
                 .items_center()
-                .bind_motion(&ver_motion)
-                .child(version_line),
+                .gap(px(20.))
+                .px(px(24.))
+                .py(px(22.))
+                .flex_shrink(0.)
+                .child(logo)
+                .child(
+                    view()
+                        .gap(px(2.))
+                        .child(app_name)
+                        .child(view().bind_motion(&ver_motion).child(version_line))
+                        .child(action_slot),
+                ),
         )
-        .child(action_slot)
         .into_element()
 }
 
@@ -1404,10 +1541,11 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
     let link_color = tone(0xb8c1cf, 0x4b5563);
     let arrow_idle = tone(0x858d9a, 0x7b8391);
     let mut links_row = view()
+        .w_full()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap_x(px(26.))
+        .justify_between()
         .gap_y(px(8.))
         .py(px(6.));
     for (idx, (label, url)) in [
@@ -1445,8 +1583,10 @@ pub(super) fn about_info_sections(core_version: &str, narrow: bool) -> AnyElemen
         links_row = links_row.child(
             button()
                 .h(px(32.))
+                .flex_1()
                 .flex_row()
                 .items_center()
+                .justify_center()
                 .gap(px(5.))
                 .cursor_pointer()
                 .accessibility_label(label)
@@ -1624,6 +1764,20 @@ fn settings_illustrations_load_and_rasterize() {
         sys_right < 300,
         "system right half should be dark: {sys_right}"
     );
+    for scene in [ABOUT_SCENE_LIGHT, ABOUT_SCENE_DARK] {
+        let drawing = nsh_core::svg::drawing(scene).expect("about scene must parse");
+        assert!(!drawing.ops.is_empty(), "about scene must draw");
+        let raster = nsh_core::svg::rasterize(scene.as_bytes(), 256).expect("rasterize scene");
+        assert!(
+            raster
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] > 0),
+            "about scene must be visible"
+        );
+    }
 }
 
 #[test]

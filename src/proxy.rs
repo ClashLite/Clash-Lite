@@ -430,6 +430,16 @@ impl Controller {
         };
         self.call_with_timeout(op, method, path, body, Duration::from_secs(timeout), None)
     }
+    pub(crate) fn call_raw(&self, method: &str, path: &str) -> Result<Option<String>, String> {
+        self.call_raw_with_timeout(
+            "controller",
+            method,
+            path,
+            None,
+            Duration::from_secs(2),
+            None,
+        )
+    }
     fn call_with_timeout(
         &self,
         op: &str,
@@ -439,6 +449,30 @@ impl Controller {
         timeout: Duration,
         count: Option<usize>,
     ) -> Result<Value, String> {
+        let started = Instant::now();
+        match self.call_raw_with_timeout(op, method, path, body, timeout, count)? {
+            Some(payload) => serde_json::from_str(&payload).map_err(|_| {
+                format_diag(
+                    crate::i18n::t().proxy.diag_parse,
+                    op,
+                    "parse",
+                    started.elapsed(),
+                    Some(200),
+                    count,
+                )
+            }),
+            None => Ok(Value::Null),
+        }
+    }
+    fn call_raw_with_timeout(
+        &self,
+        op: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        timeout: Duration,
+        count: Option<usize>,
+    ) -> Result<Option<String>, String> {
         let started = Instant::now();
         let body = body.map(|v| v.to_string()).unwrap_or_default();
         let mut socket = TcpStream::connect_timeout(&self.address, Duration::from_millis(400))
@@ -539,17 +573,8 @@ impl Controller {
             .nth(1)
             .and_then(|s| s.parse::<u16>().ok());
         match status {
-            Some(200) => serde_json::from_str(payload).map_err(|_| {
-                format_diag(
-                    crate::i18n::t().proxy.diag_parse,
-                    op,
-                    "parse",
-                    started.elapsed(),
-                    Some(200),
-                    count,
-                )
-            }),
-            Some(204) => Ok(Value::Null),
+            Some(200) => Ok(Some(payload.to_owned())),
+            Some(204) => Ok(None),
             Some(401 | 403) => Err(format_diag(
                 crate::i18n::t().proxy.diag_auth,
                 op,

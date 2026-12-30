@@ -48,6 +48,13 @@ pub(in crate::ui) fn settings(
     let stacked = signal(false);
     let scroll_y = signal(0f32);
     let scroll_ref = element_ref();
+    #[cfg(feature = "ui-preview")]
+    if crate::ui::preview::scroll_bottom() {
+        let bottom_ref = scroll_ref;
+        set_timeout(std::time::Duration::from_millis(400), move || {
+            bottom_ref.scroll_to_offset(px(100000.), false);
+        });
+    }
     let prev_searching = stored(false);
     effect(move || {
         let searching = i.settings_search_open.get() || !i.settings_query.get().is_empty();
@@ -155,6 +162,47 @@ pub(in crate::ui) fn settings(
             }
         })
         .child(scroll_body)
+        .child(dynamic(move || {
+            let searching = i.settings_search_open.get() || !i.settings_query.get().is_empty();
+            if searching || i.settings_tab.get() != 2 {
+                return view().into_element();
+            }
+            let narrow = stacked.get();
+            let footer = network::dns_footer(i, &session::status());
+            let inner = if narrow {
+                view()
+                    .w_full()
+                    .max_w(px(SETTINGS_MAX_W))
+                    .py_3()
+                    .child(footer)
+            } else {
+                view()
+                    .w_full()
+                    .max_w(px(SETTINGS_MAX_W))
+                    .py_3()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        view()
+                            .w(relative(0.22))
+                            .min_w(px(118.))
+                            .max_w(px(LEFT_COL_W + 24.))
+                            .flex_shrink(0.),
+                    )
+                    .child(view().flex_1().min_w(px(0.)).child(footer))
+            };
+            view()
+                .test_id("settings-dns-footer-bar")
+                .w_full()
+                .px_5()
+                .items_center()
+                .bg(backdrop())
+                .border_t_1()
+                .border_color(edge())
+                .child(inner)
+                .into_element()
+        }))
         .child(top_fade)
         .child(floating_header)
 }
@@ -388,7 +436,7 @@ fn tab_page(i: Inputs, tab: usize, narrow: bool, selected: Signal<Option<Tab>>) 
                 system::security_section(i, &session::status(), narrow)
             }))
             .child(section_region(i, 4, move |i| {
-                network::dns_section(i, &session::status(), narrow)
+                network::dns_section(i, &session::status(), narrow, selected)
             }))
             .into_element(),
         3 => view()
@@ -712,7 +760,11 @@ pub(super) fn split_section(
         .when(!narrow, |v| {
             // Keep left-aligned so icons across groups of varying title widths
             // share a single vertical axis aligned with the page title and logo.
-            v.w(px(LEFT_COL_W))
+            // The column flexes (22%, clamped) so the right-hand inputs keep
+            // priority at every width instead of a fixed pixel slice.
+            v.w(relative(0.22))
+                .min_w(px(118.))
+                .max_w(px(LEFT_COL_W + 24.))
                 .flex_shrink(0.)
                 .pt(px(if align_top { 10. } else { 16. }))
         })
@@ -860,6 +912,44 @@ pub(super) fn b4_nav(label: &'static str, press: impl Fn() + 'static) -> impl In
                 .text_size(px(TEXT_BODY))
                 .text_color(ink())
                 .number_of_lines(1),
+        )
+        .child(symbol(ICON_CHEVRON, 15., muted()))
+}
+
+pub(super) fn b4_nav_sub(
+    label: &'static str,
+    subtitle: Option<String>,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let has_sub = subtitle.as_ref().is_some_and(|s| !s.is_empty());
+    button()
+        .accessibility_label(label)
+        .w_full()
+        .min_h(px(if has_sub { 54. } else { 44. }))
+        .py(px(if has_sub { 8. } else { 5. }))
+        .rounded(px(CONTROL_RADIUS))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(16.))
+        .cursor_pointer()
+        .hover(|s| s.bg(hover_fill()))
+        .active(|s| s.opacity(PRESSED_OPACITY))
+        .on_press(press)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(2.))
+                .child(
+                    text(label)
+                        .text_size(px(TEXT_BODY))
+                        .text_color(ink())
+                        .number_of_lines(1),
+                )
+                .when_some(subtitle.filter(|s| !s.is_empty()), |v, sub| {
+                    v.child(text(sub).text_size(px(TEXT_SMALL)).text_color(muted()))
+                }),
         )
         .child(symbol(ICON_CHEVRON, 15., muted()))
 }

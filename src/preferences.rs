@@ -376,6 +376,10 @@ pub struct Preferences {
     pub settings_cards: bool,
     /// Bitmask of expanded groups in the Settings page fold view.
     pub settings_open: u16,
+    /// Proxy page renders nodes as full-width list rows instead of multi-column cards.
+    pub node_list_view: bool,
+    /// Shell syntax used when copying proxy environment variables from the tray.
+    pub env_type: EnvType,
 }
 
 impl Preferences {
@@ -452,6 +456,8 @@ impl Default for Preferences {
             sniffer: false,
             settings_cards: false,
             settings_open: DEFAULT_SETTINGS_OPEN,
+            node_list_view: false,
+            env_type: EnvType::default(),
         }
     }
 }
@@ -491,6 +497,8 @@ pub enum Change {
     Sniffer(bool),
     SettingsCards(bool),
     SettingsOpen(u16),
+    NodeListView(bool),
+    EnvType(EnvType),
     /// Every choice on the settings page back to its default.
     Reset,
 }
@@ -529,6 +537,8 @@ impl Preferences {
             Change::SettingsCards(v) => self.settings_cards = v,
             // Backups may carry extra bits; only known sections are expanded.
             Change::SettingsOpen(v) => self.settings_open = v & ((1 << SETTINGS_SECTIONS) - 1),
+            Change::NodeListView(v) => self.node_list_view = v,
+            Change::EnvType(v) => self.env_type = v,
             Change::Reset => *self = self.reset(),
             Change::Probe(target, ms) => {
                 self.probe_target = target;
@@ -538,6 +548,37 @@ impl Preferences {
                     .min_by_key(|t| t.abs_diff(ms))
                     .unwrap_or(ms);
             }
+        }
+    }
+}
+
+/// Shell format used by the tray "Copy env command" action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvType {
+    PowerShell,
+    Cmd,
+    Bash,
+}
+
+impl EnvType {
+    pub const ALL: [Self; 3] = [Self::PowerShell, Self::Cmd, Self::Bash];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PowerShell => "PowerShell",
+            Self::Cmd => "CMD",
+            Self::Bash => "Bash",
+        }
+    }
+}
+
+impl Default for EnvType {
+    fn default() -> Self {
+        if cfg!(windows) {
+            Self::PowerShell
+        } else {
+            Self::Bash
         }
     }
 }

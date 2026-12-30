@@ -15,6 +15,25 @@ fn folder_label() -> String {
     label.into()
 }
 
+fn copy_env_from_tray(inputs: Inputs) {
+    let status = session::status();
+    let Some(port) = (status.phase == Phase::Running)
+        .then_some(status.http_port)
+        .flatten()
+    else {
+        return;
+    };
+    let text = commands::proxy_env_command(port, status.prefs.env_type);
+    run_task(inputs.owner, async move {
+        let result = nsh_core::element::set_clipboard_text(text).await;
+        if matches!(result, nsh_core::element::ClipboardWrite::Failed) {
+            inputs.notify_error(t().files.copy_failed);
+        } else {
+            inputs.notify_info(t().tray.env_copied);
+        }
+    });
+}
+
 pub(super) fn menu(
     open: Signal<bool>,
     page: Signal<Page>,
@@ -100,6 +119,9 @@ pub(super) fn menu(
     );
     let profiles = profile_menu(&status, move || show(Page::Files));
     let nodes = node_menu(&status, move || show(Page::Proxy));
+    let copy_env = MenuItem::new(t().tray.copy_env)
+        .disabled(!running || status.http_port.is_none())
+        .on_select(move || copy_env_from_tray(inputs));
     if !cfg!(target_os = "macos") {
         return item.on_click(move |_| show_panel()).menu([
             MenuItem::new(t().tray.dashboard).on_select(move || show(Page::Home)),
@@ -111,6 +133,7 @@ pub(super) fn menu(
             system,
             tun,
             MenuItem::separator(),
+            copy_env,
             lite,
             folders,
             MenuItem::separator(),
@@ -135,6 +158,7 @@ pub(super) fn menu(
                 show(Page::Test);
                 inputs.checks.run_all();
             }),
+        copy_env,
         MenuItem::separator(),
         MenuItem::new(tr.show_speed).checked(speed).on_select(|| {
             session::TRAY_SPEED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);

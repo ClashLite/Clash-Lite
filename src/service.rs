@@ -22,7 +22,7 @@ mod status;
 mod store;
 use repair::RepairOps;
 pub use repair::{RepairBlock, RepairPlan, RepairReport};
-pub use status::{Action, GeoRequest, GeoState, Message, Phase, Status};
+pub use status::{Action, GeoRequest, GeoState, Library, Message, Phase, Status};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
@@ -245,6 +245,10 @@ struct DelayTask {
     rx: mpsc::Receiver<DelayUpdate>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     snapshot: Option<crate::proxy::Snapshot>,
+    /// Nodes whose `delay` is owned by this active probe: pending nodes stay
+    /// `None` (keeping spinners alive) and already-measured nodes keep their
+    /// fresh values when concurrent proxy replies arrive.
+    probed: std::collections::HashSet<String>,
 }
 
 /// Background work bound to one core instance. Replacing or stopping the core
@@ -455,6 +459,13 @@ enum DelayPoll {
     Done(Result<(), String>),
 }
 
+pub(crate) fn service_poll_interval(task_busy: bool) -> Duration {
+    // The core emits one traffic sample per second. Poll quickly only while a
+    // background task needs low-latency progress; when merely visible and idle,
+    // use the same 650 ms cadence as hidden idle to avoid 5 Hz wakeups.
+    Duration::from_millis(if task_busy { 200 } else { 650 })
+}
+
 fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Option<DelayPoll> {
     let task = slot.as_mut()?;
     if task.epoch != current_epoch {
@@ -490,6 +501,34 @@ fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Op
     } else {
         None
     }
+}
+
+/// Reconciles a fresh controller snapshot with an active delay probe.
+///
+/// Concurrent `Select` / `Unpin` / `Mode` / `Refresh` replies carry the core's
+/// latest selection and mode together with pre-probe delays. Merging preserves
+/// the probe's per-node delay state while updating `task.snapshot` so neither
+/// pending spinners nor the newly selected node revert on the next tick.
+fn merge_delay_snapshot(
+    slot: &mut Option<DelayTask>,
+    current_epoch: CoreEpoch,
+    mut fresh: crate::proxy::Snapshot,
+) -> crate::proxy::Snapshot {
+    let Some(task) = slot.as_mut() else {
+        return fresh;
+    };
+    if task.epoch != current_epoch || fresh.providers.is_some() || fresh.rules.is_some() {
+        return fresh;
+    }
+    if let Some(prev) = &task.snapshot {
+        for name in &task.probed {
+            if let (Some(dst), Some(src)) = (fresh.nodes.get_mut(name), prev.nodes.get(name)) {
+                dst.delay = src.delay;
+            }
+        }
+    }
+    task.snapshot = Some(fresh.clone());
+    fresh
 }
 
 pub fn start(
@@ -734,8 +773,14 @@ pub(crate) fn serve(
                     publish(&view, pending.is_some(), &updater);
                 }
             }
+            let delay_slot = std::cell::RefCell::new(&mut tasks.delay);
+            let delay_epoch = tasks.epoch;
+            let merged_groups = |reply: crate::proxy::Reply| {
+                let mut slot = delay_slot.borrow_mut();
+                groups(reply.map(|snap| merge_delay_snapshot(&mut slot, delay_epoch, snap)));
+            };
             if let (Some(j), Some(c)) = (&tasks.bandwidth, core.as_mut())
-                && j.tick(&mut view.bandwidth, c, &groups)
+                && j.tick(&mut view.bandwidth, c, &merged_groups)
             {
                 if !view.bandwidth.running {
                     if let Some((group, node)) = view.bandwidth.selected.take()
@@ -1034,13 +1079,12 @@ pub(crate) fn serve(
                 })
             } else if let Some(c) = core.as_mut() {
                 // The core emits one sample per second. Commands wake the receiver immediately.
-                let busy = pending.is_some()
+                let task_busy = pending.is_some()
                     || tasks.fetching.is_some()
                     || tasks.providers.is_some()
                     || tasks.delay.is_some()
-                    || tasks.bandwidth.is_some()
-                    || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
-                let interval = Duration::from_millis(if busy { 200 } else { 650 });
+                    || tasks.bandwidth.is_some();
+                let interval = service_poll_interval(task_busy);
                 let wait = updater
                     .wait()
                     .map_or(interval, |d| d.min(interval))
@@ -1148,12 +1192,14 @@ pub(crate) fn serve(
             let mut release_warning = None;
             if matches!(
                 msg,
-                Message::Quit | Message::Run(Action::Stop | Action::Start | Action::Restart)
+                Message::Quit
+                    | Message::MigrateStorage { .. }
+                    | Message::Run(Action::Stop | Action::Start | Action::Restart)
             ) {
                 revive.cancel();
             }
             let shutting_down = match &msg {
-                Message::Quit | Message::Run(Action::Stop) => true,
+                Message::Quit | Message::MigrateStorage { .. } | Message::Run(Action::Stop) => true,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => true,
                 _ => false,
@@ -1833,6 +1879,7 @@ pub(crate) fn serve(
                                         .ok()
                                 });
                             let mut members = Vec::new();
+                            let mut probed = std::collections::HashSet::new();
                             if single {
                                 view.delay_node = Some(group.clone());
                             } else {
@@ -1845,6 +1892,7 @@ pub(crate) fn serve(
                                 if single {
                                     if let Some(node) = s.nodes.get_mut(&group) {
                                         node.delay = None;
+                                        probed.insert(group.clone());
                                     }
                                     groups(Ok(s.clone()));
                                 } else if let Some(g) = s.groups.iter().find(|g| g.name == group) {
@@ -1852,6 +1900,7 @@ pub(crate) fn serve(
                                         if let Some(node) = s.nodes.get_mut(name) {
                                             node.delay = None;
                                             members.push(name.clone());
+                                            probed.insert(name.clone());
                                         }
                                     }
                                     groups(Ok(s.clone()));
@@ -1862,6 +1911,7 @@ pub(crate) fn serve(
                                 rx,
                                 cancel: cancel.clone(),
                                 snapshot: snap,
+                                probed,
                             });
                             std::thread::spawn(move || {
                                 if single {
@@ -1912,7 +1962,9 @@ pub(crate) fn serve(
                                 }
                             });
                         } else {
-                            let reply = c.controller.apply(req.clone(), &mut c.mode);
+                            let reply = c.controller.apply(req.clone(), &mut c.mode).map(|snap| {
+                                merge_delay_snapshot(&mut tasks.delay, tasks.epoch, snap)
+                            });
                             if reply.is_ok() && files.profiles.remember(req) {
                                 save_state(&path, &files, &mut view);
                                 view.mode = c.mode;
@@ -1930,6 +1982,58 @@ pub(crate) fn serve(
                 #[cfg(test)]
                 Message::CrashTestCore => core.as_mut().unwrap().crash_for_test(),
                 Message::Quit => break,
+                Message::MigrateStorage {
+                    to_portable,
+                    exe_dir,
+                    default_dir,
+                    reply,
+                } => {
+                    let had_core = core.take().is_some();
+                    let result = if to_portable {
+                        crate::portable::migrate_to_portable(&dir, &exe_dir)
+                    } else {
+                        crate::portable::migrate_to_default(&dir, &exe_dir, &default_dir)
+                    };
+                    match result {
+                        Ok(_) => {
+                            crate::session::request_relaunch();
+                            let _ = reply.send_blocking(Ok(()));
+                            break;
+                        }
+                        Err(err) => {
+                            if had_core {
+                                match verify_core(&files.exe)
+                                    .and_then(|()| Core::start(&files, &dir))
+                                {
+                                    Ok(next) => {
+                                        view = Status::running(&files, &next);
+                                        core = Some(next);
+                                        #[cfg(any(
+                                            windows,
+                                            target_os = "macos",
+                                            target_os = "linux"
+                                        ))]
+                                        if before_shutdown != Mode::Local {
+                                            view.network_error = release_warning
+                                                .or_else(|| {
+                                                    session
+                                                        .resume(core.as_ref(), before_shutdown)
+                                                        .err()
+                                                })
+                                                .map(String::from);
+                                        }
+                                    }
+                                    Err(start_err) => {
+                                        view = Status::idle(&files);
+                                        view.error = Some(start_err.into());
+                                    }
+                                }
+                            }
+                            publish(&view, pending.is_some(), &updater);
+                            let _ = reply.send_blocking(Err(err));
+                        }
+                    }
+                }
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => {
                     if updater.install() {
@@ -2125,7 +2229,15 @@ pub(crate) fn serve(
                 Message::Dns(ref settings) if net::dns_validation_error(settings).is_some() => {
                     view.error = net::dns_validation_error(settings);
                 }
-                Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
+                Message::DnsMode(_, ref settings)
+                    if net::dns_validation_error(settings).is_some() =>
+                {
+                    view.error = net::dns_validation_error(settings);
+                }
+                Message::Prepared(Ok(_))
+                | Message::Set(_)
+                | Message::Dns(_)
+                | Message::DnsMode(_, _) => {
                     let sets_startup =
                         matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
                     let mut next = files.clone();
@@ -2200,6 +2312,10 @@ pub(crate) fn serve(
                         }
                         Message::Set(change) => next.prefs.apply(change),
                         Message::Dns(settings) => {
+                            next.dns = net::dns_change(settings);
+                        }
+                        Message::DnsMode(secure, settings) => {
+                            next.prefs.secure_dns = secure;
                             next.dns = net::dns_change(settings);
                         }
                         _ => unreachable!(),

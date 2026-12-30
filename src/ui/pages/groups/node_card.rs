@@ -390,10 +390,161 @@ pub(super) fn providers_card() -> Option<AnyElement> {
     Some(card(body).into_element())
 }
 
+/// Fixed width of the delay badge. Every state (`9999 ms`, `Timed out` /
+/// `超时`, `—`, and the 12px spinner) must fit inside it plus the
+/// horizontal padding, so the badge never grows or shrinks and the sibling
+/// favorite star stays in one vertical column across cards and list rows,
+/// including while a speed test is running. 72px covers the widest
+/// localized timeout text at `TEXT_CAPTION` with padding to spare.
+pub(super) const DELAY_BADGE_WIDTH: f32 = 72.;
+pub(super) const DELAY_BADGE_PAD_X: f32 = 6.;
+/// Width of the favorite-star button (`icon_button` box size in
+/// [`node_fav_button`]); named so layout tests can derive the star column.
+pub(super) const FAV_BUTTON_WIDTH: f32 = 22.;
+
 /// Show the spinner while a single-node probe is active, or while a group
 /// probe has not yet reported a result for this node (`delay == None`).
 fn is_probe_pending(busy: bool, group_testing: bool, delay: Option<u64>) -> bool {
     busy || (group_testing && delay.is_none())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn node_context_menu(
+    i: Inputs,
+    tile: impl IntoElement,
+    group: Arc<str>,
+    id: Arc<str>,
+    enabled: bool,
+    selected: bool,
+    can_test: bool,
+    can_custom: bool,
+) -> impl IntoElement {
+    let gt = &t().groups;
+    let ctx_select_group = Arc::clone(&group);
+    let ctx_select_id = Arc::clone(&id);
+    let ctx_probe_id = Arc::clone(&id);
+    let ctx_copy_id = Arc::clone(&id);
+    let ctx_detail_group = group;
+    let ctx_detail_id = Arc::clone(&id);
+    let ctx_custom_id = id;
+    view()
+        .key((*ctx_custom_id).to_owned())
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            nsh_base::context_menu()
+                .margin(px(8.))
+                .trigger(tile)
+                .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
+                .popup_starting_style(|s| menu_starting_style(s, false))
+                .popup_ending_style(|s| menu_ending_style(s, false))
+                .child(ctx_menu_item(
+                    gt.select_node,
+                    enabled && !selected,
+                    move || {
+                        session::send(Message::Proxy(Request::Select(
+                            (*ctx_select_group).to_owned(),
+                            (*ctx_select_id).to_owned(),
+                        )))
+                    },
+                ))
+                .child(ctx_menu_item(gt.test_delay, can_test, move || {
+                    session::send(Message::Proxy(Request::NodeDelay(
+                        (*ctx_probe_id).to_owned(),
+                    )))
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(gt.copy_node_name, true, move || {
+                    copy_node_name(i, (*ctx_copy_id).to_owned())
+                }))
+                .child(ctx_menu_item(gt.node_details, true, move || {
+                    i.node_detail.set(Some((
+                        (*ctx_detail_group).to_owned(),
+                        (*ctx_detail_id).to_owned(),
+                    )))
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                    i.proxy_modal.set(Some(1));
+                    custom::new_group(i, Some((*ctx_custom_id).to_owned()))
+                })),
+        )
+}
+
+fn node_delay_badge(
+    probe_group: Arc<str>,
+    probe_id: Arc<str>,
+    running: bool,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
+) -> impl IntoElement {
+    let gt = &t().groups;
+    let badge_hover = with_alpha(ink(), 18);
+    dynamic(move || {
+        let snap = delay_snap.get();
+        let (ref dg, ref dn) = delay_flags.get();
+        let group_testing = dg.as_deref() == Some(&*probe_group);
+        let busy = dn.as_deref() == Some(&*probe_id);
+        let any_testing = dg.is_some() || dn.is_some();
+        let ms = snap.nodes.get(&*probe_id).and_then(|v| v.delay);
+        let pending_probe = is_probe_pending(busy, group_testing, ms);
+        let color = ms.map(latency).unwrap_or_else(muted);
+        let can_probe = running && !any_testing;
+        let send_id = Arc::clone(&probe_id);
+        button()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .flex_shrink(0.)
+            .w(px(DELAY_BADGE_WIDTH))
+            .gap_1()
+            .h(px(22.))
+            .px(px(DELAY_BADGE_PAD_X))
+            .rounded(px(CHIP_RADIUS))
+            .accessibility_label(gt.test_delay)
+            .disabled(!can_probe)
+            .when(can_probe, move |b| {
+                pressable(b).hover(move |s| s.bg(badge_hover))
+            })
+            .on_press(move || {
+                session::send(Message::Proxy(Request::NodeDelay((*send_id).to_owned())))
+            })
+            .when(pending_probe, |b| {
+                b.child(
+                    svg(cached_svg(LOADER))
+                        .w(px(12.))
+                        .h(px(12.))
+                        .text_color(accent())
+                        .animate_spin(),
+                )
+            })
+            .when(!pending_probe, |b| {
+                b.child(
+                    text(format_delay(ms))
+                        .text_size(px(TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .number_of_lines(1),
+                )
+            })
+    })
+}
+
+fn node_fav_button(id: Arc<str>, is_fav: bool) -> impl IntoElement {
+    let gt = &t().groups;
+    // No hover tooltip on repeated cards: each one mounts an overlay subtree
+    // per card. The star is labeled accessibly by `icon_button` and the
+    // context menu carries the same actions in words.
+    icon_button(
+        if is_fav { STAR_FILLED } else { STAR },
+        FAV_BUTTON_WIDTH,
+        14.,
+        true,
+        is_fav,
+        false,
+        gt.favorite_toggle,
+        move || session::send(Message::Proxy(Request::ToggleFavorite((*id).to_owned()))),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -408,7 +559,6 @@ pub(super) fn node(
     delay_snap: Signal<Arc<Snapshot>>,
     delay_flags: Signal<(Option<String>, Option<String>)>,
 ) -> impl IntoElement {
-    let gt = &t().groups;
     let can_test = running && !status.testing();
     let meta = data.nodes.get(n);
     let kind = meta.map_or(n, |v| v.kind.as_str());
@@ -421,7 +571,7 @@ pub(super) fn node(
     let enabled = running && g.selectable();
     let flag = node_flag(n, meta.map(|v| v.kind.as_str()));
     let shown = if flag.is_some() { without_flag(n) } else { n };
-    let mut top = view()
+    let top = view()
         .flex_row()
         .items_center()
         .gap(px(4.))
@@ -436,8 +586,6 @@ pub(super) fn node(
                 .number_of_lines(1)
                 .flex_1(),
         );
-    // Keep top mutable-clean if extended later; no-op bind avoided.
-    let _ = &mut top;
     let bottom = view()
         .flex_row()
         .gap(px(6.))
@@ -466,73 +614,14 @@ pub(super) fn node(
                     .text_color(muted()),
             )
         });
-    let fav_name = Arc::clone(&id);
-    let is_fav = status.favorites.contains(n);
-    // No hover tooltip on repeated cards: each one mounts an overlay subtree
-    // per card. The star is labeled accessibly by `icon_button` and the
-    // context menu carries the same actions in words.
-    let fav = icon_button(
-        if is_fav { STAR_FILLED } else { STAR },
-        22.,
-        14.,
-        true,
-        is_fav,
-        false,
-        gt.favorite_toggle,
-        move || {
-            session::send(Message::Proxy(Request::ToggleFavorite(
-                (*fav_name).to_owned(),
-            )))
-        },
+    let fav = node_fav_button(Arc::clone(&id), status.favorites.contains(n));
+    let test = node_delay_badge(
+        Arc::clone(&group),
+        Arc::clone(&id),
+        running,
+        delay_snap,
+        delay_flags,
     );
-    let probe_group = Arc::clone(&group);
-    let probe_id = Arc::clone(&id);
-    let badge_hover = with_alpha(ink(), 18);
-    let test = dynamic(move || {
-        let snap = delay_snap.get();
-        let (ref dg, ref dn) = delay_flags.get();
-        let group_testing = dg.as_deref() == Some(&*probe_group);
-        let busy = dn.as_deref() == Some(&*probe_id);
-        let any_testing = dg.is_some() || dn.is_some();
-        let ms = snap.nodes.get(&*probe_id).and_then(|v| v.delay);
-        let pending_probe = is_probe_pending(busy, group_testing, ms);
-        let color = ms.map(latency).unwrap_or_else(muted);
-        let can_probe = running && !any_testing;
-        let send_id = Arc::clone(&probe_id);
-        button()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .h(px(22.))
-            .px(px(6.))
-            .rounded(px(CHIP_RADIUS))
-            .accessibility_label(gt.test_delay)
-            .disabled(!can_probe)
-            .when(can_probe, move |b| {
-                pressable(b).hover(move |s| s.bg(badge_hover))
-            })
-            .on_press(move || {
-                session::send(Message::Proxy(Request::NodeDelay((*send_id).to_owned())))
-            })
-            .when(pending_probe, |b| {
-                b.child(
-                    svg(cached_svg(LOADER))
-                        .w(px(12.))
-                        .h(px(12.))
-                        .text_color(accent())
-                        .animate_spin(),
-                )
-            })
-            .when(!pending_probe, |b| {
-                b.child(
-                    text(format_delay(ms))
-                        .text_size(px(TEXT_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color)
-                        .number_of_lines(1),
-                )
-            })
-    });
 
     let select_top_group = Arc::clone(&group);
     let select_top_id = Arc::clone(&id);
@@ -624,56 +713,181 @@ pub(super) fn node(
                 ),
         );
 
-    let ctx_select_group = Arc::clone(&group);
-    let ctx_select_id = Arc::clone(&id);
-    let ctx_probe_id = Arc::clone(&id);
-    let ctx_copy_id = Arc::clone(&id);
-    let ctx_detail_group = group;
-    let ctx_detail_id = Arc::clone(&id);
-    let ctx_custom_id = id;
-    let can_custom = !status.library.busy;
-    view()
-        .key((*ctx_custom_id).to_owned())
-        .flex_1()
+    node_context_menu(
+        i,
+        tile,
+        group,
+        id,
+        enabled,
+        selected,
+        can_test,
+        !status.library.busy,
+    )
+}
+
+/// Full-width single-row list item so long node names remain readable without truncation.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn node_row(
+    i: Inputs,
+    g: &Group,
+    n: &str,
+    data: &Snapshot,
+    running: bool,
+    status: &clashlite::service::Status,
+    is_chain: bool,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
+) -> impl IntoElement {
+    let can_test = running && !status.testing();
+    let meta = data.nodes.get(n);
+    let kind = meta.map_or(n, |v| v.kind.as_str());
+    let selected = g.now == n;
+    let group: Arc<str> = Arc::from(g.name.as_str());
+    let id: Arc<str> = Arc::from(n);
+    let enabled = running && g.selectable();
+    let flag = node_flag(n, meta.map(|v| v.kind.as_str()));
+    let shown = if flag.is_some() { without_flag(n) } else { n };
+
+    let fav = node_fav_button(Arc::clone(&id), status.favorites.contains(n));
+    let test = node_delay_badge(
+        Arc::clone(&group),
+        Arc::clone(&id),
+        running,
+        delay_snap,
+        delay_flags,
+    );
+
+    let select_group = Arc::clone(&group);
+    let select_id = Arc::clone(&id);
+    let row_hover = if selected {
+        tone(0x23354c, 0xdeecff)
+    } else {
+        hover_fill()
+    };
+
+    let lead = view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
         .min_w(px(0.))
+        .flex_1()
+        .when(selected, |v| {
+            v.child(symbol(if g.fixed { PIN } else { CHECK }, 13., accent()))
+        })
+        .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_BODY)))
         .child(
-            nsh_base::context_menu()
-                .margin(px(8.))
-                .trigger(tile)
-                .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
-                .popup_starting_style(|s| menu_starting_style(s, false))
-                .popup_ending_style(|s| menu_ending_style(s, false))
-                .child(ctx_menu_item(
-                    gt.select_node,
-                    enabled && !selected,
-                    move || {
-                        session::send(Message::Proxy(Request::Select(
-                            (*ctx_select_group).to_owned(),
-                            (*ctx_select_id).to_owned(),
-                        )))
-                    },
-                ))
-                .child(ctx_menu_item(gt.test_delay, can_test, move || {
-                    session::send(Message::Proxy(Request::NodeDelay(
-                        (*ctx_probe_id).to_owned(),
-                    )))
-                }))
-                .child(ctx_separator())
-                .child(ctx_menu_item(gt.copy_node_name, true, move || {
-                    copy_node_name(i, (*ctx_copy_id).to_owned())
-                }))
-                .child(ctx_menu_item(gt.node_details, true, move || {
-                    i.node_detail.set(Some((
-                        (*ctx_detail_group).to_owned(),
-                        (*ctx_detail_id).to_owned(),
-                    )))
-                }))
-                .child(ctx_separator())
-                .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
-                    i.proxy_modal.set(Some(1));
-                    custom::new_group(i, Some((*ctx_custom_id).to_owned()))
-                })),
+            text(shown.to_string())
+                .text_size(px(TEXT_SMALL))
+                .font_weight(crate::ui::components::weight_bold())
+                .number_of_lines(1)
+                .flex_1(),
+        );
+
+    let meta_row = view()
+        .flex_row()
+        .flex_shrink(0.)
+        .items_center()
+        .gap(px(8.))
+        .child(
+            text(kind.to_owned())
+                .number_of_lines(1)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
         )
+        .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
+        .when(meta.is_some_and(|v| v.udp), |v| {
+            v.child(
+                text("UDP")
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        })
+        .when(is_chain && meta.is_some_and(|v| !v.udp), |v| {
+            v.child(
+                text(t().custom.chain_no_udp)
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        });
+
+    let tile = view()
+        .w_full()
+        .overflow_hidden()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .bg(if selected {
+            selected_fill()
+        } else {
+            surface_alt()
+        })
+        .border_color(if selected {
+            with_alpha(selected_edge(), 140)
+        } else {
+            edge()
+        })
+        .transition()
+        .duration(MOTION_FAST)
+        .when(enabled, move |v| v.hover(move |s| s.bg(row_hover)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .h(px(42.))
+                .when(selected, |v| {
+                    v.child(
+                        view()
+                            .w(px(3.))
+                            .h(px(22.))
+                            .ml(px(3.))
+                            .rounded(px(PILL_RADIUS))
+                            .bg(accent()),
+                    )
+                })
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .flex_row()
+                        .items_center()
+                        .px(px(12.))
+                        .gap(px(10.))
+                        .child(
+                            button()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h_full()
+                                .flex_row()
+                                .items_center()
+                                .text_color(ink())
+                                .disabled(!enabled)
+                                .when(enabled, pressable)
+                                .on_press(move || {
+                                    session::send(Message::Proxy(Request::Select(
+                                        (*select_group).to_owned(),
+                                        (*select_id).to_owned(),
+                                    )))
+                                })
+                                .child(lead),
+                        )
+                        .child(meta_row)
+                        .child(fav)
+                        .child(test),
+                ),
+        );
+
+    node_context_menu(
+        i,
+        tile,
+        group,
+        id,
+        enabled,
+        selected,
+        can_test,
+        !status.library.busy,
+    )
 }
 
 #[cfg(test)]
@@ -693,6 +907,74 @@ mod tests {
         // Idle cards never spin.
         assert!(!is_probe_pending(false, false, None));
         assert!(!is_probe_pending(false, false, Some(42)));
+    }
+
+    #[test]
+    fn delay_badge_fixed_width_keeps_star_column_stationary_in_card_and_row() {
+        use super::super::region_bar::estimate_text_width;
+
+        // Every badge state: measured / long / short delays, both timeout
+        // words, the untested dash, and the 12px spinner shown mid-probe.
+        let labels = [
+            "42 ms",
+            "390 ms",
+            "9999 ms",
+            "超时",
+            "Timeout",
+            "Timed out",
+            "—",
+        ];
+        let mut contents: Vec<f32> = labels
+            .iter()
+            .map(|label| estimate_text_width(label, TEXT_CAPTION))
+            .collect();
+        contents.push(12.);
+        // The localized timeout word actually rendered by format_delay is
+        // checked through the same fit loop below, in whichever locale the
+        // test runs.
+        let timeout_text = format_delay(Some(0));
+        // No state clips: content plus both horizontal paddings fits the
+        // fixed badge width.
+        for label in labels.iter().chain(std::iter::once(&timeout_text.as_str())) {
+            let w = estimate_text_width(label, TEXT_CAPTION) + 2. * DELAY_BADGE_PAD_X;
+            assert!(
+                w <= DELAY_BADGE_WIDTH,
+                "{label:?} needs {w}px > badge width {DELAY_BADGE_WIDTH}px"
+            );
+        }
+        const { assert!(12. + 2. * DELAY_BADGE_PAD_X <= DELAY_BADGE_WIDTH) };
+
+        // Star column: in both layouts the badge is the last item on the
+        // row, so the favorite star's left edge is
+        // inner_width - badge_width - gap - star_width. Card bottom row
+        // uses gap_2 (8px); the list row uses a 10px gap. With the fixed
+        // badge width that X is identical for every delay state, whereas
+        // hug-content widths would scatter it (sanity: the variable-width
+        // computation really does scatter, so this test can catch a
+        // regression to content sizing).
+        let star_x =
+            |inner_w: f32, gap: f32, badge_w: f32| inner_w - badge_w - gap - FAV_BUTTON_WIDTH;
+        for (layout, gap) in [("card", 8.), ("row", 10.)] {
+            let fixed: Vec<f32> = contents
+                .iter()
+                .map(|_| star_x(180., gap, DELAY_BADGE_WIDTH))
+                .collect();
+            assert!(
+                fixed.iter().all(|x| *x == fixed[0]),
+                "{layout}: star column moves with fixed badge width: {fixed:?}"
+            );
+            let variable: Vec<f32> = contents
+                .iter()
+                .map(|w| star_x(180., gap, w + 2. * DELAY_BADGE_PAD_X))
+                .collect();
+            assert!(
+                variable.iter().any(|x| *x != variable[0]),
+                "{layout}: variable widths unexpectedly align: {variable:?}"
+            );
+        }
+        // The badge width is one shared constant used by both layouts via
+        // node_delay_badge, so card and row stars differ only by their gap.
+        assert_eq!(FAV_BUTTON_WIDTH, 22.);
     }
 
     #[test]

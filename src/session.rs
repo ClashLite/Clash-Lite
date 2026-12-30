@@ -74,6 +74,7 @@ struct State {
     rules: Arc<RuleList>,
     route_targets: Arc<Vec<(String, bool)>>,
     error: Option<String>,
+    log_heads: [u64; 2],
     events: Arc<std::collections::VecDeque<(u64, String, String)>>,
     core_logs: Arc<std::collections::VecDeque<crate::logs::Entry>>,
     quiet: u8,
@@ -104,6 +105,7 @@ fn state() -> &'static Mutex<State> {
             rules: Arc::default(),
             route_targets: Arc::default(),
             error: None,
+            log_heads: [0; 2],
             events: Arc::default(),
             core_logs: Arc::default(),
             quiet: 0,
@@ -122,6 +124,7 @@ fn state() -> &'static Mutex<State> {
 static SHOW: AtomicBool = AtomicBool::new(false);
 static START_OPEN: AtomicBool = AtomicBool::new(true);
 static QUIT: AtomicBool = AtomicBool::new(false);
+static RELAUNCH: AtomicBool = AtomicBool::new(false);
 static LOCAL_QUIT: AtomicBool = AtomicBool::new(false);
 static RUN_CHECKS: AtomicBool = AtomicBool::new(false);
 static HELPER: AtomicBool = AtomicBool::new(false);
@@ -614,12 +617,18 @@ pub fn note_status(mut status: Status) {
         state.saw_prompt = false;
     }
     // A sample updates the live widgets without rebuilding the page or its editors.
+    // An old peak can move through the visible connection history even
+    // when the newest rate stays constant.
+    let links_changed = state.page == Page::Links
+        && VISIBLE.load(Ordering::Relaxed)
+        && !PAUSED.load(Ordering::Relaxed)
+        && state.status.samples != status.samples;
     let initial = !INITIALIZED.swap(true, Ordering::Release);
     if !initial && !notify && !SHOW.load(Ordering::Relaxed) {
         let rate_changed = status.rate != state.status.rate;
         if state.status.same_without_live_samples(&status) {
             let visible = VISIBLE.load(Ordering::Relaxed);
-            let live = visible && (state.page == Page::Home || rate_changed);
+            let live = links_changed || (visible && (state.page == Page::Home || rate_changed));
             state.status = Arc::new(status);
             if live {
                 HOME_DIRTY.store(true, Ordering::Release);
@@ -632,6 +641,9 @@ pub fn note_status(mut status: Status) {
         }
     }
     state.status = Arc::new(status);
+    if links_changed {
+        HOME_DIRTY.store(true, Ordering::Release);
+    }
     bump(&CH_STATUS);
     poke();
 }
@@ -642,6 +654,7 @@ pub static VISIBLE: AtomicBool = AtomicBool::new(false);
 impl State {
     fn log(&mut self, level: &'static str, msg: String) {
         let events = Arc::make_mut(&mut self.events);
+        self.log_heads[0] = self.log_heads[0].wrapping_add(1);
         events.truncate(299);
         events.push_front((crate::subscriptions::now(), level.to_owned(), msg));
         bump(&CH_LOGS);
@@ -654,6 +667,7 @@ impl State {
             if logs.len() == CORE_LOG_LIMIT {
                 logs.pop_back();
             }
+            self.log_heads[1] = self.log_heads[1].wrapping_add(1);
             logs.push_front(entry);
             pushed = true;
         }
@@ -662,6 +676,26 @@ impl State {
         }
     }
 }
+/// Both newest-first buffers and their sequence numbers under one lock.
+/// Only the oldest records are evicted, so subtracting a source offset
+/// from its head recovers the record ID even after a full ring rotates.
+#[derive(Clone, PartialEq)]
+pub struct LogSnapshot {
+    pub events: Arc<std::collections::VecDeque<crate::logs::LogRow>>,
+    pub core: Arc<std::collections::VecDeque<crate::logs::Entry>>,
+    pub heads: [u64; 2],
+}
+
+/// Capture both log sources and their sequence numbers atomically.
+pub fn log_snapshot() -> LogSnapshot {
+    let state = state().lock().unwrap();
+    LogSnapshot {
+        events: state.events.clone(),
+        core: state.core_logs.clone(),
+        heads: state.log_heads,
+    }
+}
+
 pub fn events() -> Arc<std::collections::VecDeque<(u64, String, String)>> {
     Arc::clone(&state().lock().unwrap().events)
 }
@@ -1019,6 +1053,7 @@ fn group_failure_preserves_previous_snapshot_as_stale_and_clears_on_recovery() {
         rules: Arc::default(),
         route_targets: Arc::default(),
         error: None,
+        log_heads: [0; 2],
         events: Arc::default(),
         core_logs: Arc::default(),
         quiet: 0,
@@ -1076,6 +1111,7 @@ fn shared_snapshots_are_unchanged_by_later_updates() {
         rules: Arc::default(),
         route_targets: Arc::default(),
         error: None,
+        log_heads: [0; 2],
         events: Arc::default(),
         core_logs: Arc::default(),
         quiet: 0,
@@ -1161,6 +1197,7 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
         }])),
         route_targets: Arc::new(vec![("Auto".into(), true)]),
         error: None,
+        log_heads: [0; 2],
         events: Arc::new(std::collections::VecDeque::from([(
             1,
             "INFO".to_owned(),
@@ -1398,6 +1435,14 @@ pub fn quit_requested() -> bool {
     QUIT.load(Ordering::Relaxed)
 }
 
+pub fn request_relaunch() {
+    RELAUNCH.store(true, Ordering::Relaxed);
+}
+
+pub fn relaunch_requested() -> bool {
+    RELAUNCH.load(Ordering::Relaxed)
+}
+
 /// Waits for the service thread to finish its teardown. Returns false on timeout.
 pub fn wait_quit(limit: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + limit;
@@ -1568,6 +1613,8 @@ pub(crate) struct RulesMsg {
 #[cfg(target_os = "macos")]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct LogsMsg {
+    #[serde(default)]
+    heads: [u64; 2],
     events: std::collections::VecDeque<(u64, String, String)>,
     core_logs: std::collections::VecDeque<crate::logs::Entry>,
 }
@@ -1652,6 +1699,7 @@ pub(crate) fn rules_channel() -> RulesMsg {
 pub(crate) fn logs_channel() -> LogsMsg {
     let state = state().lock().expect("session");
     LogsMsg {
+        heads: state.log_heads,
         events: (*state.events).clone(),
         core_logs: (*state.core_logs).clone(),
     }
@@ -1759,6 +1807,7 @@ pub(crate) fn apply_remote_rules(msg: RulesMsg) {
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_remote_logs(msg: LogsMsg) {
     let mut state = state().lock().expect("session");
+    state.log_heads = msg.heads;
     state.events = Arc::new(msg.events);
     state.core_logs = Arc::new(msg.core_logs);
     drop(state);

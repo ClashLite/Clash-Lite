@@ -57,6 +57,9 @@ const SPARKLINE_FLOOR_BPS: f64 = 4096.;
 /// Wrapper dimensions around each rate lane so chevron, number, unit, and
 /// sparkline share one smoothly moving coordinate frame.
 const LANE_W: f32 = 72.;
+/// One direction's sparkline state: normalized points, stroke color, and
+/// whether it draws active (full color) instead of the muted idle baseline.
+type SparkState = (Vec<f32>, u32, bool);
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -405,67 +408,52 @@ pub(super) fn sidebar_status_card(
     anim: super::shell::SidebarAnim,
     inputs: Inputs,
 ) -> impl IntoElement {
-    let spark_down = signal_with(
-        None::<nsh_core::canvas::Drawing>,
-        nsh_core::element::reactive::SignalEquals::Never,
-    );
-    let spark_up = signal_with(
-        None::<nsh_core::canvas::Drawing>,
-        nsh_core::element::reactive::SignalEquals::Never,
-    );
-    let last_spark = std::rc::Rc::new(std::cell::RefCell::new(
-        None::<(bool, u32, u32, usize, bool)>,
-    ));
-    let last_spark_eff = last_spark.clone();
-    effect(move || {
-        let _ = inputs.live_rate.get();
-        let _ = inputs.sidebar_status_rev.get();
-        let collapsed = anim.shown_small.get();
-        if collapsed || !session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let s = session::status();
-        let active = s.phase == Phase::Running;
-        let is_dark = dark();
-        let down_rgb = accent_hex();
-        let up_rgb = mint_hex();
-        let traffic = session::home_traffic();
-        let len = traffic.samples.len().min(SPARKLINE_SAMPLES);
-        let all_zero = traffic
-            .samples
-            .iter()
-            .rev()
-            .take(SPARKLINE_SAMPLES)
-            .all(|&(d, u)| d == 0 && u == 0);
-        let idle = !active || len < 2 || all_zero;
-        let key = (
-            is_dark,
-            down_rgb,
-            up_rgb,
-            if active { len } else { 0 },
-            idle,
-        );
-        if idle && *last_spark_eff.borrow() == Some(key) {
-            return;
-        }
-        *last_spark_eff.borrow_mut() = Some(key);
-        let down_pts = if active {
-            sparkline_points(&traffic.samples, SPARKLINE_SAMPLES, true)
-        } else {
-            Vec::new()
-        };
-        let up_pts = if active {
-            sparkline_points(&traffic.samples, SPARKLINE_SAMPLES, false)
-        } else {
-            Vec::new()
-        };
-        spark_down.set(Some(sparkline_drawing(
-            &down_pts,
-            down_rgb,
-            active && !idle,
-        )));
-        spark_up.set(Some(sparkline_drawing(&up_pts, up_rgb, active && !idle)));
-    });
+    // Per-direction sparkline state (normalized points, color, drawn active).
+    // Each direction is memoized separately, so a tick that changes only one
+    // direction's sample window never recomputes or repaints the other, and
+    // idle, collapsed, or hidden ticks return the previous state unchanged.
+    let make_spark = |down: bool| {
+        let prev = std::rc::Rc::new(std::cell::RefCell::new(None::<SparkState>));
+        nsh_core::element::computed(move || {
+            let _ = inputs.live_rate.get();
+            let _ = inputs.sidebar_status_rev.get();
+            if anim.shown_small.get()
+                || !session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return prev.borrow().clone().unwrap_or_else(|| {
+                    (
+                        Vec::new(),
+                        if down { accent_hex() } else { mint_hex() },
+                        false,
+                    )
+                });
+            }
+            let active = session::status().phase == Phase::Running;
+            let color = if down { accent_hex() } else { mint_hex() };
+            let traffic = session::home_traffic();
+            let len = traffic.samples.len().min(SPARKLINE_SAMPLES);
+            let all_zero = traffic
+                .samples
+                .iter()
+                .rev()
+                .take(SPARKLINE_SAMPLES)
+                .all(|&(d, u)| d == 0 && u == 0);
+            let idle = !active || len < 2 || all_zero;
+            let state: SparkState = if idle {
+                (Vec::new(), color, false)
+            } else {
+                (
+                    sparkline_points(&traffic.samples, SPARKLINE_SAMPLES, down),
+                    color,
+                    true,
+                )
+            };
+            *prev.borrow_mut() = Some(state.clone());
+            state
+        })
+    };
+    let spark_down = make_spark(true);
+    let spark_up = make_spark(false);
 
     // Expanded header row: `── ● 运行中 ───────────`
     // Outer `left=0, w=10` hairline + `gap=4` puts the `14×14` halo center
@@ -487,7 +475,7 @@ pub(super) fn sidebar_status_card(
                 .bg(with_alpha(color, 36))
                 .items_center()
                 .justify_center()
-                .when(pulsing, |v| v.animate_pulse())
+                .when(pulsing && !reduce_motion(), |v| v.animate_pulse())
                 .child(
                     view()
                         .w(px(DOT_SIZE))
@@ -589,144 +577,143 @@ pub(super) fn sidebar_status_card(
                 .child(proxy_row("sidebar-tun", true)),
         );
 
-    let rate_lane =
-        |id: &'static str, down: bool, spark: Signal<Option<nsh_core::canvas::Drawing>>| {
-            let rate_parts = move || -> (String, &'static str) {
-                let _ = inputs.sidebar_status_rev.get();
-                let running = session::status().phase == Phase::Running;
-                match inputs.live_rate.get() {
-                    Some(r) if running => compact_rate_parts(if down { r.down } else { r.up }),
-                    _ => ("—".to_owned(), ""),
-                }
-            };
-            let spark_view = view()
-                .absolute()
-                .left(px(LANE_W * 0.5 - SPARKLINE_W * 0.5))
-                .top(move || px(lerp(22., 12., anim.rate_progress.get()) + 21.))
-                .w(px(SPARKLINE_W))
-                .h(px(SPARKLINE_H))
-                .opacity(move || anim.rate_progress.get())
-                .scale(move || lerp(0.72, 1.0, anim.rate_progress.get()))
-                .child(dynamic(move || match spark.get() {
-                    Some(drawing) => canvas(drawing)
-                        .w(px(SPARKLINE_W))
-                        .h(px(SPARKLINE_H))
-                        .into_element(),
-                    None => view().into_element(),
-                }));
-
-            let chevron_view = view()
-                .absolute()
-                .left(move || {
-                    let k = anim.rate_progress.get();
-                    let (num, _) = rate_parts();
-                    let size = lerp(NUM_SIZE_COMPACT, NUM_SIZE_EXPANDED, k);
-                    let (dx, _) = chevron_offset(estimated_rate_width(&num, size), k);
-                    px(LANE_W * 0.5 + dx - CHEVRON_W * 0.5)
+    let rate_lane = |id: &'static str, down: bool, spark: nsh_core::element::Memo<SparkState>| {
+        let rate_parts = move || -> (String, &'static str) {
+            let _ = inputs.sidebar_status_rev.get();
+            let running = session::status().phase == Phase::Running;
+            match inputs.live_rate.get() {
+                Some(r) if running => compact_rate_parts(if down { r.down } else { r.up }),
+                _ => ("—".to_owned(), ""),
+            }
+        };
+        let spark_view = view()
+            .absolute()
+            .left(px(LANE_W * 0.5 - SPARKLINE_W * 0.5))
+            .top(move || px(lerp(22., 12., anim.rate_progress.get()) + 21.))
+            .w(px(SPARKLINE_W))
+            .h(px(SPARKLINE_H))
+            .opacity(move || anim.rate_progress.get())
+            .scale(move || lerp(0.72, 1.0, anim.rate_progress.get()))
+            .child(
+                canvas(move || {
+                    spark.with(|(points, color, active)| sparkline_drawing(points, *color, *active))
                 })
-                .top(move || {
-                    let k = anim.rate_progress.get();
-                    let cy = lerp(22., 12., k);
-                    let (_, dy) = chevron_offset(0., k);
-                    px(cy + dy - CHEVRON_H * 0.5)
+                .w(px(SPARKLINE_W))
+                .h(px(SPARKLINE_H)),
+            );
+
+        let chevron_view = view()
+            .absolute()
+            .left(move || {
+                let k = anim.rate_progress.get();
+                let (num, _) = rate_parts();
+                let size = lerp(NUM_SIZE_COMPACT, NUM_SIZE_EXPANDED, k);
+                let (dx, _) = chevron_offset(estimated_rate_width(&num, size), k);
+                px(LANE_W * 0.5 + dx - CHEVRON_W * 0.5)
+            })
+            .top(move || {
+                let k = anim.rate_progress.get();
+                let cy = lerp(22., 12., k);
+                let (_, dy) = chevron_offset(0., k);
+                px(cy + dy - CHEVRON_H * 0.5)
+            })
+            .w(px(CHEVRON_W))
+            .h(px(CHEVRON_H))
+            .child(
+                canvas(move || {
+                    let _ = dark();
+                    let rgb = if down { accent_hex() } else { mint_hex() };
+                    chevron_drawing(down, rgb)
                 })
                 .w(px(CHEVRON_W))
-                .h(px(CHEVRON_H))
-                .child(
-                    canvas(move || {
-                        let _ = dark();
-                        let rgb = if down { accent_hex() } else { mint_hex() };
-                        chevron_drawing(down, rgb)
+                .h(px(CHEVRON_H)),
+            );
+
+        let num_view = view()
+            .absolute()
+            .left(move || px(LANE_W * 0.5 + 7. * anim.rate_progress.get() - 30.))
+            .top(move || px(lerp(22., 12., anim.rate_progress.get()) - 10.))
+            .w(px(60.))
+            .h(px(20.))
+            .items_center()
+            .justify_center()
+            .child(
+                text(move || SharedString::from(rate_parts().0))
+                    .tabular_nums()
+                    .text_size(move || {
+                        px(lerp(
+                            NUM_SIZE_COMPACT,
+                            NUM_SIZE_EXPANDED,
+                            anim.rate_progress.get(),
+                        ))
                     })
-                    .w(px(CHEVRON_W))
-                    .h(px(CHEVRON_H)),
-                );
+                    .font_weight(weight_semibold())
+                    .text_color(move || {
+                        let _ = inputs.sidebar_status_rev.get();
+                        let running = session::status().phase == Phase::Running;
+                        if running && inputs.live_rate.get().is_some() {
+                            ink()
+                        } else {
+                            muted()
+                        }
+                    })
+                    .number_of_lines(1),
+            );
 
-            let num_view = view()
-                .absolute()
-                .left(move || px(LANE_W * 0.5 + 7. * anim.rate_progress.get() - 30.))
-                .top(move || px(lerp(22., 12., anim.rate_progress.get()) - 10.))
-                .w(px(60.))
-                .h(px(20.))
-                .items_center()
-                .justify_center()
-                .child(
-                    text(move || SharedString::from(rate_parts().0))
-                        .tabular_nums()
-                        .text_size(move || {
-                            px(lerp(
-                                NUM_SIZE_COMPACT,
-                                NUM_SIZE_EXPANDED,
-                                anim.rate_progress.get(),
-                            ))
-                        })
-                        .font_weight(weight_semibold())
-                        .text_color(move || {
-                            let _ = inputs.sidebar_status_rev.get();
-                            let running = session::status().phase == Phase::Running;
-                            if running && inputs.live_rate.get().is_some() {
-                                ink()
-                            } else {
-                                muted()
-                            }
-                        })
-                        .number_of_lines(1),
-                );
+        let unit_view = view()
+            .absolute()
+            .left(px(LANE_W * 0.5 - 28.))
+            .top(move || {
+                let k = anim.rate_progress.get();
+                let cy = lerp(22., 12., k);
+                px(cy + (16. - 2. * k) - 7.)
+            })
+            .w(px(56.))
+            .h(px(14.))
+            .items_center()
+            .justify_center()
+            .child(
+                text(move || SharedString::from(rate_parts().1))
+                    .text_size(px(UNIT_SIZE))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(muted())
+                    .number_of_lines(1),
+            );
 
-            let unit_view = view()
-                .absolute()
-                .left(px(LANE_W * 0.5 - 28.))
-                .top(move || {
-                    let k = anim.rate_progress.get();
-                    let cy = lerp(22., 12., k);
-                    px(cy + (16. - 2. * k) - 7.)
-                })
-                .w(px(56.))
-                .h(px(14.))
-                .items_center()
-                .justify_center()
-                .child(
-                    text(move || SharedString::from(rate_parts().1))
-                        .text_size(px(UNIT_SIZE))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(muted())
-                        .number_of_lines(1),
+        view()
+            .test_id(id)
+            .label(if down {
+                t().links.down_speed
+            } else {
+                t().links.up_speed
+            })
+            .absolute()
+            .left(move || {
+                let p = anim.expand_progress.get();
+                let x = lerp(
+                    LANE_X_COMPACT,
+                    if down { DOWN_X_EXPANDED } else { UP_X_EXPANDED },
+                    p,
                 );
-
-            view()
-                .test_id(id)
-                .label(if down {
-                    t().links.down_speed
-                } else {
-                    t().links.up_speed
-                })
-                .absolute()
-                .left(move || {
-                    let p = anim.expand_progress.get();
-                    let x = lerp(
-                        LANE_X_COMPACT,
-                        if down { DOWN_X_EXPANDED } else { UP_X_EXPANDED },
-                        p,
-                    );
-                    px(x - LANE_W * 0.5)
-                })
-                .top(move || {
-                    let k = anim.rate_progress.get();
-                    let y = lerp(
-                        if down { DOWN_Y_COMPACT } else { UP_Y_COMPACT },
-                        RATE_Y_EXPANDED,
-                        k,
-                    );
-                    px(y - lerp(22., 12., k))
-                })
-                .w(px(LANE_W))
-                .h(move || px(lerp(44., 62., anim.rate_progress.get())))
-                .pointer_events(PointerEvents::None)
-                .child(spark_view)
-                .child(chevron_view)
-                .child(num_view)
-                .child(unit_view)
-        };
+                px(x - LANE_W * 0.5)
+            })
+            .top(move || {
+                let k = anim.rate_progress.get();
+                let y = lerp(
+                    if down { DOWN_Y_COMPACT } else { UP_Y_COMPACT },
+                    RATE_Y_EXPANDED,
+                    k,
+                );
+                px(y - lerp(22., 12., k))
+            })
+            .w(px(LANE_W))
+            .h(move || px(lerp(44., 62., anim.rate_progress.get())))
+            .pointer_events(PointerEvents::None)
+            .child(spark_view)
+            .child(chevron_view)
+            .child(num_view)
+            .child(unit_view)
+    };
 
     let tip = view()
         .pointer_events(PointerEvents::None)
@@ -912,5 +899,162 @@ mod tests {
 
         s.network_error = Some("boom".into());
         assert_eq!(status_color(&s), super::super::components::danger_color());
+    }
+
+    fn spark_canvas_counts(
+        items: &[nsh_core::MountItem],
+    ) -> (usize, usize, Vec<(nsh_core::NodeId, usize)>) {
+        let mut canvas_ids: Vec<nsh_core::NodeId> = Vec::new();
+        let mut creates = 0usize;
+        let mut draws: Vec<(nsh_core::NodeId, usize)> = Vec::new();
+        for item in items {
+            match item {
+                nsh_core::MountItem::Create {
+                    id,
+                    kind: nsh_core::ViewKind::Canvas,
+                } => {
+                    creates += 1;
+                    if !canvas_ids.contains(id) {
+                        canvas_ids.push(*id);
+                    }
+                }
+                nsh_core::MountItem::Canvas { id, .. } => {
+                    if !canvas_ids.contains(id) {
+                        canvas_ids.push(*id);
+                    }
+                    match draws.iter_mut().find(|(seen, _)| seen == id) {
+                        Some((_, count)) => *count += 1,
+                        None => draws.push((*id, 1)),
+                    }
+                }
+                _ => {}
+            }
+        }
+        let removed = items
+            .iter()
+            .filter(|item| {
+                matches!(item, nsh_core::MountItem::Remove { id } | nsh_core::MountItem::Delete { id } if canvas_ids.contains(id))
+            })
+            .count();
+        (creates, removed, draws)
+    }
+
+    fn spark_tick(inputs: Inputs, down: bool) {
+        let mut s = (*session::status()).clone();
+        // Mutate the newest sample in place, so only one direction's window
+        // changes and the other direction's points stay identical.
+        let pair = {
+            let samples = std::sync::Arc::make_mut(&mut s.samples);
+            let slot = samples.back_mut().expect("seeded samples");
+            if down {
+                slot.0 += 7_919;
+            } else {
+                slot.1 += 6_001;
+            }
+            *slot
+        };
+        s.rate = Some(clashlite::core::Rate {
+            down: pair.0,
+            up: pair.1,
+        });
+        session::note_status(s);
+        inputs.live_rate.set(session::rate());
+        inputs
+            .sidebar_status_rev
+            .set(inputs.sidebar_status_rev.get_untracked().wrapping_add(1));
+    }
+
+    #[test]
+    fn sidebar_sparklines_update_in_place_and_skip_unchanged_direction() {
+        #[component]
+        fn SidebarPreview() -> impl IntoElement {
+            let mut inputs = Inputs::new();
+            inputs.page = signal(Page::Settings);
+            let page = inputs.page;
+            let visible = signal(true);
+            let rev = signal(0);
+            let collapsed = signal(false);
+            view()
+                .flex_1()
+                .child(crate::ui::shell::shell(
+                    visible, page, rev, collapsed, inputs,
+                ))
+                .child(
+                    button()
+                        .on_press(move || spark_tick(inputs, true))
+                        .child(text("spark down tick")),
+                )
+                .child(
+                    button()
+                        .on_press(move || spark_tick(inputs, false))
+                        .child(text("spark up tick")),
+                )
+        }
+        let _session = crate::ui::tests::preview_session();
+        crate::ui::dashboard::tests::install_preview_session();
+        let old = session::status();
+        let was_visible = session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
+        session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let seeded: VecDeque<(u64, u64)> = (0..45).map(|_| (50_000, 30_000)).collect();
+        session::note_status(clashlite::service::Status {
+            phase: Phase::Running,
+            rate: Some(clashlite::core::Rate {
+                down: 50_000,
+                up: 30_000,
+            }),
+            samples: std::sync::Arc::new(seeded),
+            ..Default::default()
+        });
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SidebarPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+            .unwrap();
+        app.wait_for("id:sidebar-status-card").unwrap();
+        app.settle();
+        // The headless window reports itself hidden on mount; the sparkline
+        // effect only runs while the window is visible.
+        session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let observed_items = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = observed_items.clone();
+        app.observe(move |_, batch| {
+            sink.lock().unwrap().extend(batch.items.iter().cloned());
+        });
+        for _ in 0..3 {
+            app.press("spark down tick").unwrap();
+            app.settle();
+        }
+        let (creates, removed, draws) = spark_canvas_counts(&observed_items.lock().unwrap());
+        eprintln!("SIDEBAR_DOWN creates={creates} removed={removed} draws={draws:?}");
+        assert_eq!(creates, 0, "sparkline canvas was recreated on ticks");
+        assert_eq!(removed, 0, "sparkline canvas was removed on ticks");
+        assert_eq!(draws.len(), 1, "download-only ticks redrew both sparklines");
+        assert_eq!(draws[0].1, 3, "each download tick should redraw once");
+        let down_id = draws[0].0;
+
+        for _ in 0..2 {
+            app.press("spark up tick").unwrap();
+            app.settle();
+        }
+        let (creates, removed, draws) = spark_canvas_counts(&observed_items.lock().unwrap());
+        eprintln!(
+            "SIDEBAR_UP creates={creates} removed={removed} draws={draws:?} down_id={down_id:?}"
+        );
+        assert_eq!(creates, 0, "sparkline canvas was recreated on ticks");
+        assert_eq!(removed, 0, "sparkline canvas was removed on ticks");
+        assert_eq!(draws.len(), 2, "upload ticks should redraw only upload");
+        let down_draws = draws.iter().find(|(id, _)| *id == down_id).map(|(_, n)| *n);
+        let up_draws = draws
+            .iter()
+            .filter(|(id, _)| *id != down_id)
+            .map(|(_, n)| *n)
+            .sum::<usize>();
+        assert_eq!(down_draws, Some(3), "upload ticks redrew download");
+        assert_eq!(up_draws, 2, "each upload tick should redraw upload once");
+
+        session::note_status((*old).clone());
+        session::VISIBLE.store(was_visible, std::sync::atomic::Ordering::Relaxed);
     }
 }

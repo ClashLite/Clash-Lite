@@ -243,6 +243,9 @@ pub enum Message {
     Pick(PathBuf),
     Set(Change),
     Dns(crate::dns::Settings),
+    /// Atomic DNS-mode change: the secure-DNS preference and the whole DNS
+    /// settings (with its custom payload retained) persist and restart once.
+    DnsMode(bool, crate::dns::Settings),
     /// Extra hosts that skip the system proxy, already split by [`crate::network::parse_bypass`].
     Bypass(Vec<String>),
     FlushDns,
@@ -253,6 +256,13 @@ pub enum Message {
     Restore(PathBuf),
     #[serde(skip)]
     RestoreBundle(Box<crate::backup::Bundle>),
+    #[serde(skip)]
+    MigrateStorage {
+        to_portable: bool,
+        exe_dir: PathBuf,
+        default_dir: PathBuf,
+        reply: async_channel::Sender<Result<(), String>>,
+    },
     Geo(GeoRequest),
     Quit,
 }

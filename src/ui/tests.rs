@@ -286,7 +286,144 @@ fn LogPreview() -> impl IntoElement {
     let inputs = Inputs::new();
     view()
         .flex_1()
-        .child(dynamic(move || pages::logs::logs(inputs)))
+        .child(pages::logs::logs_with(inputs, signal(0)))
+}
+
+#[component]
+fn FullLogPreview() -> impl IntoElement {
+    let inputs = Inputs::new();
+    let rev = signal(0);
+    view()
+        .flex_1()
+        .child(
+            button()
+                .on_press(move || rev.set(rev.get_untracked() + 1))
+                .child(text("refresh fixture")),
+        )
+        .child(pages::logs::logs_with(inputs, rev))
+}
+
+#[test]
+fn log_append_mount_work() {
+    use nsh_core::MountItem;
+    let _session = preview_session();
+    let entry = |time| clashlite::logs::Entry {
+        time,
+        level: clashlite::logs::Level::Info,
+        text: format!("fixture-{time:04}"),
+    };
+    for size in [200, 1000] {
+        session::clear();
+        session::note_core_logs((0..size).map(entry).collect());
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FullLogPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for(&entry(size - 1).text).unwrap();
+        for _ in 1..size / 200 {
+            app.press(t().common.show_more).unwrap();
+        }
+        app.settle();
+        let counts = std::sync::Arc::new(std::sync::Mutex::new([0usize; 8]));
+        let observed = counts.clone();
+        app.observe(move |_, batch| {
+            let mut counts = observed.lock().unwrap();
+            counts[0] += 1;
+            for op in &batch.items {
+                counts[match op {
+                    MountItem::Create { .. } => 1,
+                    MountItem::Insert { .. } => 2,
+                    MountItem::Remove { .. } => 3,
+                    MountItem::Delete { .. } => 4,
+                    MountItem::Frame { .. } => 5,
+                    MountItem::Text { .. } => 6,
+                    _ => 7,
+                }] += 1;
+            }
+        });
+        for step in 0..=30 {
+            let next = size + step;
+            session::note_core_logs(vec![entry(next)]);
+            let start = std::time::Instant::now();
+            app.press("refresh fixture").unwrap();
+            app.wait_for(&entry(next).text).unwrap();
+            let micros = start.elapsed().as_micros();
+            app.settle();
+            let ops = std::mem::take(&mut *counts.lock().unwrap());
+            let rows = app
+                .screen()
+                .texts()
+                .iter()
+                .filter(|s| s.starts_with("fixture-"))
+                .count();
+            assert!((1..100).contains(&rows), "mounted {rows} of {size}");
+            assert!(ops[1] < 100 && ops[4] < 100, "unexpected rebuild: {ops:?}");
+            println!(
+                "LOG_SAMPLE,{size},{step},{micros},{rows},{},{},{},{},{},{},{},{},{}",
+                app.screen().layout_nodes().len(),
+                ops[0],
+                ops[1],
+                ops[2],
+                ops[3],
+                ops[4],
+                ops[5],
+                ops[6],
+                ops[7]
+            );
+        }
+        app.wheel(
+            "id:logs-scroll",
+            nsh_core::geometry::point(px(0.), px(100_000.)),
+        )
+        .unwrap();
+        app.wait_for("fixture-0031").unwrap();
+        if size == 200 {
+            app.press(t().common.show_more).unwrap();
+            app.wheel(
+                "id:logs-scroll",
+                nsh_core::geometry::point(px(0.), px(100_000.)),
+            )
+            .unwrap();
+            app.wait_for("fixture-0000").unwrap();
+        }
+        app.wheel(
+            "id:logs-scroll",
+            nsh_core::geometry::point(px(0.), px(-100_000.)),
+        )
+        .unwrap();
+        app.wait_for(&entry(size + 30).text).unwrap();
+        app.type_text("id:logs-search", "fixture-0042").unwrap();
+        app.wait_for("fixture-0042").unwrap();
+        assert!(!app.shows(&entry(size + 30).text));
+    }
+    session::clear();
+}
+
+#[test]
+fn identical_log_runs_expand_independently() {
+    let _session = preview_session();
+    session::clear();
+    let entries =
+        ["same", "same", "separator", "same", "same", "same"].map(|text| clashlite::logs::Entry {
+            time: 42,
+            level: clashlite::logs::Level::Info,
+            text: text.into(),
+        });
+    session::note_core_logs(entries.into());
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LogPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("×3").unwrap();
+    app.press("×3").unwrap();
+    app.settle();
+    assert_eq!(app.screen().count("text:same").unwrap(), 4);
+    app.press("×2").unwrap();
+    app.settle();
+    assert_eq!(app.screen().count("text:same").unwrap(), 3);
+    session::clear();
 }
 
 #[test]
@@ -664,11 +801,23 @@ fn history_reply_survives_popup_and_check_update_takes_one_click() {
         );
     } else {
         app.wait_for(tr.update.latest).unwrap();
+        app.wait_for("id:about-check-update").unwrap();
         assert!(
             app.screen()
                 .layout("id:about-check-update")
                 .unwrap()
-                .is_none()
+                .is_some()
+        );
+        assert!(
+            app.press("id:about-check-update").is_err(),
+            "development builds render the check button disabled"
+        );
+        assert_eq!(
+            rx.try_iter()
+                .filter(|m| matches!(m, Message::Update(clashlite::updater::Action::Check)))
+                .count(),
+            0,
+            "development builds render the check button disabled"
         );
     }
     session::note_status(initial.as_ref().clone());
@@ -916,6 +1065,19 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                     .map(|node| node.id)
                     .collect::<std::collections::HashSet<_>>()
             };
+            let chart_id = |app: &nsh_testing::Headless| {
+                let nodes = app.screen().layout_nodes();
+                let chart = nodes
+                    .iter()
+                    .find(|node| node.test_id.as_deref() == Some("home-traffic-chart"))
+                    .unwrap();
+                nodes
+                    .iter()
+                    .find(|node| node.parent == chart.id && node.kind == nsh_core::ViewKind::Canvas)
+                    .unwrap()
+                    .id
+            };
+            let mounted_chart = chart_id(&app);
             let mounted = full_size_nodes(&app);
             assert!(!mounted.is_empty());
             for n in 1..=2 {
@@ -930,6 +1092,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
                 app.wait_for(&figures[0]).unwrap();
                 assert!(!session::take_shell_change());
                 assert_eq!(full_size_nodes(&app), mounted);
+                assert_eq!(chart_id(&app), mounted_chart);
             }
             let bounds = |app: &nsh_testing::Headless, label: &str| {
                 app.screen()
@@ -1610,6 +1773,65 @@ fn proxy_expanded_nodes_virtualize_by_row() {
 }
 
 #[test]
+fn proxy_layout_toggle_switches_between_cards_and_list() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, _initial) = start_demo_app(dir.path());
+    let long_name = "HK-IPLC-01-UltraLongNodeNameForListViewVerification";
+    let mut snap = clashlite::proxy::Snapshot::default();
+    let mut members = vec![long_name.to_owned()];
+    members.extend((1..120).map(|n| format!("Node-{n:03}")));
+    snap.groups.push(clashlite::proxy::Group {
+        name: "G1".into(),
+        kind: "Selector".into(),
+        now: long_name.into(),
+        fixed: false,
+        members,
+    });
+    for name in &snap.groups[0].members {
+        snap.nodes.insert(
+            name.clone(),
+            clashlite::proxy::Node {
+                kind: "Trojan".into(),
+                udp: true,
+                delay: Some(36),
+            },
+        );
+    }
+    session::note_groups(Ok(snap));
+    app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("G1").unwrap();
+    app.wait_for("id:proxy-layout-toggle").unwrap();
+    while rx.try_recv().is_ok() {}
+
+    app.press("id:proxy-layout-toggle").unwrap();
+    app.wait_for(long_name).unwrap();
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|m| matches!(m, Message::Set(Change::NodeListView(true)))),
+        "toggling layout should persist node_list_view=true"
+    );
+
+    app.wait_for(t().groups.expand).unwrap();
+    app.press(t().groups.expand).unwrap();
+    app.wait_for(t().groups.collapse).unwrap();
+    assert!(!app.shows("Node-119"));
+    app.press(t().groups.collapse).unwrap();
+    app.wait_for(t().groups.expand).unwrap();
+
+    app.press("id:proxy-layout-toggle").unwrap();
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|m| matches!(m, Message::Set(Change::NodeListView(false)))),
+        "toggling layout again should persist node_list_view=false"
+    );
+}
+
+#[test]
 fn proxy_links_rules_logs_and_probes_navigation() {
     let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();
@@ -1740,7 +1962,9 @@ fn local_editor_save_and_update_dialogs() {
         &[tr.update.notes, tr.update.check]
     } else {
         assert!(!app.shows(tr.update.notes));
-        assert!(!app.shows(tr.update.check));
+        // The hero check button stays visible but disabled in dev builds.
+        assert!(app.shows(tr.update.check));
+        assert!(app.press("id:about-check-update").is_err());
         &[
             tr.settings.about.website,
             tr.settings.about.source,
@@ -2916,7 +3140,7 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
             .w_full()
             .h_full()
             .p_4()
-            .child(pages::logs::logs(inputs))
+            .child(pages::logs::logs_with(inputs, signal(0)))
     }
 
     let config = nsh_engine::EngineConfig {
@@ -3972,4 +4196,232 @@ fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
     app2.wait_for("id:group-delete-confirm-0").unwrap();
     app2.press("id:group-edit-1").unwrap();
     app2.wait_for("id:groups-editor-view").unwrap();
+}
+
+#[test]
+fn settings_dns_mode_and_editors_open_and_close() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
+    let tr = t();
+    app.wait_for("id:library-card-menu-1").unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(760.)))
+        .unwrap();
+    app.press(tr.pages.settings).unwrap();
+    app.press(tr.settings.tab_security).unwrap();
+    app.wait_for("id:settings-dns-mode-custom").unwrap();
+    app.press("id:settings-dns-mode-custom").unwrap();
+    app.wait_for("id:settings-dns-policy-open").unwrap();
+    app.press("id:settings-dns-policy-open").unwrap();
+    app.wait_for("id:dns-policy-add").unwrap();
+    app.press("id:dns-policy-add").unwrap();
+    app.wait_for("id:dns-policy-pattern").unwrap();
+    app.type_text("id:dns-policy-pattern", "+.corp.example")
+        .unwrap();
+    app.type_text("id:dns-policy-servers", "192.0.2.1").unwrap();
+    app.press(tr.settings.dns.policy_batch).unwrap();
+    app.wait_for(tr.settings.dns.policy_structured).unwrap();
+    app.press(tr.settings.dns.policy_structured).unwrap();
+    app.wait_for("id:dns-policy-pattern").unwrap();
+    app.press(tr.settings.dns.policy_complete).unwrap();
+    app.wait_until(
+        "policy modal closes",
+        std::time::Duration::from_secs(2),
+        |s| s.count("id:dns-policy-add").unwrap_or(1) == 0,
+    )
+    .unwrap();
+    app.press("id:settings-dns-filter-open").unwrap();
+    app.wait_for(tr.settings.dns.filter_restore).unwrap();
+    app.press(tr.settings.dns.filter_restore).unwrap();
+    app.press(tr.settings.dns.policy_complete).unwrap();
+    app.wait_until(
+        "filter modal closes",
+        std::time::Duration::from_secs(2),
+        |s| s.count("id:settings-dns-filter-open").unwrap_or(0) == 1,
+    )
+    .unwrap();
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn flow_refresh_preserves_other_visible_rows() {
+    use clashlite::connections::Flow;
+    #[component]
+    fn FlowPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .on_press(move || i.flow_rev.set(i.flow_rev.get_untracked() + 1))
+                    .child(text("refresh flows")),
+            )
+            .child(pages::links(i, signal(Page::Links)))
+    }
+    let _session = preview_session();
+    install_demo_session();
+    let old = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Running,
+        ..Default::default()
+    });
+    let flows = |step| {
+        (0..1000)
+            .map(|index| Flow {
+                id: format!("id-{index}"),
+                host: if index == 1 {
+                    format!("changed-{step}.test")
+                } else {
+                    format!("host-{index}.test")
+                },
+                network: "TCP".into(),
+                ..Default::default()
+            })
+            .collect()
+    };
+    session::note_flows((0, Ok(flows(0))));
+    session::note_flows((0, Ok(flows(0))));
+    let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FlowPreview>())
+    })
+    .unwrap();
+    app.wait_for("host-0.test").unwrap();
+    app.settle();
+    let unchanged = app.screen().press_target("host-0.test").unwrap().unwrap();
+    let creates = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = creates.clone();
+    app.observe(move |_, batch| {
+        observed.fetch_add(
+            batch
+                .items
+                .iter()
+                .filter(|item| matches!(item, nsh_core::MountItem::Create { .. }))
+                .count(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    });
+    for step in 1..=31 {
+        session::note_flows((0, Ok(flows(step))));
+        let start = std::time::Instant::now();
+        app.press("refresh flows").unwrap();
+        app.wait_for(&format!("changed-{step}.test")).unwrap();
+        println!(
+            "FLOW_SAMPLE,{step},{},{}",
+            start.elapsed().as_micros(),
+            creates.swap(0, std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+    let current = app.screen().press_target("host-0.test").unwrap().unwrap();
+    session::note_flows((0, Ok(Vec::new())));
+    session::note_status((*old).clone());
+    assert_eq!(current, unchanged);
+}
+
+#[test]
+fn links_ignore_unrelated_shell_updates_but_follow_service_stop() {
+    #[component]
+    fn LinkShellPreview() -> impl IntoElement {
+        let mut i = Inputs::new();
+        i.page = signal(Page::Links);
+        let rev = signal(0);
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .on_press(move || rev.set(rev.get_untracked() + 1))
+                    .child(text("publish status")),
+            )
+            .child(shell(signal(true), i.page, rev, signal(false), i))
+    }
+    let _session = preview_session();
+    install_demo_session();
+    let old = session::status();
+    session::note_status(clashlite::service::Status {
+        phase: Phase::Running,
+        ..Default::default()
+    });
+    session::note_flows((
+        0,
+        Ok(vec![clashlite::connections::Flow {
+            id: "one".into(),
+            host: "visible.test".into(),
+            ..Default::default()
+        }]),
+    ));
+    let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LinkShellPreview>())
+    })
+    .unwrap();
+    app.wait_for("visible.test").unwrap();
+    let before = app.screen().press_target("visible.test").unwrap().unwrap();
+    app.press("publish status").unwrap();
+    let after = app.screen().press_target("visible.test").unwrap().unwrap();
+    session::note_status(Default::default());
+    app.press("publish status").unwrap();
+    app.wait_for(t().links.not_running).unwrap();
+    session::note_status((*old).clone());
+    assert_eq!(before, after);
+}
+#[test]
+fn links_redraw_only_the_changed_sparkline() {
+    #[component]
+    fn SamplePreview() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .on_press(move || i.links_tick.set(i.links_tick.get_untracked() + 1))
+                    .child(text("sample tick")),
+            )
+            .child(pages::links(i, signal(Page::Links)))
+    }
+    let _session = preview_session();
+    install_demo_session();
+    let old = session::status();
+    let mut state = clashlite::service::Status {
+        phase: Phase::Running,
+        samples: std::sync::Arc::new([(0, 0); 45].into()),
+        ..Default::default()
+    };
+    session::note_status(state.clone());
+    let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SamplePreview>())
+    })
+    .unwrap();
+    app.wait_for("sample tick").unwrap();
+    app.settle();
+    let draws = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = draws.clone();
+    app.observe(move |_, batch| {
+        observed.fetch_add(
+            batch
+                .items
+                .iter()
+                .filter(|item| matches!(item, nsh_core::MountItem::Canvas { .. }))
+                .count(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    });
+    for _ in 0..30 {
+        app.press("sample tick").unwrap();
+    }
+    assert_eq!(draws.load(std::sync::atomic::Ordering::Relaxed), 0);
+    session::set_page(Page::Links);
+    session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+    session::take_home_sample();
+    std::sync::Arc::make_mut(&mut state.samples)[20] = (1000, 0);
+    session::note_status(state);
+    let notified = session::take_home_sample();
+    session::VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
+    app.press("sample tick").unwrap();
+    app.settle();
+    session::note_status((*old).clone());
+    assert_eq!(draws.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(notified, "sample history changed at equal current rate");
 }

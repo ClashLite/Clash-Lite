@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use clashlite::{DEV_DIR, cli, delay_cache, features, network, platform, service, session};
+use clashlite::{cli, delay_cache, features, network, platform, portable, service, session};
 
 mod ui;
 #[cfg(target_os = "macos")]
@@ -43,16 +43,18 @@ fn main() {
     // Automated desktop checks use a fresh, explicitly named directory. Keeping
     // the override on the command line avoids mutating profile-wide known folders
     // and makes it impossible for a test run to fall back to the user's data.
-    let dir = std::env::var_os("CLASH_LITE_DATA_DIR")
-        .map(PathBuf::from)
-        .or(opts.data_dir.clone())
-        .unwrap_or_else(|| {
-            dirs::data_local_dir().expect("local data").join(if dev {
-                DEV_DIR
-            } else {
-                "app.clashlite.desktop/core"
-            })
-        });
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+    let local_data = dirs::data_local_dir().expect("local data");
+    let dir = portable::resolve_data_dir(
+        std::env::var_os("CLASH_LITE_DATA_DIR").map(PathBuf::from),
+        opts.data_dir.clone(),
+        dev,
+        exe_dir.as_deref(),
+        &local_data,
+        cfg!(windows),
+    );
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if opts.proxy_guard {
         network::guard_main(&dir);
@@ -67,13 +69,13 @@ fn main() {
     delay_cache::init(&dir);
     let watched = opts.watch_pipe;
     let reloading = opts.reload;
+    let startup_t0 = std::time::Instant::now();
+    let trace_startup = std::env::var_os("CLASH_LITE_STARTUP_TRACE").is_some();
+    let saved_prefs = service::saved_prefs(&dir);
     let visible = if reloading {
         std::fs::read(dir.join("dev-visible")).map_or(!silent, |state| state == b"1")
     } else {
-        !opts.start_hidden(
-            (opts.login || !cfg!(windows))
-                && service::saved_prefs(&dir).is_some_and(|p| p.silent_start),
-        )
+        !opts.start_hidden(saved_prefs.as_ref().is_some_and(|p| p.silent_start))
     };
     #[cfg(target_os = "macos")]
     let visible = if mac_lite::is_helper_process() {
@@ -81,6 +83,12 @@ fn main() {
     } else {
         visible
     };
+    if trace_startup {
+        eprintln!(
+            "startup: prefs_and_visibility={}us",
+            startup_t0.elapsed().as_micros()
+        );
+    }
     let _ = watched;
     #[cfg(target_os = "macos")]
     {
@@ -110,8 +118,14 @@ fn main() {
             return;
         }
         let page = mac_lite::initial_page()
-            .or_else(|| service::saved_prefs(&dir).map(|prefs| prefs.page))
+            .or_else(|| saved_prefs.as_ref().map(|prefs| prefs.page))
             .unwrap_or_default();
+        if trace_startup {
+            eprintln!(
+                "startup: lock_and_page={}us",
+                startup_t0.elapsed().as_micros()
+            );
+        }
         session::install_helper(dir.clone(), local_once && !reloading, visible, page);
         if mac_lite::initial_checks() {
             session::request_checks();
@@ -143,6 +157,10 @@ fn main() {
             },
         );
         return;
+    }
+    #[cfg(windows)]
+    if let Some(pid) = opts.relaunch_wait {
+        platform::wait_pid(pid, std::time::Duration::from_secs(5));
     }
     if !platform::primary(&dir, silent || opts.login, session::ask_show).expect("instance") {
         return;
@@ -201,6 +219,14 @@ fn main() {
     if !session::quit_requested() {
         session::send(service::Message::Quit);
         session::wait_quit(std::time::Duration::from_secs(30));
+    }
+    #[cfg(windows)]
+    if session::relaunch_requested()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = std::process::Command::new(exe)
+            .arg(format!("--relaunch-wait={}", std::process::id()))
+            .spawn();
     }
 }
 

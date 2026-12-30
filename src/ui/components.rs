@@ -815,6 +815,38 @@ pub(super) fn action(
     }
 }
 
+pub(super) fn action_icon(
+    icon: &'static str,
+    label: &str,
+    enabled: bool,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let b = button()
+        .disabled(!enabled)
+        .on_press(press)
+        .px_3()
+        .h(px(BTN_H))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(7.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .text_color(ink())
+        .text_size(px(TEXT_SMALL))
+        .transition()
+        .duration(MOTION_FAST)
+        .child(symbol(icon, 15., ink()))
+        .child(text(label.to_owned()).font_weight(FontWeight::MEDIUM));
+    if !enabled {
+        b.opacity(DISABLED_OPACITY)
+    } else {
+        interactive(b)
+    }
+}
+
 pub(super) fn primary_action(
     label: &str,
     enabled: bool,
@@ -1903,6 +1935,31 @@ pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoEleme
         .border_color(edge())
         .bg(control())
         .px_3()
+}
+
+/// Full-width multi-line text field for list editors (bypass hosts, DNS servers).
+/// Grows from `min_h` and scrolls internally once content exceeds it.
+pub(super) fn multiline_field(
+    value: Signal<String>,
+    hint: &'static str,
+    min_h: f32,
+) -> impl IntoElement {
+    nsh_base::input()
+        .multiline(true)
+        .font_family("monospace")
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+        .placeholder(hint)
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(min_h))
+        .max_h(px(min_h * 3.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(control())
+        .px_3()
+        .py_2()
 }
 
 pub(super) fn field_submit(

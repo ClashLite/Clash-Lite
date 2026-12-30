@@ -14,6 +14,17 @@ struct Options {
     language: String,
     fixture: String,
     duration: u64,
+    settings_tab: usize,
+    state: String,
+    scroll_bottom: bool,
+}
+
+pub(crate) fn enabled() -> bool {
+    OPTIONS.get().is_some()
+}
+
+pub(crate) fn scroll_bottom() -> bool {
+    OPTIONS.get().is_some_and(|o| o.scroll_bottom)
 }
 
 impl Options {
@@ -25,6 +36,9 @@ impl Options {
             language: "zh-CN".into(),
             fixture: "normal".into(),
             duration: 15000,
+            settings_tab: 0,
+            state: String::new(),
+            scroll_bottom: false,
         };
         while let Some(key) = args.next() {
             let value = args
@@ -55,6 +69,31 @@ impl Options {
                     ) =>
                 {
                     options.fixture = value
+                }
+                "--state"
+                    if matches!(
+                        value.as_str(),
+                        "dns-follow"
+                            | "dns-secure"
+                            | "dns-modified"
+                            | "policy-structured"
+                            | "policy-batch"
+                            | "policy-error"
+                            | "filter-modal"
+                            | "network-edit"
+                    ) =>
+                {
+                    options.state = value
+                }
+                "--scroll-bottom" => {
+                    options.scroll_bottom = value == "true";
+                }
+                "--settings-tab" => {
+                    options.settings_tab = value
+                        .parse()
+                        .ok()
+                        .filter(|v| (0..=5).contains(v))
+                        .ok_or("settings tab must be 0..5")?;
                 }
                 "--duration-ms" => {
                     options.duration = value
@@ -146,6 +185,36 @@ fn fixture(dir: &Path, options: &Options) -> Result<service::Status, String> {
         .samples
         .back()
         .map(|&(down, up)| core::Rate { down, up });
+    if options.page == Page::Settings && options.state == "dns-follow" {
+        state.dns = clashlite::dns::Settings::default();
+    } else if options.page == Page::Settings && options.state == "dns-secure" {
+        state.prefs.secure_dns = true;
+        state.dns = clashlite::dns::Settings::default();
+    } else if options.page == Page::Settings {
+        state.bypass = vec![
+            "*.corp.example".into(),
+            "192.168.*".into(),
+            "printer.local".into(),
+        ];
+        state.dns = clashlite::dns::Settings {
+            custom: true,
+            nameserver: vec![
+                "https://1.1.1.1/dns-query".into(),
+                "tls://1.0.0.1:853".into(),
+            ],
+            fallback: vec!["223.5.5.5".into()],
+            policy: vec![
+                ("+.corp.example".into(), vec!["192.0.2.1".into()]),
+                (
+                    "geosite:cn".into(),
+                    vec!["223.5.5.5".into(), "119.29.29.29".into()],
+                ),
+            ],
+            fake_ip: true,
+            fake_ip_filter: Vec::new(),
+            advanced: None,
+        };
+    }
     state.traffic = std::sync::Arc::new(traffic::Summary {
         today: (4_000_000_000, 1_720_000_000),
         month: (12_700_000_000, 4_060_000_000),
@@ -176,6 +245,53 @@ fn PreviewWindow() -> impl IntoElement {
                 desktop::quit,
             );
             let mut inputs = Inputs::new();
+            inputs.settings_tab.set(options.settings_tab);
+            match options.state.as_str() {
+                "dns-modified" => {
+                    inputs.dns_mode_draft.set(Some(2));
+                    inputs
+                        .dns_main
+                        .set("223.5.5.5\n119.29.29.29\nhttps://dns.example/dns-query".into());
+                }
+                "policy-structured" | "policy-batch" | "policy-error" => {
+                    *inputs.dns_policy_rows.get().borrow_mut() = vec![
+                        ("+.corp.example".into(), "192.0.2.1".into()),
+                        ("geosite:cn".into(), "223.5.5.5, 119.29.29.29".into()),
+                    ];
+                    inputs
+                        .dns_policy_batch
+                        .set(options.state != "policy-structured");
+                    if options.state == "policy-error" {
+                        inputs
+                            .dns_policy
+                            .set("+.corp.example=192.0.2.1\nbad entry here".into());
+                        let err = clashlite::dns::parse_policy("bad entry here")
+                            .unwrap_err()
+                            .to_owned();
+                        inputs.dns_policy_error.set(format!("2 · {err}"));
+                    } else {
+                        inputs.dns_policy.set(
+                            "+.corp.example=192.0.2.1\ngeosite:cn=223.5.5.5, 119.29.29.29".into(),
+                        );
+                    }
+                    inputs.dns_policy_modal.set(true);
+                }
+                "filter-modal" => {
+                    inputs
+                        .dns_filter_draft
+                        .set(clashlite::dns::FAKE_IP_FILTER.join("\n"));
+                    inputs.dns_filter_modal.set(true);
+                }
+                "network-edit" => {
+                    inputs.bypass.set(format!(
+                        "{}\nproxy.example.com",
+                        inputs.bypass.get_untracked()
+                    ));
+                    inputs.port_custom_draft.set(Some(true));
+                    inputs.port.set("7891".into());
+                }
+                _ => {}
+            }
             inputs.ip.fetch = |_| {
                 Ok(clashlite::ipinfo::IpInfo {
                     ip: "203.0.113.4".parse().unwrap(),
@@ -209,6 +325,28 @@ pub(crate) fn run() -> Result<(), String> {
     session::bind_commands(std::sync::mpsc::channel().0);
     let populated = !state.yaml.is_empty();
     session::note_status(state);
+    if populated && options.page == Page::Logs {
+        use clashlite::logs::{Entry, Level};
+        let count = if options.fixture == "large" { 1000 } else { 32 };
+        let suffix = if options.fixture == "long-text" {
+            " via International Transit".repeat(8)
+        } else {
+            String::new()
+        };
+        session::note_core_logs(
+            (0..count)
+                .map(|n| Entry {
+                    time: 1_700_000_000 + n,
+                    level: match n % 8 {
+                        0 => Level::Error,
+                        4 => Level::Warning,
+                        _ => Level::Info,
+                    },
+                    text: format!("[TCP] demo-{}.example.test:443 → Tokyo{suffix}", n / 2),
+                })
+                .collect(),
+        );
+    }
     if populated {
         let path = dir.path().join("demo.yaml");
         let mut snapshot = proxy::read_profile(&path, false)?;
@@ -263,6 +401,7 @@ mod tests {
             "--theme system",
             "--duration-ms 0",
             "--language bogus",
+            "--state bogus",
             "--page",
         ] {
             assert!(options(s).is_err(), "{s}");
@@ -297,6 +436,22 @@ mod tests {
                     .all(|p| p["server"] == "127.0.0.1" && p["port"] == 9)
             );
         }
+    }
+
+    #[test]
+    fn settings_states_select_dns_fixture_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let follow = options("--page Settings --state dns-follow").unwrap();
+        let state = fixture(dir.path(), &follow).unwrap();
+        assert!(!state.dns.custom && !state.prefs.secure_dns);
+        let secure = options("--page Settings --state dns-secure").unwrap();
+        let state = fixture(dir.path(), &secure).unwrap();
+        assert!(!state.dns.custom && state.prefs.secure_dns);
+        let custom = options("--page Settings --state dns-modified --scroll-bottom true").unwrap();
+        assert!(custom.scroll_bottom);
+        let state = fixture(dir.path(), &custom).unwrap();
+        assert!(state.dns.custom);
+        assert_eq!(state.dns.nameserver.len(), 2);
     }
 
     #[test]
