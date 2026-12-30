@@ -245,32 +245,38 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let _ = f.query.get();
         scroll_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
     });
-    let traffic = dynamic(move || {
+    let traffic = {
         let l = &t().links;
         let chart_w = if extreme { 76. } else { 128. };
         let big = if extreme { 20. } else { 24. };
-        let samples = if paused.get() {
-            frozen
-                .get()
-                .unwrap_or_else(|| session::home_traffic().samples)
-        } else {
-            i.links_tick.get();
-            session::home_traffic().samples
-        };
-        let rate = i.link_rate.get();
+        let samples = nsh_core::element::computed(move || {
+            if paused.get() {
+                frozen
+                    .get()
+                    .unwrap_or_else(|| session::home_traffic().samples)
+            } else {
+                i.links_tick.get();
+                session::home_traffic().samples
+            }
+        });
         let panel = |label: &'static str,
-                     value: Option<u64>,
+                     rate: fn(clashlite::core::Rate) -> u64,
                      color_hex: u32,
                      pick: fn((u64, u64)) -> u64| {
-            let values: Vec<u64> = if running {
-                samples
-                    .range(samples.len().saturating_sub(SAMPLE_WINDOW)..)
-                    .map(|s| pick(*s))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let (num, unit) = split_rate(value);
+            // Only redraw the direction whose visible sample window changed.
+            let values = nsh_core::element::computed(move || {
+                if !running {
+                    return Vec::new();
+                }
+                samples.with(|history| {
+                    history
+                        .range(history.len().saturating_sub(SAMPLE_WINDOW)..)
+                        .map(|s| pick(*s))
+                        .collect::<Vec<_>>()
+                })
+            });
+            let metric =
+                nsh_core::element::computed(move || split_rate(i.link_rate.get().map(rate)));
             view()
                 .flex_row()
                 .flex_1()
@@ -286,7 +292,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .text_size(px(TEXT_SMALL))
                                 .text_color(muted()),
                         )
-                        .child(
+                        .child(dynamic(move || {
+                            let (num, unit) = metric.get();
                             view()
                                 .flex_row()
                                 .items_end()
@@ -307,12 +314,12 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(muted()),
                                     )
-                                }),
-                        ),
+                                })
+                        })),
                 )
                 .child(view().flex_1().min_w(px(0.)))
                 .child(
-                    canvas(sparkline_drawing(&values, color_hex))
+                    canvas(move || values.with(|v| sparkline_drawing(v, color_hex)))
                         .w(px(chart_w))
                         .h(px(44.)),
                 )
@@ -321,15 +328,10 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap(px(if extreme { 12. } else { 24. }))
-            .child(panel(
-                l.down_speed,
-                rate.map(|r| r.down),
-                accent_hex(),
-                |s| s.0,
-            ))
+            .child(panel(l.down_speed, |r| r.down, accent_hex(), |s| s.0))
             .child(view().w(px(1.)).h(px(48.)).bg(edge()))
-            .child(panel(l.up_speed, rate.map(|r| r.up), mint_hex(), |s| s.1))
-    });
+            .child(panel(l.up_speed, |r| r.up, mint_hex(), |s| s.1))
+    };
     let tools = view()
         .flex_row()
         .items_center()

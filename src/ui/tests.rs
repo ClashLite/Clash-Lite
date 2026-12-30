@@ -4352,3 +4352,62 @@ fn links_ignore_unrelated_shell_updates_but_follow_service_stop() {
     session::note_status((*old).clone());
     assert_eq!(before, after);
 }
+#[test]
+fn links_redraw_only_the_changed_sparkline() {
+    #[component]
+    fn SamplePreview() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .on_press(move || i.links_tick.set(i.links_tick.get_untracked() + 1))
+                    .child(text("sample tick")),
+            )
+            .child(pages::links(i, signal(Page::Links)))
+    }
+    let _session = preview_session();
+    install_demo_session();
+    let old = session::status();
+    let mut state = clashlite::service::Status {
+        phase: Phase::Running,
+        samples: std::sync::Arc::new([(0, 0); 45].into()),
+        ..Default::default()
+    };
+    session::note_status(state.clone());
+    let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SamplePreview>())
+    })
+    .unwrap();
+    app.wait_for("sample tick").unwrap();
+    app.settle();
+    let draws = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = draws.clone();
+    app.observe(move |_, batch| {
+        observed.fetch_add(
+            batch
+                .items
+                .iter()
+                .filter(|item| matches!(item, nsh_core::MountItem::Canvas { .. }))
+                .count(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    });
+    for _ in 0..30 {
+        app.press("sample tick").unwrap();
+    }
+    assert_eq!(draws.load(std::sync::atomic::Ordering::Relaxed), 0);
+    session::set_page(Page::Links);
+    session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+    session::take_home_sample();
+    std::sync::Arc::make_mut(&mut state.samples)[20] = (1000, 0);
+    session::note_status(state);
+    let notified = session::take_home_sample();
+    session::VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
+    app.press("sample tick").unwrap();
+    app.settle();
+    session::note_status((*old).clone());
+    assert_eq!(draws.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(notified, "sample history changed at equal current rate");
+}

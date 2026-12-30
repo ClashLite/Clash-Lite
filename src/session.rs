@@ -617,12 +617,18 @@ pub fn note_status(mut status: Status) {
         state.saw_prompt = false;
     }
     // A sample updates the live widgets without rebuilding the page or its editors.
+    // An old peak can move through the visible connection history even
+    // when the newest rate stays constant.
+    let links_changed = state.page == Page::Links
+        && VISIBLE.load(Ordering::Relaxed)
+        && !PAUSED.load(Ordering::Relaxed)
+        && state.status.samples != status.samples;
     let initial = !INITIALIZED.swap(true, Ordering::Release);
     if !initial && !notify && !SHOW.load(Ordering::Relaxed) {
         let rate_changed = status.rate != state.status.rate;
         if state.status.same_without_live_samples(&status) {
             let visible = VISIBLE.load(Ordering::Relaxed);
-            let live = visible && (state.page == Page::Home || rate_changed);
+            let live = links_changed || (visible && (state.page == Page::Home || rate_changed));
             state.status = Arc::new(status);
             if live {
                 HOME_DIRTY.store(true, Ordering::Release);
@@ -635,6 +641,9 @@ pub fn note_status(mut status: Status) {
         }
     }
     state.status = Arc::new(status);
+    if links_changed {
+        HOME_DIRTY.store(true, Ordering::Release);
+    }
     bump(&CH_STATUS);
     poke();
 }
