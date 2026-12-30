@@ -116,6 +116,11 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if role == "agent" {
+        // Keep libmalloc to a single magazine in the low-concurrency tray agent
+        // so Apple Silicon 16 KiB pages are not fragmented across per-CPU caches.
+        command.env("MallocMaxMagazines", "1");
+    }
     if let Some(page) = page
         && let Ok(value) = serde_json::to_value(page)
         && let Some(page) = value.as_str()
