@@ -111,11 +111,17 @@ fn collect_rows(app: &CpuiApp) -> (Vec<(u64, String, String)>, usize) {
         }
     };
     if core {
-        let entries: Arc<VecDeque<Entry>> = if paused {
+        let mut entries: Arc<VecDeque<Entry>> = if paused {
             with_state(|s| s.frozen_core.clone()).unwrap_or_else(clashlite::session::core_logs)
         } else {
             clashlite::session::core_logs()
         };
+        // The NSH preview seeds demo core logs into the session
+        // (`ui/preview.rs`); the CPUI preview fixture does not, so mirror
+        // the same 32 synthetic entries here when the session is empty.
+        if entries.is_empty() && app.preview {
+            entries = Arc::new(preview_core_logs());
+        }
         let iter: Vec<&Entry> = if ascending {
             entries.iter().rev().collect()
         } else {
@@ -146,6 +152,21 @@ fn collect_rows(app: &CpuiApp) -> (Vec<(u64, String, String)>, usize) {
         }
     }
     (rows, total)
+}
+
+/// Synthetic core logs mirroring the NSH preview fixture (`ui/preview.rs`).
+fn preview_core_logs() -> VecDeque<Entry> {
+    (0..32)
+        .map(|n| Entry {
+            time: 1_700_000_000 + n,
+            level: match n % 8 {
+                0 => Level::Error,
+                4 => Level::Warning,
+                _ => Level::Info,
+            },
+            text: format!("[TCP] demo-{}.example.test:443 → Tokyo", n / 2),
+        })
+        .collect()
 }
 
 fn export_text(rows: &[(u64, String, String)]) -> String {
@@ -369,6 +390,12 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             .children(|_| {});
         });
 
+    // The page renders inside the shell's scroll column, whose height is
+    // content-sized, so a fill-sized middle would collapse. Size the middle
+    // from the window instead (the groups/rules list pattern) so the footer
+    // stays pinned at the bottom of the viewport like NSH's flex_1 scroll.
+    let (_, win_h) = ui.window_size();
+    let list_h = (win_h - 228.0).clamp(220.0, 1200.0);
     if rows.is_empty() {
         let msg = if core && app.status.phase != Phase::Running {
             l.not_running.to_owned()
@@ -378,7 +405,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         ui.container(
             Style::column()
                 .w(Sizing::FILL)
-                .h(320.0)
+                .h(list_h)
                 .items_center()
                 .justify_center()
                 .gap(12.0),
@@ -397,7 +424,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let row_data = rows_rc.clone();
     ui.list(rows_rc.len())
         .row_height(28.0)
-        .h(440.0)
+        .h(list_h)
         .show(|ui: &mut Ui<'_>, row: usize| {
             let Some((time, level, msg)) = row_data.get(row) else {
                 return;

@@ -425,61 +425,73 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             .gap(8.0)
             .items_center()
             .children(|ui| {
-                // NSH link input: link glyph left inside, paste icon right
-                // inside the field; only Download and the split "+" button
-                // sit outside.
-                ui.container(Style::row().fill().gap(8.0).items_center())
-                    .children(|ui| {
-                        if let Some(bitmap) = app.assets.bitmap(
-                            "link",
-                            include_str!("../../../assets/ui/link.svg"),
-                            32,
-                            Some(pal.muted),
-                        ) {
-                            ui.image(&bitmap)
-                                .size(15.0, 15.0)
-                                .alt(f.paste_link.to_owned());
-                        }
-                        let _ = c::masked_field(
-                            ui,
-                            pal,
-                            &mut app.drafts.subscription_url,
-                            f.paste_link,
-                        );
-                        if let Some(bitmap) = app.assets.bitmap(
-                            "clipboard",
-                            include_str!("../../../assets/ui/clipboard.svg"),
-                            32,
-                            Some(pal.muted),
-                        ) {
-                            let mut paste_clicked = false;
-                            ui.container(Style::default().absolute().right(4.0).top(4.0))
-                                .children(|ui| {
-                                    paste_clicked = ui
-                                        .button(f.paste.to_owned())
-                                        .ghost()
-                                        .small()
-                                        .icon(&bitmap)
-                                        .icon_only()
-                                        .disabled(!ready)
-                                        .aria_label(f.paste.to_owned())
-                                        .tooltip(f.paste.to_owned())
-                                        .clicked();
-                                });
-                            if paste_clicked {
-                                if let Some(text) = ui.clipboard_text() {
-                                    let trimmed = text.trim().to_owned();
-                                    if trimmed.is_empty() {
-                                        app.notify(ToastLevel::Warn, f.clipboard_empty);
-                                    } else {
-                                        app.drafts.subscription_url = trimmed;
-                                    }
-                                } else {
+                // NSH link input: one bordered box (BTN_H, control bg) with
+                // the link glyph left inside, the unframed masked input in
+                // the middle, and the paste icon right inside; only Download
+                // and the split "+" button sit outside.
+                ui.container(
+                    Style::row()
+                        .fill()
+                        .h(tokens::BTN_H)
+                        .gap(8.0)
+                        .items_center()
+                        .pl(12.0)
+                        .pr(4.0)
+                        .rounded(tokens::CONTROL_RADIUS)
+                        .border(1.0, pal.edge)
+                        .bg(pal.control),
+                )
+                .focus_within(|s| s.ring(2.0, pal.accent.alpha(0.35)))
+                .children(|ui| {
+                    if let Some(bitmap) = app.assets.bitmap(
+                        "link",
+                        include_str!("../../../assets/ui/link.svg"),
+                        32,
+                        Some(pal.muted),
+                    ) {
+                        ui.image(&bitmap)
+                            .size(15.0, 15.0)
+                            .alt(f.paste_link.to_owned());
+                    }
+                    ui.container(Style::row().fill()).children(|ui| {
+                        let _ = ui
+                            .text_input(&mut app.drafts.subscription_url)
+                            .placeholder(f.paste_link.to_owned())
+                            .password()
+                            .unframed()
+                            .w(Sizing::FILL)
+                            .changed();
+                    });
+                    if let Some(bitmap) = app.assets.bitmap(
+                        "clipboard",
+                        include_str!("../../../assets/ui/clipboard.svg"),
+                        32,
+                        Some(pal.muted),
+                    ) {
+                        let paste_clicked = ui
+                            .button(f.paste.to_owned())
+                            .ghost()
+                            .small()
+                            .icon(&bitmap)
+                            .icon_only()
+                            .disabled(!ready)
+                            .aria_label(f.paste.to_owned())
+                            .tooltip(f.paste.to_owned())
+                            .clicked();
+                        if paste_clicked {
+                            if let Some(text) = ui.clipboard_text() {
+                                let trimmed = text.trim().to_owned();
+                                if trimmed.is_empty() {
                                     app.notify(ToastLevel::Warn, f.clipboard_empty);
+                                } else {
+                                    app.drafts.subscription_url = trimmed;
                                 }
+                            } else {
+                                app.notify(ToastLevel::Warn, f.clipboard_empty);
                             }
                         }
-                    });
+                    }
+                });
                 // Import (primary download icon).
                 match app.assets.bitmap(
                     "download",

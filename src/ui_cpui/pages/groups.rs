@@ -1800,6 +1800,18 @@ fn node_row(
         container
     };
     container.children(|ui| {
+        // NSH selected row: thin accent bar inside the tile's left edge.
+        if selected {
+            ui.container(
+                Style::default()
+                    .w(3.0)
+                    .h(22.0)
+                    .ml(3.0)
+                    .rounded(tokens::PILL_RADIUS)
+                    .bg(pal.accent),
+            )
+            .children(|_| {});
+        }
         ui.row()
             .fill()
             .items_center()
