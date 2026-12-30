@@ -2280,17 +2280,39 @@ fn subscription_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Stat
     } else {
         s.yaml.clone()
     };
-    ui.row().gap(8.0).items_center().children(|ui| {
-        ui.text("📁".to_owned()).text_size(tokens::TEXT_BODY);
-        if ui
-            .button(name.clone())
-            .ghost()
-            .aria_label(name.clone())
-            .clicked()
-        {
-            app.navigate(Page::Files);
+    let mut clicked = false;
+    c::hover_fill_look(
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .gap(8.0)
+                .items_center()
+                .rounded(tokens::CONTROL_RADIUS)
+                .px(4.0)
+                .ml(-4.0)
+                .h(28.0),
+        ),
+        pal,
+    )
+    .children(|ui| {
+        if let Some(bitmap) = app.assets.bitmap(
+            "home-sub-rss",
+            include_str!("../../../assets/ui/rss.svg"),
+            36,
+            Some(pal.accent),
+        ) {
+            ui.image(&bitmap).size(18.0, 18.0).alt(name.clone());
         }
+        ui.text(name.clone())
+            .text_size(tokens::TEXT_TITLE)
+            .font_bold()
+            .text_color(pal.ink)
+            .truncate();
+        clicked = c::overlay_click(ui, &name, true);
     });
+    if clicked {
+        app.navigate(Page::Files);
+    }
     match current {
         Some(card) => {
             let source = if card.remote { d.remote } else { d.local };
@@ -2568,34 +2590,75 @@ fn sites_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
     });
     let any_busy = states.iter().any(|(busy, _)| *busy);
     ui.row()
+        .w(Sizing::FILL)
         .gap(8.0)
         .items_center()
         .justify_between()
         .children(|ui| {
-            if ui
-                .button(d.sites.to_owned())
-                .ghost()
-                .aria_label(d.sites.to_owned())
-                .clicked()
-            {
+            let mut title_clicked = false;
+            c::hover_fill_look(
+                ui.container(
+                    Style::row()
+                        .items_center()
+                        .h(28.0)
+                        .px(4.0)
+                        .ml(-4.0)
+                        .rounded(tokens::CONTROL_RADIUS),
+                ),
+                pal,
+            )
+            .children(|ui| {
+                c::card_title(ui, pal, d.sites);
+                title_clicked = c::overlay_click(ui, d.sites, true);
+            });
+            if title_clicked {
                 app.navigate(Page::Test);
             }
-            if ui
-                .button(format!("▶ {}", d.test_all))
-                .ghost()
-                .small()
-                .disabled(!ready || any_busy)
-                .aria_label(d.test_all.to_owned())
-                .clicked()
-                && let Some(route) = route
-            {
+            let can_all = ready && !any_busy;
+            let mut all_clicked = false;
+            let all_container = ui.container(
+                Style::row()
+                    .h(28.0)
+                    .px(8.0)
+                    .gap(6.0)
+                    .items_center()
+                    .rounded(tokens::CONTROL_RADIUS)
+                    .opacity(if can_all {
+                        1.0
+                    } else {
+                        tokens::DISABLED_OPACITY
+                    }),
+            );
+            let all_container = if can_all {
+                c::hover_fill_look(all_container, pal)
+            } else {
+                all_container
+            };
+            all_container.children(|ui| {
+                if let Some(bitmap) = app.assets.bitmap(
+                    "home-sites-play",
+                    include_str!("../../../assets/ui/media-play.svg"),
+                    28,
+                    Some(pal.muted),
+                ) {
+                    ui.image(&bitmap)
+                        .size(14.0, 14.0)
+                        .alt(d.test_all.to_owned());
+                }
+                ui.text(d.test_all.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .font_medium()
+                    .text_color(pal.muted);
+                all_clicked = c::overlay_click(ui, d.test_all, can_all);
+            });
+            if all_clicked && let Some(route) = route {
                 for index in [3, 2, 0] {
                     run_site(index, route);
                 }
                 wake(app);
             }
         });
-    ui.row().gap(8.0).children(|ui| {
+    ui.row().w(Sizing::FILL).gap(8.0).children(|ui| {
         for index in [3, 2, 0] {
             let (name, host) = SITES[index];
             let (busy, result) = &states[index];
@@ -2616,19 +2679,28 @@ fn sites_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
                     Some(Ok((_, ms))) => (format!("{ms} ms"), latency_color(pal, *ms)),
                 }
             };
-            ui.container(
-                Style::column()
-                    .fill()
-                    .gap(6.0)
-                    .items_center()
-                    .py(12.0)
-                    .px(8.0)
-                    .rounded(tokens::SUBCARD_RADIUS)
-                    .bg(pal.surface_alt),
-            )
-            .children(|ui| {
+            let enabled = ready && !*busy;
+            let mono_dark = pal.dark && matches!(host, "www.apple.com" | "github.com");
+            let tile_tint = if mono_dark { Some(pal.ink) } else { None };
+            let tile_style = Style::column()
+                .fill()
+                .gap(6.0)
+                .items_center()
+                .justify_center()
+                .py(12.0)
+                .px(8.0)
+                .rounded(tokens::SUBCARD_RADIUS)
+                .opacity(if ready { 1.0 } else { tokens::DISABLED_OPACITY });
+            let tile = ui.container(tile_style);
+            let tile = if enabled {
+                c::hover_fill_look(tile, pal)
+            } else {
+                tile
+            };
+            let mut tile_clicked = false;
+            tile.children(|ui| {
                 if let Some(svg) = site_mark(host) {
-                    c::svg_icon(ui, &mut app.assets, host, svg, 26, None);
+                    c::svg_icon(ui, &mut app.assets, host, svg, 26, tile_tint);
                 }
                 ui.text(name.to_owned())
                     .text_size(tokens::TEXT_SMALL)
@@ -2636,20 +2708,14 @@ fn sites_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
                     .text_color(pal.ink);
                 ui.text(label)
                     .text_size(tokens::TEXT_CAPTION)
+                    .tabular_nums(true)
                     .text_color(color);
-                if ui
-                    .button(strings.probes.test.to_owned())
-                    .ghost()
-                    .small()
-                    .disabled(!ready || *busy)
-                    .aria_label(name.to_owned())
-                    .clicked()
-                    && let Some(route) = route
-                {
-                    run_site(index, route);
-                    wake(app);
-                }
+                tile_clicked = c::overlay_click(ui, name, enabled);
             });
+            if tile_clicked && let Some(route) = route {
+                run_site(index, route);
+                wake(app);
+            }
         }
     });
 }

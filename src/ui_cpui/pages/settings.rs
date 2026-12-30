@@ -3406,8 +3406,11 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, _width: f32) {
                 | CheckVisual::Ready
         );
     let icon_bitmap = app.assets.bitmap(icon_key, icon_svg, 30, Some(fg));
-    // 460x130 display box rasterized at 2x; the card clips it to its height.
-    let scene_bitmap = app.assets.bitmap_rect(scene_key, scene_svg, 920, 260, None);
+    // 460x136 display box rasterized at 2x with right-aligned cover slice
+    // (matching SVG `preserveAspectRatio="xMaxYMid slice"`).
+    let scene_bitmap = app
+        .assets
+        .bitmap_rect_cover_right(scene_key, scene_svg, 920, 272, None);
 
     ui.container(
         Style::column()

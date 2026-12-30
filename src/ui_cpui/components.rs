@@ -8,7 +8,7 @@
 
 use crate::ui_cpui::theme::{self, Palette, weight_medium, weight_semibold};
 use crate::ui_shared::tokens;
-use cpui::{Bitmap, Color, Container, Place, Rect, Response, Sizing, Style, Ui};
+use cpui::{Bitmap, Color, Container, CursorIcon, Place, Rect, Response, Sizing, Style, Ui};
 use std::collections::HashMap;
 
 fn col(rgb: u32) -> Color {
@@ -40,6 +40,31 @@ impl IconCache {
         h_px: u32,
         tint: Option<Color>,
     ) -> Option<Bitmap> {
+        self.bitmap_rect_inner(key, svg, w_px, h_px, tint, false)
+    }
+
+    /// Rasterizes `svg` covering `w_px` x `h_px` aligned to the right edge
+    /// (matching SVG `preserveAspectRatio="xMaxYMid slice"`).
+    pub fn bitmap_rect_cover_right(
+        &mut self,
+        key: &str,
+        svg: &str,
+        w_px: u32,
+        h_px: u32,
+        tint: Option<Color>,
+    ) -> Option<Bitmap> {
+        self.bitmap_rect_inner(key, svg, w_px, h_px, tint, true)
+    }
+
+    fn bitmap_rect_inner(
+        &mut self,
+        key: &str,
+        svg: &str,
+        w_px: u32,
+        h_px: u32,
+        tint: Option<Color>,
+        cover_right: bool,
+    ) -> Option<Bitmap> {
         let tint8 = tint.map(|c| {
             [
                 (c.r * 255.0).round() as u8,
@@ -48,11 +73,20 @@ impl IconCache {
                 (c.a * 255.0).round() as u8,
             ]
         });
-        let cache_key = (key.to_owned(), w_px, h_px, tint8.unwrap_or([0, 0, 0, 255]));
+        let full_key = if cover_right {
+            format!("cover-r:{key}")
+        } else {
+            key.to_owned()
+        };
+        let cache_key = (full_key, w_px, h_px, tint8.unwrap_or([0, 0, 0, 255]));
         if let Some(bitmap) = self.map.get(&cache_key) {
             return Some(bitmap.clone());
         }
-        let buffer = crate::ui_shared::raster::rasterize_svg(key, svg, w_px, h_px, tint8)?;
+        let buffer = if cover_right {
+            crate::ui_shared::raster::rasterize_svg_cover_right(key, svg, w_px, h_px, tint8)?
+        } else {
+            crate::ui_shared::raster::rasterize_svg(key, svg, w_px, h_px, tint8)?
+        };
         let bitmap = Bitmap::from_rgba(buffer.width, buffer.height, buffer.bytes.clone())?;
         self.map.insert(cache_key, bitmap.clone());
         Some(bitmap)
@@ -214,7 +248,11 @@ fn overlay_button(
             if let Some(val) = &value {
                 button = button.aria_value(val.clone());
             }
-            response = Some(button.response());
+            let r = button.response();
+            if enabled && r.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            response = Some(r);
         });
     response.expect("overlay button")
 }
@@ -286,31 +324,51 @@ pub fn divider(ui: &mut Ui<'_>, pal: &Palette) {
 // --- Buttons --------------------------------------------------------------
 
 pub fn primary_action(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
-    ui.button(label.to_owned())
+    let r = ui
+        .button(label.to_owned())
         .primary()
         .disabled(!enabled)
-        .clicked()
+        .response();
+    if enabled && r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.clicked()
 }
 
 pub fn action(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
-    ui.button(label.to_owned())
+    let r = ui
+        .button(label.to_owned())
         .outline()
         .disabled(!enabled)
-        .clicked()
+        .response();
+    if enabled && r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.clicked()
 }
 
 pub fn ghost_action(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
-    ui.button(label.to_owned())
+    let r = ui
+        .button(label.to_owned())
         .ghost()
         .disabled(!enabled)
-        .clicked()
+        .response();
+    if enabled && r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.clicked()
 }
 
 pub fn danger_action(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
-    ui.button(label.to_owned())
+    let r = ui
+        .button(label.to_owned())
         .danger()
         .disabled(!enabled)
-        .clicked()
+        .response();
+    if enabled && r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.clicked()
 }
 
 /// Borderless icon+label action (NSH `ghost_action` geometry with a leading
@@ -429,11 +487,16 @@ pub fn circle_icon_button(
 }
 
 pub fn compact(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
-    ui.button(label.to_owned())
+    let r = ui
+        .button(label.to_owned())
         .outline()
         .small()
         .disabled(!enabled)
-        .clicked()
+        .response();
+    if enabled && r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.clicked()
 }
 
 /// Pure-icon button by glyph text; `label` is the tooltip + a11y name.
@@ -1149,15 +1212,15 @@ pub fn overlay_panel(
     content: impl FnOnce(&mut Ui<'_>),
 ) {
     let (ww, wh) = ui.window_size();
-    let panel_w = max_w.min((ww - 32.0).max(240.0));
-    let max_h = (wh - 32.0).max(200.0);
+    let panel_w = max_w.min((ww - 48.0).max(240.0));
+    let max_h = (wh * 0.88).min((wh - 64.0).max(200.0));
     ui.overlay(Place::Fill)
         .w(Sizing::FILL)
         .h(Sizing::FILL)
         .bg(Color::hex(0x000000).alpha(0.47))
         .items_center()
         .justify_center()
-        .p(16.0)
+        .p(24.0)
         .children(|ui| {
             ui.container(
                 Style::column()

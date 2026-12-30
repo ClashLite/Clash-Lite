@@ -96,11 +96,6 @@ struct ProbeState {
     privacy_pending: Option<PrivacyRx>,
 }
 
-const STREAM_SITES: [(&str, &str); 2] = [
-    ("Netflix", "www.netflix.com"),
-    ("Disney+", "www.disneyplus.com"),
-];
-
 fn media_status(code: u16) -> &'static str {
     let p = &clashlite::i18n::t().probes;
     match code {
@@ -428,12 +423,107 @@ fn tool_row(
         });
 }
 
+const ICON_NETFLIX: &str = r##"<svg viewBox="0 0 32 32" fill="none"><path d="M7 3h5.5l7 16.5V3H25v26h-5.2L12.5 11.8V29H7V3Z" fill="#e50914"/></svg>"##;
+const ICON_DISNEY: &str = r##"<svg viewBox="0 0 48 28" fill="none"><path d="M5 17C9 7 25 3 41 11" stroke="#113ccf" stroke-width="2" stroke-linecap="round"/><text x="24" y="23" text-anchor="middle" font-size="11" font-weight="700" font-family="sans-serif" fill="#113ccf">Disney+</text></svg>"##;
+const ICON_ARROW_UP_RIGHT: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
+const ICON_WARN_TRIANGLE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>"#;
+const ICON_OK_CIRCLE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.4 2.4 4.6-5.2"/></svg>"#;
+
+fn panel_card(ui: &mut Ui<'_>, pal: &Palette, content: impl FnOnce(&mut Ui<'_>)) {
+    ui.container(
+        Style::column()
+            .w(Sizing::FILL)
+            .p(16.0)
+            .gap(12.0)
+            .rounded(tokens::CARD_RADIUS)
+            .bg(if pal.dark {
+                pal.surface_alt
+            } else {
+                pal.surface
+            })
+            .border(1.0, pal.edge),
+    )
+    .children(content);
+}
+
+fn dark_action_btn(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    assets: &mut c::IconCache,
+    label: &str,
+    icon: Option<(&str, &str)>,
+    enabled: bool,
+) -> bool {
+    let inv_bg = Color::hex(tokens::INVERSE_FILL.pick(pal.dark));
+    let inv_fg = Color::hex(tokens::INVERSE_FG.pick(pal.dark));
+    let inv_edge = Color::hex(tokens::INVERSE_EDGE.pick(pal.dark));
+    let icon_bm = icon.and_then(|(k, svg)| assets.bitmap(k, svg, 28, Some(inv_fg)));
+    let mut style = Style::row()
+        .h(tokens::BTN_H)
+        .px(12.0)
+        .gap(6.0)
+        .items_center()
+        .justify_center()
+        .rounded(tokens::SUBCARD_RADIUS)
+        .bg(inv_bg)
+        .border(1.0, inv_edge);
+    if !enabled {
+        style = style.opacity(tokens::DISABLED_OPACITY);
+    }
+    let container = ui.container(style);
+    let container = if enabled {
+        c::hover_look(
+            container,
+            pal.inverse_fill_hover,
+            Some(tokens::PRESSED_OPACITY),
+        )
+    } else {
+        container
+    };
+    let mut clicked = false;
+    container.children(|ui| {
+        if let Some(bm) = &icon_bm {
+            ui.image(bm).size(14.0, 14.0).alt(label.to_owned());
+        }
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .font_semibold()
+            .text_color(inv_fg);
+        clicked = c::overlay_click(ui, label, enabled);
+    });
+    clicked
+}
+
+fn open_diagnostics() -> bool {
+    let dir = clashlite::session::data_dir();
+    let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&dir) else {
+        return false;
+    };
+    use std::io::Write;
+    let path = dir.join("webrtc-check.html");
+    if tmp
+        .write_all(include_bytes!("../../../assets/webrtc-check.html"))
+        .is_err()
+        || tmp.persist(&path).is_err()
+    {
+        return false;
+    }
+    let opener = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(path).spawn().is_ok()
+}
+
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     poll_probes();
     let strings = clashlite::i18n::t();
     let p = &strings.probes;
     let port = route_port(app);
-    let ready = port.is_some();
+    let ready = clashlite::ipinfo::Route::current(&app.status).is_some();
     let scope_label = match clashlite::ipinfo::Route::current(&app.status) {
         Some(clashlite::ipinfo::Route::Local) => p.route_local,
         Some(clashlite::ipinfo::Route::Proxy(_)) => p.route_proxy,
@@ -451,141 +541,107 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         p.test_all
     };
 
-    // Header: sites title + scope, inverse run-all button (right).
-    ui.row()
-        .w(Sizing::FILL)
-        .gap(12.0)
-        .items_center()
-        .pt(12.0)
-        .pb(8.0)
+    // Tight header + strip + summary stack matching NSH (no outer 12px gaps).
+    ui.container(Style::column().w(Sizing::FILL).gap(0.0))
         .children(|ui| {
-            c::page_title(ui, pal, p.sites);
-            ui.container(Style::column().w(1.0).h(14.0).bg(pal.edge))
-                .children(|_| {});
-            ui.text(scope_label.to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-            ui.spacer();
-            let inv_bg = cpui::Color::hex(tokens::INVERSE_FILL.pick(pal.dark));
-            let inv_fg = cpui::Color::hex(tokens::INVERSE_FG.pick(pal.dark));
-            let inv_edge = cpui::Color::hex(tokens::INVERSE_EDGE.pick(pal.dark));
-            let run_icon = app.assets.bitmap(
-                if done_count > 0 {
-                    "refresh"
-                } else {
-                    "media-play"
-                },
-                if done_count > 0 {
-                    include_str!("../../../assets/ui/refresh.svg")
-                } else {
-                    include_str!("../../../assets/ui/media-play.svg")
-                },
-                32,
-                Some(inv_fg),
-            );
-            let mut run_clicked = false;
-            // NSH inverse run-all: hover paints `inverse_fill_hover`.
-            let container = ui.container(
-                Style::row()
-                    .h(33.0)
-                    .px(12.0)
-                    .gap(6.0)
-                    .items_center()
-                    .rounded(tokens::SUBCARD_RADIUS)
-                    .bg(inv_bg)
-                    .border(1.0, inv_edge),
-            );
-            let container = if ready && !any_busy {
-                c::hover_look(
-                    container,
-                    pal.inverse_fill_hover,
-                    Some(tokens::PRESSED_OPACITY),
-                )
-            } else {
-                container
-            };
-            container.children(|ui| {
-                if !any_busy && let Some(bitmap) = &run_icon {
-                    ui.image(bitmap).size(14.0, 14.0).alt(run_label.to_owned());
-                }
-                ui.text(run_label.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(inv_fg)
-                    .font_semibold();
-                run_clicked = c::overlay_click(ui, run_label, ready && !any_busy);
-            });
-            if run_clicked {
-                for (i, (_, host)) in SITES.iter().enumerate() {
-                    spawn_probe(i, host, port);
-                }
-            }
-        });
-
-    // Segmented status strip: one clickable bar per site.
-    ui.row()
-        .w(Sizing::FILL)
-        .gap(4.0)
-        .h(12.0)
-        .items_center()
-        .children(|ui| {
-            for (i, (name, host)) in SITES.iter().enumerate() {
-                let seg = if busy.contains(&i) {
-                    pal.accent
-                } else {
-                    match results.get(&i) {
-                        Some(Ok(m)) if m.code >= 400 => pal.warn,
-                        Some(Ok(_)) => pal.mint,
-                        Some(Err(_)) => pal.danger,
-                        None => pal.edge,
-                    }
-                };
-                let mut clicked = false;
-                ui.container(Style::row().fill().h(12.0).items_center().justify_center())
-                    .children(|ui| {
-                        ui.container(Style::row().w(Sizing::FILL).h(4.0).rounded(2.0).bg(seg))
-                            .children(|_| {});
-                        clicked = c::overlay_response(
-                            ui,
-                            name,
-                            ready && !busy.contains(&i),
-                            Some((*name).to_owned()),
+            // Header: sites title + scope, inverse run-all button (right).
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .pt(12.0)
+                .pb(8.0)
+                .min_h(52.0)
+                .children(|ui| {
+                    c::page_title(ui, pal, p.sites);
+                    ui.container(Style::column().w(1.0).h(14.0).bg(pal.edge))
+                        .children(|_| {});
+                    ui.text(scope_label.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                    ui.spacer();
+                    let run_icon = if done_count > 0 {
+                        ("refresh", include_str!("../../../assets/ui/refresh.svg"))
+                    } else {
+                        (
+                            "media-play",
+                            include_str!("../../../assets/ui/media-play.svg"),
                         )
-                        .clicked();
-                    });
-                if clicked {
-                    spawn_probe(i, host, port);
-                }
-            }
-        });
-
-    // Summary bar: site count (left), retry failed (right).
-    ui.row()
-        .w(Sizing::FILL)
-        .gap(20.0)
-        .h(40.0)
-        .px(1.0)
-        .items_center()
-        .children(|ui| {
-            ui.text(p.filter_all(SITES.len()).to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .font_medium()
-                .text_color(pal.muted);
-            ui.spacer();
-            if !any_busy
-                && err_count > 0
-                && ui
-                    .button(p.retry_failed.to_owned())
-                    .ghost()
-                    .small()
-                    .aria_label(p.retry_failed.to_owned())
-                    .clicked()
-            {
-                for (i, (_, host)) in SITES.iter().enumerate() {
-                    if results.get(&i).is_some_and(|r| r.is_err()) {
-                        spawn_probe(i, host, port);
+                    };
+                    if dark_action_btn(
+                        ui,
+                        pal,
+                        &mut app.assets,
+                        run_label,
+                        (!any_busy).then_some(run_icon),
+                        ready && !any_busy,
+                    ) {
+                        for (i, (_, host)) in SITES.iter().enumerate() {
+                            spawn_probe(i, host, port);
+                        }
                     }
-                }
-            }
+                });
+
+            // Segmented status strip: one clickable bar per site.
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(4.0)
+                .h(12.0)
+                .items_center()
+                .children(|ui| {
+                    for (i, (name, host)) in SITES.iter().enumerate() {
+                        let seg = if busy.contains(&i) {
+                            pal.accent
+                        } else {
+                            match results.get(&i) {
+                                Some(Ok(m)) if m.code >= 400 => pal.warn,
+                                Some(Ok(_)) => pal.mint,
+                                Some(Err(_)) => pal.danger,
+                                None => pal.edge,
+                            }
+                        };
+                        let mut clicked = false;
+                        ui.container(Style::row().fill().h(12.0).items_center().justify_center())
+                            .children(|ui| {
+                                ui.container(
+                                    Style::row().w(Sizing::FILL).h(4.0).rounded(2.0).bg(seg),
+                                )
+                                .children(|_| {});
+                                clicked = c::overlay_response(
+                                    ui,
+                                    name,
+                                    ready && !busy.contains(&i),
+                                    Some((*name).to_owned()),
+                                )
+                                .clicked();
+                            });
+                        if clicked {
+                            spawn_probe(i, host, port);
+                        }
+                    }
+                });
+
+            // Summary bar: site count (left), retry failed (right).
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(20.0)
+                .h(40.0)
+                .px(1.0)
+                .items_center()
+                .children(|ui| {
+                    ui.text(p.filter_all(SITES.len()).to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .font_medium()
+                        .text_color(pal.muted);
+                    ui.spacer();
+                    if !any_busy && err_count > 0 && c::ghost_action(ui, p.retry_failed, true) {
+                        for (i, (_, host)) in SITES.iter().enumerate() {
+                            if results.get(&i).is_some_and(|r| r.is_err()) {
+                                spawn_probe(i, host, port);
+                            }
+                        }
+                    }
+                });
         });
 
     if !ready {
@@ -723,103 +779,151 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 
 fn render_streaming(
     ui: &mut Ui<'_>,
-    _app: &mut CpuiApp,
+    app: &mut CpuiApp,
     pal: &Palette,
     ready: bool,
     port: Option<u16>,
 ) {
     let p = &clashlite::i18n::t().probes;
     let (busy, results) = with_state(|s| (s.stream_busy.clone(), s.stream_results.clone()));
+    let streams = [
+        ("Netflix", "www.netflix.com", "probe-netflix", ICON_NETFLIX),
+        ("Disney+", "www.disneyplus.com", "probe-disney", ICON_DISNEY),
+    ];
     ui.row()
         .w(Sizing::FILL)
         .gap(12.0)
         .items_stretch()
         .children(|ui| {
-            for (i, (name, host)) in STREAM_SITES.iter().enumerate() {
+            for (i, (name, host, icon_key, brand_svg)) in streams.iter().enumerate() {
                 let is_busy = busy.contains(&i);
+                let result = results.get(&i).cloned().unwrap_or_default();
                 let status = if is_busy {
-                    p.testing.to_owned()
+                    p.detecting.to_owned()
+                } else if result.is_empty() {
+                    p.unverified.to_owned()
                 } else {
-                    results
-                        .get(&i)
-                        .cloned()
-                        .unwrap_or_else(|| p.untested.to_owned())
+                    result.clone()
                 };
                 let color = if is_busy {
                     pal.accent
-                } else if results.contains_key(&i) {
+                } else if result.contains(p.reachable) {
                     pal.mint
+                } else if result.contains(p.forbidden) || result.contains(p.restricted) {
+                    pal.danger
                 } else {
                     pal.muted
                 };
+                let brand_bm = app.assets.bitmap_rect(icon_key, brand_svg, 88, 56, None);
+                let refresh_bm = app.assets.bitmap(
+                    "probe-stream-refresh",
+                    include_str!("../../../assets/ui/refresh.svg"),
+                    32,
+                    Some(pal.muted),
+                );
                 ui.container(Style::column().fill()).children(|ui| {
-                    c::card(ui, pal, |ui| {
-                        ui.row().gap(12.0).items_center().children(|ui| {
-                            ui.column().fill().gap(2.0).children(|ui| {
-                                ui.text((*name).to_owned())
-                                    .text_size(tokens::TEXT_BODY)
-                                    .font_semibold()
-                                    .text_color(pal.ink);
-                                ui.text(status)
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .text_color(color);
+                    panel_card(ui, pal, |ui| {
+                        ui.row()
+                            .w(Sizing::FILL)
+                            .gap(12.0)
+                            .items_center()
+                            .children(|ui| {
+                                ui.container(
+                                    Style::row().w(50.0).h(32.0).items_center().justify_center(),
+                                )
+                                .children(|ui| {
+                                    if let Some(bm) = &brand_bm {
+                                        ui.image(bm).size(44.0, 28.0).alt((*name).to_owned());
+                                    }
+                                });
+                                ui.column().fill().gap(2.0).children(|ui| {
+                                    ui.text((*name).to_owned())
+                                        .text_size(tokens::TEXT_BODY)
+                                        .font_semibold()
+                                        .text_color(pal.ink);
+                                    ui.text(status)
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .text_color(color);
+                                });
+                                let can_refresh = ready && !is_busy;
+                                let btn_container = ui.container(
+                                    Style::row()
+                                        .w(32.0)
+                                        .h(32.0)
+                                        .rounded(tokens::CONTROL_RADIUS)
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(if can_refresh {
+                                            1.0
+                                        } else {
+                                            tokens::DISABLED_OPACITY
+                                        }),
+                                );
+                                let btn_container = if can_refresh {
+                                    c::hover_fill_look(btn_container, pal)
+                                } else {
+                                    btn_container
+                                };
+                                let mut refresh_clicked = false;
+                                btn_container.children(|ui| {
+                                    if let Some(bm) = &refresh_bm {
+                                        ui.image(bm).size(16.0, 16.0).alt(p.detect.to_owned());
+                                    }
+                                    refresh_clicked = c::overlay_response(
+                                        ui,
+                                        p.detect,
+                                        can_refresh,
+                                        Some(p.detect.to_owned()),
+                                    )
+                                    .clicked();
+                                });
+                                if refresh_clicked {
+                                    spawn_stream(i, host, port);
+                                }
                             });
-                            if c::icon_button(ui, pal, "↻", p.detect, ready && !is_busy, is_busy)
-                            {
-                                spawn_stream(i, host, port);
-                            }
-                        });
                     });
                 });
             }
         });
 }
 
-fn render_privacy(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, ready: bool) {
+fn render_privacy(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, _ready: bool) {
     let p = &clashlite::i18n::t().probes;
-    let (busy, summary) = with_state(|s| (s.privacy_busy, s.privacy_summary.clone()));
-    ui.row().gap(12.0).items_center().children(|ui| {
-        if let Some(bitmap) = app.assets.bitmap(
-            "shield-check",
-            include_str!("../../../assets/ui/shield-check.svg"),
-            36,
-            Some(pal.muted),
-        ) {
-            ui.image(&bitmap)
-                .size(19.0, 19.0)
-                .alt(p.privacy_check_label.to_owned());
-        }
-        ui.text(p.privacy_check_label.to_owned())
-            .text_size(tokens::TEXT_BODY)
-            .text_color(pal.ink);
-        ui.spacer();
-        if c::primary_action(ui, p.privacy_start, ready && !busy) {
-            let route = match route_port(app) {
-                Some(port) => clashlite::ipinfo::Route::Proxy(port),
-                None => clashlite::ipinfo::Route::Local,
-            };
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let result = clashlite::ipinfo::lookup(route)
-                    .map(|info| (info.ip.to_string(), info.city, info.country))
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(result);
+    let shield_bm = app.assets.bitmap(
+        "shield-check",
+        include_str!("../../../assets/ui/shield-check.svg"),
+        36,
+        Some(pal.muted),
+    );
+    panel_card(ui, pal, |ui| {
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(12.0)
+            .items_center()
+            .children(|ui| {
+                ui.row().fill().gap(10.0).items_center().children(|ui| {
+                    if let Some(bitmap) = &shield_bm {
+                        ui.image(bitmap)
+                            .size(19.0, 19.0)
+                            .alt(p.privacy_check_label.to_owned());
+                    }
+                    ui.text(p.privacy_check_label.to_owned())
+                        .text_size(tokens::TEXT_BODY)
+                        .text_color(pal.ink);
+                });
+                if dark_action_btn(
+                    ui,
+                    pal,
+                    &mut app.assets,
+                    p.privacy_start,
+                    Some(("external-up", ICON_ARROW_UP_RIGHT)),
+                    true,
+                ) && !open_diagnostics()
+                {
+                    app.notify(ToastLevel::Error, p.webrtc_failed);
+                }
             });
-            with_state(|s| {
-                s.privacy_busy = true;
-                s.privacy_pending = Some(rx);
-            });
-        }
     });
-    if busy {
-        ui.text(p.testing.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-    } else if let Some(summary) = &summary {
-        ui.text(summary.clone())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-    }
 }
 
 fn render_tile(
@@ -874,91 +978,99 @@ fn render_tile(
         _ => Color::hex(tokens::Tone::new(0x383e47, 0xdee2e8).pick(pal.dark)),
     };
     let enabled = ready && !busy;
-    // NSH site tile: hover lifts the border to `cap_edge_hover`
-    // (tone(0x739ac6, 0x7d9fc8)); the translate_y(-1) press is dropped
-    // with the rest of CPUI motion.
-    let container = ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .p(16.0)
-            .gap(12.0)
-            .rounded(tokens::CARD_RADIUS)
-            .bg(if pal.dark {
-                pal.surface_alt
-            } else {
-                pal.surface
-            })
-            .border(1.0, border),
-    );
-    let container = if enabled {
-        container.hover(|s| {
-            s.border(
-                1.0,
-                Color::hex(tokens::Tone::new(0x739ac6, 0x7d9fc8).pick(pal.dark)),
-            )
-        })
-    } else {
-        container
-    };
-    container.children(|ui| {
-        ui.container(
-            Style::column()
-                .w(Sizing::FILL)
-                .h(85.0)
-                .gap(4.0)
-                .items_center()
-                .justify_center(),
-        )
+    let cap_lip_bg = Color::hex(tokens::Tone::new(0x101316, 0xe5e8ed).pick(pal.dark));
+    let cap_lip_edge = Color::hex(tokens::Tone::new(0x101316, 0xdce0e7).pick(pal.dark));
+    let cap_edge_hover = Color::hex(tokens::Tone::new(0x739ac6, 0x7d9fc8).pick(pal.dark));
+    // NSH keycap tile slot (120px tall): 3px solid bottom thickness layer
+    // underneath a 117px cap face; hover lifts the border to `cap_edge_hover`.
+    ui.container(Style::column().w(Sizing::FILL).h(120.0))
         .children(|ui| {
-            ui.container(Style::row().w(34.0).h(34.0).items_center().justify_center())
-                .children(|ui| {
-                    let svg = MARKS[index].1;
-                    let key = MARKS[index].0;
-                    let mut rendered = false;
-                    if let Some(bitmap) = app.assets.bitmap(key, svg, 48, tint) {
-                        ui.image(&bitmap).size(31.0, 31.0).alt(name.to_owned());
-                        rendered = true;
-                    }
-                    if !rendered {
-                        ui.text(name.chars().take(2).collect::<String>())
-                            .text_size(tokens::TEXT_TITLE)
-                            .text_color(pal.muted);
-                    }
-                    if let Some((color, glyph)) = badge {
-                        ui.container(
-                            Style::row()
-                                .absolute()
-                                .right(-5.0)
-                                .bottom(-3.0)
-                                .w(16.0)
-                                .h(16.0)
-                                .rounded(8.0)
-                                .bg(color)
-                                .border(2.0, pal.surface)
-                                .items_center()
-                                .justify_center(),
-                        )
-                        .children(|ui| {
-                            ui.text(glyph.to_owned())
-                                .text_size(9.0)
-                                .text_color(pal.on_primary)
-                                .font_bold();
-                        });
-                    }
-                });
-            c::row_label(ui, pal, name);
-            ui.text(status_label)
-                .text_size(tokens::TEXT_SMALL)
-                .font_medium()
-                .tabular_nums(true)
-                .text_color(status_color);
+            ui.container(
+                Style::default()
+                    .absolute()
+                    .left(0.0)
+                    .right(0.0)
+                    .top(3.0)
+                    .bottom(0.0)
+                    .rounded(tokens::CARD_RADIUS)
+                    .bg(cap_lip_bg)
+                    .border(1.0, cap_lip_edge),
+            )
+            .children(|_| {});
+            let mut face_style = Style::column()
+                .w(Sizing::FILL)
+                .h(117.0)
+                .gap(4.0)
+                .px(8.0)
+                .items_center()
+                .justify_center()
+                .rounded(tokens::CARD_RADIUS)
+                .bg(if pal.dark {
+                    pal.surface_alt
+                } else {
+                    pal.surface
+                })
+                .border(1.0, border);
+            if !enabled && !busy {
+                face_style = face_style.opacity(0.75);
+            }
+            let container = ui.container(face_style);
+            let container = if enabled {
+                container.hover(move |s| s.border(1.0, cap_edge_hover))
+            } else {
+                container
+            };
+            container.children(|ui| {
+                ui.container(Style::row().w(34.0).h(34.0).items_center().justify_center())
+                    .children(|ui| {
+                        let svg = MARKS[index].1;
+                        let key = MARKS[index].0;
+                        let mut rendered = false;
+                        if let Some(bitmap) = app.assets.bitmap(key, svg, 48, tint) {
+                            ui.image(&bitmap).size(31.0, 31.0).alt(name.to_owned());
+                            rendered = true;
+                        }
+                        if !rendered {
+                            ui.text(name.chars().take(2).collect::<String>())
+                                .text_size(tokens::TEXT_TITLE)
+                                .text_color(pal.muted);
+                        }
+                        if let Some((color, glyph)) = badge {
+                            ui.container(
+                                Style::row()
+                                    .absolute()
+                                    .right(-5.0)
+                                    .bottom(-3.0)
+                                    .w(16.0)
+                                    .h(16.0)
+                                    .rounded(8.0)
+                                    .bg(color)
+                                    .border(2.0, pal.surface)
+                                    .items_center()
+                                    .justify_center(),
+                            )
+                            .children(|ui| {
+                                ui.text(glyph.to_owned())
+                                    .text_size(9.0)
+                                    .text_color(pal.on_primary)
+                                    .font_bold();
+                            });
+                        }
+                    });
+                c::row_label(ui, pal, name);
+                ui.text(status_label)
+                    .text_size(tokens::TEXT_SMALL)
+                    .font_medium()
+                    .tabular_nums(true)
+                    .text_color(status_color);
+                let clicked =
+                    c::overlay_response(ui, name, enabled, Some(p.tile_tip(host).to_owned()))
+                        .clicked();
+                if clicked {
+                    spawn_probe(index, host, port);
+                }
+            });
         });
-        let clicked =
-            c::overlay_response(ui, name, enabled, Some(p.tile_tip(host).to_owned())).clicked();
-        if clicked {
-            spawn_probe(index, host, port);
-        }
-    });
 }
 
 fn render_speed(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
@@ -985,63 +1097,88 @@ fn render_speed(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     rates.sort_by_key(|(_, r)| std::cmp::Reverse(**r));
     let max_rate = rates.first().map(|(_, r)| **r).unwrap_or(0).max(1);
 
-    ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
-        if rates.is_empty() {
-            ui.text(if group.is_none() {
-                p.no_groups.to_owned()
-            } else if app.status.delay_group.is_some() {
-                p.delay_running.to_owned()
-            } else {
-                p.speed_quota_hint.to_owned()
-            })
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        } else {
-            for (name, rate) in &rates {
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    ui.text((*name).clone())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.ink);
-                    let _ = ui.progress((**rate as f64 / max_rate as f64).clamp(0.0, 1.0));
-                    ui.text(clashlite::bandwidth::speed(**rate))
-                        .text_size(tokens::TEXT_SMALL)
-                        .tabular_nums(true)
-                        .text_color(pal.muted);
-                });
-            }
-        }
-        if report.running && !report.message.is_empty() {
-            ui.text(report.message.clone())
+    panel_card(ui, pal, |ui| {
+        let has_content = !rates.is_empty()
+            || group.is_none()
+            || app.status.delay_group.is_some()
+            || (report.running && !report.message.is_empty());
+        if has_content {
+            if rates.is_empty() {
+                ui.text(if group.is_none() {
+                    p.no_groups.to_owned()
+                } else if app.status.delay_group.is_some() {
+                    p.delay_running.to_owned()
+                } else {
+                    p.speed_quota_hint.to_owned()
+                })
                 .text_size(tokens::TEXT_SMALL)
                 .text_color(pal.muted);
-        }
-        ui.row().gap(8.0).items_center().children(|ui| {
-            ui.text(p.speed_quota_hint.to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.muted);
-            ui.spacer();
-            if let Some(g) = &group {
-                let can_test = app.status.phase == Phase::Running && !app.status.testing();
-                if report.running {
-                    if c::danger_action(ui, clashlite::i18n::t().common.stop, true) {
-                        clashlite::session::send(Message::Bandwidth(None));
-                    }
-                } else if c::primary_action(
-                    ui,
-                    if rates.is_empty() {
-                        p.speed_start
-                    } else {
-                        p.speed_retest
-                    },
-                    can_test,
-                ) {
-                    clashlite::session::send(Message::Bandwidth(Some((g.clone(), false))));
-                }
-                if c::compact(ui, p.speed_select, can_test) {
-                    clashlite::session::send(Message::Bandwidth(Some((g.clone(), true))));
+            } else {
+                for (name, rate) in &rates {
+                    ui.row()
+                        .w(Sizing::FILL)
+                        .gap(12.0)
+                        .items_center()
+                        .children(|ui| {
+                            ui.text((*name).clone())
+                                .w(140.0)
+                                .text_size(tokens::TEXT_SMALL)
+                                .font_medium()
+                                .text_color(pal.ink)
+                                .truncate();
+                            ui.container(Style::row().fill()).children(|ui| {
+                                let _ =
+                                    ui.progress((**rate as f64 / max_rate as f64).clamp(0.0, 1.0));
+                            });
+                            ui.text(clashlite::bandwidth::speed(**rate))
+                                .text_size(tokens::TEXT_SMALL)
+                                .font_semibold()
+                                .tabular_nums(true)
+                                .text_color(pal.ink);
+                        });
                 }
             }
-        });
+            if report.running && !report.message.is_empty() {
+                ui.text(report.message.clone())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+            }
+            c::divider(ui, pal);
+        }
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(10.0)
+            .items_center()
+            .children(|ui| {
+                ui.text(p.speed_quota_hint.to_owned())
+                    .text_size(tokens::TEXT_CAPTION)
+                    .text_color(pal.muted);
+                ui.spacer();
+                if let Some(g) = &group {
+                    let can_test = app.status.phase == Phase::Running && !app.status.testing();
+                    if !report.running && c::compact(ui, p.speed_select, can_test) {
+                        clashlite::session::send(Message::Bandwidth(Some((g.clone(), true))));
+                    }
+                    if report.running {
+                        if c::danger_action(ui, clashlite::i18n::t().common.stop, true) {
+                            clashlite::session::send(Message::Bandwidth(None));
+                        }
+                    } else if dark_action_btn(
+                        ui,
+                        pal,
+                        &mut app.assets,
+                        if rates.is_empty() {
+                            p.speed_start
+                        } else {
+                            p.speed_retest
+                        },
+                        None,
+                        can_test,
+                    ) {
+                        clashlite::session::send(Message::Bandwidth(Some((g.clone(), false))));
+                    }
+                }
+            });
     });
 }
 
@@ -1050,17 +1187,76 @@ fn render_diagnosis(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let d = &clashlite::i18n::t().diagnose;
     let (checks, running, open) =
         with_state(|s| (s.diagnosis.clone(), s.diagnosis_running, s.report_open));
-    ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
-        c::section_header(
-            ui,
-            pal,
-            p.diagnose_row_title,
-            Some(if checks.is_some() {
-                p.diagnose_done
+    let (icon_key, icon_svg, icon_color, headline) = if running {
+        (
+            "diag-activity",
+            include_str!("../../../assets/ui/activity.svg"),
+            pal.accent,
+            d.running.to_owned(),
+        )
+    } else if let Some(ref list) = checks {
+        let issues: Vec<_> = list
+            .iter()
+            .filter(|ck| {
+                matches!(
+                    ck.level,
+                    clashlite::diagnose::Level::Fail | clashlite::diagnose::Level::Warn
+                )
+            })
+            .collect();
+        if let Some(first) = issues
+            .iter()
+            .find(|ck| ck.level == clashlite::diagnose::Level::Fail)
+            .or(issues.first())
+        {
+            let text_out = if issues.len() > 1 {
+                format!(
+                    "{} · {}",
+                    first.name,
+                    p.diagnose_more_issues(issues.len() - 1)
+                )
             } else {
-                p.diagnose_summary
-            }),
-            |ui| {
+                first.name.to_owned()
+            };
+            let color = if first.level == clashlite::diagnose::Level::Fail {
+                pal.danger
+            } else {
+                pal.warn
+            };
+            ("diag-warn", ICON_WARN_TRIANGLE, color, text_out)
+        } else {
+            (
+                "diag-ok",
+                ICON_OK_CIRCLE,
+                pal.mint,
+                p.diagnose_all_ok.to_owned(),
+            )
+        }
+    } else {
+        (
+            "diag-idle",
+            include_str!("../../../assets/ui/activity.svg"),
+            pal.muted,
+            p.diagnose_idle_hint.to_owned(),
+        )
+    };
+    let status_bm = app.assets.bitmap(icon_key, icon_svg, 40, Some(icon_color));
+    panel_card(ui, pal, |ui| {
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(12.0)
+            .items_center()
+            .children(|ui| {
+                ui.row().fill().gap(12.0).items_center().children(|ui| {
+                    if let Some(bm) = &status_bm {
+                        ui.image(bm).size(20.0, 20.0).alt(headline.clone());
+                    }
+                    ui.text(headline.clone())
+                        .text_size(tokens::TEXT_BODY)
+                        .font_medium()
+                        .text_color(pal.ink)
+                        .truncate();
+                });
                 if c::primary_action(
                     ui,
                     if running {
@@ -1082,70 +1278,40 @@ fn render_diagnosis(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         s.diagnosis_pending = Some(rx);
                     });
                 }
-            },
-        );
-        ui.text(d.hint.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
+            });
         let Some(checks) = checks else {
-            ui.text(p.diagnose_idle_hint.to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
             return;
         };
-        let passes = checks
-            .iter()
-            .filter(|c| c.level == clashlite::diagnose::Level::Pass)
-            .count();
-        let warns = checks
-            .iter()
-            .filter(|c| c.level == clashlite::diagnose::Level::Warn)
-            .count();
-        let fails = checks
-            .iter()
-            .filter(|c| c.level == clashlite::diagnose::Level::Fail)
-            .count();
-        if warns == 0 && fails == 0 {
-            c::status_badge(ui, pal, p.diagnose_all_ok, pal.mint, true);
-        } else {
-            ui.text(format!(
-                "{} {} · {} {} · {} {}",
-                passes,
-                clashlite::diagnose::Level::Pass as u8,
-                warns,
-                clashlite::diagnose::Level::Warn as u8,
-                fails,
-                clashlite::diagnose::Level::Fail as u8,
-            ))
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        }
-        // Toggle detailed report.
-        if c::compact(
-            ui,
-            if open {
-                p.diagnose_hide_report
-            } else {
-                p.diagnose_view_report
-            },
-            true,
-        ) {
-            with_state(|s| s.report_open = !s.report_open);
-        }
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .children(|ui| {
+                if c::compact(
+                    ui,
+                    if open {
+                        p.diagnose_hide_report
+                    } else {
+                        p.diagnose_view_report
+                    },
+                    true,
+                ) {
+                    with_state(|s| s.report_open = !s.report_open);
+                }
+                if c::compact(ui, d.copy, true) {
+                    let report = clashlite::diagnose::report(
+                        &checks,
+                        clashlite::DISPLAY_VERSION,
+                        clashlite::subscriptions::now(),
+                    );
+                    ui.copy_text(report);
+                    app.notify(ToastLevel::Success, d.copied);
+                }
+            });
         if open {
             render_check_group(ui, pal, "Pass", &checks);
             render_check_group(ui, pal, "Warn", &checks);
             render_check_group(ui, pal, "Fail", &checks);
-        }
-        // Redacted report copy (states/counts only, never addresses).
-        if c::compact(ui, d.copy, true) {
-            let report = clashlite::diagnose::report(
-                &checks,
-                clashlite::DISPLAY_VERSION,
-                clashlite::subscriptions::now(),
-            );
-            ui.copy_text(report);
-            app.notify(ToastLevel::Success, d.copied);
         }
     });
 }

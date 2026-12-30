@@ -57,6 +57,36 @@ pub fn rasterize_svg(
     height_px: u32,
     tint: Option<[u8; 4]>,
 ) -> Option<Arc<RgbaBuffer>> {
+    rasterize_svg_inner(key, svg, width_px, height_px, tint, false)
+}
+
+/// Rasterizes `svg` covering `width_px` x `height_px` aligned to the right
+/// edge (equivalent to SVG `preserveAspectRatio="xMaxYMid slice"`).
+pub fn rasterize_svg_cover_right(
+    key: &str,
+    svg: &str,
+    width_px: u32,
+    height_px: u32,
+    tint: Option<[u8; 4]>,
+) -> Option<Arc<RgbaBuffer>> {
+    rasterize_svg_inner(
+        &format!("cover-r:{key}"),
+        svg,
+        width_px,
+        height_px,
+        tint,
+        true,
+    )
+}
+
+fn rasterize_svg_inner(
+    key: &str,
+    svg: &str,
+    width_px: u32,
+    height_px: u32,
+    tint: Option<[u8; 4]>,
+    cover_right: bool,
+) -> Option<Arc<RgbaBuffer>> {
     if width_px == 0 || height_px == 0 {
         return None;
     }
@@ -80,7 +110,13 @@ pub fn rasterize_svg(
         return Some(hit);
     }
 
-    let buffer = render_svg(svg, width_px, height_px, wants_tint.then_some(tint))?;
+    let buffer = render_svg(
+        svg,
+        width_px,
+        height_px,
+        wants_tint.then_some(tint),
+        cover_right,
+    )?;
     let arc = Arc::new(buffer);
     if let Ok(mut c) = cache().lock() {
         while c.map.len() >= CACHE_CAP {
@@ -102,6 +138,7 @@ fn render_svg(
     width_px: u32,
     height_px: u32,
     tint: Option<[u8; 4]>,
+    cover_right: bool,
 ) -> Option<RgbaBuffer> {
     let options = resvg::usvg::Options::default();
     let resolvers = resvg::usvg::Resolvers::default();
@@ -111,9 +148,17 @@ fn render_svg(
     if !(sw > 0.0 && sh > 0.0) {
         return None;
     }
-    let scale = (width_px as f32 / sw).min(height_px as f32 / sh);
-    let dx = (width_px as f32 - sw * scale) / 2.0;
-    let dy = (height_px as f32 - sh * scale) / 2.0;
+    let (scale, dx, dy) = if cover_right {
+        let scale = (width_px as f32 / sw).max(height_px as f32 / sh);
+        let dx = width_px as f32 - sw * scale;
+        let dy = (height_px as f32 - sh * scale) / 2.0;
+        (scale, dx, dy)
+    } else {
+        let scale = (width_px as f32 / sw).min(height_px as f32 / sh);
+        let dx = (width_px as f32 - sw * scale) / 2.0;
+        let dy = (height_px as f32 - sh * scale) / 2.0;
+        (scale, dx, dy)
+    };
     let transform = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width_px, height_px)?;
     resvg::render(&tree, transform, &mut pixmap.as_mut());
