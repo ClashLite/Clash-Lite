@@ -1186,13 +1186,20 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
                     app.notify(ToastLevel::Success, strings.common.saved);
                 }
             });
-            let want_relaunch = app.drafts.ui_engine_index == 0
-                && (app.status.prefs.ui_backend == UiBackend::Cpui
-                    || flag(app, "settings:engine_relaunch"));
-            if want_relaunch && c::primary_action(ui, basic.ui_engine_switch_now, true) {
-                set_store(app, "settings:engine_relaunch", "");
-                app.notify(ToastLevel::Success, basic.ui_engine_switch_now);
-                crate::relaunch_with_backend(app.dir.clone(), UiBackend::Nsh, Page::Settings);
+            // This CPUI process is the running frontend; offer the relaunch
+            // whenever the user selects NSH (the other renderer).
+            if app.drafts.ui_engine_index == 0 {
+                c::b4_row(ui, pal, "", None, |ui| {
+                    if c::primary_action(ui, basic.ui_engine_switch_now, true) {
+                        set_store(app, "settings:engine_relaunch", "");
+                        app.notify(ToastLevel::Success, basic.ui_engine_switch_now);
+                        crate::relaunch_with_backend(
+                            app.dir.clone(),
+                            UiBackend::Nsh,
+                            Page::Settings,
+                        );
+                    }
+                });
             }
 
             // Language dropdown.

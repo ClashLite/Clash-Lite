@@ -63,10 +63,14 @@ impl CpuiApp {
         let mut app = Self::for_test_with_status(status);
         app.dir = dir;
         app.page = page;
+        // A live CPUI window is running CPUI even when launched via `--ui cpui`
+        // while the saved preference is still NSH.
+        app.drafts.ui_engine_index = 1;
         let _ = visible;
         #[cfg(target_os = "macos")]
         {
-            app.helper_mode = clashlite::mac_lite::is_helper_process();
+            // Every macOS window process attaches to `clashlite-agent`.
+            app.helper_mode = true;
         }
         app
     }

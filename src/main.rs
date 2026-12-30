@@ -142,14 +142,17 @@ pub(crate) fn relaunch_with_backend(
         let _ = command.spawn();
     }
     #[cfg(target_os = "macos")]
-    if mac_lite::is_helper_process() {
-        // The agent keeps running; only this window/helper exits.
+    {
+        // Every macOS window process attaches to `clashlite-agent` as a helper;
+        // only this window exits so the agent, core, system proxy and TUN stay up.
         session::request_local_quit();
-        return;
     }
-    // Single-process platforms: graceful service quit releases the lock
-    // the relaunched process is waiting on.
-    session::send(service::Message::Quit);
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Single-process platforms: graceful service quit releases the lock
+        // the relaunched process is waiting on.
+        session::send(service::Message::Quit);
+    }
 }
 
 #[allow(unreachable_code)]
