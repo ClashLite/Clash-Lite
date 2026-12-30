@@ -264,6 +264,82 @@ fn content_width(ui: &Ui<'_>, app: &CpuiApp) -> f32 {
     (window_w - sidebar - 32.0).clamp(200.0, tokens::SETTINGS_MAX_W)
 }
 
+/// NSH `b4_row` (`src/ui/pages/settings.rs`): cardless setting row, 44px
+/// tall (54px with a subtitle), 5px vertical padding (8px with subtitle),
+/// 12px gap, label at TEXT_BODY Medium ([`c::row_label`]) over a muted
+/// TEXT_SMALL subtitle, control right-aligned.
+pub(super) fn setting_row(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    label: &str,
+    subtitle: Option<&str>,
+    control: impl FnOnce(&mut Ui<'_>),
+) {
+    let has_sub = subtitle.is_some_and(|s| !s.is_empty());
+    ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .min_h(if has_sub { 54.0 } else { 44.0 })
+            .py(if has_sub { 8.0 } else { 5.0 })
+            .gap(12.0)
+            .items_center()
+            .justify_between(),
+    )
+    .children(|ui| {
+        ui.column().fill().gap(2.0).children(|ui| {
+            c::row_label(ui, pal, label);
+            if let Some(sub) = subtitle.filter(|s| !s.is_empty()) {
+                ui.text(sub.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+            }
+        });
+        control(ui);
+    });
+}
+
+/// NSH `b4_toggle`: cardless toggle row with the same 44/54px + 5/8px
+/// vertical rhythm as [`setting_row`], `hover_fill` on hover, and the
+/// NSH-exact [`c::toggle`] track (40×22) at the trailing edge.
+pub(super) fn setting_toggle(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    label: &str,
+    detail: Option<&str>,
+    on: &mut bool,
+    enabled: bool,
+) -> bool {
+    let has_sub = detail.is_some_and(|s| !s.is_empty());
+    let mut container = ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .min_h(if has_sub { 54.0 } else { 44.0 })
+            .py(if has_sub { 8.0 } else { 5.0 })
+            .gap(16.0)
+            .rounded(tokens::CONTROL_RADIUS)
+            .items_center()
+            .justify_between(),
+    );
+    if enabled {
+        container = c::hover_fill_look(container, pal);
+    } else {
+        container = container.opacity(tokens::DISABLED_OPACITY);
+    }
+    let mut changed = false;
+    container.children(|ui| {
+        ui.column().fill().gap(2.0).children(|ui| {
+            c::row_label(ui, pal, label);
+            if let Some(sub) = detail.filter(|s| !s.is_empty()) {
+                ui.text(sub.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+            }
+        });
+        changed = c::toggle(ui, pal, label, on, enabled);
+    });
+    changed
+}
+
 #[allow(clippy::too_many_arguments)]
 fn section(
     ui: &mut Ui<'_>,
@@ -275,11 +351,44 @@ fn section(
     title: &str,
     right: impl FnOnce(&mut Ui<'_>, &mut CpuiApp),
 ) {
-    if !first {
-        c::divider(ui, pal);
-    }
-    // Own split layout (same geometry as `components::split_section`) so the
-    // left and right closures can both use `app` sequentially.
+    section_inner(ui, app, pal, width, first, false, icon, title, right);
+}
+
+/// [`section`] with the left title aligned near the top (NSH
+/// `split_section(.., align_top=true)` for 外观 / 备份， whose bodies start
+/// with tall preview/button content instead of a plain row).
+#[allow(clippy::too_many_arguments)]
+fn section_top(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    width: f32,
+    first: bool,
+    icon: &str,
+    title: &str,
+    right: impl FnOnce(&mut Ui<'_>, &mut CpuiApp),
+) {
+    section_inner(ui, app, pal, width, first, true, icon, title, right);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn section_inner(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    width: f32,
+    first: bool,
+    align_top: bool,
+    icon: &str,
+    title: &str,
+    right: impl FnOnce(&mut Ui<'_>, &mut CpuiApp),
+) {
+    // NSH `split_section` vertical rhythm: first group pt 12; later groups
+    // mt 16 + hairline + pt 16. Own split layout (same geometry as
+    // `components::split_section`) so the left and right closures can both
+    // use `app` sequentially. The right column packs rows at gap 2 (NSH
+    // body `gap(px(2.))`) so a full tab fits 1100×720 without half-clipped
+    // trailing rows.
     let left = |ui: &mut Ui<'_>, app: &mut CpuiApp| {
         ui.row().gap(8.0).items_center().children(|ui| {
             c::svg_icon(
@@ -287,33 +396,54 @@ fn section(
                 &mut app.assets,
                 &format!("settings-icon-{title}"),
                 icon,
-                18,
+                17,
                 Some(pal.muted),
             );
-            ui.text(title.to_owned())
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink)
-                .font_semibold();
+            c::section_label(ui, pal, title);
         });
     };
-    if width < 520.0 {
-        ui.column().gap(12.0).children(|ui| {
-            left(ui, app);
-            right(ui, app);
-        });
-    } else {
-        let left_w = (width * 0.22).clamp(118.0, 180.0);
-        ui.row()
+    ui.container(
+        Style::column()
             .w(Sizing::FILL)
-            .gap(16.0)
-            .items_start()
-            .children(|ui| {
-                ui.container(Style::column().w(left_w).gap(8.0).justify_start())
-                    .children(|ui| left(ui, app));
-                ui.container(Style::column().fill().gap(8.0))
-                    .children(|ui| right(ui, app));
-            });
-    }
+            .mt(if first { 0.0 } else { 16.0 }),
+    )
+    .children(|ui| {
+        if !first {
+            c::divider(ui, pal);
+        }
+        ui.container(
+            Style::column()
+                .w(Sizing::FILL)
+                .pt(if first { 12.0 } else { 16.0 }),
+        )
+        .children(|ui| {
+            if width < 520.0 {
+                ui.column().gap(8.0).children(|ui| {
+                    left(ui, app);
+                    ui.container(Style::column().w(Sizing::FILL).gap(2.0))
+                        .children(|ui| right(ui, app));
+                });
+            } else {
+                let left_w = (width * 0.22).clamp(118.0, 180.0);
+                ui.row()
+                    .w(Sizing::FILL)
+                    .gap(16.0)
+                    .items_start()
+                    .children(|ui| {
+                        ui.container(
+                            Style::column()
+                                .w(left_w)
+                                .gap(8.0)
+                                .justify_start()
+                                .pt(if align_top { 10.0 } else { 16.0 }),
+                        )
+                        .children(|ui| left(ui, app));
+                        ui.container(Style::column().fill().gap(2.0))
+                            .children(|ui| right(ui, app));
+                    });
+            }
+        });
+    });
 }
 
 fn subtle(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
@@ -378,7 +508,7 @@ fn modal(
             .items_center()
             .justify_between()
             .children(|ui| {
-                ui.heading(title.to_owned());
+                c::card_title(ui, pal, title);
                 if let Some(meta) = meta {
                     ui.text(meta.to_owned())
                         .text_size(tokens::TEXT_SMALL)
@@ -478,7 +608,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .pt(4.0)
         .pb(12.0)
         .children(|ui| {
-            ui.heading(strings.pages.settings.to_owned());
+            c::page_title(ui, pal, strings.pages.settings);
             let searching =
                 flag(app, "settings:search_open") || !app.drafts.settings_search.is_empty();
             if !searching {
@@ -487,7 +617,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         c::segmented_bar(
                             ui,
                             pal,
-                            strings.settings.tab_general,
+                            strings.pages.settings,
                             &mut app.settings_tab,
                             &tab_items,
                         );
@@ -506,25 +636,20 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     );
                 });
                 if app.drafts.settings_search.is_empty()
-                    && c::icon_button(ui, pal, "✕", strings.shell.search_settings, true, false)
+                    && c::icon_button(ui, pal, "✕", strings.common.close, true, false)
                 {
                     set_flag(app, "settings:search_open", false);
                 }
-            } else if let Some(bitmap) = app.assets.bitmap(
-                "search",
+            } else if c::circle_icon_button(
+                ui,
+                pal,
+                &mut app.assets,
+                "settings-search",
                 include_str!("../../../assets/ui/search.svg"),
-                32,
-                Some(pal.muted),
-            ) && ui
-                .button(strings.shell.search_settings.to_owned())
-                .ghost()
-                .small()
-                .icon(&bitmap)
-                .icon_only()
-                .aria_label(strings.shell.search_settings.to_owned())
-                .tooltip(strings.shell.search_settings.to_owned())
-                .clicked()
-            {
+                strings.shell.search_settings,
+                true,
+            ) {
+                // NSH `settings-search-open`: opens the header search field.
                 set_flag(app, "settings:search_open", true);
             }
         });
@@ -536,10 +661,12 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let viewport_h = (window_h - 170.0).max(200.0);
     ui.scroll().w(Sizing::FILL).h(viewport_h).children(|ui| {
         ui.container(
+            // Sections own their mt16/pt16 rhythm (see `section_inner`), so
+            // the tab body itself packs at gap 0 like NSH `tab_page`.
             Style::column()
                 .w(Sizing::FILL)
                 .max_w(tokens::SETTINGS_MAX_W)
-                .gap(20.0)
+                .gap(0.0)
                 .p(4.0),
         )
         .children(|ui| {
@@ -566,7 +693,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         // Align the footer with the right settings content column (NSH
         // `settings-dns-footer-bar`): same max-width track as the scroll
         // body, with the 22% left column as a spacer on wide pages.
-        ui.container(Style::row().w(Sizing::FILL).p(4.0))
+        // NSH `settings-dns-footer-bar`: py 12 (3) bottom breathing room so
+        // the flush/save row never sits flush against the window edge.
+        ui.container(Style::row().w(Sizing::FILL).px(4.0).pt(4.0).pb(12.0))
             .children(|ui| {
                 ui.container(
                     Style::column()
@@ -620,10 +749,7 @@ fn update_banner(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     )
     .children(|ui| {
         ui.column().fill().gap(2.0).children(|ui| {
-            ui.text(line.clone())
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink)
-                .font_semibold();
+            c::section_label(ui, pal, &line);
             subtle(ui, pal, u.title);
         });
         if c::primary_action(ui, action_label, true) {
@@ -862,10 +988,7 @@ fn search_results(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, query: &str
         strings.settings.tab_advanced,
         strings.settings.tab_about,
     ];
-    ui.text(strings.settings.search_results.to_owned())
-        .text_size(tokens::TEXT_BODY)
-        .text_color(pal.ink)
-        .font_semibold();
+    c::section_label(ui, pal, strings.settings.search_results);
     let mut hits = 0usize;
     let mut jump: Option<usize> = None;
     for entry in search_entries() {
@@ -924,7 +1047,7 @@ fn tab_advanced_extra(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
         include_str!("../../../assets/ui/activity.svg"),
         gt.probe_settings,
         |ui, app| {
-            c::b4_row(ui, pal, gt.probe_target, Some(at.probe_hint), |ui| {
+            setting_row(ui, pal, gt.probe_target, Some(at.probe_hint), |ui| {
                 let prefs = app.status.prefs;
                 let mut idx = clashlite::proxy::ProbeTarget::ALL
                     .iter()
@@ -942,7 +1065,7 @@ fn tab_advanced_extra(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
                     )));
                 }
             });
-            c::b4_row(ui, pal, gt.timeout, None, |ui| {
+            setting_row(ui, pal, gt.timeout, None, |ui| {
                 let prefs = app.status.prefs;
                 let mut idx = clashlite::proxy::PROBE_TIMEOUTS
                     .iter()
@@ -969,7 +1092,7 @@ fn tab_advanced_extra(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
         include_str!("../../../assets/ui/code.svg"),
         at.view_config,
         |ui, app| {
-            c::b4_row(ui, pal, at.view_config, Some(at.view_config_hint), |ui| {
+            setting_row(ui, pal, at.view_config, Some(at.view_config_hint), |ui| {
                 if c::action(ui, at.view_config_action, !app.status.yaml.is_empty()) {
                     let (tx, rx) = async_channel::bounded(1);
                     clashlite::session::send(Message::RenderConfig(tx));
@@ -987,7 +1110,7 @@ fn tab_advanced_extra(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
         ICON_REFRESH,
         strings.settings.section_reset,
         |ui, app| {
-            c::b4_row(ui, pal, at.reset, Some(at.reset_hint), |ui| {
+            setting_row(ui, pal, at.reset, Some(at.reset_hint), |ui| {
                 if c::danger_action(ui, at.reset_action, settled) {
                     set_flag(app, "settings:reset_confirm", true);
                 }
@@ -1066,7 +1189,8 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
     let strings = clashlite::i18n::t();
     let st = &strings.settings;
     let basic = &st.basic;
-    section(
+    // NSH appearance uses align_top (pt 10 under the tall theme cards).
+    section_top(
         ui,
         app,
         pal,
@@ -1162,7 +1286,7 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
             accent_control(ui, app, pal);
 
             // UI engine segmented + immediate switch.
-            c::b4_row(ui, pal, basic.ui_engine, Some(basic.ui_engine_hint), |ui| {
+            setting_row(ui, pal, basic.ui_engine, Some(basic.ui_engine_hint), |ui| {
                 let items = [ids::UI_ENGINE_NSH_LABEL, ids::UI_ENGINE_CPUI_LABEL];
                 let changed = c::segmented_bar(
                     ui,
@@ -1189,7 +1313,7 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
             // This CPUI process is the running frontend; offer the relaunch
             // whenever the user selects NSH (the other renderer).
             if app.drafts.ui_engine_index == 0 {
-                c::b4_row(ui, pal, "", None, |ui| {
+                setting_row(ui, pal, "", None, |ui| {
                     if c::primary_action(ui, basic.ui_engine_switch_now, true) {
                         set_store(app, "settings:engine_relaunch", "");
                         app.notify(ToastLevel::Success, basic.ui_engine_switch_now);
@@ -1203,7 +1327,7 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
             }
 
             // Language dropdown.
-            c::b4_row(ui, pal, strings.language.title, None, |ui| {
+            setting_row(ui, pal, strings.language.title, None, |ui| {
                 let mut all = vec![clashlite::i18n::Language::SYSTEM];
                 all.extend(
                     clashlite::i18n::languages()
@@ -1233,8 +1357,10 @@ fn accent_control(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let basic = &strings.settings.basic;
     let current = app.status.prefs.accent;
+    // Exact shared presets (`preferences::ACCENT_PRESETS`, the same RGBs NSH
+    // renders) — no CPUI-local accent colors.
     let active_rgb = current.unwrap_or(clashlite::preferences::ACCENT_PRESETS[0]);
-    c::b4_row(ui, pal, basic.accent, None, |ui| {
+    setting_row(ui, pal, basic.accent, None, |ui| {
         ui.row()
             .w(Sizing::FILL)
             .gap(8.0)
@@ -1507,7 +1633,7 @@ fn startup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
             } else {
                 st.startup.silent_hint
             };
-            c::b4_row(
+            setting_row(
                 ui,
                 pal,
                 st.startup.window_display,
@@ -1531,7 +1657,7 @@ fn startup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
             } else {
                 st.startup.default_open
             };
-            c::b4_row(ui, pal, page_label, None, |ui| {
+            setting_row(ui, pal, page_label, None, |ui| {
                 let labels = [
                     strings.pages.home,
                     strings.pages.proxy,
@@ -1585,7 +1711,7 @@ fn startup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
             // (Signal::None), which is permanent in preview rendering.
             let login_known = !app.preview && !get_store(app, "settings:login_state").is_empty();
             let mut login_on = get_store(app, "settings:login_state") == "1";
-            if c::b4_toggle(ui, pal, sys.login, None, &mut login_on, login_known) {
+            if setting_toggle(ui, pal, sys.login, None, &mut login_on, login_known) {
                 if set_login(login_on) {
                     set_store(
                         app,
@@ -1606,7 +1732,7 @@ fn startup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
             }
 
             let mut startup_proxy = app.status.prefs.startup_proxy;
-            if c::b4_toggle(
+            if setting_toggle(
                 ui,
                 pal,
                 sys.startup_proxy,
@@ -1620,13 +1746,13 @@ fn startup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
             #[cfg(target_os = "macos")]
             {
                 let mut dock = app.status.prefs.keep_in_dock;
-                if c::b4_toggle(ui, pal, st.basic.dock_icon, None, &mut dock, true) {
+                if setting_toggle(ui, pal, st.basic.dock_icon, None, &mut dock, true) {
                     clashlite::session::send(Message::Set(Change::KeepInDock(dock)));
                 }
             }
 
             let mut auto_restart = app.status.prefs.auto_restart;
-            if c::b4_toggle(
+            if setting_toggle(
                 ui,
                 pal,
                 sys.auto_restart,
@@ -1640,7 +1766,7 @@ fn startup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
             #[cfg(windows)]
             {
                 use clashlite::preferences::EnvType;
-                c::b4_row(
+                setting_row(
                     ui,
                     pal,
                     st.network.env_type,
@@ -1760,7 +1886,7 @@ fn shortcuts_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f
                 st.basic.shortcuts_hint
             };
             let mut enabled = app.status.prefs.global_shortcuts;
-            if c::b4_toggle(ui, pal, st.basic.shortcuts, Some(hint), &mut enabled, true) {
+            if setting_toggle(ui, pal, st.basic.shortcuts, Some(hint), &mut enabled, true) {
                 clashlite::session::send(Message::Set(Change::GlobalShortcuts(enabled)));
             }
             if !app.status.prefs.global_shortcuts {
@@ -1775,7 +1901,7 @@ fn shortcuts_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f
                     set_store(app, &key, value);
                 }
                 let mut text = get_store(app, &key);
-                c::b4_row(ui, pal, label, None, |ui| {
+                setting_row(ui, pal, label, None, |ui| {
                     ui.row().gap(8.0).items_center().children(|ui| {
                         ui.container(Style::row().w(150.0)).children(|ui| {
                             if c::field(ui, pal, &mut text, sc.placeholder, false) {
@@ -1865,9 +1991,7 @@ fn bypass_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                 .items_center()
                 .justify_between()
                 .children(|ui| {
-                    ui.text(n.bypass.to_owned())
-                        .text_size(tokens::TEXT_BODY)
-                        .text_color(pal.ink);
+                    c::row_label(ui, pal, n.bypass);
                     ui.text(format!(
                         "{} / 64",
                         bypass_entry_count(&app.drafts.bypass_text)
@@ -1943,7 +2067,7 @@ fn ports_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, 
     section(ui, app, pal, width, first, ICON_LINK, n.ports, |ui, app| {
         port_row(ui, app, pal);
         let mut fallback = app.status.prefs.fallback;
-        if c::b4_toggle(
+        if setting_toggle(
             ui,
             pal,
             n.fallback,
@@ -1975,7 +2099,7 @@ fn port_row(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .map(|p| p.to_string())
         .unwrap_or_else(|| saved_text.clone());
 
-    c::b4_row(ui, pal, n.port, None, |ui| {
+    setting_row(ui, pal, n.port, None, |ui| {
         ui.row().gap(8.0).items_center().children(|ui| {
             let items = [
                 (0usize, n.follow_profile.to_owned()),
@@ -2105,7 +2229,7 @@ fn lan_row(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         lan.off.to_owned()
     };
     let mut value = on;
-    if c::b4_toggle(
+    if setting_toggle(
         ui,
         pal,
         n.allow_lan,
@@ -2155,11 +2279,11 @@ fn traffic_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
         |ui, app| {
             let ready = !app.status.library.busy && app.status.phase != Phase::Starting;
             let mut ipv6 = app.status.prefs.ipv6;
-            if c::b4_toggle(ui, pal, n.ipv6, Some(n.ipv6_hint), &mut ipv6, ready) {
+            if setting_toggle(ui, pal, n.ipv6, Some(n.ipv6_hint), &mut ipv6, ready) {
                 clashlite::session::send(Message::Set(Change::Ipv6(ipv6)));
             }
             let mut sniffer = app.status.prefs.sniffer;
-            if c::b4_toggle(
+            if setting_toggle(
                 ui,
                 pal,
                 n.sniffer,
@@ -2194,7 +2318,7 @@ fn security_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f3
         strings.settings.security.title,
         |ui, app| {
             let mut fail_closed = app.status.prefs.fail_closed;
-            if c::b4_toggle(
+            if setting_toggle(
                 ui,
                 pal,
                 sys.fail_closed,
@@ -2240,7 +2364,7 @@ fn security_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f3
                     sys.vault_linux
                 };
                 let mut vault_on = enabled;
-                if c::b4_toggle(ui, pal, sys.vault, Some(hint), &mut vault_on, !busy) {
+                if setting_toggle(ui, pal, sys.vault, Some(hint), &mut vault_on, !busy) {
                     if !vault_on {
                         set_store(app, "settings:confirm_vault_off", "1");
                     } else if !enabled {
@@ -2279,9 +2403,7 @@ fn dns_field_header(ui: &mut Ui<'_>, pal: &Palette, label: &str, right: String) 
         .items_center()
         .justify_between()
         .children(|ui| {
-            ui.text(label.to_owned())
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink);
+            c::row_label(ui, pal, label);
             ui.text(right)
                 .text_size(tokens::TEXT_SMALL)
                 .text_color(pal.muted);
@@ -2307,7 +2429,7 @@ fn dns_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                 2 => d.custom_hint,
                 _ => d.follow_hint,
             };
-            c::b4_row(ui, pal, d.mode, None, |ui| {
+            setting_row(ui, pal, d.mode, None, |ui| {
                 let items = [d.mode_follow, sys.secure_dns, d.mode_custom];
                 if c::segmented_bar(ui, pal, d.mode, &mut app.drafts.dns_mode, &items) {
                     set_store(app, "settings:dns_error", "");
@@ -2383,7 +2505,7 @@ fn dns_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
 
                 if clashlite::dns::FAKE_IP_SUPPORTED {
                     let mut fake_ip = flag(app, "settings:dns_fake_ip");
-                    if c::b4_toggle(
+                    if setting_toggle(
                         ui,
                         pal,
                         d.fake_ip,
@@ -2781,7 +2903,8 @@ const BACKUP_RESTORE_KEY: &str = "settings-backup-restore";
 fn backup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, first: bool) {
     let b = &clashlite::i18n::t().files.backup;
     let strings = clashlite::i18n::t();
-    section(
+    // NSH backup uses align_top (pt 10).
+    section_top(
         ui,
         app,
         pal,
@@ -2841,7 +2964,7 @@ fn backup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                 set_store(app, "settings:backup_links", "0");
             }
             let mut links = flag(app, "settings:backup_links");
-            if c::b4_toggle(ui, pal, b.links, None, &mut links, ready) {
+            if setting_toggle(ui, pal, b.links, None, &mut links, ready) {
                 set_flag(app, "settings:backup_links", links);
             }
             ui.row().gap(8.0).children(|ui| {
@@ -2944,7 +3067,7 @@ fn folders_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
                         ft.portable_hint(&clashlite::session::data_dir().display().to_string())
                     };
                     let mut on = active;
-                    if c::b4_toggle(
+                    if setting_toggle(
                         ui,
                         pal,
                         ft.portable,
@@ -3025,7 +3148,7 @@ fn geo_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                 .filter(|u| !u.is_empty())
                 .cloned()
                 .collect();
-            c::b4_row(ui, pal, "GeoSite & GeoIP", Some(g.hint), |ui| {
+            setting_row(ui, pal, "GeoSite & GeoIP", Some(g.hint), |ui| {
                 // Top-right single line, never wrapped/truncated (NSH):
                 // reserve the full text width so the hint column cannot
                 // squeeze it into an ellipsis.
@@ -3037,7 +3160,7 @@ fn geo_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                             .truncate();
                     });
             });
-            c::b4_row(ui, pal, g.schedule, None, |ui| {
+            setting_row(ui, pal, g.schedule, None, |ui| {
                 let days = [0u8, 1, 7, 30];
                 let labels = [g.off, g.daily, g.weekly, g.monthly];
                 let mut idx = days
@@ -3110,7 +3233,7 @@ fn reset_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, 
         strings.settings.section_reset,
         |ui, app| {
             let settled = !app.status.library.busy && app.status.phase != Phase::Starting;
-            c::b4_row(ui, pal, at.reset, Some(at.reset_hint), |ui| {
+            setting_row(ui, pal, at.reset, Some(at.reset_hint), |ui| {
                 if c::danger_action(ui, at.reset_action, settled) {
                     set_store(app, "settings:confirm_reset", "1");
                 }
@@ -3222,16 +3345,26 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
         CheckVisual::Error => (u.retry, true),
     };
 
+    // NSH `about_hero`: pt 6 / pb 18, text column flexes (min 240) beside a
+    // flex-1 scene (min 240, h 150). Capping the illustration at 360px
+    // keeps the version + tagline on one line at 1100px window width.
     if width < 560.0 {
-        ui.column().w(Sizing::FILL).gap(16.0).children(|ui| {
-            about_hero_text(ui, app, pal, &version_line, label, enabled, visual);
-            scene_image(ui, app, "about-scene", scene, 320.0, 150.0);
-        });
+        ui.column()
+            .w(Sizing::FILL)
+            .gap(16.0)
+            .pt(6.0)
+            .pb(18.0)
+            .children(|ui| {
+                about_hero_text(ui, app, pal, &version_line, label, enabled, visual);
+                scene_image(ui, app, "about-scene", scene, 320.0, 150.0);
+            });
     } else {
         ui.row()
             .w(Sizing::FILL)
             .gap(20.0)
             .items_center()
+            .pt(6.0)
+            .pb(18.0)
             .children(|ui| {
                 ui.container(Style::column().fill().gap(8.0))
                     .children(|ui| {
@@ -3242,7 +3375,7 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
                     app,
                     "about-scene",
                     scene,
-                    (width - 300.0).max(280.0),
+                    (width * 0.48).clamp(240.0, 360.0),
                     150.0,
                 );
             });
@@ -3263,11 +3396,12 @@ fn about_hero_text(
         ui.text("Clash Lite".to_owned())
             .text_size(22.0)
             .text_color(pal.ink)
-            .font_semibold();
+            .font_bold();
     });
     ui.text(version_line.to_owned())
         .text_size(tokens::TEXT_SMALL)
-        .text_color(pal.muted);
+        .text_color(pal.muted)
+        .truncate();
     if c::primary_action(ui, &format!("↻ {label}"), enabled) {
         match visual {
             CheckVisual::Idle | CheckVisual::Error => {
@@ -3340,16 +3474,18 @@ fn about_info_sections(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width:
                         // NSH project links: muted medium label + arrow at
                         // rest, on a visible hover pill (hover_fill).
                         let mut clicked = false;
-                        ui.container(
-                            Style::row()
-                                .h(32.0)
-                                .px(10.0)
-                                .gap(5.0)
-                                .items_center()
-                                .justify_center()
-                                .rounded(tokens::CONTROL_RADIUS),
+                        c::hover_fill_look(
+                            ui.container(
+                                Style::row()
+                                    .h(32.0)
+                                    .px(10.0)
+                                    .gap(5.0)
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(tokens::CONTROL_RADIUS),
+                            ),
+                            pal,
                         )
-                        .hover(|s| s.bg(pal.hover_fill))
                         .children(|ui| {
                             ui.text(format!("{label} ↗"))
                                 .text_size(13.0)
