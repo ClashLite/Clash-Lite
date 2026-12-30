@@ -392,58 +392,57 @@ fn release_notes(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, notes: &str)
             .px(24.0)
             .pb(16.0)
             .children(|ui| {
-            for (n, (heading, detail)) in items.iter().enumerate() {
-                let detail = common
-                    .and_then(|s| detail.strip_suffix(*s))
-                    .unwrap_or(detail)
-                    .trim_end();
-                let (icon, label) = note_heading(heading.unwrap_or_default());
-                let open = expanded == Some(n);
-                let expandable = !detail.is_empty();
-                if n > 0 {
-                    c::divider(ui, pal);
-                }
-                ui.row()
-                    .w(Sizing::FILL)
-                    .gap(12.0)
-                    .items_center()
-                    .children(|ui| {
-                        ui.container(
-                            Style::row()
-                                .w(36.0)
-                                .h(36.0)
-                                .rounded(tokens::SUBCARD_RADIUS)
-                                .bg(pal.control)
-                                .items_center()
-                                .justify_center(),
-                        )
+                for (n, (heading, detail)) in items.iter().enumerate() {
+                    let detail = common
+                        .and_then(|s| detail.strip_suffix(*s))
+                        .unwrap_or(detail)
+                        .trim_end();
+                    let (icon, label) = note_heading(heading.unwrap_or_default());
+                    let open = expanded == Some(n);
+                    let expandable = !detail.is_empty();
+                    if n > 0 {
+                        c::divider(ui, pal);
+                    }
+                    ui.row()
+                        .w(Sizing::FILL)
+                        .gap(12.0)
+                        .items_center()
                         .children(|ui| {
-                            ui.text(icon.to_owned())
-                                .text_size(tokens::TEXT_BODY)
-                                .text_color(pal.muted);
-                        });
-                        ui.column().fill().gap(2.0).children(|ui| {
-                            if heading.is_some() {
-                                ui.text(label.to_owned())
+                            ui.container(
+                                Style::row()
+                                    .w(36.0)
+                                    .h(36.0)
+                                    .rounded(tokens::SUBCARD_RADIUS)
+                                    .bg(pal.control)
+                                    .items_center()
+                                    .justify_center(),
+                            )
+                            .children(|ui| {
+                                ui.text(icon.to_owned())
                                     .text_size(tokens::TEXT_BODY)
-                            }
-                            if expandable && open {
-                                ui.text(detail.to_owned())
-                                    .text_size(tokens::TEXT_SMALL)
                                     .text_color(pal.muted);
-                            } else if expandable {
-                                ui.text(detail.to_owned())
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .text_color(pal.muted)
-                                    .truncate();
+                            });
+                            ui.column().fill().gap(2.0).children(|ui| {
+                                if heading.is_some() {
+                                    c::row_label(ui, pal, label);
+                                }
+                                if expandable && open {
+                                    ui.text(detail.to_owned())
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .text_color(pal.muted);
+                                } else if expandable {
+                                    ui.text(detail.to_owned())
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .text_color(pal.muted)
+                                        .truncate();
+                                }
+                            });
+                            if expandable && c::icon_button(ui, pal, "›", label, true, open) {
+                                toggle = Some(n);
                             }
                         });
-                        if expandable && c::icon_button(ui, pal, "›", label, true, open) {
-                            toggle = Some(n);
-                        }
-                    });
-            }
-        });
+                }
+            });
     });
     if let Some(n) = toggle {
         let next = if expanded == Some(n) {
@@ -500,7 +499,32 @@ fn version_header(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, pkg: &Packa
 /// header / notes / footer own their insets (the footer is an edge-to-edge
 /// `control` band), instead of the padded `overlay_panel` shell.
 fn modal(ui: &mut Ui<'_>, pal: &Palette, max_w: f32, content: impl FnOnce(&mut Ui<'_>)) {
-    c::overlay_panel(ui, pal, max_w, content);
+    let (ww, wh) = ui.window_size();
+    let panel_w = max_w.min((ww - 32.0).max(240.0));
+    let max_h = (wh - 32.0).max(200.0);
+    ui.overlay(Place::Fill)
+        .w(Sizing::FILL)
+        .h(Sizing::FILL)
+        .bg(Color::hex(0x000000).alpha(0.47))
+        .items_center()
+        .justify_center()
+        .p(16.0)
+        .children(|ui| {
+            ui.container(
+                Style::column()
+                    .w(panel_w)
+                    .max_h(max_h)
+                    .rounded(tokens::CARD_RADIUS)
+                    .bg(pal.surface)
+                    .border(1.0, pal.edge)
+                    .overflow_hidden(),
+            )
+            .children(|ui| {
+                ui.scroll().w(Sizing::FILL).max_h(max_h).children(|ui| {
+                    ui.column().w(Sizing::FILL).children(content);
+                });
+            });
+        });
 }
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
@@ -574,16 +598,20 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         if let Some(pkg) = &pkg {
             version_header(ui, app, pal, pkg);
         } else {
-            ui.heading(u.title.to_owned());
-            if failed {
-                ui.text(update_label(&state))
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.danger);
-            } else {
-                ui.text(update_label(&state))
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            }
+            // NSH fallback header: p20, gap 4, card title + status line.
+            ui.container(Style::column().w(Sizing::FILL).gap(4.0).p(20.0))
+                .children(|ui| {
+                    c::card_title(ui, pal, u.title);
+                    if failed {
+                        ui.text(update_label(&state))
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.danger);
+                    } else {
+                        ui.text(update_label(&state))
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted);
+                    }
+                });
         }
 
         if let Some(pkg) = &pkg
@@ -595,97 +623,111 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 
         c::divider(ui, pal);
 
-        // Status block above the footer buttons.
-        match state.as_ref() {
-            State::Available(_) => {
-                c::b4_row(ui, pal, u.mirror, None, |ui| {
-                    mirror_control(ui, app, pal);
-                });
-            }
-            State::Downloading {
-                received,
-                speed,
-                package,
-                retries,
-                port,
-            } => {
-                network_route = Some(route(*retries, *port, mirror));
-                progress_bar(ui, pal, *received, *speed, package);
-            }
-            State::Ready(pkg) => {
-                if let Some((hint, _)) = installer(pkg) {
-                    ui.text(hint.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
+        // NSH footer band: `control` fill, px 24 / py 20, gap 12 — status
+        // block above the right-aligned download-bar buttons.
+        ui.container(
+            Style::column()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .bg(pal.control)
+                .px(24.0)
+                .py(20.0),
+        )
+        .children(|ui| {
+            // Status block above the footer buttons.
+            match state.as_ref() {
+                State::Available(_) => {
+                    setting_row(ui, pal, u.mirror, None, |ui| {
+                        mirror_control(ui, app, pal);
+                    });
                 }
+                State::Downloading {
+                    received,
+                    speed,
+                    package,
+                    retries,
+                    port,
+                } => {
+                    network_route = Some(route(*retries, *port, mirror));
+                    progress_bar(ui, pal, *received, *speed, package);
+                }
+                State::Ready(pkg) => {
+                    if let Some((hint, _)) = installer(pkg) {
+                        ui.text(hint.to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
 
-        ui.row()
-            .w(Sizing::FILL)
-            .gap(8.0)
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                if let Some(route) = &network_route {
-                    ui.text(route.clone())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                } else {
-                    ui.container(Style::row().fill()).children(|_| {});
-                }
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if matches!(state.as_ref(), State::Checking)
-                        && c::action(ui, clashlite::i18n::t().common.close, true)
-                    {
-                        close(app);
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    if let Some(route) = &network_route {
+                        c::muted_caption(ui, pal, &format!("⑂ {route}"));
+                    } else {
+                        ui.container(Style::row().fill()).children(|_| {});
                     }
-                    match state.as_ref() {
-                        State::Available(_) => {
-                            if c::action(ui, u.later, true) {
-                                close(app);
-                            }
-                            if c::primary_action(ui, u.download, true) {
-                                clashlite::session::send(Message::Update(UpdateAction::Download));
-                            }
+                    ui.row().gap(8.0).justify_end().children(|ui| {
+                        if matches!(state.as_ref(), State::Checking)
+                            && c::action(ui, clashlite::i18n::t().common.close, true)
+                        {
+                            close(app);
                         }
-                        State::Downloading { .. } => {
-                            if c::danger_action(ui, u.cancel_download, true) {
-                                clashlite::session::send(Message::Update(UpdateAction::Cancel));
+                        match state.as_ref() {
+                            State::Available(_) => {
+                                if c::action(ui, u.later, true) {
+                                    close(app);
+                                }
+                                if c::primary_action(ui, u.download, true) {
+                                    clashlite::session::send(Message::Update(
+                                        UpdateAction::Download,
+                                    ));
+                                }
                             }
-                            if c::primary_action(ui, u.background, true) {
-                                close(app);
+                            State::Downloading { .. } => {
+                                if c::action(ui, u.cancel_download, true) {
+                                    clashlite::session::send(Message::Update(UpdateAction::Cancel));
+                                }
+                                if c::primary_action(ui, u.background, true) {
+                                    close(app);
+                                }
                             }
+                            State::Verifying(_) => {
+                                if c::action(ui, u.background, true) {
+                                    close(app);
+                                }
+                            }
+                            State::Ready(pkg) => {
+                                if c::action(ui, u.later, true) {
+                                    close(app);
+                                }
+                                if c::action(ui, u.open_folder, true) {
+                                    clashlite::session::send(Message::Update(UpdateAction::Open));
+                                }
+                                if let Some((_, label)) = installer(pkg)
+                                    && c::primary_action(ui, label, true)
+                                {
+                                    install();
+                                    app.drafts.close_dialog();
+                                }
+                            }
+                            State::Missing(_) | State::Failed(_) => {
+                                if c::action(ui, clashlite::i18n::t().common.close, true) {
+                                    close(app);
+                                }
+                                if c::primary_action(ui, u.retry, true) {
+                                    clashlite::session::send(Message::Update(UpdateAction::Check));
+                                }
+                            }
+                            _ => {}
                         }
-                        State::Verifying(_) => {
-                            if c::primary_action(ui, u.background, true) {
-                                close(app);
-                            }
-                        }
-                        State::Ready(pkg) => {
-                            if c::action(ui, u.later, true) {
-                                close(app);
-                            }
-                            if c::action(ui, u.open_folder, true) {
-                                clashlite::session::send(Message::Update(UpdateAction::Open));
-                            }
-                            if let Some((_, label)) = installer(pkg)
-                                && c::primary_action(ui, label, true)
-                            {
-                                install();
-                                app.drafts.close_dialog();
-                            }
-                        }
-                        State::Missing(_) | State::Failed(_) => {
-                            if c::primary_action(ui, u.retry, true) {
-                                clashlite::session::send(Message::Update(UpdateAction::Check));
-                            }
-                        }
-                        _ => {}
-                    }
+                    });
                 });
-            });
         });
     });
 }
