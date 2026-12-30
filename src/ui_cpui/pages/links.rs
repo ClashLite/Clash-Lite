@@ -4,14 +4,14 @@
 
 use crate::ui_cpui::CpuiApp;
 use crate::ui_cpui::components as c;
-use crate::ui_cpui::theme::Palette;
+use crate::ui_cpui::theme::{Palette, weight_medium, weight_semibold};
 use crate::ui_cpui::toast::ToastLevel;
 use crate::ui_shared::tokens;
 use clashlite::connections::Flow;
 use clashlite::service::{Message, Phase};
 use cpui::{
-    Color, ColorStop, FillRule, GradientShape, LineCap, LineJoin, Path, Rect, Sizing, StrokeStyle,
-    Style, Ui,
+    Color, ColorStop, FillRule, GradientShape, LineCap, LineJoin, Path, Place, Rect, Sizing,
+    StrokeStyle, Style, Ui,
 };
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -22,6 +22,9 @@ struct LinksState {
     frozen: Option<Vec<Flow>>,
     sort: usize, // 0 default, 1 down, 2 up, 3 down-rate, 4 up-rate
     desc: bool,
+    detail_for: Option<String>,
+    chain_expanded: bool,
+    copied_key: Option<String>,
 }
 
 thread_local! {
@@ -861,214 +864,1005 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     }
 }
 
-fn copy_row(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, label: &str, value: &str) {
-    let l = &clashlite::i18n::t().links;
-    ui.row().gap(8.0).items_center().children(|ui| {
-        c::b4_info_row(ui, pal, label, value);
-        if c::compact(ui, "⧉", !value.is_empty()) {
-            ui.copy_text(value.to_owned());
-            app.notify(ToastLevel::Success, l.copied);
+const ICON_COPY: &str = include_str!("../../../assets/ui/copy.svg");
+const ICON_CLOSE: &str = include_str!("../../../assets/ui/window-close.svg");
+const ICON_LAPTOP: &str = include_str!("../../../assets/ui/laptop.svg");
+const ICON_LAYERS: &str = include_str!("../../../assets/ui/layers.svg");
+const ICON_ARROW_RIGHT: &str = include_str!("../../../assets/ui/arrow-right.svg");
+const ICON_EARTH: &str = include_str!("../../../assets/ui/earth.svg");
+const ICON_ARROW_DOWN_LINE: &str = include_str!("../../../assets/ui/arrow-down-line.svg");
+const ICON_ARROW_UP_LINE: &str = include_str!("../../../assets/ui/arrow-up-line.svg");
+const ICON_CLOCK: &str = include_str!("../../../assets/ui/clock.svg");
+const ICON_UNLINK: &str = include_str!("../../../assets/ui/unlink.svg");
+const ICON_CHEVRON_DOWN: &str = include_str!("../../../assets/ui/chevron-down.svg");
+
+/// NSH detail geometry (`src/ui/pages/links/detail.rs`).
+const MODAL_MAX_W: f32 = 600.;
+const MODAL_RADIUS: f32 = 16.;
+const MODAL_PAD: f32 = 22.;
+const MODAL_GAP: f32 = 18.;
+const LABEL_COL_W: f32 = 76.;
+const COPY_BTN_W: f32 = 28.;
+const ICON_BOX: f32 = 46.;
+const NODE_CIRCLE_H: f32 = 42.;
+const NODE_CIRCLE_V: f32 = 30.;
+
+fn detail_icon(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    key: &str,
+    svg: &str,
+    size: f32,
+    color: Color,
+    alt: &str,
+) {
+    let raster = ((size * 2.0) as u32).max(1);
+    match app.assets.bitmap(key, svg, raster, Some(color)) {
+        Some(b) => {
+            ui.image(&b).size(size, size).alt(alt.to_owned());
         }
+        None => {
+            ui.text(alt.to_owned()).text_size(size).text_color(color);
+        }
+    }
+}
+
+fn split_bytes(n: u64) -> (String, String) {
+    match bytes(n).split_once(' ') {
+        Some((num, unit)) => (num.to_owned(), unit.to_owned()),
+        None => (bytes(n), String::new()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ChainNode {
+    Local,
+    Group(String),
+    Exit {
+        name: String,
+        region: Option<String>,
+    },
+    Direct,
+    Reject(String),
+    Collapsed {
+        count: usize,
+        hidden: Vec<String>,
+    },
+}
+
+fn parse_chain_hops(chain: &str) -> Vec<ChainNode> {
+    let trimmed = chain.trim();
+    if trimmed.is_empty() {
+        return vec![ChainNode::Local];
+    }
+    if is_direct(trimmed) {
+        return vec![ChainNode::Local, ChainNode::Direct];
+    }
+    let hops: Vec<&str> = trimmed
+        .split(" → ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if hops.is_empty() {
+        return vec![ChainNode::Local];
+    }
+    let mut nodes = Vec::with_capacity(hops.len() + 1);
+    nodes.push(ChainNode::Local);
+    let last_idx = hops.len() - 1;
+    for (idx, hop) in hops.into_iter().enumerate() {
+        if idx == last_idx {
+            if hop.eq_ignore_ascii_case("DIRECT") {
+                nodes.push(ChainNode::Direct);
+            } else if hop.eq_ignore_ascii_case("REJECT") {
+                nodes.push(ChainNode::Reject(hop.to_owned()));
+            } else {
+                nodes.push(ChainNode::Exit {
+                    name: hop.to_owned(),
+                    region: clashlite::regions::region(hop),
+                });
+            }
+        } else {
+            nodes.push(ChainNode::Group(hop.to_owned()));
+        }
+    }
+    nodes
+}
+
+fn collapse_chain_nodes(nodes: &[ChainNode], expanded: bool) -> Vec<ChainNode> {
+    if expanded || nodes.len() <= 4 {
+        return nodes.to_vec();
+    }
+    let hidden: Vec<String> = nodes[2..nodes.len() - 1]
+        .iter()
+        .map(|n| match n {
+            ChainNode::Group(name) | ChainNode::Reject(name) | ChainNode::Exit { name, .. } => {
+                name.clone()
+            }
+            ChainNode::Local => clashlite::i18n::t().links.local_device.to_owned(),
+            ChainNode::Direct => clashlite::i18n::t().links.direct.to_owned(),
+            ChainNode::Collapsed { .. } => String::new(),
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    if hidden.is_empty() {
+        return nodes.to_vec();
+    }
+    vec![
+        nodes[0].clone(),
+        nodes[1].clone(),
+        ChainNode::Collapsed {
+            count: hidden.len(),
+            hidden,
+        },
+        nodes[nodes.len() - 1].clone(),
+    ]
+}
+
+fn chain_node_label(node: &ChainNode) -> String {
+    let l = &clashlite::i18n::t().links;
+    match node {
+        ChainNode::Local => l.local_device.to_owned(),
+        ChainNode::Direct => l.direct.to_owned(),
+        ChainNode::Group(name) | ChainNode::Reject(name) | ChainNode::Exit { name, .. } => {
+            name.clone()
+        }
+        ChainNode::Collapsed { .. } => String::new(),
+    }
+}
+
+/// NSH `copy_icon_button`: 26x26, CONTROL_RADIUS-2 corners, 14px copy
+/// glyph (mint while the copied state is held, muted otherwise).
+fn copy_icon_button(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    key: &str,
+    raw_value: &str,
+    a11y_label: &str,
+    copied_key: &Option<String>,
+) -> bool {
+    let copied = copied_key.as_deref() == Some(key);
+    let mut clicked = false;
+    let style = Style::row()
+        .w(26.0)
+        .h(26.0)
+        .rounded(tokens::CONTROL_RADIUS - 2.0)
+        .items_center()
+        .justify_center();
+    c::hover_fill_look(ui.container(style), pal).children(|ui| {
+        detail_icon(
+            ui,
+            app,
+            "copy",
+            ICON_COPY,
+            14.0,
+            if copied { pal.mint } else { pal.muted },
+            a11y_label,
+        );
+        clicked = c::overlay_click(ui, a11y_label, !raw_value.is_empty());
+    });
+    clicked
+}
+
+/// NSH `detail_row`: 76px muted label, 13px value ("—" muted when empty),
+/// 28px copy slot (button only when a raw value exists). Returns true
+/// when the copy button was pressed.
+#[allow(clippy::too_many_arguments)]
+fn detail_row(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    copied_key: &Option<String>,
+    label: &str,
+    display_value: &str,
+    raw_value: &str,
+    copy_key: &str,
+    copy_label: &str,
+) -> bool {
+    let has_value = !raw_value.is_empty();
+    let shown = if display_value.is_empty() {
+        "—"
+    } else {
+        display_value
+    };
+    let mut copied_now = false;
+    ui.row()
+        .w(Sizing::FILL)
+        .min_h(26.0)
+        .gap(12.0)
+        .items_center()
+        .children(|ui| {
+            ui.container(Style::row().w(LABEL_COL_W).items_center())
+                .children(|ui| {
+                    ui.text(label.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                });
+            ui.text(shown.to_owned())
+                .text_size(13.0)
+                .text_color(if has_value { pal.ink } else { pal.muted });
+            ui.container(Style::row().w(COPY_BTN_W).items_end().justify_center())
+                .children(|ui| {
+                    if has_value {
+                        copied_now = copy_icon_button(
+                            ui, app, pal, copy_key, raw_value, copy_label, copied_key,
+                        );
+                    }
+                });
+        });
+    copied_now
+}
+
+fn chain_circle_colors(pal: &Palette) -> (Color, Color) {
+    if pal.dark {
+        (Color::hex(0x252830), Color::hex(0x333742))
+    } else {
+        (Color::hex(0xedeff3), Color::hex(0xe0e3ea))
+    }
+}
+
+fn chain_node_icon(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, node: &ChainNode, size: f32) {
+    let icon_sz = if size >= 40. { 19. } else { 16. };
+    match node {
+        ChainNode::Local => {
+            detail_icon(ui, app, "laptop", ICON_LAPTOP, icon_sz, pal.accent, "local")
+        }
+        ChainNode::Group(_) => {
+            detail_icon(ui, app, "layers", ICON_LAYERS, icon_sz, pal.accent, "group")
+        }
+        ChainNode::Direct => detail_icon(
+            ui,
+            app,
+            "arrow-right",
+            ICON_ARROW_RIGHT,
+            icon_sz,
+            pal.mint,
+            "direct",
+        ),
+        ChainNode::Reject(_) => {
+            ui.text("✕".to_owned())
+                .text_size(icon_sz - 2.0)
+                .text_color(pal.danger);
+        }
+        ChainNode::Exit { region, .. } => match region.as_deref() {
+            Some(code) if !code.is_empty() => {
+                ui.text(crate::ui_cpui::pages::home::flag_emoji(code))
+                    .text_size(if size >= 40. { 17.0 } else { 14.0 });
+            }
+            _ => detail_icon(ui, app, "earth", ICON_EARTH, icon_sz, pal.accent, "exit"),
+        },
+        ChainNode::Collapsed { count, .. } => {
+            ui.text(clashlite::i18n::t().links.more_hops(*count))
+                .text_size(tokens::TEXT_SMALL)
+                .font_weight(weight_semibold())
+                .text_color(pal.accent);
+        }
+    }
+}
+
+fn chain_circle(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    node: &ChainNode,
+    size: f32,
+) -> bool {
+    let (bg, edge) = chain_circle_colors(pal);
+    let collapsed = matches!(node, ChainNode::Collapsed { .. });
+    let mut clicked = false;
+    let style = Style::row()
+        .w(size)
+        .h(size)
+        .rounded(tokens::PILL_RADIUS)
+        .bg(if collapsed {
+            pal.accent.alpha(26.0 / 255.0)
+        } else {
+            bg
+        })
+        .border(
+            1.0,
+            if collapsed {
+                pal.accent.alpha(90.0 / 255.0)
+            } else {
+                edge
+            },
+        )
+        .items_center()
+        .justify_center();
+    let container = ui.container(style);
+    if collapsed {
+        let label = clashlite::i18n::t().links.expand_chain;
+        container.children(|ui| {
+            chain_node_icon(ui, app, pal, node, size);
+            clicked = c::overlay_click(ui, label, true);
+        });
+    } else {
+        c::hover_look(
+            container,
+            if pal.dark {
+                Color::hex(0x2f333e)
+            } else {
+                Color::hex(0xe3e6ec)
+            },
+            Some(tokens::PRESSED_OPACITY),
+        )
+        .children(|ui| {
+            chain_node_icon(ui, app, pal, node, size);
+        });
+    }
+    clicked
+}
+
+fn horizontal_chain_view(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    nodes: &[ChainNode],
+) -> bool {
+    let mut expand = false;
+    ui.row()
+        .w(Sizing::FILL)
+        .pt(2.0)
+        .pb(4.0)
+        .items_start()
+        .justify_between()
+        .children(|ui| {
+            for (idx, node) in nodes.iter().enumerate() {
+                let collapsed = matches!(node, ChainNode::Collapsed { .. });
+                ui.container(
+                    Style::column()
+                        .min_w(72.0)
+                        .max_w(148.0)
+                        .items_center()
+                        .gap(8.0),
+                )
+                .children(|ui| {
+                    if chain_circle(ui, app, pal, node, NODE_CIRCLE_H) {
+                        expand = true;
+                    }
+                    ui.text(if collapsed {
+                        " ".to_owned()
+                    } else {
+                        chain_node_label(node)
+                    })
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.ink);
+                });
+                if idx + 1 < nodes.len() {
+                    // Connector: hairline + arrow glyph (NSH canvas line).
+                    ui.row()
+                        .w(Sizing::FILL)
+                        .min_w(28.0)
+                        .h(NODE_CIRCLE_H)
+                        .px(4.0)
+                        .gap(2.0)
+                        .items_center()
+                        .justify_center()
+                        .children(|ui| {
+                            ui.container(
+                                Style::row()
+                                    .w(Sizing::FILL)
+                                    .h(1.0)
+                                    .bg(pal.accent.alpha(0.45)),
+                            )
+                            .children(|_| {});
+                            ui.text("→".to_owned())
+                                .text_size(12.0)
+                                .text_color(pal.accent.alpha(235.0 / 255.0));
+                            ui.container(
+                                Style::row()
+                                    .w(Sizing::FILL)
+                                    .h(1.0)
+                                    .bg(pal.accent.alpha(0.45)),
+                            )
+                            .children(|_| {});
+                        });
+                }
+            }
+        });
+    expand
+}
+
+fn vertical_chain_view(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    nodes: &[ChainNode],
+    allow_collapse: bool,
+) -> bool {
+    let mut collapse = false;
+    ui.column().w(Sizing::FILL).pt(2.0).gap(0.0).children(|ui| {
+        for (idx, node) in nodes.iter().enumerate() {
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .children(|ui| {
+                    chain_circle(ui, app, pal, node, NODE_CIRCLE_V);
+                    ui.text(chain_node_label(node))
+                        .text_size(13.0)
+                        .text_color(pal.ink);
+                });
+            if idx + 1 < nodes.len() {
+                ui.container(
+                    Style::column()
+                        .w(NODE_CIRCLE_V)
+                        .h(16.0)
+                        .items_center()
+                        .justify_center(),
+                )
+                .children(|ui| {
+                    ui.container(Style::row().w(1.0).h(16.0).bg(pal.accent.alpha(0.45)))
+                        .children(|_| {});
+                });
+            }
+        }
+        if allow_collapse {
+            let style = Style::row()
+                .h(26.0)
+                .px(8.0)
+                .rounded(tokens::CONTROL_RADIUS - 2.0)
+                .items_center()
+                .justify_center();
+            let container = c::hover_fill_look(ui.container(style), pal);
+            container.children(|ui| {
+                ui.text(clashlite::i18n::t().links.collapse_chain.to_owned())
+                    .text_size(tokens::TEXT_CAPTION)
+                    .text_color(pal.accent);
+                collapse = c::overlay_click(ui, clashlite::i18n::t().links.collapse_chain, true);
+            });
+        }
+    });
+    collapse
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stat_block(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    icon_key: &str,
+    svg: &str,
+    icon_color: Color,
+    label: &str,
+    num: &str,
+    unit: &str,
+) {
+    ui.column().gap(6.0).children(|ui| {
+        ui.row().gap(5.0).items_center().children(|ui| {
+            detail_icon(ui, app, icon_key, svg, 13.0, icon_color, label);
+            ui.text(label.to_owned())
+                .text_size(12.0)
+                .text_color(pal.muted);
+        });
+        ui.row().gap(4.0).items_end().children(|ui| {
+            ui.text(num.to_owned())
+                .text_size(17.5)
+                .tabular_nums(true)
+                .font_weight(weight_semibold())
+                .text_color(pal.ink);
+            if !unit.is_empty() {
+                ui.text(unit.to_owned())
+                    .text_size(12.0)
+                    .text_color(pal.muted);
+            }
+        });
     });
 }
 
-fn render_detail(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, flow: &Flow, running: bool) {
+fn render_detail(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, flow: &Flow, _running: bool) {
     let l = &clashlite::i18n::t().links;
-    let direct = is_direct(&flow.chain);
-    let exit = exit_node(&flow.chain);
-    // NSH detail modal shell: 600px max width, 16px radius, 22px padding,
-    // 18px section gaps, surface fill with a 1px edge border.
-    ui.container(
-        Style::column()
-            .w(Sizing::FILL)
-            .max_w(600.0)
-            .p(22.0)
-            .gap(18.0)
-            .rounded(16.0)
-            .bg(pal.surface)
-            .border(1.0, pal.edge),
-    )
-    .children(|ui| {
-        c::card_title(ui, pal, l.detail_title);
-        {
-            // Destination + process.
-            ui.column().gap(2.0).children(|ui| {
-                ui.text(display_host(&flow.host).to_owned())
-                    .text_size(tokens::TEXT_TITLE)
-                    .font_semibold()
-                    .text_color(pal.ink);
-                let sub = [flow.process.clone(), flow.network.clone()]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                if !sub.is_empty() {
-                    ui.text(sub)
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                }
-            });
-            c::divider(ui, pal);
-            copy_row(ui, app, pal, l.host, &flow.host);
-            c::b4_info_row(ui, pal, l.matched_rule, &flow.rule);
-            ui.row().gap(6.0).children(|ui| {
-                if c::compact(ui, l.copy_rule, !flow.rule.is_empty()) {
-                    ui.copy_text(flow.rule.clone());
-                    app.notify(ToastLevel::Success, l.copied);
-                }
-                if c::compact(ui, l.copy_host, !flow.host.is_empty()) {
-                    ui.copy_text(flow.host.clone());
-                    app.notify(ToastLevel::Success, l.copied);
-                }
-            });
-            // Chain hops.
-            ui.text(l.chain_title.to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-            ui.row().gap(6.0).items_center().children(|ui| {
-                ui.text(l.local_device.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink);
-                for hop in flow.chain.split(" → ") {
-                    let hop = hop.trim();
-                    if hop.is_empty() {
-                        continue;
-                    }
-                    ui.text("→".to_owned()).text_color(pal.muted);
-                    let label = if direct && hop.eq_ignore_ascii_case("DIRECT") {
-                        l.direct.to_owned()
-                    } else {
-                        hop.to_owned()
-                    };
-                    let _ = exit;
-                    c::tag(ui, pal, &label, pal.accent);
-                }
-            });
-            c::divider(ui, pal);
-            copy_row(ui, app, pal, l.ip, &flow.ip);
-            copy_row(ui, app, pal, l.source, &flow.source);
-            copy_row(ui, app, pal, l.inbound, &flow.inbound);
-            c::b4_info_row(ui, pal, l.started, &flow.start);
-            copy_row(ui, app, pal, l.process, &flow.process);
-            copy_row(ui, app, pal, l.path, &middle_ellipsis(&flow.path, 64));
-            c::b4_info_row(ui, pal, l.download, &bytes(flow.down));
-            c::b4_info_row(ui, pal, l.upload, &bytes(flow.up));
-            c::b4_info_row(ui, pal, l.down_speed, &rate(flow.download_rate));
-            c::b4_info_row(ui, pal, l.up_speed, &rate(flow.upload_rate));
-        }
-        // Footer (NSH `flow-detail`): disconnect on the left, the primary
-        // `新建规则` dropdown on the right opening the secondary menu with
-        // the domain / process rule items (icon + title + subtitle).
-        let domain = clashlite::routing::domain(display_host(&flow.host));
-        let has_rule_target = domain.is_some() || !flow.process.is_empty();
-        let chev_icon = app.assets.bitmap(
-            "chevron-down",
-            include_str!("../../../assets/ui/chevron-down.svg"),
-            28,
-            Some(pal.on_primary),
-        );
-        let earth_icon = app.assets.bitmap(
-            "earth",
-            include_str!("../../../assets/ui/earth.svg"),
-            30,
-            Some(pal.muted),
-        );
-        let app_icon = app.assets.bitmap(
-            "app-window",
-            include_str!("../../../assets/ui/app-window.svg"),
-            30,
-            Some(pal.muted),
-        );
-        let mut rule_resp: Option<cpui::Response> = None;
-        ui.row()
-            .w(Sizing::FILL)
-            .gap(12.0)
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                if c::danger_action(ui, l.close, running && !flow.id.is_empty()) {
-                    if flow.id.is_empty() {
-                        app.notify(ToastLevel::Warn, l.connection_closed_hint);
-                    } else {
-                        clashlite::session::send(Message::CloseConnections(Some(flow.id.clone())));
-                        app.drafts.selected_flow = None;
-                    }
-                }
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    let mut trigger = ui.container(
-                        Style::row()
-                            .h(34.0)
-                            .px(14.0)
-                            .gap(8.0)
-                            .rounded(tokens::CONTROL_RADIUS)
-                            .bg(pal.primary_fill)
-                            .items_center()
-                            .justify_center(),
-                    );
-                    if has_rule_target {
-                        trigger =
-                            c::hover_look(trigger, pal.accent_hover, Some(tokens::PRESSED_OPACITY));
-                    }
-                    trigger.children(|ui| {
-                        ui.text(l.new_rule.to_owned())
-                            .text_size(tokens::TEXT_BODY)
-                            .text_color(pal.on_primary)
-                            .font_medium();
-                        match &chev_icon {
-                            Some(bitmap) => {
-                                ui.image(bitmap).size(14.0, 14.0).alt(l.new_rule.to_owned());
-                            }
-                            None => {
-                                ui.text("⌄".to_owned())
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .text_color(pal.on_primary);
-                            }
-                        }
-                        rule_resp =
-                            Some(c::overlay_response(ui, l.new_rule, has_rule_target, None));
-                    });
-                    if c::primary_action(ui, clashlite::i18n::t().common.close, true) {
-                        app.drafts.selected_flow = None;
-                    }
-                });
-            });
-        if let Some(resp) = &rule_resp {
-            ui.dropdown_menu(resp)
-                .align(cpui::Align::End)
-                .children(|ui| {
-                    let mut domain_item = ui
-                        .menu_item(l.new_rule_domain_title)
-                        .disabled(domain.is_none());
-                    if let Some(bitmap) = &earth_icon {
-                        domain_item = domain_item.icon(bitmap);
-                    }
-                    if let Some(d) = &domain {
-                        domain_item = domain_item.description(d.clone());
-                    }
-                    if domain_item.clicked()
-                        && let Some(d) = &domain
-                    {
-                        app.drafts.rules_search = d.clone();
-                        app.drafts.selected_flow = None;
-                        app.navigate(clashlite::preferences::Page::Rules);
-                    }
-                    let mut proc_item = ui
-                        .menu_item(l.new_rule_process_title)
-                        .disabled(flow.process.is_empty());
-                    if let Some(bitmap) = &app_icon {
-                        proc_item = proc_item.icon(bitmap);
-                    }
-                    if !flow.process.is_empty() {
-                        proc_item = proc_item.description(flow.process.clone());
-                    }
-                    if proc_item.clicked() {
-                        app.drafts.rules_search = flow.process.clone();
-                        app.drafts.selected_flow = None;
-                        app.navigate(clashlite::preferences::Page::Rules);
-                    }
-                });
+    // Per-flow transient state (expanded chain / held copy highlight).
+    with_state(|s| {
+        if s.detail_for.as_deref() != Some(flow.id.as_str()) {
+            s.detail_for = Some(flow.id.clone());
+            s.chain_expanded = false;
+            s.copied_key = None;
         }
     });
+    let expanded = with_state(|s| s.chain_expanded);
+    let copied_key = with_state(|s| s.copied_key.clone());
+    let (ww, wh) = ui.window_size();
+    let panel_w = MODAL_MAX_W.min((ww - 40.0).max(240.0));
+    let max_h = wh * 0.92;
+    let narrow = panel_w < 490.0;
+    let full_nodes = parse_chain_hops(&flow.chain);
+    let has_hidden = full_nodes.len() > 4;
+    let rule_color = pal.muted.alpha(36.0 / 255.0);
+    let mut do_close = false;
+    let mut do_disconnect = false;
+    let mut rule_resp: Option<cpui::Response> = None;
+
+    ui.overlay(Place::Fill)
+        .w(Sizing::FILL)
+        .h(Sizing::FILL)
+        .bg(Color::hex(0x000000).alpha(0.47))
+        .items_center()
+        .justify_center()
+        .p(20.0)
+        .children(|ui| {
+            ui.container(
+                Style::column()
+                    .w(panel_w)
+                    .max_h(max_h)
+                    .p(MODAL_PAD)
+                    .gap(MODAL_GAP)
+                    .rounded(MODAL_RADIUS)
+                    .bg(pal.surface)
+                    .border(1.0, pal.edge),
+            )
+            .children(|ui| {
+                // Header (NSH pinned): 16px SemiBold title + 28px close.
+                ui.row()
+                    .w(Sizing::FILL)
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        ui.text(l.detail_title.to_owned())
+                            .text_size(16.0)
+                            .font_weight(weight_semibold())
+                            .text_color(pal.ink);
+                        let style = Style::row()
+                            .w(28.0)
+                            .h(28.0)
+                            .rounded(tokens::CONTROL_RADIUS)
+                            .items_center()
+                            .justify_center();
+                        let container = c::hover_fill_look(ui.container(style), pal);
+                        container.children(|ui| {
+                            detail_icon(
+                                ui,
+                                app,
+                                "window-close",
+                                ICON_CLOSE,
+                                15.0,
+                                pal.muted,
+                                l.close_detail,
+                            );
+                            do_close = c::overlay_click(ui, l.close_detail, true);
+                        });
+                    });
+                // Scroll body: identity / stats / chain / rule / details.
+                ui.scroll()
+                    .w(Sizing::FILL)
+                    .max_h((max_h - 150.0).max(160.0))
+                    .children(|ui| {
+                        ui.column().w(Sizing::FILL).gap(MODAL_GAP).children(|ui| {
+                            // 1. Identity: 46px mark, host 16.5 SemiBold +
+                            // inline copy, meta "process · inbound · network".
+                            let host_meta = [
+                                flow.process.as_str(),
+                                flow.inbound.as_str(),
+                                flow.network.as_str(),
+                            ]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("  ·  ");
+                            ui.row()
+                                .w(Sizing::FILL)
+                                .gap(14.0)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.container(
+                                        Style::row()
+                                            .w(ICON_BOX)
+                                            .h(ICON_BOX)
+                                            .rounded(11.0)
+                                            .bg(pal.surface_alt)
+                                            .items_center()
+                                            .justify_center(),
+                                    )
+                                    .children(|ui| {
+                                        detail_icon(
+                                            ui,
+                                            app,
+                                            "app-window",
+                                            include_str!("../../../assets/ui/app-window.svg"),
+                                            24.0,
+                                            pal.muted,
+                                            &flow.process,
+                                        );
+                                    });
+                                    ui.column().gap(4.0).children(|ui| {
+                                        ui.row().gap(6.0).items_center().children(|ui| {
+                                            ui.text(flow.host.clone())
+                                                .text_size(16.5)
+                                                .font_weight(weight_semibold())
+                                                .text_color(pal.ink);
+                                            if !flow.host.is_empty()
+                                                && flow.host != "—"
+                                                && copy_icon_button(
+                                                    ui,
+                                                    app,
+                                                    pal,
+                                                    "host",
+                                                    &flow.host,
+                                                    l.copy_host,
+                                                    &copied_key,
+                                                )
+                                            {
+                                                ui.copy_text(flow.host.clone());
+                                                with_state(|s| {
+                                                    s.copied_key = Some("host".to_owned())
+                                                });
+                                                app.notify(ToastLevel::Success, l.copied);
+                                            }
+                                        });
+                                        if !host_meta.is_empty() {
+                                            ui.text(host_meta)
+                                                .text_size(tokens::TEXT_SMALL)
+                                                .text_color(pal.muted);
+                                        }
+                                    });
+                                });
+                            // 2. Traffic stats box (surface_alt, r11,
+                            // px18 py14): down | up | started.
+                            let (down_num, down_unit) = split_bytes(flow.down);
+                            let (up_num, up_unit) = split_bytes(flow.up);
+                            let started_text = if flow.start.is_empty() {
+                                "—".to_owned()
+                            } else {
+                                flow.start.clone()
+                            };
+                            let mut stats = |ui: &mut Ui<'_>| {
+                                if narrow {
+                                    ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
+                                        ui.row().w(Sizing::FILL).gap(16.0).items_center().children(
+                                            |ui| {
+                                                stat_block(
+                                                    ui,
+                                                    app,
+                                                    pal,
+                                                    "arrow-down-line",
+                                                    ICON_ARROW_DOWN_LINE,
+                                                    pal.accent,
+                                                    l.download,
+                                                    &down_num,
+                                                    &down_unit,
+                                                );
+                                                ui.container(
+                                                    Style::row().w(1.0).h(34.0).bg(rule_color),
+                                                )
+                                                .children(|_| {});
+                                                stat_block(
+                                                    ui,
+                                                    app,
+                                                    pal,
+                                                    "arrow-up-line",
+                                                    ICON_ARROW_UP_LINE,
+                                                    pal.mint,
+                                                    l.upload,
+                                                    &up_num,
+                                                    &up_unit,
+                                                );
+                                            },
+                                        );
+                                        ui.container(
+                                            Style::row().w(Sizing::FILL).h(1.0).bg(rule_color),
+                                        )
+                                        .children(|_| {});
+                                        ui.column().gap(6.0).children(|ui| {
+                                            ui.row().gap(5.0).items_center().children(|ui| {
+                                                detail_icon(
+                                                    ui, app, "clock", ICON_CLOCK, 13.0, pal.muted,
+                                                    l.started,
+                                                );
+                                                ui.text(l.started.to_owned())
+                                                    .text_size(12.0)
+                                                    .text_color(pal.muted);
+                                            });
+                                            ui.text(started_text.clone())
+                                                .text_size(15.5)
+                                                .tabular_nums(true)
+                                                .font_weight(weight_semibold())
+                                                .text_color(pal.ink);
+                                        });
+                                    });
+                                } else {
+                                    ui.row().w(Sizing::FILL).gap(18.0).items_center().children(
+                                        |ui| {
+                                            stat_block(
+                                                ui,
+                                                app,
+                                                pal,
+                                                "arrow-down-line",
+                                                ICON_ARROW_DOWN_LINE,
+                                                pal.accent,
+                                                l.download,
+                                                &down_num,
+                                                &down_unit,
+                                            );
+                                            ui.container(
+                                                Style::row().w(1.0).h(36.0).bg(rule_color),
+                                            )
+                                            .children(|_| {});
+                                            stat_block(
+                                                ui,
+                                                app,
+                                                pal,
+                                                "arrow-up-line",
+                                                ICON_ARROW_UP_LINE,
+                                                pal.mint,
+                                                l.upload,
+                                                &up_num,
+                                                &up_unit,
+                                            );
+                                            ui.container(
+                                                Style::row().w(1.0).h(36.0).bg(rule_color),
+                                            )
+                                            .children(|_| {});
+                                            ui.column().gap(6.0).children(|ui| {
+                                                ui.row().gap(5.0).items_center().children(|ui| {
+                                                    detail_icon(
+                                                        ui, app, "clock", ICON_CLOCK, 13.0,
+                                                        pal.muted, l.started,
+                                                    );
+                                                    ui.text(l.started.to_owned())
+                                                        .text_size(12.0)
+                                                        .text_color(pal.muted);
+                                                });
+                                                ui.text(started_text.clone())
+                                                    .text_size(15.5)
+                                                    .tabular_nums(true)
+                                                    .font_weight(weight_semibold())
+                                                    .text_color(pal.ink);
+                                            });
+                                        },
+                                    );
+                                }
+                            };
+                            ui.container(
+                                Style::column()
+                                    .w(Sizing::FILL)
+                                    .bg(pal.surface_alt)
+                                    .rounded(11.0)
+                                    .px(18.0)
+                                    .py(14.0),
+                            )
+                            .children(&mut stats);
+                            // 3. Proxy chain visualization + matched rule.
+                            ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
+                                ui.text(l.chain_title.to_owned())
+                                    .text_size(13.5)
+                                    .font_weight(weight_semibold())
+                                    .text_color(pal.ink);
+                                let toggle_chain = if narrow || expanded {
+                                    let shown = if expanded && !narrow {
+                                        full_nodes.clone()
+                                    } else {
+                                        collapse_chain_nodes(&full_nodes, true)
+                                    };
+                                    vertical_chain_view(
+                                        ui,
+                                        app,
+                                        pal,
+                                        &shown,
+                                        has_hidden && expanded && !narrow,
+                                    )
+                                } else {
+                                    let shown = collapse_chain_nodes(&full_nodes, false);
+                                    horizontal_chain_view(ui, app, pal, &shown)
+                                };
+                                if toggle_chain {
+                                    with_state(|s| s.chain_expanded = !s.chain_expanded);
+                                }
+                                if detail_row(
+                                    ui,
+                                    app,
+                                    pal,
+                                    &copied_key,
+                                    l.matched_rule,
+                                    &flow.rule,
+                                    &flow.rule,
+                                    "rule",
+                                    l.copy_rule,
+                                ) {
+                                    ui.copy_text(flow.rule.clone());
+                                    with_state(|s| s.copied_key = Some("rule".to_owned()));
+                                    app.notify(ToastLevel::Success, l.copied);
+                                }
+                            });
+                            ui.container(Style::row().w(Sizing::FILL).h(1.0).bg(rule_color))
+                                .children(|_| {});
+                            // 4. Connection details: source / target / path.
+                            ui.column().w(Sizing::FILL).gap(10.0).children(|ui| {
+                                if detail_row(
+                                    ui,
+                                    app,
+                                    pal,
+                                    &copied_key,
+                                    l.source,
+                                    &flow.source,
+                                    &flow.source,
+                                    "source",
+                                    l.copy_source,
+                                ) {
+                                    ui.copy_text(flow.source.clone());
+                                    with_state(|s| s.copied_key = Some("source".to_owned()));
+                                    app.notify(ToastLevel::Success, l.copied);
+                                }
+                                if detail_row(
+                                    ui,
+                                    app,
+                                    pal,
+                                    &copied_key,
+                                    l.target_address,
+                                    &flow.ip,
+                                    &flow.ip,
+                                    "target",
+                                    l.copy_target,
+                                ) {
+                                    ui.copy_text(flow.ip.clone());
+                                    with_state(|s| s.copied_key = Some("target".to_owned()));
+                                    app.notify(ToastLevel::Success, l.copied);
+                                }
+                                let display_path = middle_ellipsis(&flow.path, 52);
+                                if detail_row(
+                                    ui,
+                                    app,
+                                    pal,
+                                    &copied_key,
+                                    l.path,
+                                    &display_path,
+                                    &flow.path,
+                                    "path",
+                                    l.copy_path,
+                                ) {
+                                    ui.copy_text(flow.path.clone());
+                                    with_state(|s| s.copied_key = Some("path".to_owned()));
+                                    app.notify(ToastLevel::Success, l.copied);
+                                }
+                            });
+                        });
+                    });
+                // Footer (pinned): disconnect left, new-rule primary right.
+                let domain = clashlite::routing::domain(display_host(&flow.host));
+                let has_rule_target = domain.is_some() || !flow.process.is_empty();
+                let can_disconnect = !flow.id.is_empty();
+                let chev_icon =
+                    app.assets
+                        .bitmap("chevron-down", ICON_CHEVRON_DOWN, 28, Some(pal.on_primary));
+                let earth_icon = app.assets.bitmap(
+                    "earth",
+                    include_str!("../../../assets/ui/earth.svg"),
+                    30,
+                    Some(pal.muted),
+                );
+                let app_icon = app.assets.bitmap(
+                    "app-window",
+                    include_str!("../../../assets/ui/app-window.svg"),
+                    30,
+                    Some(pal.muted),
+                );
+                ui.row()
+                    .w(Sizing::FILL)
+                    .pt(4.0)
+                    .gap(12.0)
+                    .items_center()
+                    .justify_between()
+                    .children(|ui| {
+                        let mut style = Style::row()
+                            .h(34.0)
+                            .px(10.0)
+                            .gap(7.0)
+                            .rounded(tokens::CONTROL_RADIUS)
+                            .items_center()
+                            .justify_center();
+                        if !can_disconnect {
+                            style = style.opacity(tokens::DISABLED_OPACITY);
+                        }
+                        let container = ui.container(style);
+                        let container = if can_disconnect {
+                            c::hover_look(
+                                container,
+                                Color::hex(tokens::DANGER_SOFT.pick(pal.dark)),
+                                Some(tokens::PRESSED_OPACITY),
+                            )
+                        } else {
+                            container
+                        };
+                        container.children(|ui| {
+                            detail_icon(ui, app, "unlink", ICON_UNLINK, 15.0, pal.danger, l.close);
+                            ui.text(l.close.to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .font_weight(weight_medium())
+                                .text_color(pal.danger);
+                            do_disconnect = c::overlay_click(ui, l.close, can_disconnect);
+                        });
+                        let mut trigger = ui.container(
+                            Style::row()
+                                .h(34.0)
+                                .px(14.0)
+                                .gap(8.0)
+                                .rounded(tokens::CONTROL_RADIUS)
+                                .bg(pal.primary_fill)
+                                .items_center()
+                                .justify_center(),
+                        );
+                        if has_rule_target {
+                            trigger = c::hover_look(
+                                trigger,
+                                pal.accent_hover,
+                                Some(tokens::PRESSED_OPACITY),
+                            );
+                        } else {
+                            trigger = trigger.opacity(tokens::DISABLED_OPACITY);
+                        }
+                        trigger.children(|ui| {
+                            ui.text(l.new_rule.to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .text_color(pal.on_primary)
+                                .font_weight(weight_medium());
+                            match &chev_icon {
+                                Some(bitmap) => {
+                                    ui.image(bitmap).size(14.0, 14.0).alt(l.new_rule.to_owned());
+                                }
+                                None => {
+                                    detail_icon(
+                                        ui,
+                                        app,
+                                        "chevron-down",
+                                        ICON_CHEVRON_DOWN,
+                                        14.0,
+                                        pal.on_primary,
+                                        l.new_rule,
+                                    );
+                                }
+                            }
+                            rule_resp =
+                                Some(c::overlay_response(ui, l.new_rule, has_rule_target, None));
+                        });
+                    });
+                if let Some(resp) = &rule_resp {
+                    ui.dropdown_menu(resp)
+                        .align(cpui::Align::End)
+                        .children(|ui| {
+                            let mut domain_item = ui
+                                .menu_item(l.new_rule_domain_title)
+                                .disabled(domain.is_none());
+                            if let Some(bitmap) = &earth_icon {
+                                domain_item = domain_item.icon(bitmap);
+                            }
+                            if let Some(d) = &domain {
+                                domain_item = domain_item.description(d.clone());
+                            }
+                            if domain_item.clicked()
+                                && let Some(d) = &domain
+                            {
+                                app.drafts.rules_search = d.clone();
+                                app.drafts.selected_flow = None;
+                                with_state(|s| s.detail_for = None);
+                                app.navigate(clashlite::preferences::Page::Rules);
+                            }
+                            let mut proc_item = ui
+                                .menu_item(l.new_rule_process_title)
+                                .disabled(flow.process.is_empty());
+                            if let Some(bitmap) = &app_icon {
+                                proc_item = proc_item.icon(bitmap);
+                            }
+                            if !flow.process.is_empty() {
+                                proc_item = proc_item.description(flow.process.clone());
+                            }
+                            if proc_item.clicked() {
+                                app.drafts.rules_search = flow.process.clone();
+                                app.drafts.selected_flow = None;
+                                with_state(|s| s.detail_for = None);
+                                app.navigate(clashlite::preferences::Page::Rules);
+                            }
+                        });
+                }
+            });
+        });
+    if do_disconnect && !flow.id.is_empty() {
+        clashlite::session::send(Message::CloseConnections(Some(flow.id.clone())));
+        app.drafts.selected_flow = None;
+        with_state(|s| s.detail_for = None);
+    } else if do_close {
+        app.drafts.selected_flow = None;
+        with_state(|s| s.detail_for = None);
+    }
 }
 
 #[cfg(test)]

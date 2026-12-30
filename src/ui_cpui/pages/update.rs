@@ -11,7 +11,7 @@ use crate::ui_shared::tokens;
 use clashlite::preferences::{Change, UpdateChannel, UpdateMirror};
 use clashlite::service::Message;
 use clashlite::updater::{Action as UpdateAction, Package, State};
-use cpui::{Color, Place, Rect, Sizing, Style, Ui};
+use cpui::{Color, Gradient, Place, Rect, Sizing, Style, Ui};
 
 const LOGO: &str = include_str!("../../../icons/icon.svg");
 const UPDATE_WAVE: &str = include_str!("../../../assets/settings/about-scene-light.svg");
@@ -124,8 +124,11 @@ fn channel_control(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, checking: 
         (UpdateChannel::Beta as usize, u.beta.to_owned()),
     ];
     let current = app.status.prefs.update_channel as usize;
+    // NSH keeps the channel dropdown rendered (disabled, row dimmed by the
+    // caller) while checking; here the pick is simply not applied.
+    let picked = dropdown_index(ui, pal, u.channel, &options, current);
     if !checking
-        && let Some(next) = dropdown_index(ui, pal, u.channel, &options, current)
+        && let Some(next) = picked
         && next != current
     {
         let channel = if next == UpdateChannel::Beta as usize {
@@ -158,45 +161,49 @@ fn mirror_control(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 fn progress_bar(ui: &mut Ui<'_>, pal: &Palette, received: u64, speed: Option<u64>, pkg: &Package) {
     let u = &clashlite::i18n::t().update;
     let percent = (received as f32 / pkg.size.max(1) as f32).clamp(0., 1.);
-    ui.row()
-        .w(Sizing::FILL)
-        .gap(8.0)
-        .items_center()
-        .justify_between()
-        .children(|ui| {
-            ui.text(u.transfer.to_owned())
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink)
-                .font_semibold();
-            ui.text(format!("{:.1}%", percent * 100.))
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink)
-                .font_semibold();
-        });
     let accent = pal.accent;
     let edge = pal.edge;
-    ui.canvas(480.0, 6.0).rounded(3.0).paint(move |p| {
-        let (w, h) = p.size();
-        p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, edge);
-        if percent > 0.0 {
-            p.rounded(Rect::new(0.0, 0.0, w * percent, h), 3.0, accent);
-        }
-    });
-    ui.row()
-        .w(Sizing::FILL)
-        .gap(8.0)
-        .items_center()
-        .justify_between()
-        .children(|ui| {
-            ui.text(format!("{} / {}", bytes(received), bytes(pkg.size)))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-            if let Some(speed) = speed {
-                ui.text(format!("↓ {}/s", bytes(speed)))
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
+    // NSH `progress`: a gap_2 column (labels, 6px full-width bar, counters),
+    // not three siblings spaced by the caller's footer gap.
+    ui.column().w(Sizing::FILL).gap(8.0).children(|ui| {
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                ui.text(u.transfer.to_owned())
+                    .text_size(tokens::TEXT_BODY)
+                    .text_color(pal.ink)
+                    .font_semibold();
+                ui.text(format!("{:.1}%", percent * 100.))
+                    .text_size(tokens::TEXT_BODY)
+                    .text_color(pal.ink)
+                    .font_semibold();
+            });
+        ui.canvas(Sizing::FILL, 6.0).rounded(3.0).paint(move |p| {
+            let (w, h) = p.size();
+            p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, edge);
+            if percent > 0.0 {
+                p.rounded(Rect::new(0.0, 0.0, w * percent, h), 3.0, accent);
             }
         });
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                ui.text(format!("{} / {}", bytes(received), bytes(pkg.size)))
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+                if let Some(speed) = speed {
+                    ui.text(format!("↓ {}/s", bytes(speed)))
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                }
+            });
+    });
 }
 
 /// About-page update controls (auto-check, channel, mirror, state actions).
@@ -210,13 +217,39 @@ pub(crate) fn render_controls(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette)
         State::Downloading { .. } | State::Verifying(_)
     );
 
+    // NSH `update_controls`: dev builds without preview show only the
+    // centred latest-version hint (32px box, 14px top inset), none of the
+    // control rows.
+    if !clashlite::IS_RELEASE && !app.preview {
+        ui.container(
+            Style::column()
+                .w(Sizing::FILL)
+                .min_h(32.0)
+                .pt(14.0)
+                .items_center(),
+        )
+        .children(|ui| {
+            ui.text(u.latest.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        });
+        return;
+    }
+
     // NSH `update_controls`: rows pack at gap 2 inside the settings body.
     let mut auto = app.status.prefs.auto_update_check;
     if setting_toggle(ui, pal, u.auto_check, None, &mut auto, true) {
         clashlite::session::send(Message::Set(Change::AutoUpdateCheck(auto)));
     }
-    setting_row(ui, pal, u.channel, Some(u.channel_hint), |ui| {
-        channel_control(ui, app, pal, checking);
+    // NSH dims the whole channel row to DISABLED_OPACITY while checking.
+    let mut channel_row = ui.container(Style::column().w(Sizing::FILL));
+    if checking {
+        channel_row = channel_row.opacity(tokens::DISABLED_OPACITY);
+    }
+    channel_row.children(|ui| {
+        setting_row(ui, pal, u.channel, Some(u.channel_hint), |ui| {
+            channel_control(ui, app, pal, checking);
+        });
     });
     setting_row(ui, pal, u.mirror, Some(u.mirror_hint), |ui| {
         mirror_control(ui, app, pal);
@@ -375,6 +408,7 @@ fn release_notes(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, notes: &str)
         .gap(8.0)
         .items_center()
         .justify_between()
+        .flex_wrap()
         .px(24.0)
         .pt(20.0)
         .children(|ui| {
@@ -386,9 +420,10 @@ fn release_notes(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, notes: &str)
 
     let mut toggle: Option<usize> = None;
     ui.scroll().w(Sizing::FILL).max_h(296.0).children(|ui| {
+        // NSH list carries no inter-row gap: each row's own py 12 gives the
+        // rhythm (68px minimum height).
         ui.column()
             .w(Sizing::FILL)
-            .gap(4.0)
             .px(24.0)
             .pb(16.0)
             .children(|ui| {
@@ -403,44 +438,63 @@ fn release_notes(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, notes: &str)
                     if n > 0 {
                         c::divider(ui, pal);
                     }
-                    ui.row()
-                        .w(Sizing::FILL)
-                        .gap(12.0)
-                        .items_center()
+                    // NSH: the whole 68px row is the toggle (mx -8 / px 8,
+                    // CONTROL_RADIUS hover fill); the chevron is a passive
+                    // 16px glyph that flips with the open state.
+                    let mut note_row = ui.container(
+                        Style::row()
+                            .w(Sizing::FILL)
+                            .min_h(68.0)
+                            .py(12.0)
+                            .px(8.0)
+                            .mx(-8.0)
+                            .gap(12.0)
+                            .items_center()
+                            .rounded(tokens::CONTROL_RADIUS),
+                    );
+                    note_row = c::hover_fill_look(note_row, pal);
+                    note_row.children(|ui| {
+                        ui.container(
+                            Style::row()
+                                .w(36.0)
+                                .h(36.0)
+                                .rounded(tokens::SUBCARD_RADIUS)
+                                .bg(pal.control)
+                                .items_center()
+                                .justify_center(),
+                        )
                         .children(|ui| {
-                            ui.container(
-                                Style::row()
-                                    .w(36.0)
-                                    .h(36.0)
-                                    .rounded(tokens::SUBCARD_RADIUS)
-                                    .bg(pal.control)
-                                    .items_center()
-                                    .justify_center(),
-                            )
-                            .children(|ui| {
-                                ui.text(icon.to_owned())
+                            ui.text(icon.to_owned())
+                                .text_size(20.0)
+                                .text_color(pal.muted);
+                        });
+                        ui.column().fill().gap(4.0).children(|ui| {
+                            if heading.is_some() {
+                                ui.text(label.to_owned())
                                     .text_size(tokens::TEXT_BODY)
+                                    .text_color(pal.ink)
+                                    .font_semibold();
+                            }
+                            if expandable && open {
+                                ui.text(detail.to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
                                     .text_color(pal.muted);
-                            });
-                            ui.column().fill().gap(2.0).children(|ui| {
-                                if heading.is_some() {
-                                    c::row_label(ui, pal, label);
-                                }
-                                if expandable && open {
-                                    ui.text(detail.to_owned())
-                                        .text_size(tokens::TEXT_SMALL)
-                                        .text_color(pal.muted);
-                                } else if expandable {
-                                    ui.text(detail.to_owned())
-                                        .text_size(tokens::TEXT_SMALL)
-                                        .text_color(pal.muted)
-                                        .truncate();
-                                }
-                            });
-                            if expandable && c::icon_button(ui, pal, "›", label, true, open) {
-                                toggle = Some(n);
+                            } else if expandable {
+                                ui.text(detail.to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.muted)
+                                    .truncate();
                             }
                         });
+                        if expandable {
+                            ui.text(if open { "⌄" } else { "›" }.to_owned())
+                                .text_size(16.0)
+                                .text_color(pal.muted);
+                        }
+                        if expandable && c::overlay_click(ui, heading.unwrap_or(detail), true) {
+                            toggle = Some(n);
+                        }
+                    });
                 }
             });
     });
@@ -458,20 +512,54 @@ fn release_notes(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, notes: &str)
 
 fn version_header(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, pkg: &Package) {
     let u = &clashlite::i18n::t().update;
-    // NSH `version_header`: edge-to-edge band at px 24 / py 28, gap 16.
+    // NSH `version_header`: edge-to-edge band at px 24 / py 28, gap 16, over
+    // a surface-to-accent(alpha 24) wash with the wave art top-right at
+    // alpha 60 under a surface gradient overlay (solid to 48% on release
+    // builds, 74% otherwise) that fades before the title row.
     ui.container(
         Style::row()
             .w(Sizing::FILL)
             .gap(16.0)
             .items_center()
-            .bg(pal.selected_fill)
+            .bg_gradient(Gradient::linear(
+                90.0,
+                pal.surface,
+                pal.accent.alpha(24.0 / 255.0),
+            ))
             .px(24.0)
             .py(28.0),
     )
     .children(|ui| {
-        // Decorative wave behind the header text (drawn first, header row
-        // contents are painted after it by layout order).
-        let _ = UPDATE_WAVE;
+        if let Some(wave) = app.assets.bitmap_rect(
+            "update-wave",
+            UPDATE_WAVE,
+            272,
+            108,
+            Some(pal.accent.alpha(60.0 / 255.0)),
+        ) {
+            ui.container(
+                Style::default()
+                    .absolute()
+                    .right(0.0)
+                    .top(0.0)
+                    .w(272.0)
+                    .h(108.0)
+                    .overflow_hidden(),
+            )
+            .children(|ui| {
+                ui.image(&wave)
+                    .size(272.0, 108.0)
+                    .alt("update-wave".to_owned());
+            });
+        }
+        ui.container(
+            Style::default().absolute().inset(0.0).bg_gradient(
+                Gradient::linear(90.0, pal.surface, pal.surface.alpha(0.0))
+                    .via(pal.surface)
+                    .via_at(if clashlite::IS_RELEASE { 0.48 } else { 0.74 }),
+            ),
+        )
+        .children(|_| {});
         c::svg_icon(ui, &mut app.assets, "app-logo", LOGO, 52, None);
         ui.column().fill().gap(4.0).children(|ui| {
             ui.row().gap(8.0).items_center().children(|ui| {
@@ -497,19 +585,31 @@ fn version_header(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, pkg: &Packa
 
 /// NSH `modal_frame(.., padded=false)`: the panel clips to its corners and
 /// header / notes / footer own their insets (the footer is an edge-to-edge
-/// `control` band), instead of the padded `overlay_panel` shell.
-fn modal(ui: &mut Ui<'_>, pal: &Palette, max_w: f32, content: impl FnOnce(&mut Ui<'_>)) {
+/// `control` band), instead of the padded `overlay_panel` shell. The body
+/// scrolls above the pinned footer band (NSH shrinks the notes scroll
+/// instead; at normal heights the two layouts agree). Returns true when
+/// the backdrop itself was clicked.
+fn modal(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    max_w: f32,
+    body: impl FnOnce(&mut Ui<'_>, &mut CpuiApp),
+    footer: impl FnOnce(&mut Ui<'_>, &mut CpuiApp),
+) -> bool {
     let (ww, wh) = ui.window_size();
-    let panel_w = max_w.min((ww - 32.0).max(240.0));
-    let max_h = (wh - 32.0).max(200.0);
+    let panel_w = max_w.min((ww - 40.0).max(240.0));
+    let max_h = (wh * 0.92).max(200.0);
+    let mut backdrop = false;
     ui.overlay(Place::Fill)
         .w(Sizing::FILL)
         .h(Sizing::FILL)
         .bg(Color::hex(0x000000).alpha(0.47))
         .items_center()
         .justify_center()
-        .p(16.0)
+        .p(20.0)
         .children(|ui| {
+            backdrop = c::overlay_click(ui, clashlite::i18n::t().common.close, true);
             ui.container(
                 Style::column()
                     .w(panel_w)
@@ -520,11 +620,16 @@ fn modal(ui: &mut Ui<'_>, pal: &Palette, max_w: f32, content: impl FnOnce(&mut U
                     .overflow_hidden(),
             )
             .children(|ui| {
-                ui.scroll().w(Sizing::FILL).max_h(max_h).children(|ui| {
-                    ui.column().w(Sizing::FILL).children(content);
-                });
+                ui.scroll()
+                    .w(Sizing::FILL)
+                    .max_h((max_h - 120.0).max(200.0))
+                    .children(|ui| {
+                        ui.column().w(Sizing::FILL).children(|ui| body(ui, app));
+                    });
+                footer(ui, app);
             });
         });
+    backdrop
 }
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
@@ -553,26 +658,45 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         } else {
             u.open_confirm
         };
-        // NSH confirm `modal_shell(370)`: padded p20, gap 12, card title.
-        modal(ui, pal, 370.0, |ui| {
-            ui.column()
-                .w(Sizing::FILL)
-                .gap(12.0)
-                .p(20.0)
-                .children(|ui| {
-                    c::card_title(
-                        ui,
-                        pal,
-                        if installs {
-                            u.confirm_install
-                        } else {
-                            u.downloaded
-                        },
-                    );
-                    ui.text(hint.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                    c::dialog_footer(ui, pal, |ui| {
+        // NSH confirm `modal_shell(370)`: padded p20, gap 12, card title,
+        // and dialog_footer with its pt 8 inset (title->hint 12 in the body,
+        // hint->buttons 12 body bottom + 8 footer top = 20, buttons->edge 20).
+        let backdrop = modal(
+            ui,
+            app,
+            pal,
+            370.0,
+            |ui, _app| {
+                ui.column()
+                    .w(Sizing::FILL)
+                    .gap(12.0)
+                    .px(20.0)
+                    .pt(20.0)
+                    .pb(12.0)
+                    .children(|ui| {
+                        c::card_title(
+                            ui,
+                            pal,
+                            if installs {
+                                u.confirm_install
+                            } else {
+                                u.downloaded
+                            },
+                        );
+                        ui.text(hint.to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted);
+                    });
+            },
+            |ui, app| {
+                ui.row()
+                    .w(Sizing::FILL)
+                    .gap(8.0)
+                    .justify_end()
+                    .px(20.0)
+                    .pt(8.0)
+                    .pb(20.0)
+                    .children(|ui| {
                         if c::action(ui, clashlite::i18n::t().common.cancel, true) {
                             close(app);
                         }
@@ -585,8 +709,11 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             app.drafts.close_dialog();
                         }
                     });
-                });
-        });
+            },
+        );
+        if backdrop {
+            close(app);
+        }
         return;
     }
 
@@ -594,142 +721,160 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let failed = matches!(state.as_ref(), State::Missing(_) | State::Failed(_));
     let mut network_route: Option<String> = None;
 
-    modal(ui, pal, 532.0, |ui| {
-        if let Some(pkg) = &pkg {
-            version_header(ui, app, pal, pkg);
-        } else {
-            // NSH fallback header: p20, gap 4, card title + status line.
-            ui.container(Style::column().w(Sizing::FILL).gap(4.0).p(20.0))
-                .children(|ui| {
-                    c::card_title(ui, pal, u.title);
-                    if failed {
-                        ui.text(update_label(&state))
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.danger);
-                    } else {
-                        ui.text(update_label(&state))
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.muted);
-                    }
-                });
-        }
-
-        if let Some(pkg) = &pkg
-            && !pkg.notes.trim().is_empty()
-        {
-            let notes = pkg.notes.clone();
-            release_notes(ui, app, pal, &notes);
-        }
-
-        c::divider(ui, pal);
-
-        // NSH footer band: `control` fill, px 24 / py 20, gap 12 — status
-        // block above the right-aligned download-bar buttons.
-        ui.container(
-            Style::column()
-                .w(Sizing::FILL)
-                .gap(12.0)
-                .bg(pal.control)
-                .px(24.0)
-                .py(20.0),
-        )
-        .children(|ui| {
-            // Status block above the footer buttons.
-            match state.as_ref() {
-                State::Available(_) => {
-                    setting_row(ui, pal, u.mirror, None, |ui| {
-                        mirror_control(ui, app, pal);
+    let backdrop = modal(
+        ui,
+        app,
+        pal,
+        532.0,
+        |ui, app| {
+            if let Some(pkg) = &pkg {
+                version_header(ui, app, pal, pkg);
+            } else {
+                // NSH fallback header: p20, gap 4, card title + status line.
+                ui.container(Style::column().w(Sizing::FILL).gap(4.0).p(20.0))
+                    .children(|ui| {
+                        c::card_title(ui, pal, u.title);
+                        if failed {
+                            ui.text(update_label(&state))
+                                .text_size(tokens::TEXT_BODY)
+                                .text_color(pal.danger);
+                        } else {
+                            ui.text(update_label(&state))
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.muted);
+                        }
                     });
-                }
-                State::Downloading {
-                    received,
-                    speed,
-                    package,
-                    retries,
-                    port,
-                } => {
-                    network_route = Some(route(*retries, *port, mirror));
-                    progress_bar(ui, pal, *received, *speed, package);
-                }
-                State::Ready(pkg) => {
-                    if let Some((hint, _)) = installer(pkg) {
-                        ui.text(hint.to_owned())
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.muted);
-                    }
-                }
-                _ => {}
             }
 
-            ui.row()
-                .w(Sizing::FILL)
-                .gap(8.0)
-                .items_center()
-                .justify_between()
-                .children(|ui| {
-                    if let Some(route) = &network_route {
-                        c::muted_caption(ui, pal, &format!("⑂ {route}"));
-                    } else {
-                        ui.container(Style::row().fill()).children(|_| {});
+            if let Some(pkg) = &pkg
+                && !pkg.notes.trim().is_empty()
+            {
+                let notes = pkg.notes.clone();
+                release_notes(ui, app, pal, &notes);
+            }
+        },
+        |ui, app| {
+            c::divider(ui, pal);
+
+            // NSH footer band: `control` fill, px 24 / py 20, gap 12 — status
+            // block above the right-aligned download-bar buttons (whose row
+            // carries dialog_footer's pt 8 inset).
+            ui.container(
+                Style::column()
+                    .w(Sizing::FILL)
+                    .gap(12.0)
+                    .bg(pal.control)
+                    .px(24.0)
+                    .py(20.0),
+            )
+            .children(|ui| {
+                // Status block above the footer buttons.
+                match state.as_ref() {
+                    State::Available(_) => {
+                        setting_row(ui, pal, u.mirror, None, |ui| {
+                            mirror_control(ui, app, pal);
+                        });
                     }
-                    ui.row().gap(8.0).justify_end().children(|ui| {
-                        if matches!(state.as_ref(), State::Checking)
-                            && c::action(ui, clashlite::i18n::t().common.close, true)
-                        {
-                            close(app);
+                    State::Downloading {
+                        received,
+                        speed,
+                        package,
+                        retries,
+                        port,
+                    } => {
+                        network_route = Some(route(*retries, *port, mirror));
+                        progress_bar(ui, pal, *received, *speed, package);
+                    }
+                    State::Ready(pkg) => {
+                        if let Some((hint, _)) = installer(pkg) {
+                            ui.text(hint.to_owned())
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.muted);
                         }
-                        match state.as_ref() {
-                            State::Available(_) => {
-                                if c::action(ui, u.later, true) {
-                                    close(app);
-                                }
-                                if c::primary_action(ui, u.download, true) {
-                                    clashlite::session::send(Message::Update(
-                                        UpdateAction::Download,
-                                    ));
-                                }
-                            }
-                            State::Downloading { .. } => {
-                                if c::action(ui, u.cancel_download, true) {
-                                    clashlite::session::send(Message::Update(UpdateAction::Cancel));
-                                }
-                                if c::primary_action(ui, u.background, true) {
-                                    close(app);
-                                }
-                            }
-                            State::Verifying(_) => {
-                                if c::action(ui, u.background, true) {
-                                    close(app);
-                                }
-                            }
-                            State::Ready(pkg) => {
-                                if c::action(ui, u.later, true) {
-                                    close(app);
-                                }
-                                if c::action(ui, u.open_folder, true) {
-                                    clashlite::session::send(Message::Update(UpdateAction::Open));
-                                }
-                                if let Some((_, label)) = installer(pkg)
-                                    && c::primary_action(ui, label, true)
-                                {
-                                    install();
-                                    app.drafts.close_dialog();
-                                }
-                            }
-                            State::Missing(_) | State::Failed(_) => {
-                                if c::action(ui, clashlite::i18n::t().common.close, true) {
-                                    close(app);
-                                }
-                                if c::primary_action(ui, u.retry, true) {
-                                    clashlite::session::send(Message::Update(UpdateAction::Check));
-                                }
-                            }
-                            _ => {}
+                    }
+                    _ => {}
+                }
+
+                ui.row()
+                    .w(Sizing::FILL)
+                    .gap(8.0)
+                    .items_center()
+                    .justify_between()
+                    .pt(8.0)
+                    .children(|ui| {
+                        if let Some(route) = &network_route {
+                            c::muted_caption(ui, pal, &format!("⑂ {route}"));
+                        } else {
+                            ui.container(Style::row().fill()).children(|_| {});
                         }
+                        ui.row().gap(8.0).justify_end().children(|ui| {
+                            if matches!(state.as_ref(), State::Checking)
+                                && c::action(ui, clashlite::i18n::t().common.close, true)
+                            {
+                                close(app);
+                            }
+                            match state.as_ref() {
+                                State::Available(_) => {
+                                    if c::action(ui, u.later, true) {
+                                        close(app);
+                                    }
+                                    if c::primary_action(ui, u.download, true) {
+                                        clashlite::session::send(Message::Update(
+                                            UpdateAction::Download,
+                                        ));
+                                    }
+                                }
+                                State::Downloading { .. } => {
+                                    if c::action(ui, u.cancel_download, true) {
+                                        clashlite::session::send(Message::Update(
+                                            UpdateAction::Cancel,
+                                        ));
+                                    }
+                                    if c::primary_action(ui, u.background, true) {
+                                        close(app);
+                                    }
+                                }
+                                State::Verifying(_) => {
+                                    if c::action(ui, u.background, true) {
+                                        close(app);
+                                    }
+                                }
+                                State::Ready(pkg) => {
+                                    if c::action(ui, u.later, true) {
+                                        close(app);
+                                    }
+                                    if c::action(ui, u.open_folder, true) {
+                                        clashlite::session::send(Message::Update(
+                                            UpdateAction::Open,
+                                        ));
+                                    }
+                                    if let Some((_, label)) = installer(pkg)
+                                        && c::primary_action(ui, label, true)
+                                    {
+                                        install();
+                                        app.drafts.close_dialog();
+                                    }
+                                }
+                                State::Missing(_) | State::Failed(_) => {
+                                    if c::action(ui, clashlite::i18n::t().common.close, true) {
+                                        close(app);
+                                    }
+                                    if c::primary_action(ui, u.retry, true) {
+                                        clashlite::session::send(Message::Update(
+                                            UpdateAction::Check,
+                                        ));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        });
                     });
-                });
-        });
-    });
+            });
+        },
+    );
+    if backdrop {
+        close(app);
+    }
 }
 
 #[cfg(test)]

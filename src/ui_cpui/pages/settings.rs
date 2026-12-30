@@ -13,7 +13,7 @@ use crate::ui_cpui::{CpuiApp, toast::ToastLevel};
 use crate::ui_shared::{ids, tokens};
 use clashlite::preferences::{Change, Page, ShortcutAction, ShortcutKey, UiBackend};
 use clashlite::service::{Message, Phase};
-use cpui::{Color, FileDialog, Gradient, Rect, Sizing, Style, Ui};
+use cpui::{Color, FileDialog, Gradient, Place, Rect, Sizing, Style, Ui};
 use std::cell::RefCell;
 
 thread_local! {
@@ -470,9 +470,13 @@ fn confirm_box(
 ) -> (bool, bool) {
     let mut cancel = false;
     let mut ok = false;
+    // NSH `confirm`: caption-sized warn text in a p12 box with 4px vertical
+    // margin inside the settings body (`my_1`), buttons at gap 8, end-aligned.
     ui.container(
         Style::column()
             .w(Sizing::FILL)
+            .mt(4.0)
+            .mb(4.0)
             .p(12.0)
             .gap(8.0)
             .rounded(tokens::CONTROL_RADIUS)
@@ -481,7 +485,7 @@ fn confirm_box(
     )
     .children(|ui| {
         ui.text(message.to_owned())
-            .text_size(tokens::TEXT_SMALL)
+            .text_size(tokens::TEXT_CAPTION)
             .text_color(pal.warn);
         ui.row()
             .w(Sizing::FILL)
@@ -496,30 +500,83 @@ fn confirm_box(
     (cancel, ok)
 }
 
+/// NSH `modal_shell` padded frame, as the pinned-footer variant the DNS
+/// dialogs need: outer inset 20, panel capped at 92% of the window height,
+/// p20/gap12 panel whose body scrolls while the footer stays pinned below
+/// it (NSH keeps the footer after the shrinkable scroll areas). Body and
+/// footer receive `app` from here so callers need no second mutable borrow.
+/// Returns true when the backdrop itself was clicked (NSH closes on any
+/// backdrop press).
 fn modal(
     ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
     pal: &Palette,
-    title: &str,
-    meta: Option<&str>,
-    content: impl FnOnce(&mut Ui<'_>),
-) {
-    c::overlay_panel(ui, pal, 580.0, |ui| {
-        ui.row()
-            .w(Sizing::FILL)
-            .gap(8.0)
-            .items_center()
-            .justify_between()
+    max_w: f32,
+    header: impl FnOnce(&mut Ui<'_>),
+    body: impl FnOnce(&mut Ui<'_>, &mut CpuiApp),
+    footer: impl FnOnce(&mut Ui<'_>, &mut CpuiApp),
+) -> bool {
+    let (ww, wh) = ui.window_size();
+    let panel_w = max_w.min((ww - 40.0).max(240.0));
+    let max_h = (wh * 0.92).max(200.0);
+    let body_max_h = (max_h - 128.0).max(160.0);
+    let mut backdrop = false;
+    ui.overlay(Place::Fill)
+        .w(Sizing::FILL)
+        .h(Sizing::FILL)
+        .bg(Color::hex(0x000000).alpha(0.47))
+        .items_center()
+        .justify_center()
+        .p(20.0)
+        .children(|ui| {
+            backdrop = c::overlay_click(ui, clashlite::i18n::t().common.close, true);
+            ui.container(
+                Style::column()
+                    .w(panel_w)
+                    .max_h(max_h)
+                    .p(20.0)
+                    .gap(12.0)
+                    .rounded(tokens::CARD_RADIUS)
+                    .bg(pal.surface)
+                    .border(1.0, pal.edge)
+                    .overflow_hidden(),
+            )
             .children(|ui| {
-                c::card_title(ui, pal, title);
-                if let Some(meta) = meta {
-                    ui.text(meta.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted)
-                        .tabular_nums(true);
-                }
+                header(ui);
+                ui.scroll()
+                    .w(Sizing::FILL)
+                    .max_h(body_max_h)
+                    .children(|ui| {
+                        ui.column()
+                            .w(Sizing::FILL)
+                            .gap(12.0)
+                            .children(|ui| body(ui, app));
+                    });
+                footer(ui, app);
             });
-        content(ui);
-    });
+        });
+    backdrop
+}
+
+/// NSH dialog `warning(..)`: danger-coloured body text (not the amber
+/// caption used by inline confirms).
+fn dialog_warning(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
+    ui.text(text.to_owned())
+        .text_size(tokens::TEXT_BODY)
+        .text_color(pal.danger);
+}
+
+/// NSH `multiline_field` at an exact pixel height: monospace, 12px side
+/// padding, grows-by-internal-scroll instead of the row-count box.
+fn dialog_multiline(ui: &mut Ui<'_>, app: &mut CpuiApp, key: &str, hint: &str, height: f32) {
+    let text = store(app, key);
+    let input = ui
+        .textarea(text)
+        .placeholder(hint.to_owned())
+        .multiline(1)
+        .h(height)
+        .mono();
+    let _ = input.changed();
 }
 
 /// DNS policy / Fake-IP filter dialogs, rendered by the shell's top overlay
@@ -1132,57 +1189,82 @@ fn tab_advanced_extra(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
                 }
             });
             if flag(app, "settings:reset_confirm") && settled {
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    ui.text(at.reset_confirm.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.warn);
-                    ui.spacer();
-                    if c::action(ui, strings.common.cancel, true) {
-                        set_flag(app, "settings:reset_confirm", false);
-                    }
-                    if c::danger_action(ui, at.reset_action, true) {
-                        set_flag(app, "settings:reset_confirm", false);
-                        app.drafts.port_text.clear();
-                        clashlite::session::send(Message::Set(Change::Reset));
-                        clashlite::session::send(Message::Bypass(Vec::new()));
-                        app.notify(ToastLevel::Success, at.reset_done);
-                    }
-                });
+                // NSH advanced reset uses the same boxed `confirm` as the
+                // security toggles, not an inline text row.
+                let (cancel, ok) = confirm_box(ui, app, pal, at.reset_confirm, at.reset_action);
+                if cancel {
+                    set_flag(app, "settings:reset_confirm", false);
+                }
+                if ok {
+                    set_flag(app, "settings:reset_confirm", false);
+                    app.drafts.port_text.clear();
+                    clashlite::session::send(Message::Set(Change::Reset));
+                    clashlite::session::send(Message::Bypass(Vec::new()));
+                    app.notify(ToastLevel::Success, at.reset_done);
+                }
             }
         },
     );
     if flag(app, "settings:config_open") {
         let config_text = get_store(app, "settings:generated_config");
-        c::modal_shell(
+        let mut close_clicked = false;
+        // NSH viewer: popup(580) with modal_header_close (TEXT_TITLE medium,
+        // 28px close), a 360px surface_alt scroll box at caption size (not
+        // mono), and a lone Copy in dialog_footer (pt 8, no Close button).
+        let backdrop = modal(
             ui,
+            app,
             pal,
-            at.view_config_title,
+            580.0,
             |ui| {
-                ui.container(
-                    Style::column()
-                        .w(Sizing::FILL)
-                        .max_h(360.0)
-                        .p(12.0)
-                        .rounded(tokens::CONTROL_RADIUS)
-                        .bg(pal.surface_alt),
-                )
-                .children(|ui| {
-                    ui.text(config_text.clone())
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.ink)
-                        .mono();
+                ui.row()
+                    .w(Sizing::FILL)
+                    .gap(12.0)
+                    .items_start()
+                    .justify_between()
+                    .children(|ui| {
+                        ui.container(Style::row().fill()).children(|ui| {
+                            ui.text(at.view_config_title.to_owned())
+                                .text_size(tokens::TEXT_TITLE)
+                                .font_weight(crate::ui_cpui::theme::weight_medium())
+                                .text_color(pal.ink);
+                        });
+                        close_clicked = c::close_button(ui, pal, clashlite::i18n::t().common.close);
+                    });
+            },
+            |ui, _app| {
+                ui.scroll().w(Sizing::FILL).max_h(360.0).children(|ui| {
+                    ui.container(
+                        Style::column()
+                            .w(Sizing::FILL)
+                            .p(12.0)
+                            .rounded(tokens::CONTROL_RADIUS)
+                            .bg(pal.surface_alt),
+                    )
+                    .children(|ui| {
+                        ui.text(config_text.clone())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.ink);
+                    });
                 });
             },
-            |ui| {
-                if c::action(ui, at.view_config_copy, true) {
-                    ui.copy_text(config_text.clone());
-                    app.notify(ToastLevel::Success, at.view_config_copied);
-                }
-                if c::action(ui, strings.common.close, true) {
-                    set_flag(app, "settings:config_open", false);
-                }
+            |ui, app| {
+                ui.row()
+                    .w(Sizing::FILL)
+                    .gap(8.0)
+                    .justify_end()
+                    .pt(8.0)
+                    .children(|ui| {
+                        if c::action(ui, at.view_config_copy, true) {
+                            ui.copy_text(config_text.clone());
+                            app.notify(ToastLevel::Success, at.view_config_copied);
+                        }
+                    });
             },
         );
+        if backdrop || close_clicked {
+            set_flag(app, "settings:config_open", false);
+        }
     }
 }
 
@@ -2655,7 +2737,9 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         )
     };
     let modal_text = get_store(app, "settings:policy_modal_text");
-    let mut rows = parse_rows(&modal_text);
+    // RefCell so the modal body (edit) and footer (validate) closures can
+    // share the rows without two mutable captures.
+    let rows = std::cell::RefCell::new(parse_rows(&modal_text));
     let encode = |rows: &Vec<(String, String)>| -> String {
         rows.iter()
             .filter(|(p, s)| !p.trim().is_empty() || !s.trim().is_empty())
@@ -2665,20 +2749,37 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     };
 
     let mut structural_changed = false;
-    modal(
+    let count_text = format!("{} / {}", rows.borrow().len(), clashlite::dns::MAX_POLICIES);
+    // NSH header row: title at gap 12, count at TEXT_SMALL muted right.
+    let backdrop = modal(
         ui,
+        app,
         pal,
-        d.policy,
-        Some(&format!(
-            "{} / {}",
-            rows.len(),
-            clashlite::dns::MAX_POLICIES
-        )),
+        580.0,
         |ui| {
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    c::card_title(ui, pal, d.policy);
+                    ui.text(count_text)
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted)
+                        .truncate();
+                });
+        },
+        |ui, app| {
             subtle(ui, pal, d.policy_hint);
             if batch {
-                let text = store(app, "settings:policy_modal_text");
-                c::multiline_field(ui, pal, text, "+.corp.example=192.0.2.1", 6, true);
+                dialog_multiline(
+                    ui,
+                    app,
+                    "settings:policy_modal_text",
+                    "+.corp.example=192.0.2.1",
+                    160.0,
+                );
                 subtle(ui, pal, d.policy_batch_hint);
             } else {
                 ui.row().w(Sizing::FILL).gap(8.0).children(|ui| {
@@ -2692,13 +2793,14 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .text_size(tokens::TEXT_SMALL)
                             .text_color(pal.muted);
                     });
-                    ui.container(Style::row().w(36.0)).children(|_| {});
+                    // NSH trailing spacer matches the 32px remove button.
+                    ui.container(Style::row().w(32.0)).children(|_| {});
                 });
                 let mut remove_idx: Option<usize> = None;
                 ui.scroll().w(Sizing::FILL).max_h(280.0).children(|ui| {
                     ui.column().w(Sizing::FILL).gap(8.0).children(|ui| {
                         for (idx, (orig_pattern, orig_servers)) in
-                            rows.clone().into_iter().enumerate()
+                            rows.borrow().clone().into_iter().enumerate()
                         {
                             let mut pattern = orig_pattern.clone();
                             let mut servers = orig_servers.clone();
@@ -2718,7 +2820,7 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                         c::icon_button(ui, pal, "−", d.policy_remove, true, false);
                                 });
                             if pattern != orig_pattern || servers != orig_servers {
-                                rows[idx] = (pattern, servers);
+                                rows.borrow_mut()[idx] = (pattern, servers);
                                 structural_changed = true;
                             }
                             if row_remove {
@@ -2728,7 +2830,9 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     });
                 });
                 if let Some(idx) = remove_idx {
-                    rows.remove(idx.min(rows.len().saturating_sub(1)));
+                    let mut borrowed = rows.borrow_mut();
+                    let at = idx.min(borrowed.len().saturating_sub(1));
+                    borrowed.remove(at);
                     structural_changed = true;
                 }
                 // NSH add row: leading `+` glyph + label, hover fill.
@@ -2738,7 +2842,6 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         Style::row()
                             .h(32.0)
                             .px(8.0)
-                            .mx(-8.0)
                             .gap(6.0)
                             .items_center()
                             .rounded(tokens::CONTROL_RADIUS),
@@ -2746,8 +2849,9 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     pal,
                 )
                 .children(|ui| {
+                    // NSH add glyph is the 14px PLUS symbol.
                     ui.text("+".to_owned())
-                        .text_size(tokens::TEXT_TITLE)
+                        .text_size(14.0)
                         .text_color(pal.muted);
                     ui.text(d.policy_add.to_owned())
                         .text_size(tokens::TEXT_SMALL)
@@ -2755,14 +2859,16 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     add_clicked = c::overlay_click(ui, d.policy_add, true);
                 });
                 if add_clicked {
-                    rows.push((String::new(), String::new()));
+                    rows.borrow_mut().push((String::new(), String::new()));
                     structural_changed = true;
                 }
                 subtle(ui, pal, d.policy_servers_hint);
             }
             if !error.is_empty() {
-                warning(ui, pal, &error);
+                dialog_warning(ui, pal, &error);
             }
+        },
+        |ui, app| {
             c::divider(ui, pal);
             ui.row()
                 .w(Sizing::FILL)
@@ -2781,7 +2887,7 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             }
                         }
                     } else if c::ghost_action(ui, d.policy_batch, true) {
-                        set_store(app, "settings:policy_modal_text", encode(&rows));
+                        set_store(app, "settings:policy_modal_text", encode(&rows.borrow()));
                         set_flag(app, "settings:policy_batch", true);
                         set_store(app, "settings:policy_error", "");
                     }
@@ -2801,10 +2907,10 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 Err(e) => set_store(app, "settings:policy_error", e),
                             }
                         } else {
-                            let text = encode(&rows);
+                            let text = encode(&rows.borrow());
                             // Per-entry validation gives the row number, like NSH.
                             let mut failure: Option<String> = None;
-                            for (idx, (pattern, servers)) in rows.iter().enumerate() {
+                            for (idx, (pattern, servers)) in rows.borrow().iter().enumerate() {
                                 if pattern.trim().is_empty() && servers.trim().is_empty() {
                                     continue;
                                 }
@@ -2830,8 +2936,11 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 });
         },
     );
+    if backdrop {
+        app.drafts.close_dialog();
+    }
     if structural_changed && !batch {
-        set_store(app, "settings:policy_modal_text", encode(&rows));
+        set_store(app, "settings:policy_modal_text", encode(&rows.borrow()));
     }
 }
 
@@ -2858,28 +2967,47 @@ fn filter_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .unwrap_or_else(|_| server_count(&draft_snapshot));
     let error = get_store(app, "settings:filter_error");
     let builtin_text = clashlite::dns::FAKE_IP_FILTER.join(", ");
-    modal(
+    let count_text = format!("{count} / {}", clashlite::dns::MAX_POLICIES);
+    let backdrop = modal(
         ui,
+        app,
         pal,
-        d.fake_ip_filter,
-        Some(&format!("{count} / {}", clashlite::dns::MAX_POLICIES)),
+        580.0,
         |ui| {
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    c::card_title(ui, pal, d.fake_ip_filter);
+                    ui.text(count_text)
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted)
+                        .truncate();
+                });
+        },
+        |ui, app| {
             subtle(ui, pal, d.filter_hint);
-            {
-                let text = store(app, "settings:filter_draft");
-                c::multiline_field(ui, pal, text, "*.lan", 7, true);
-            }
-            ui.text(d.filter_builtin_list(clashlite::dns::FAKE_IP_FILTER.len()))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-            ui.scroll().w(Sizing::FILL).max_h(110.0).children(|ui| {
-                ui.column().w(Sizing::FILL).children(|ui| {
-                    subtle(ui, pal, &builtin_text);
+            dialog_multiline(ui, app, "settings:filter_draft", "*.lan", 150.0);
+            // NSH built-in panel: label and list 4px apart (`gap_1`), the
+            // list scrolling at most 110px.
+            ui.column().w(Sizing::FILL).gap(4.0).children(|ui| {
+                ui.text(d.filter_builtin_list(clashlite::dns::FAKE_IP_FILTER.len()))
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted)
+                    .truncate();
+                ui.scroll().w(Sizing::FILL).max_h(110.0).children(|ui| {
+                    ui.column().w(Sizing::FILL).children(|ui| {
+                        subtle(ui, pal, &builtin_text);
+                    });
                 });
             });
             if !error.is_empty() {
-                warning(ui, pal, &error);
+                dialog_warning(ui, pal, &error);
             }
+        },
+        |ui, app| {
             c::divider(ui, pal);
             ui.row()
                 .w(Sizing::FILL)
@@ -2912,6 +3040,9 @@ fn filter_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 });
         },
     );
+    if backdrop {
+        app.drafts.close_dialog();
+    }
 }
 
 // --- Data tab ---------------------------------------------------------------
@@ -3025,10 +3156,12 @@ fn backup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
+                // NSH backup confirm: caption warn text, buttons start-aligned
+                // (the row carries no justify_end).
                 ui.text(b.restore_confirm(&name))
-                    .text_size(tokens::TEXT_SMALL)
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(pal.warn);
-                ui.row().gap(8.0).justify_end().children(|ui| {
+                ui.row().gap(8.0).children(|ui| {
                     if c::action(ui, strings.common.cancel, true) {
                         set_store(app, "settings:backup_restore_path", "");
                     }
