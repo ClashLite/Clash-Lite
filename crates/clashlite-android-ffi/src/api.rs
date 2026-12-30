@@ -20,6 +20,7 @@ pub(crate) mod checks;
 #[cfg(any(target_os = "android", test))]
 mod cloud;
 pub(crate) mod config_check;
+pub(crate) mod diagnosis;
 pub(crate) mod document;
 pub(crate) mod enhance;
 mod geodata;
@@ -91,6 +92,17 @@ enum Call {
         confirmed: bool,
     },
     Diagnostic {},
+    RunDiagnosis {
+        network: u64,
+        core_generation: u64,
+    },
+    Diagnosis {
+        network: u64,
+        ticket: u64,
+    },
+    CancelDiagnosis {
+        ticket: u64,
+    },
     #[cfg(target_os = "android")]
     Migration {
         command: migration::Command,
@@ -1090,6 +1102,15 @@ fn dispatch(call: Call) -> Result<Value> {
                 days,
             ))))
         }
+        Call::RunDiagnosis {
+            network,
+            core_generation,
+        } => diagnosis::begin(&s, network, core_generation),
+        Call::Diagnosis { network, ticket } => diagnosis::read(&s, network, ticket),
+        Call::CancelDiagnosis { ticket } => {
+            diagnosis::cancel(ticket);
+            Ok(json!({}))
+        }
         Call::Checks { network, route } => Ok(checks::status(&s, network, route)),
         Call::RunChecks {
             network,
@@ -1402,6 +1423,9 @@ fn dispatch(call: Call) -> Result<Value> {
                 timeline::release();
             }
             session::set_page(page);
+            if page != Page::Test {
+                diagnosis::release();
+            }
             if page != Page::Links {
                 links::release();
                 session::leave_mobile_connections();

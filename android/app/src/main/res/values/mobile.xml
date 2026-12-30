@@ -725,4 +725,16 @@
     <string name="connection_chain">Route</string>
     <string name="connection_start">Started</string>
     <string name="connection_truncated">Long fields have been shortened and cannot be copied.</string>
+    <string name="diagnosis_title">Network diagnosis</string>
+    <string name="diagnosis_action">Run</string>
+    <string name="diagnosis_hint">Checks DNS and HTTPS via Concord using www.gstatic.com.</string>
+    <string name="diagnosis_running">Checking the core and connection…</string>
+    <string name="diagnosis_changed">The network or proxy changed. Run the check again.</string>
+    <string name="diagnosis_copy">Copy report</string>
+    <string name="diagnosis_skipped">Skipped</string>
+    <string name="browser_check_title">Browser privacy</string>
+    <string name="browser_check_action">Save and open</string>
+    <string name="browser_check_detail">The test uses the browser route. Only starting it in the saved page sends requests to ipify and Google STUN.</string>
+    <string name="browser_check_failed">Could not save the browser test page.</string>
+    <string name="browser_check_saved">Page saved. Open the HTML file in a browser to run the test.</string>
 </resources>

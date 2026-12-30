@@ -161,6 +161,108 @@ fn members(filters: Value) -> Vec<String> {
         .collect()
 }
 
+fn start_diagnosis(network: u64, generation: u64) -> Value {
+    json!({"op":"run_diagnosis","network":network,"core_generation":generation})
+}
+
+fn diagnosis_result(ticket: &Value, network: u64) -> Value {
+    let mut outcome = Value::Null;
+    until("diagnostic reply", |_| {
+        outcome = call(json!({"op":"diagnosis","network":network,"ticket":ticket}));
+        outcome["busy"] == false
+    });
+    assert_eq!(&outcome["ticket"], ticket);
+    let text = outcome["report"].as_str().unwrap();
+    let rows = outcome["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(text.lines().count(), 2 + rows.len());
+    for s in [
+        A,
+        B,
+        "www.gstatic.com",
+        "127.0.0.1",
+        "qa-source",
+        "http://",
+        "https://",
+    ] {
+        assert!(!outcome.to_string().contains(s), "{s} in {outcome}");
+    }
+    outcome
+}
+
+fn stopped_diagnosis() {
+    call(json!({"op":"open","page":"Test"}));
+    let gen_id = session::status().core_generation;
+    let first = call(start_diagnosis(1, gen_id));
+    assert_eq!(first["busy"], true);
+    reject(start_diagnosis(1, gen_id), "busy");
+    let data = diagnosis_result(&first["ticket"], 1);
+    assert_eq!(data["rows"][0]["level"], "fail");
+    for row in [1, 3, 4] {
+        assert_eq!(data["rows"][row]["level"], "skipped");
+    }
+    assert_eq!(session::status().phase, clashlite::service::Phase::Idle);
+    reject(start_diagnosis(1, gen_id + 1), "stale");
+    let mut injected = start_diagnosis(1, gen_id);
+    injected["url"] = "https://example.invalid/".into();
+    reject(injected, "invalid");
+}
+
+// No TLS is forwarded. Verify the requested host and path, then force an
+// upstream error. A working listener and DNS query must not imply reachability.
+fn live_diagnosis(peer: &TcpListener, dns: &Resolver) {
+    call(json!({"op":"open","page":"Test"}));
+    let generation = session::status().core_generation;
+    let off = call(start_diagnosis(0, generation));
+    let local = diagnosis_result(&off["ticket"], 0);
+    assert_eq!(local["rows"][0]["level"], "pass");
+    assert_eq!(local["rows"][1]["level"], "pass");
+    assert_eq!(local["rows"][3]["level"], "skipped");
+    assert_eq!(local["rows"][4]["level"], "skipped");
+    assert!(!dns.saw("www.gstatic.com"));
+    let run = start_diagnosis(1, generation);
+    let ticket = call(run.clone())["ticket"].clone();
+    let mut socket = receive(peer);
+    let mut lines = BufReader::new(&socket).lines();
+    let line = lines.next().unwrap().unwrap();
+    assert!(
+        line.starts_with("CONNECT www.gstatic.com:443 ")
+            || line.starts_with("CONNECT 127.0.0.1:443 "),
+        "{line}"
+    );
+    assert!(lines.any(|l| l.unwrap().is_empty()));
+    drop(lines);
+    assert!(dns.saw("www.gstatic.com"));
+    let poll = json!({"op":"diagnosis","network":1,"ticket":ticket});
+    assert_eq!(call(poll.clone())["busy"], true);
+    reject(run.clone(), "busy");
+    socket
+        .write_all(b"HTTP/1.1 502 QA-canary\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    drop(socket);
+    let data = diagnosis_result(&ticket, 1);
+    assert_eq!(data["rows"][3]["level"], "pass", "{data}");
+    assert_eq!(data["rows"][4]["level"], "fail");
+    assert!(!data.to_string().contains("QA-canary"));
+    reject(poll, "stale");
+
+    // A stale poll or late close must not invalidate another dialog.
+    let local_run = start_diagnosis(0, generation);
+    let old = call(local_run.clone())["ticket"].clone();
+    let request =
+        |id: &Value, network: u64| json!({"op":"diagnosis","network":network,"ticket":id});
+    reject(request(&old, 1), "stale");
+    let current = call(local_run.clone())["ticket"].clone();
+    assert_ne!(current, old);
+    call(json!({"op":"cancel_diagnosis","ticket":old}));
+    reject(request(&old, 0), "stale");
+    call(json!({"op":"cancel_diagnosis","ticket":current}));
+    reject(request(&current, 0), "stale");
+    let dismissed = call(local_run)["ticket"].clone();
+    call(json!({"op":"open","page":"Proxy"}));
+    reject(request(&dismissed, 0), "stale");
+}
+
 fn setup() {
     let options = call(json!({"op":"probe_options"}));
     assert_eq!(options["timeouts"], json!([2000, 3500, 5000, 8000]));
@@ -244,7 +346,7 @@ fn mobile_probes() {
     let temp = tempfile::tempdir().unwrap();
     let (a, b, c, feed, origin) = (listener(), listener(), listener(), listener(), listener());
     let port = listener().local_addr().unwrap().port();
-    let dns = Resolver::open("probes", &["www.msftconnecttest.com"]);
+    let dns = Resolver::open("probes", &["www.msftconnecttest.com", "www.gstatic.com"]);
     let background = Health::start();
     let health = background.port;
     let yaml=config(GROUP,&a,&b)
@@ -264,6 +366,7 @@ rules:
     let _service = LocalService::start(temp.path(), port);
     until("empty", |s| s["phase"] == "idle");
     session::VISIBLE.store(true, Ordering::Release);
+    stopped_diagnosis();
     let old_batch = json!({"op":"delay","id":"0","group":GROUP});
     let old_single = json!({"op":"delay_node","id":"0","node":A});
     let old_cancel = json!({"op":"cancel_delay","id":"0"});
@@ -287,6 +390,7 @@ rules:
     call(json!({"op":"refresh"}));
     call(json!({"op":"open","page":"Proxy"}));
     until("local core", |s| s["phase"] == "running" && s["node"] == A);
+    live_diagnosis(&a, &dns);
     reject(old_batch, "profile");
     reject(old_single, "profile");
     reject(old_cancel, "profile");

@@ -1,5 +1,6 @@
 //! One-click checks of the local proxy path. The copied report carries states and counts only:
 //! never subscription links, keys, node names or addresses, nor raw error text that may hold them.
+pub mod mobile;
 use crate::i18n::t;
 use crate::network::{Mode, ProxyOwner, SystemProxy};
 
@@ -8,6 +9,7 @@ pub enum Level {
     Pass,
     Warn,
     Fail,
+    Skipped,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +28,7 @@ pub enum EnvProxyState {
     OtherDead,
 }
 
-/// A snapshot of service state; probes are passed in so tests need no network.
+/// A snapshot of service state. The probes are injected so tests need no network.
 pub struct Input {
     pub running: bool,
     pub version: String,
@@ -39,8 +41,37 @@ pub struct Input {
     pub core_errors: usize,
 }
 
+impl Input {
+    pub fn from_status(s: &crate::service::Status) -> Self {
+        let since = crate::subscriptions::now().saturating_sub(600);
+        Self {
+            running: s.phase == crate::service::Phase::Running,
+            version: s.version.clone(),
+            port: s.http_port,
+            mode: s.network,
+            system_proxy: s.system_proxy.clone(),
+            env_proxy: EnvProxyState::None,
+            app_error: s.error.is_some() || s.network_error.is_some(),
+            core_errors: crate::session::core_logs()
+                .iter()
+                .filter(|e| e.level == crate::logs::Level::Error && e.time >= since)
+                .count(),
+        }
+    }
+}
+
 pub fn run(
     input: &Input,
+    listening: impl Fn(u16) -> bool,
+    resolve: impl Fn(&str) -> Option<std::net::IpAddr>,
+    fetch: impl Fn(&str, u16) -> Result<(u16, u64), String>,
+) -> Vec<Check> {
+    inspect(input, None, listening, resolve, fetch)
+}
+
+fn inspect(
+    input: &Input,
+    mobile: Option<mobile::Path>,
     listening: impl Fn(u16) -> bool,
     resolve: impl Fn(&str) -> Option<std::net::IpAddr>,
     fetch: impl Fn(&str, u16) -> Result<(u16, u64), String>,
@@ -57,58 +88,95 @@ pub fn run(
         check(d.core, Level::Fail, d.core_stopped.into())
     }];
     let port = input.port.filter(|_| input.running);
+    let listening = port.is_some_and(listening);
     out.push(match port {
-        Some(p) if listening(p) => check(d.port, Level::Pass, d.port_open(p)),
+        Some(p) if listening => check(d.port, Level::Pass, d.port_open(p)),
         Some(p) => check(d.port, Level::Fail, d.port_closed(p)),
+        None if mobile.is_some() => check(
+            d.port,
+            Level::Skipped,
+            if input.running {
+                d.no_http_listener
+            } else {
+                d.skipped
+            }
+            .into(),
+        ),
         None => check(d.port, Level::Fail, d.skipped.into()),
     });
-    let ours = input
-        .system_proxy
-        .as_ref()
-        .is_some_and(|s| s.active && s.owner == ProxyOwner::Ours);
-    let other = input
-        .system_proxy
-        .as_ref()
-        .is_some_and(|s| s.active && s.owner == ProxyOwner::External);
-    out.push(match (input.mode.system(), input.mode.tun()) {
-        (_, true) if !input.mode.system() => check(d.takeover, Level::Pass, d.tun_on.into()),
-        (true, tun) if ours => check(
-            d.takeover,
-            Level::Pass,
-            if tun { d.both_on } else { d.proxy_on }.into(),
-        ),
-        (true, _)
-            if input
-                .system_proxy
-                .as_ref()
-                .is_none_or(|s| s.owner == ProxyOwner::Unknown) =>
-        {
-            check(d.takeover, Level::Warn, t().phase.takeover_unknown.into())
-        }
-        (true, _) => check(d.takeover, Level::Warn, d.proxy_mismatch.into()),
-        (false, _) if other => check(d.takeover, Level::Warn, d.proxy_other.into()),
-        _ => check(d.takeover, Level::Warn, d.takeover_off.into()),
-    });
-    out.push(match input.env_proxy {
-        EnvProxyState::None => check(d.env_proxy, Level::Pass, d.env_proxy_none.into()),
-        EnvProxyState::Ours => check(d.env_proxy, Level::Pass, d.env_proxy_ours.into()),
-        EnvProxyState::OtherListening => check(d.env_proxy, Level::Warn, d.env_proxy_other.into()),
-        EnvProxyState::OtherDead => check(d.env_proxy, Level::Fail, d.env_proxy_dead.into()),
-    });
-    out.push(match resolve("www.gstatic.com") {
-        Some(ip) if fake_ip(ip) => check(d.dns, Level::Pass, d.dns_fake.into()),
-        Some(_) => check(d.dns, Level::Pass, d.dns_ok.into()),
-        None => check(d.dns, Level::Fail, d.dns_failed.into()),
-    });
-    out.push(match port {
-        Some(p) => match fetch(crate::proxy::ProbeTarget::Google.url(), p) {
-            Ok((code, ms)) if (200..400).contains(&code) => {
-                check(d.reach, Level::Pass, d.reach_ok(code, ms))
+    if let Some(path) = mobile {
+        out.push(path.takeover(input.mode.tun()));
+    } else {
+        let ours = input
+            .system_proxy
+            .as_ref()
+            .is_some_and(|s| s.active && s.owner == ProxyOwner::Ours);
+        let other = input
+            .system_proxy
+            .as_ref()
+            .is_some_and(|s| s.active && s.owner == ProxyOwner::External);
+        out.push(match (input.mode.system(), input.mode.tun()) {
+            (_, true) if !input.mode.system() => check(d.takeover, Level::Pass, d.tun_on.into()),
+            (true, tun) if ours => check(
+                d.takeover,
+                Level::Pass,
+                if tun { d.both_on } else { d.proxy_on }.into(),
+            ),
+            (true, _)
+                if input
+                    .system_proxy
+                    .as_ref()
+                    .is_none_or(|s| s.owner == ProxyOwner::Unknown) =>
+            {
+                check(d.takeover, Level::Warn, t().phase.takeover_unknown.into())
             }
-            Ok((code, _)) => check(d.reach, Level::Warn, d.reach_http(code)),
-            Err(_) => check(d.reach, Level::Fail, d.reach_failed.into()),
-        },
-        None => check(d.reach, Level::Fail, d.skipped.into()),
+            (true, _) => check(d.takeover, Level::Warn, d.proxy_mismatch.into()),
+            (false, _) if other => check(d.takeover, Level::Warn, d.proxy_other.into()),
+            _ => check(d.takeover, Level::Warn, d.takeover_off.into()),
+        });
+        out.push(match input.env_proxy {
+            EnvProxyState::None => check(d.env_proxy, Level::Pass, d.env_proxy_none.into()),
+            EnvProxyState::Ours => check(d.env_proxy, Level::Pass, d.env_proxy_ours.into()),
+            EnvProxyState::OtherListening => {
+                check(d.env_proxy, Level::Warn, d.env_proxy_other.into())
+            }
+            EnvProxyState::OtherDead => check(d.env_proxy, Level::Fail, d.env_proxy_dead.into()),
+        });
+    }
+    let dns_title = if mobile.is_some() { d.core_dns } else { d.dns };
+    let skip = mobile.and_then(|path| {
+        if !input.running {
+            Some(d.skipped)
+        } else if !path.online {
+            Some(d.no_network)
+        } else {
+            None
+        }
+    });
+    out.push(if let Some(reason) = skip {
+        check(dns_title, Level::Skipped, reason.into())
+    } else {
+        match resolve("www.gstatic.com") {
+            Some(ip) if fake_ip(ip) => check(dns_title, Level::Pass, d.dns_fake.into()),
+            Some(_) => check(dns_title, Level::Pass, d.dns_ok.into()),
+            None => check(dns_title, Level::Fail, d.dns_failed.into()),
+        }
+    });
+    out.push(if let Some(reason) = skip {
+        check(d.reach, Level::Skipped, reason.into())
+    } else if mobile.is_some() && !listening {
+        check(d.reach, Level::Skipped, d.no_http_listener.into())
+    } else {
+        match port {
+            Some(p) => match fetch(crate::proxy::ProbeTarget::Google.url(), p) {
+                Ok((code, ms)) if (200..400).contains(&code) => {
+                    check(d.reach, Level::Pass, d.reach_ok(code, ms))
+                }
+                Ok((code, _)) => check(d.reach, Level::Warn, d.reach_http(code)),
+                Err(_) => check(d.reach, Level::Fail, d.reach_failed.into()),
+            },
+            None => check(d.reach, Level::Fail, d.skipped.into()),
+        }
     });
     out.push(match (input.app_error, input.core_errors) {
         (false, 0) => check(d.errors, Level::Pass, d.errors_none.into()),
@@ -140,6 +208,7 @@ pub fn report(checks: &[Check], app: &str, now: u64) -> String {
             Level::Pass => d.pass,
             Level::Warn => d.warn,
             Level::Fail => d.fail,
+            Level::Skipped => d.not_run,
         };
         out.push_str(&format!("[{level}] {}: {}\n", c.name, c.detail));
     }

@@ -1886,6 +1886,10 @@ fn serve_with_geo(
                     }
                     continue;
                 }
+                Message::MobileDiagnosis(job) => {
+                    job.start(&view, core.as_ref().map(|c| &c.controller));
+                    continue;
+                }
                 Message::FlushDns => {
                     let flushed = core.as_ref().is_some_and(|c| {
                         net::flush_dns(

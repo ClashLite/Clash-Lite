@@ -716,4 +716,16 @@
     <string name="connection_chain">代理链路</string>
     <string name="connection_start">开始时间</string>
     <string name="connection_truncated">过长字段已截短，不能复制截短值。</string>
+    <string name="diagnosis_title">一键诊断</string>
+    <string name="diagnosis_action">开始</string>
+    <string name="diagnosis_hint">通过内核测试 www.gstatic.com 的 DNS 和 HTTPS。</string>
+    <string name="diagnosis_running">正在检查内核和网络…</string>
+    <string name="diagnosis_changed">网络或代理已变化，请重新诊断。</string>
+    <string name="diagnosis_copy">复制诊断报告</string>
+    <string name="diagnosis_skipped">已跳过</string>
+    <string name="browser_check_title">浏览器隐私检测</string>
+    <string name="browser_check_action">保存并打开</string>
+    <string name="browser_check_detail">按浏览器的分流规则检测。在保存的页面点开始后才会访问 ipify 和 Google STUN。</string>
+    <string name="browser_check_failed">无法保存浏览器检测页。</string>
+    <string name="browser_check_saved">已保存检测页，请用浏览器打开 HTML 文件进行检测。</string>
 </resources>

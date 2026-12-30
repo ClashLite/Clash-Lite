@@ -37,6 +37,8 @@ internal fun TestPage(client: ServiceClient, bottom: Dp) {
         value = if (client.ready) client.request("probe_options") else null
     }
     val tools = rememberNetworkTools(client)
+    val diagnose = rememberDiagnosis(client, tools.network)
+    val browserCheck = rememberBrowserCheck(client)
     Feed(bottom) {
         // Inserting an item above the first visible key makes LazyColumn keep
         // the status card at the top, hiding the probe options on first entry.
@@ -60,6 +62,9 @@ internal fun TestPage(client: ServiceClient, bottom: Dp) {
                     SettingDivider()
                     SettingRow(tr(R.string.pref_port)) { ValueTag(state.port.toString()) }
                 }
+                SettingDivider()
+                SettingAction(tr(R.string.diagnosis_title), tr(R.string.diagnosis_action),
+                    detail = tr(R.string.diagnosis_hint), enabled = diagnose != null) { diagnose?.invoke() }
             }
         }
         if (state.phase == "running" && state.group.isNotEmpty()) item("ping") {
@@ -72,6 +77,12 @@ internal fun TestPage(client: ServiceClient, bottom: Dp) {
             item("bandwidth") { BandwidthPanel(client, tools) }
         }
         item("streaming") { MediaChecks(client, tools) }
+        item("browser-check") {
+            Panel {
+                SettingAction(tr(R.string.browser_check_title), tr(R.string.browser_check_action),
+                    detail = tr(R.string.browser_check_detail), enabled = browserCheck != null) { browserCheck?.invoke() }
+            }
+        }
     }
 }
 

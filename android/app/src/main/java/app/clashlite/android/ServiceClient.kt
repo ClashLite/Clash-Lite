@@ -306,7 +306,8 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             "missing_app" -> R.string.mobile_missing_app
             "shared_uid" -> R.string.mobile_owner_required
             "no_target" -> R.string.mobile_no_rule_target
-            "stale", "profile" -> R.string.overlay_changed
+            "stale" -> if (op == "run_diagnosis" || op == "diagnosis") R.string.diagnosis_changed else R.string.overlay_changed
+            "profile" -> R.string.overlay_changed
             "overlay_used" -> R.string.overlay_used
             "overlay_set" -> R.string.overlay_set_error
             "connection_stale" -> R.string.mobile_connection_stale

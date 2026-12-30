@@ -358,20 +358,7 @@ impl Checks {
         }
         self.diagnosing.set(true);
         let s = session::status();
-        let since = clashlite::subscriptions::now().saturating_sub(600);
-        let input = clashlite::diagnose::Input {
-            running: s.phase == Phase::Running,
-            version: s.version.clone(),
-            port: s.http_port,
-            mode: s.network,
-            system_proxy: s.system_proxy.clone(),
-            env_proxy: clashlite::diagnose::EnvProxyState::None,
-            app_error: s.error.is_some() || s.network_error.is_some(),
-            core_errors: session::core_logs()
-                .iter()
-                .filter(|e| e.level == clashlite::logs::Level::Error && e.time >= since)
-                .count(),
-        };
+        let input = clashlite::diagnose::Input::from_status(&s);
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let checks = run_diagnosis(input);
@@ -1845,6 +1832,7 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                 Level::Pass => (d.pass, mint()),
                 Level::Warn => (d.warn, warn_color()),
                 Level::Fail => (d.fail, danger_color()),
+                Level::Skipped => (d.not_run, muted()),
             };
             body = body.child(divider()).child(
                 view()

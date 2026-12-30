@@ -331,6 +331,9 @@ pub enum Message {
     /// Extra hosts that skip the system proxy, already split by [`crate::network::parse_bypass`].
     Bypass(Vec<String>),
     FlushDns,
+    /// A fixed-target diagnostic. No controller secret or raw error leaves Rust.
+    #[serde(skip)]
+    MobileDiagnosis(crate::diagnose::mobile::Job),
     Backup {
         path: PathBuf,
         links: bool,

@@ -310,6 +310,7 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeUiState(
         api::document::release();
         api::scope::release();
         api::checks::release();
+        api::diagnosis::release();
         if session::status().bandwidth.running {
             session::send(clashlite::service::Message::Bandwidth(None));
         }

@@ -121,7 +121,7 @@ impl Run {
 }
 
 static CHECKS: LazyLock<Mutex<Run>> = LazyLock::new(Mutex::default);
-fn current(s: &Status, network: u64) -> (Option<String>, Option<Route>, Option<Route>) {
+pub(super) fn current(s: &Status, network: u64) -> (Option<String>, Option<Route>, Option<Route>) {
     let route = Route::current(s).filter(|r| {
         network != 0 && !s.tun_authorizing && !s.proxy_authorizing && *r != Route::Proxy(0)
     });

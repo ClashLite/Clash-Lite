@@ -351,6 +351,10 @@ pub fn send(msg: Message) {
     }
 }
 
+pub fn mobile_page_visible(page: crate::preferences::Page) -> bool {
+    VISIBLE.load(Ordering::Acquire) && state().lock().expect("session").page == page
+}
+
 pub fn set_page(page: crate::preferences::Page) {
     use crate::preferences::Page;
     let mut state = state().lock().expect("session");

@@ -42,9 +42,10 @@ val clientVersion = rootDir.parentFile.resolve("Cargo.toml").readLines()
     .dropWhile { it.trim() != "[workspace.package]" }.first { it.startsWith("version = ") }
     .substringAfter('=').trim().removeSurrounding("\"")
 
-// 仅同步在关于页列出的声明，避免把整个桌面资源目录带进 Android 包。
-val androidNotices by tasks.registering(Sync::class) {
-    into(layout.buildDirectory.dir("generated/licenseAssets"))
+// 仅复制许可与独立的浏览器检测页，避免把整个桌面资源目录带进 Android 包。
+val androidAssets by tasks.registering(Sync::class) {
+    into(layout.buildDirectory.dir("generated/mobileAssets"))
+    into("tools") { from("../../assets") { include("webrtc-check.html") } }
     into("notices") {
         from("../../third_party") { include("Concord-LICENSE.txt", "Concord-THIRD_PARTY_NOTICES.md") }
         from("../../assets/ui") { include("LICENSE-lucide.txt") }
@@ -105,7 +106,7 @@ android {
         java.srcDir("../java/src")
         java.srcDir(regionAssets.map { it.dir("java") })
         res.srcDir(regionAssets.map { it.dir("res") })
-        assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets"))
+        assets.srcDir(layout.buildDirectory.dir("generated/mobileAssets"))
         res.srcDir("../res")
         jniLibs.srcDir(layout.buildDirectory.dir("generated/engine"))
     }
@@ -164,7 +165,7 @@ val prepareEngine by tasks.registering(Exec::class) {
     if (sharedCore != null) args("--shared-core", sharedCore)
     if (concordCli != null) args("--concord", concordCli)
 }
-tasks.named("preBuild") { dependsOn(prepareEngine, androidNotices, androidFlags) }
+tasks.named("preBuild") { dependsOn(prepareEngine, androidAssets, androidFlags) }
 
 val devVariant = if (measureDev) "measure" else "debug"
 val variantSuffix = devVariant.replaceFirstChar { it.uppercase() }
