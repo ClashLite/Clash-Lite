@@ -1,11 +1,9 @@
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::path::PathBuf;
-use std::{
-    fs,
-    io::{Read, Write},
-    process::{Command, Stdio},
-};
+use std::{fs, io::Read, process::Command};
+#[cfg(not(target_os = "android"))]
+use std::{io::Write, process::Stdio};
 
 use super::storage::read;
 use super::{Result, io};
@@ -61,9 +59,15 @@ pub(super) struct Fetched {
 }
 
 pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let text = text.trim();
+    let digits = text.trim_end_matches('=');
+    let padding = text.len() - digits.len();
+    if padding > 2 || (padding != 0 && !text.len().is_multiple_of(4)) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(digits.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0);
-    for c in text.trim().bytes().filter(|c| *c != b'=') {
+    for c in digits.bytes() {
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -79,7 +83,9 @@ pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
             out.push((acc >> bits) as u8);
         }
     }
-    Some(out)
+    // Unpadded feeds are common. A dangling sextet or non-zero unused bits
+    // would silently discard data at the end of a partial response.
+    (bits < 6 && acc & ((1 << bits) - 1) == 0).then_some(out)
 }
 
 fn clean_title(raw: &str) -> Option<String> {
@@ -88,7 +94,7 @@ fn clean_title(raw: &str) -> Option<String> {
         .then(|| title.to_owned())
 }
 
-fn percent_decode(text: &str) -> Option<Vec<u8>> {
+pub(super) fn percent_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -265,8 +271,9 @@ pub fn curl() -> Result<Command> {
     );
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-    #[cfg(not(windows))]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    let cmd = Command::new("/system/bin/curl");
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     let cmd = Command::new("/usr/bin/curl");
     #[cfg(target_os = "linux")]
     let cmd = Command::new("curl");
@@ -313,6 +320,7 @@ pub(super) fn download(
     }
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 pub(super) fn curl_failure(code: Option<i32>, headers: &str) -> (&'static str, bool) {
     let s = &t().subscription;
     match code {
@@ -343,17 +351,121 @@ fn download_once(
     timeout_secs: Option<u32>,
     retry: &mut bool,
 ) -> Result<Fetched> {
-    let proxy_arg = match via {
+    #[cfg(target_os = "android")]
+    {
+        download_once_android(url, via, port, user_agent, timeout_secs, retry)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let proxy_arg = match via {
+            FetchVia::Auto | FetchVia::Direct => None,
+            FetchVia::Proxy => {
+                let Some(port) = port else {
+                    return Err(t().subscription.proxy_required);
+                };
+                Some(format!("http://127.0.0.1:{port}"))
+            }
+        };
+        let max_time = timeout_secs.unwrap_or(25).clamp(5, 120).to_string();
+        let connect_timeout = timeout_secs.unwrap_or(25).clamp(5, 8).to_string();
+        let default_ua = concat!(
+            "mihomo (Clash.Meta compatible) Clash-Lite/",
+            env!("CARGO_PKG_VERSION"),
+            " Concord"
+        );
+        let ua = user_agent
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_ua);
+        // Headers go to a private file and only two of them are kept. Cookies are discarded.
+        let headers = tempfile::NamedTempFile::new().map_err(|_| io())?;
+        let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut cmd = curl()?;
+        if via == FetchVia::Direct {
+            cmd.args(["--noproxy", "*"]);
+        } else if let Some(proxy) = &proxy_arg {
+            cmd.args(["--noproxy", "", "--proxy", proxy]);
+        }
+        // Keep private URLs out of process listings, shell expansion and diagnostic logs.
+        let mut child = cmd
+            .args([
+                "-q",
+                "--globoff",
+                "--fail",
+                "--silent",
+                "--compressed",
+                "--location",
+                "--max-redirs",
+                "4",
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                if url.starts_with("https:") {
+                    "=https"
+                } else {
+                    "=http,https"
+                },
+                "--connect-timeout",
+                &connect_timeout,
+                "--max-time",
+                &max_time,
+                "--user-agent",
+                // Request the extended Clash.Meta format without claiming a third-party version.
+                ua,
+                "--config",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| t().subscription.no_curl)?;
+        let written = writeln!(
+            child.stdin.take().unwrap(),
+            "url = \"{}\"\ndump-header = \"{}\"",
+            quote(url),
+            quote(&headers.path().to_string_lossy())
+        )
+        .map_err(|_| super::fetch());
+        // Close the config pipe before waiting for curl to produce output.
+        let result = written.and_then(|_| read(child.stdout.take().unwrap()));
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|_| super::fetch())?;
+        let body = result?;
+        let mut dump = String::new();
+        let _ = fs::File::open(headers.path())
+            .and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
+        if !status.success() {
+            let (message, transient) = curl_failure(status.code(), &dump);
+            *retry = transient;
+            return Err(message);
+        }
+        let (usage, title) = response_headers(&dump);
+        Ok(Fetched { body, usage, title })
+    }
+}
+
+#[cfg(target_os = "android")]
+fn download_once_android(
+    url: &str,
+    via: FetchVia,
+    port: Option<u16>,
+    user_agent: Option<&str>,
+    timeout_secs: Option<u32>,
+    retry: &mut bool,
+) -> Result<Fetched> {
+    let proxy_port = match via {
         FetchVia::Auto | FetchVia::Direct => None,
         FetchVia::Proxy => {
             let Some(port) = port else {
                 return Err(t().subscription.proxy_required);
             };
-            Some(format!("http://127.0.0.1:{port}"))
+            Some(port)
         }
     };
-    let max_time = timeout_secs.unwrap_or(25).clamp(5, 120).to_string();
-    let connect_timeout = timeout_secs.unwrap_or(25).clamp(5, 8).to_string();
+    let timeout = timeout_secs.unwrap_or(25).clamp(5, 120);
     let default_ua = concat!(
         "mihomo (Clash.Meta compatible) Clash-Lite/",
         env!("CARGO_PKG_VERSION"),
@@ -363,71 +475,61 @@ fn download_once(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(default_ua);
-    // Headers go to a private file and only two of them are kept. Cookies are discarded.
-    let headers = tempfile::NamedTempFile::new().map_err(|_| io())?;
-    let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let mut cmd = curl()?;
-    if via == FetchVia::Direct {
-        cmd.args(["--noproxy", "*"]);
-    } else if let Some(proxy) = &proxy_arg {
-        cmd.args(["--noproxy", "", "--proxy", proxy]);
-    }
-    // Keep private URLs out of process listings, shell expansion and diagnostic logs.
-    let mut child = cmd
-        .args([
-            "-q",
-            "--globoff",
-            "--fail",
-            "--silent",
-            "--compressed",
-            "--location",
-            "--max-redirs",
-            "4",
-            "--proto",
-            "=http,https",
-            "--proto-redir",
-            if url.starts_with("https:") {
-                "=https"
-            } else {
-                "=http,https"
-            },
-            "--connect-timeout",
-            &connect_timeout,
-            "--max-time",
-            &max_time,
-            "--user-agent",
-            // Request the extended Clash.Meta format without claiming a third-party version.
-            ua,
-            "--config",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| t().subscription.no_curl)?;
-    let written = writeln!(
-        child.stdin.take().unwrap(),
-        "url = \"{}\"\ndump-header = \"{}\"",
-        quote(url),
-        quote(&headers.path().to_string_lossy())
-    )
-    .map_err(|_| super::fetch());
-    // Close the config pipe before waiting for curl to produce output.
-    let result = written.and_then(|_| read(child.stdout.take().unwrap()));
-    if result.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait().map_err(|_| super::fetch())?;
-    let body = result?;
+    let response = crate::platform::android::request(
+        url,
+        proxy_port,
+        via == FetchVia::Direct,
+        ua,
+        timeout,
+        20 * 1024 * 1024,
+    )?;
+    android_status(response.status, retry)?;
+    let body_file = response.body;
+    let headers_file = response.headers;
+    let body = fs::File::open(body_file.path())
+        .map_err(|_| io())
+        .and_then(read)?;
     let mut dump = String::new();
-    let _ =
-        fs::File::open(headers.path()).and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
-    if !status.success() {
-        let (message, transient) = curl_failure(status.code(), &dump);
-        *retry = transient;
-        return Err(message);
-    }
+    let _ = fs::File::open(headers_file.path())
+        .and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
     let (usage, title) = response_headers(&dump);
     Ok(Fetched { body, usage, title })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_status(code: i32, retry: &mut bool) -> Result<()> {
+    *retry = matches!(code, -1 | -5 | 408 | 500 | 502 | 503 | 504);
+    let s = &t().subscription;
+    match code {
+        200..=299 => Ok(()),
+        -1 => Err(s.network),
+        -2 => Err(s.certificate),
+        -3 => Err(s.too_large),
+        -4 => Err(s.invalid_link),
+        -5 | 408 | 504 => Err(s.request_timeout),
+        500 | 502 | 503 => Err(s.unavailable),
+        429 => Err(s.rate_limited),
+        _ => Err(s.fetch),
+    }
+}
+
+#[test]
+fn android_request_errors_are_distinct_and_retry_only_transient_failures() {
+    let s = &t().subscription;
+    for (code, msg, retry) in [
+        (-1, s.network, true),
+        (-2, s.certificate, false),
+        (-3, s.too_large, false),
+        (-4, s.invalid_link, false),
+        (-5, s.request_timeout, true),
+        (408, s.request_timeout, true),
+        (429, s.rate_limited, false),
+        (503, s.unavailable, true),
+        (404, s.fetch, false),
+    ] {
+        let mut actual = !retry;
+        assert_eq!(android_status(code, &mut actual), Err(msg));
+        assert_eq!(actual, retry);
+    }
+    assert!(android_status(200, &mut false).is_ok());
 }

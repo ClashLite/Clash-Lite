@@ -1,0 +1,13 @@
+<resources>
+    <string name="smart_apps">Use built-in Android app rules</string>
+    <string name="smart_prefer">Prefer smart routing</string>
+    <string name="smart_dns">Use preset DNS</string>
+    <string name="apply_rules">Apply</string>
+    <string name="source_rules">Subscription rules</string>
+    <string name="smart_group">Follows the selected group</string>
+    <string name="smart_fixed">Uses this exit even when the group changes</string>
+    <string name="smart_target_missing">Exit unavailable. Select another exit.</string>
+    <string name="smart_builtin">Built-in rules</string>
+    <string name="smart_cached">Saved update</string>
+    <string name="smart_dns_override">DNS in network settings takes priority</string>
+</resources>

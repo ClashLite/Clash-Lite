@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "android", test))]
+pub mod android;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_tun;
 #[cfg(target_os = "macos")]

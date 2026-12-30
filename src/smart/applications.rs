@@ -8,6 +8,8 @@ use std::{collections::HashSet, env::consts::OS, path::Path};
 const BUILTIN: &str = include_str!("../../assets/smart/windows.yaml");
 #[cfg(target_os = "macos")]
 const BUILTIN: &str = include_str!("../../assets/smart/macos.yaml");
+#[cfg(target_os = "android")]
+const BUILTIN: &str = include_str!("../../assets/smart/android.yaml");
 #[cfg(target_os = "linux")]
 const BUILTIN: &str = include_str!("../../assets/smart/linux.yaml");
 
@@ -31,7 +33,13 @@ fn parse(raw: &str, platform: &str) -> Result<Names> {
             let stem = key.strip_suffix(".exe").unwrap_or(&key);
             // Mirror the generator's checks at the download boundary. A shared
             // runtime name would reroute unrelated apps using the same executable.
-            if key.ends_with(".exe") != (platform == "windows")
+            if (platform == "android"
+                && (!name.contains('.')
+                    || name.split('.').any(|part| {
+                        !part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                            || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    })))
+                || key.ends_with(".exe") != (platform == "windows")
                 || !name.starts_with(|c: char| c.is_alphanumeric())
                 || name.chars().count() > 127
                 || !name.chars().all(|c| {
@@ -85,20 +93,51 @@ pub(super) fn append(active: &Active, dir: &Path, rules: &mut Vec<Value>) -> Res
     let names = cached(dir, &active.app_revision)
         .and_then(|raw| parse(&raw, OS).ok())
         .map_or_else(|| parse(BUILTIN, OS), Ok)?;
-    let mainland = active.settings.preset == Preset::Mainland;
+    append_names(
+        names,
+        active.settings.preset,
+        &active.settings.target,
+        rules,
+    );
+    Ok(())
+}
+
+fn append_names(names: Names, preset: Preset, proxy: &str, rules: &mut Vec<Value>) {
+    let mainland = preset == Preset::Mainland;
     for (group, direct) in [(names.china, mainland), (names.international, !mainland)] {
-        let target = if direct {
-            "DIRECT"
-        } else {
-            &active.settings.target
-        };
+        let target = if direct { "DIRECT" } else { proxy };
         rules.extend(
             group
                 .into_iter()
                 .map(|name| Value::String(format!("PROCESS-NAME,{name},{target}"))),
         );
     }
-    Ok(())
+}
+
+#[test]
+fn android_package_lists_swap_targets_with_the_preset() {
+    let raw = include_str!("../../assets/smart/android.yaml");
+    for (preset, cn, other) in [
+        (Preset::Mainland, "DIRECT", "Pick"),
+        (Preset::Overseas, "Pick", "DIRECT"),
+    ] {
+        let names = parse(raw, "android").unwrap();
+        let mut rules = Vec::new();
+        append_names(names, preset, "Pick", &mut rules);
+        assert!(rules.contains(&Value::String(format!("PROCESS-NAME,com.tencent.mm,{cn}"))));
+        assert!(rules.contains(&Value::String(format!(
+            "PROCESS-NAME,org.telegram.messenger,{other}"
+        ))));
+    }
+    for bad in [
+        "wechat",
+        "bad..package",
+        "com.5app",
+        "com.bad-name",
+        "org.telegram.messenger",
+    ] {
+        assert!(parse(&raw.replace("com.tencent.mm", bad), "android").is_err());
+    }
 }
 
 pub(super) fn refresh(
@@ -139,6 +178,7 @@ fn all_bundled_platform_lists_are_valid() {
     for (platform, raw) in [
         ("windows", include_str!("../../assets/smart/windows.yaml")),
         ("macos", include_str!("../../assets/smart/macos.yaml")),
+        ("android", include_str!("../../assets/smart/android.yaml")),
         ("linux", include_str!("../../assets/smart/linux.yaml")),
     ] {
         parse(raw, platform).unwrap();

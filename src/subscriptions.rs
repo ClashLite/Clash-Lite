@@ -12,16 +12,24 @@ use std::{
 };
 use url::Url;
 
+pub mod document;
+mod enhanced;
 mod fetch;
+mod input;
+pub use input::import_text;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod legacy;
 pub(crate) mod links;
 #[cfg(windows)]
 pub(crate) mod protected;
+mod quota;
 mod storage;
-#[cfg(unix)]
+#[cfg(any(unix, all(test, windows)))]
 pub mod vault;
 
 pub use fetch::{FetchVia, Usage};
-pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot};
+pub use quota::Quota;
+pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot, user_name};
 
 use fetch::{Fetched, download};
 #[allow(unused_imports)]
@@ -32,12 +40,13 @@ use fetch::{curl_failure, response_headers};
 pub(crate) use fetch::{decode_base64, looks_like_html};
 #[cfg(test)]
 use std::io::Read;
-use storage::{keep, read, user_name};
+use storage::{keep, read};
 
 type Result<T> = std::result::Result<T, &'static str>;
 fn io() -> &'static str {
     crate::i18n::t().subscription.io
 }
+#[cfg(not(target_os = "android"))]
 fn fetch() -> &'static str {
     crate::i18n::t().subscription.fetch
 }
@@ -77,6 +86,12 @@ pub enum Operation {
         rule: crate::routing::Rule,
         target: Option<String>,
     },
+    ConvertSiteToApp {
+        id: u64,
+        host: String,
+        package: String,
+        expected_target: String,
+    },
     Site {
         id: u64,
         host: String,
@@ -100,7 +115,7 @@ pub enum Operation {
     Remove(u64),
     /// Puts back the card removed last, at its old position and without taking over
     /// a configuration the user enabled in the meantime.
-    UndoRemove,
+    UndoRemove(u64),
     /// Makes a kept earlier version of a card its current content, as a new version.
     RestoreVersion {
         id: u64,
@@ -183,6 +198,9 @@ pub struct Catalog {
     /// the catalog the batch produced so the service can report every item.
     #[serde(skip)]
     batch: Option<Batch>,
+    /// Report a failed derived copy once. Its last validated bytes stay intact.
+    #[serde(skip)]
+    copy_warning: bool,
 }
 
 /// Per-profile outcome of one batch refresh.
@@ -304,6 +322,139 @@ pub struct Card {
 fn locked(url: &str) -> bool {
     url.starts_with("dpapi:") || url.starts_with("vault:")
 }
+// FilePickerActivity stages documents as cache/picked/<millis>-<displayName>.
+// Never strip numbers from ordinary files or names the user has edited.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn picked_label<'a>(path: &Path, label: &'a str) -> &'a str {
+    if path
+        .parent()
+        .is_some_and(|dir| dir.ends_with("cache/picked"))
+        && path.file_name().and_then(|v| v.to_str()) == Some(label)
+        && let Some((stamp, name)) = label.split_once('-')
+        && stamp.len() == 13
+        && stamp.bytes().all(|b| b.is_ascii_digit())
+        && !name.trim().is_empty()
+    {
+        name
+    } else {
+        label
+    }
+}
+
+#[test]
+fn android_picked_label_only_removes_the_staging_prefix() {
+    let file = "1798437756066-配置-1.yaml";
+    let dir = Path::new("/data/user/0/app/cache/picked");
+    let path = dir.join(file);
+    assert_eq!(picked_label(&path, file), "配置-1.yaml");
+    assert_eq!(
+        picked_label(&path, "1798437756066-custom.yaml"),
+        "1798437756066-custom.yaml"
+    );
+    assert_eq!(picked_label(&Path::new("/Download").join(file), file), file);
+    for name in [
+        "123-file.yml",
+        "1798437756066-",
+        "invalidprefix-x.yaml",
+        "1798437756066.json",
+    ] {
+        assert_eq!(picked_label(&dir.join(name), name), name);
+    }
+}
+
+/// Only the Android bridge constructs these tags. Shared text cannot supply a path.
+#[cfg(feature = "qr")]
+pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
+    use crate::qr;
+    let payload = if let Some(file) = input.strip_prefix("image:") {
+        qr::decode_staged(Path::new(file))?
+    } else if let Some(file) = input.strip_prefix("file:") {
+        let path = PathBuf::from(file);
+        if path
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case("txt") || v.eq_ignore_ascii_case("conf"))
+        {
+            let text = read_snapshot(&path);
+            if path.parent().is_some_and(|d| d.ends_with("cache/picked")) {
+                let _ = fs::remove_file(&path);
+            }
+            return shared_operation(&format!("text:{}", text?), dir);
+        }
+        return Ok(Operation::Import(Source::Local(path).validate()?));
+    } else if let Some(text) = input.strip_prefix("text:") {
+        let text = text.trim();
+        if text.len() as u64 > MAX {
+            return Err(t().subscription.too_large);
+        }
+        if text
+            .lines()
+            .any(|line| line.starts_with("proxies:") || line.starts_with("proxy-providers:"))
+            || text.starts_with('{') && text.contains("\"proxies\"")
+        {
+            // Android imports a private snapshot. Stage it beside SAF documents so the
+            // catalog adopts its own validated copy and the picker guard drops the input.
+            #[cfg(target_os = "android")]
+            let path = {
+                let folder = dir.parent().ok_or_else(io)?.join("cache/picked");
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| io())?
+                    .as_millis();
+                keep(&folder, &format!("{stamp}-shared-"), text)?
+            };
+            #[cfg(not(target_os = "android"))]
+            let path = keep(&dir.join("pasted"), "shared-", text)?;
+            return Ok(Operation::Import(Source::Local(path)));
+        }
+        qr::classify(text).map_err(|error| {
+            if error == t().subscription.invalid_share_list {
+                error
+            } else {
+                t().subscription.invalid_link
+            }
+        })?
+    } else {
+        return Err(t().subscription.invalid_link);
+    };
+    payload.into_operation()
+}
+
+#[cfg(all(feature = "qr", test))]
+#[test]
+fn shared_text_never_supplies_a_file_path_or_invalid_url() {
+    let root = tempfile::tempdir().unwrap();
+    let parse = |input: &str| shared_operation(input, root.path());
+    assert!(matches!(
+        parse("text:https://example.invalid/feed"),
+        Ok(Operation::Import(Source::Remote(_)))
+    ));
+    assert!(matches!(
+        parse("text:trojan://pw@localhost:1234#Demo"),
+        Ok(Operation::Paste(_))
+    ));
+    for invalid in [
+        "text:file:/data/test.yaml",
+        "text:https://user:pass@example.invalid/",
+        "text:",
+        "text:file:private",
+        "file:relative.yml",
+    ] {
+        assert!(parse(invalid).is_err());
+    }
+    let yaml = "proxies: [{name: demo, type: http, server: 127.0.0.1, port: 9}]";
+    let Ok(Operation::Import(Source::Local(path))) = parse(&format!("text:{yaml}")) else {
+        panic!("missing local YAML")
+    };
+    assert_eq!(read_snapshot(&path).unwrap(), yaml);
+    let path = root.path().join("example.yml");
+    fs::write(&path, yaml).unwrap();
+    assert!(matches!(
+        parse(&format!("file:{}", path.display())),
+        Ok(Operation::Import(Source::Local(_)))
+    ));
+}
+
 impl Source {
     /// A link as the catalog stores it, or why it cannot be one.
     pub fn validate(self) -> Result<Self> {
@@ -316,7 +467,9 @@ impl Source {
                 if !p.is_absolute()
                     || !p.is_file()
                     || !p.extension().is_some_and(|s| {
-                        s.eq_ignore_ascii_case("json")
+                        (cfg!(target_os = "android")
+                            && (s.eq_ignore_ascii_case("txt") || s.eq_ignore_ascii_case("conf")))
+                            || s.eq_ignore_ascii_case("json")
                             || s.eq_ignore_ascii_case("yaml")
                             || s.eq_ignore_ascii_case("yml")
                     })
@@ -325,31 +478,28 @@ impl Source {
                 }
                 Ok(Self::Local(p.canonicalize().map_err(|_| io())?))
             }
-            Self::Remote(s) => {
-                let invalid = t().subscription.invalid_link;
-                let mut u = Url::parse(s.trim()).map_err(|_| invalid)?;
-                if s.len() > 16384
-                    || s.trim().chars().any(char::is_whitespace)
-                    || !matches!(u.scheme(), "http" | "https")
-                    || !u.has_host()
-                    || !u.username().is_empty()
-                    || u.password().is_some()
-                {
-                    return Err(invalid);
-                }
-                u.set_fragment(None);
-                Ok(Self::Remote(u.into()))
-            }
+            Self::Remote(s) => input::normalize_remote(&s).map(Self::Remote),
         }
     }
+
+    fn same_endpoint(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Remote(left), Self::Remote(right)) => {
+                input::endpoint(left) == input::endpoint(right)
+            }
+            _ => self == other,
+        }
+    }
+
     fn label(&self) -> String {
         match self {
-            Self::Local(p) => p
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            Self::Remote(s) => Url::parse(s)
+            Self::Local(p) => {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                #[cfg(target_os = "android")]
+                let name = picked_label(p, &name);
+                name.into()
+            }
+            Self::Remote(s) => Url::parse(input::endpoint(s))
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_else(|| t().subscription.remote.into()),
@@ -371,12 +521,14 @@ impl Source {
             Self::Remote(url) if locked(url) => {
                 return Err(t().subscription.locked);
             }
-            Self::Remote(url) => download(url, via, port, user_agent, timeout_secs)?,
+            Self::Remote(url) => {
+                download(input::endpoint(url), via, port, user_agent, timeout_secs)?
+            }
         };
         if looks_like_html(&fetched.body) {
             return Err(t().subscription.html);
         }
-        Ok(match links::convert(&fetched.body) {
+        Ok(match links::convert(&fetched.body)? {
             Some(body) => Fetched { body, ..fetched },
             None => fetched,
         })
@@ -385,18 +537,27 @@ impl Source {
 
 fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
     use serde_yaml::{Mapping, Value};
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     let mut proxies = Vec::new();
     let mut names = Vec::new();
-    let mut seen = HashSet::new();
+    let select_name = t().subscription.links_select.to_owned();
+    let auto_name = t().subscription.links_auto.to_owned();
+    let mut seen = HashSet::from([select_name.clone(), auto_name.clone()]);
+    // Avoid scanning every earlier suffix again for large sets of duplicate names.
+    let mut suffixes = HashMap::new();
     for (label, raw) in sources {
-        let Ok(doc) = serde_yaml::from_str::<Value>(raw) else {
-            continue;
-        };
-        let Some(items) = doc.get("proxies").and_then(Value::as_sequence) else {
-            continue;
-        };
+        // A partial result would pretend a provider-only or malformed source
+        // had been included. Leave the originals intact and explain the limit.
+        let mut doc =
+            serde_yaml::from_str::<Value>(raw).map_err(|_| t().subscription.merge_empty)?;
+        doc.apply_merge()
+            .map_err(|_| t().subscription.merge_empty)?;
+        let items = doc
+            .get("proxies")
+            .and_then(Value::as_sequence)
+            .filter(|items| !items.is_empty())
+            .ok_or(t().subscription.merge_empty)?;
         for item in items {
             let mut proxy = item.clone();
             let Some(orig) = proxy
@@ -406,20 +567,22 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
             else {
-                continue;
+                return Err(t().subscription.merge_empty);
             };
             let mut unique = orig.clone();
             if !seen.insert(unique.clone()) {
                 let base = format!("{orig} [{label}]");
                 unique = base.clone();
-                let mut n = 2usize;
+                let n = suffixes.entry(base.clone()).or_insert(2usize);
                 while !seen.insert(unique.clone()) {
                     unique = format!("{base} #{n}");
-                    n += 1;
+                    *n += 1;
                 }
                 if let Some(map) = proxy.as_mapping_mut() {
                     map.insert(Value::String("name".into()), Value::String(unique.clone()));
                 }
+            } else if item.get("name").and_then(Value::as_str) != Some(&unique) {
+                proxy["name"] = Value::String(unique.clone());
             }
             names.push(unique);
             proxies.push(proxy);
@@ -428,9 +591,6 @@ fn merge_profiles(sources: &[(&str, &str)]) -> Result<String> {
     if proxies.is_empty() {
         return Err(t().subscription.merge_empty);
     }
-
-    let select_name = t().subscription.links_select.to_owned();
-    let auto_name = t().subscription.links_auto.to_owned();
 
     let mut select_members = Vec::with_capacity(names.len() + 1);
     select_members.push(Value::String(auto_name.clone()));
@@ -532,6 +692,21 @@ impl Catalog {
             })
             .min()
     }
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn adopt_picked_sources(&mut self, dir: &Path) {
+        let profiles = dir.join("profiles");
+        for p in &mut self.items {
+            if let Source::Local(path) = &p.source
+                && path.parent().is_some_and(|d| d.ends_with("cache/picked"))
+                && p.path.parent() == Some(profiles.as_path())
+                && p.path.is_file()
+            {
+                p.name = picked_label(path, &p.name).to_owned();
+                p.source = Source::Local(p.path.clone());
+            }
+        }
+    }
+
     pub fn migrate(&mut self, path: &Path) {
         if self.items.is_empty() && !path.as_os_str().is_empty() {
             let source = Source::Local(path.canonicalize().unwrap_or_else(|_| path.into()));
@@ -556,6 +731,46 @@ impl Catalog {
             self.active = Some(1);
         }
     }
+    /// Resolve a checker target without rereading an entire saved document
+    /// when the editor already provided the draft. Keep routing tied to its card.
+    pub(crate) fn check_target(
+        &self,
+        id: Option<u64>,
+        draft: Option<String>,
+    ) -> Option<(String, Routes)> {
+        let Some(id) = id else {
+            return Some((draft?, self.routes().cloned().unwrap_or_default()));
+        };
+        let item = self.items.iter().find(|p| p.id == id)?;
+        let yaml = match draft {
+            Some(text) => text,
+            None => read_snapshot(&item.path).ok()?,
+        };
+        Some((yaml, item.routes.clone()))
+    }
+    pub(crate) fn precheck_sources(&self) -> Vec<crate::features::enhance::review::Source> {
+        self.items
+            .iter()
+            .filter(|p| {
+                !p.draft
+                    .as_ref()
+                    .is_some_and(|(key, _)| key.starts_with("enhanced:"))
+            })
+            .map(|p| crate::features::enhance::review::Source {
+                id: p.id,
+                revision: p.updated,
+                name: p.name.clone(),
+                path: p.path.clone(),
+            })
+            .collect()
+    }
+
+    /// Only the catalog can choose a source path for a native editor.
+    pub(crate) fn editor_source(&self, id: u64) -> Option<(String, PathBuf, u64)> {
+        let p = self.items.iter().find(|p| p.id == id)?;
+        Some((p.name.clone(), p.path.clone(), p.updated))
+    }
+
     pub(crate) fn snapshot_for_copy(&self, id: u64) -> Option<(String, String)> {
         let item = self.items.iter().find(|p| p.id == id)?;
         Some((item.name.clone(), read_snapshot(&item.path).ok()?))
@@ -583,8 +798,25 @@ impl Catalog {
                 timeout_secs: p.timeout_secs,
                 routes: p.routes.clone(),
                 id: p.id,
-                name: p.name.clone(),
-                origin: p.source.label(),
+                name: {
+                    #[cfg(target_os = "android")]
+                    if let Source::Local(path) = &p.source {
+                        picked_label(path, &p.name).to_owned()
+                    } else {
+                        p.name.clone()
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        p.name.clone()
+                    }
+                },
+                origin: if cfg!(target_os = "android")
+                    && matches!(&p.source,Source::Local(path) if path==&p.path)
+                {
+                    t().files.local_file.to_owned()
+                } else {
+                    p.source.label()
+                },
                 local: match &p.source {
                     Source::Local(path) => Some(path.clone()),
                     _ => None,
@@ -644,6 +876,17 @@ impl Catalog {
         dir: &Path,
         exe: &Path,
     ) -> Result<Self> {
+        self.store_draft(draft, dir, exe, None)?;
+        Ok(self)
+    }
+
+    fn store_draft(
+        &mut self,
+        draft: crate::features::Draft,
+        dir: &Path,
+        exe: &Path,
+        refresh: Option<u64>,
+    ) -> Result<()> {
         let crate::features::Draft {
             key,
             name,
@@ -661,18 +904,26 @@ impl Catalog {
             .items
             .iter()
             .position(|p| p.draft.as_ref().is_some_and(|d| d.0 == key));
+        if refresh.is_some() && existing.is_none() {
+            return Err(t().studio.stale);
+        }
         crate::service::verify_core(exe)?;
         let mut routes = existing
             .map(|i| self.items[i].routes.clone())
             .unwrap_or_default();
         routes.retain_matching(&yaml);
         let nodes = crate::core::inspect(exe, dir, &yaml, &routes)?;
+        if refresh.is_some_and(|v| v != crate::features::enhance::runtime::panel_revision()) {
+            return Err(t().studio.stale);
+        }
         if let Some(i) = existing
             && self.items[i].draft.as_ref().is_some_and(|d| d.1 == digest)
             && read_snapshot(&self.items[i].path).is_ok_and(|s| s == yaml)
         {
-            self.active = Some(self.items[i].id);
-            return Ok(self);
+            if refresh.is_none() {
+                self.active = Some(self.items[i].id);
+            }
+            return Ok(());
         }
         let id = existing.map(|i| self.items[i].id).unwrap_or_else(|| {
             self.items
@@ -708,10 +959,14 @@ impl Catalog {
         } else {
             self.items.push(profile);
         }
-        self.active = Some(id);
-        // Content was added or replaced, so an earlier removal is final.
-        self.close_removal();
-        Ok(self)
+        if refresh.is_none() {
+            self.active = Some(id);
+            // Content was added or replaced, so an earlier removal is final.
+            self.close_removal();
+        }
+        #[cfg(target_os = "android")]
+        self.adopt_picked_sources(dir);
+        Ok(())
     }
 
     pub fn current(&self) -> PathBuf {
@@ -849,6 +1104,32 @@ impl Catalog {
                 crate::core::inspect(exe, dir, &raw, &p.routes)?;
                 return Ok(self);
             }
+            ConvertSiteToApp {
+                id,
+                host,
+                package,
+                expected_target,
+            } => {
+                if Some(id) != self.active {
+                    return Err(t().subscription.changed.into());
+                }
+                let i = self.index(id)?;
+                let profile = &mut self.items[i];
+                let mut routes = profile.routes.clone();
+                #[cfg(target_os = "android")]
+                if !matches!(
+                    crate::platform::android::package_identity(&package),
+                    Some(crate::platform::android::PackageIdentity::Unique)
+                ) {
+                    return Err(t().subscription.changed.into());
+                }
+                routes.convert_site_to_app(&host, &package, &expected_target)?;
+                let raw = read_snapshot(&profile.path)?;
+                crate::service::verify_core(exe)?;
+                crate::core::inspect(exe, dir, &raw, &routes)?;
+                profile.routes = routes;
+                return Ok(self);
+            }
             Site { id, host, target } => {
                 if Some(id) != self.active {
                     return Err(t().subscription.changed.into());
@@ -920,6 +1201,7 @@ impl Catalog {
                 // Only the latest removal can be undone.
                 self.close_removal();
                 self.removed = Some(Box::new(RemovedCard {
+                    ticket: RemovedCard::next_ticket(),
                     index: i,
                     profile,
                     was_active,
@@ -943,7 +1225,10 @@ impl Catalog {
                 routes.patch = patch;
                 let raw = read_snapshot(&self.items[i].path)?;
                 crate::service::verify_core(exe)?;
-                crate::core::inspect(exe, dir, &raw, &routes)?;
+                // A patch may replace the entire proxy list. Commit the validated
+                // count and the override together, including when clearing it.
+                let nodes = crate::core::inspect(exe, dir, &raw, &routes)?;
+                self.items[i].nodes = Some(nodes);
                 self.items[i].routes = routes;
                 return Ok(self);
             }
@@ -989,7 +1274,7 @@ impl Catalog {
                 return Ok(self);
             }
             // Undo goes through `undo_remove`, which alone knows the kept card.
-            UndoRemove => return Err(t().subscription.nothing_to_undo.into()),
+            UndoRemove(_) => return Err(t().subscription.nothing_to_undo.into()),
             Import(s) => (None, s.normalize()?, None),
             RestoreVersion { id, version } => {
                 let i = self.index(id)?;
@@ -1037,7 +1322,7 @@ impl Catalog {
                 (None, Source::Local(path).normalize()?, Some(name))
             }
             Paste(text) => {
-                let yaml = links::convert(&text).ok_or(t().subscription.invalid_link)?;
+                let yaml = links::convert(&text)?.ok_or(t().subscription.invalid_share_list)?;
                 let path = keep(&dir.join("pasted"), "links-", &yaml)?;
                 (
                     None,
@@ -1122,11 +1407,14 @@ impl Catalog {
                 (Some(id), s.normalize()?, Some(name))
             }
         };
-        if self
-            .items
-            .iter()
-            .any(|p| Some(p.id) != id && p.source == source)
-        {
+        // A refresh or edit of a migrated card may keep its original shared
+        // endpoint. Imports and moves to another card's URL remain forbidden.
+        let same_source = id.is_some_and(|id| {
+            self.items
+                .iter()
+                .any(|p| p.id == id && p.source.same_endpoint(&source))
+        });
+        if !same_source && self.items.iter().any(|p| p.source.same_endpoint(&source)) {
             return Err(t().subscription.duplicate.into());
         }
         let (original, raw, usage, title) = match &draft {
@@ -1148,6 +1436,15 @@ impl Catalog {
             self.items[self.index(id)?].routes.clone()
         } else {
             Routes::default()
+        };
+        let raw = if !same_source {
+            // A replacement URL may describe a completely different group layout.
+            routes.imported_selector = None;
+            raw
+        } else if draft.is_none() {
+            routes.refresh_selector(raw)?
+        } else {
+            raw
         };
         routes.retain_matching(&raw);
         let nodes = crate::core::inspect(exe, dir, &raw, &routes).map_err(|message| {
@@ -1193,6 +1490,8 @@ impl Catalog {
                 if let Some(name) = name {
                     old.name = name
                 }
+                #[cfg(target_os = "android")]
+                self.adopt_picked_sources(dir);
                 return Ok(self);
             }
             // The content about to be replaced becomes the card's newest earlier version.
@@ -1254,11 +1553,17 @@ impl Catalog {
             self.items.push(p);
             self.active.get_or_insert(key);
         }
+        #[cfg(target_os = "android")]
+        self.adopt_picked_sources(dir);
         // Content was added or replaced, so an earlier removal is final.
         self.close_removal();
         Ok(self)
     }
     /// Hands the outcome of the batch this catalog came from to its caller, once.
+    pub(crate) fn take_copy_warning(&mut self) -> bool {
+        std::mem::take(&mut self.copy_warning)
+    }
+
     pub(crate) fn take_batch(&mut self) -> Option<Batch> {
         self.batch.take()
     }
@@ -1326,7 +1631,9 @@ impl Catalog {
         exe: &Path,
         port: Option<u16>,
     ) -> Prepared {
-        #[cfg(not(test))]
+        // On Android current_exe is the system app launcher. The service
+        // already owns a dedicated VPN process and must keep the import there.
+        #[cfg(not(any(test, target_os = "android")))]
         if should_offload_operation(&op)
             && let Ok(res) = run_in_worker(&self, &op, folder, exe, port)
         {
@@ -1356,6 +1663,7 @@ enum WorkerResponse {
     Err(PrepareError),
 }
 
+#[cfg(any(test, not(target_os = "android")))]
 pub(crate) fn should_offload_operation(op: &Operation) -> bool {
     matches!(
         op,
@@ -1403,7 +1711,7 @@ fn run_worker_io(
     output.flush()
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, target_os = "android")))]
 #[derive(Serialize)]
 struct WorkerRequestOut<'a> {
     catalog: &'a Catalog,
@@ -1413,7 +1721,7 @@ struct WorkerRequestOut<'a> {
     port: Option<u16>,
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, target_os = "android")))]
 fn run_in_worker(
     catalog: &Catalog,
     op: &Operation,
@@ -1552,6 +1860,236 @@ mod tests {
     use super::*;
     use crate::service::{self, Action, Message, Phase, Status};
     use std::{net::TcpListener, sync::mpsc, time::Duration};
+    #[test]
+    #[ignore = "requires packaged Concord"]
+    fn live_boundary_subscription() {
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let template =
+            "proxies: [{name: A, type: socks5, server: 127.0.0.1, port: 9}]\nrules: ['MATCH,A']\n#";
+        for limit in [512 * 1024, 1024 * 1024, 8 * 1024 * 1024] {
+            for size in limit - 1..=limit + 1 {
+                let body = format!("{template}{}", "x".repeat(size - template.len()));
+                let raw = read(body.as_bytes());
+                if size > 8 * 1024 * 1024 {
+                    assert_eq!(raw.unwrap_err(), t().subscription.too_large);
+                } else {
+                    assert_eq!(
+                        crate::core::inspect(&exe, dir.path(), &raw.unwrap(), &Routes::default())
+                            .unwrap(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+
+    // This exact file also goes through the document picker and the QA URL on Android.
+    #[test]
+    #[ignore = "requires packaged Concord and loopback curl"]
+    fn live_combined_profile_imports() {
+        use std::io::{BufRead, BufReader};
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let raw = include_str!("../android/tests/combined.yaml.in")
+            .replace("@PORT@", &port.to_string())
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n");
+        listener.set_nonblocking(true).unwrap();
+        let (done, exit) = mpsc::channel::<()>();
+        let body = raw.clone();
+        let peer = std::thread::spawn(move || {
+            let mut visits = [0u32; 3];
+            while matches!(exit.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let head = lines.next().unwrap().unwrap();
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let (index, data) = match head.split_whitespace().nth(1).unwrap() {
+                    "/combined.yaml" => (0, body.as_str()),
+                    "/combined-nodes.yaml" => {
+                        (1, include_str!("../android/tests/combined-nodes.yaml"))
+                    }
+                    "/combined-sites.yaml" => {
+                        (2, include_str!("../android/tests/combined-sites.yaml"))
+                    }
+                    _ => panic!("unexpected loopback request"),
+                };
+                visits[index] += 1;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                    data.len()
+                )
+                .unwrap();
+            }
+            visits
+        });
+        let mut results = Vec::new();
+        for remote in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let path = dir.join("合成配置.yaml");
+            fs::write(&path, &raw).unwrap();
+            let source = if remote {
+                Source::Remote(format!("http://127.0.0.1:{port}/combined.yaml"))
+            } else {
+                Source::Local(path)
+            };
+            let catalog = Catalog::default()
+                .apply(Operation::Import(source), dir, &exe)
+                .unwrap();
+            assert_eq!(catalog.items[0].nodes, Some(2));
+            let files = crate::core::Files {
+                exe: exe.clone(),
+                yaml: catalog.current(),
+                profiles: catalog,
+                ..Default::default()
+            };
+            let core = crate::core::Core::start(&files, dir).unwrap();
+            let started = std::time::Instant::now();
+            let nodes = loop {
+                let nodes = core.controller.call("GET", "/proxies", None).unwrap();
+                if nodes["proxies"]["FromSet"]["all"] != serde_json::json!(["COMPATIBLE"])
+                    || started.elapsed() >= Duration::from_secs(5)
+                {
+                    break nodes;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            let groups = &nodes["proxies"];
+            let members = &groups["FromSet"]["all"];
+            assert_eq!(members, &serde_json::json!(["WebExit"]));
+            assert_eq!(
+                groups["Proxy"]["all"],
+                serde_json::json!(["AppExit", "FromSet", "备用 · 香港"])
+            );
+            let rules = core
+                .controller
+                .call("GET", "/providers/rules", None)
+                .unwrap();
+            assert_eq!(rules["providers"]["Sites"]["ruleCount"], 1);
+            results.push((fs::read(&files.yaml).unwrap(), members.clone()));
+        }
+        // The same feed without an explicit download route is blocked by MATCH,REJECT.
+        // Preserve that user policy and distinguish the empty-group fallback from a real node.
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked = crate::core::Files {
+            exe,
+            yaml: tmp.path().join("blocked.yaml"),
+            ..Default::default()
+        };
+        fs::write(&blocked.yaml, raw.replace(", proxy: DIRECT", "")).unwrap();
+        let blocked_core = crate::core::Core::start(&blocked, tmp.path()).unwrap();
+        let data = blocked_core
+            .controller
+            .call("GET", "/proxies", None)
+            .unwrap();
+        assert_eq!(
+            data["proxies"]["FromSet"]["all"],
+            serde_json::json!(["COMPATIBLE"])
+        );
+        assert_eq!(data["proxies"]["COMPATIBLE"]["type"], "Compatible");
+        let sources = blocked_core
+            .controller
+            .providers()
+            .unwrap()
+            .providers
+            .unwrap();
+        assert_eq!(sources.len(), 2);
+        assert!(sources.iter().all(|provider| provider.count == 0));
+        drop(blocked_core);
+        done.send(()).unwrap();
+        let visits = peer.join().unwrap();
+        assert_eq!(visits[0], 1);
+        assert!(visits[1] >= 2 && visits[2] >= 2);
+        assert_eq!(results[0], results[1]);
+    }
+
+    #[test]
+    #[ignore = "requires packaged Concord and loopback curl"]
+    fn live_yaml_import_parity_and_rollback() {
+        use std::io::{BufRead, BufReader};
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let valid = r#"defaults: &base {type: socks5, server: 127.0.0.1, port: 9}
+proxies:
+  - {<<: *base, name: HK-01}
+  - {<<: *base, name: JP-01}
+proxy-groups:
+  - {name: Asia, type: select, proxies: [HK-01, JP-01], filter: '^(HK|JP)-'}
+  - {name: Pick, type: select, proxies: [Asia, DIRECT]}
+rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
+"#;
+        let duplicate = valid.replace("JP-01", "HK-01");
+        let broken = valid.replace("*base", "*unknown");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sub", listener.local_addr().unwrap());
+        let payloads = [valid.to_owned(), duplicate.clone(), broken.clone()];
+        let peer = std::thread::spawn(move || {
+            for body in payloads {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        for remote in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let path = root.join("input.yaml");
+            fs::write(&path, valid).unwrap();
+            let source = if remote {
+                Source::Remote(url.clone())
+            } else {
+                Source::Local(path.clone())
+            };
+            let catalog = Catalog::default()
+                .apply(Operation::Import(source), root, &exe)
+                .unwrap();
+            assert_eq!(catalog.items[0].nodes, Some(2));
+            let file = catalog.current();
+            assert_eq!(fs::read_to_string(&file).unwrap(), valid);
+            for (body, expected) in [
+                (&duplicate, t().core.duplicate_target),
+                (&broken, t().core.invalid_yaml),
+            ] {
+                fs::write(&path, body).unwrap();
+                let error = catalog
+                    .clone()
+                    .apply_via(Operation::Update(1), root, &exe, None)
+                    .err()
+                    .unwrap();
+                assert_eq!(error.message, expected);
+                assert_eq!(fs::read_to_string(&file).unwrap(), valid);
+                assert_eq!(
+                    crate::core::inspect(&exe, root, valid, &Routes::default()).unwrap(),
+                    2
+                );
+            }
+        }
+        peer.join().unwrap();
+    }
+
     #[test]
     #[ignore = "requires packaged Concord and loopback curl"]
     fn live_missing_targets_keep_last_good_profile_and_clear_after_refresh() {
@@ -1696,7 +2234,13 @@ mod tests {
         let src = Source::Remote("HTTPS://EXAMPLE.org:443/feed?token=secret#abc".into())
             .normalize()
             .unwrap();
-        assert!(src == Source::Remote("https://example.org/feed?token=secret".into()));
+        assert!(src.same_endpoint(&Source::Remote(
+            "https://example.org/feed?token=secret".into()
+        )));
+        assert!(
+            matches!(&src,Source::Remote(link) if link=="https://example.org/feed?token=secret#abc" &&
+            input::endpoint(link)=="https://example.org/feed?token=secret")
+        );
         assert_eq!(src.label(), "example.org");
         for url in [
             "file:///x",
@@ -1829,6 +2373,247 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires trusted local Concord and loopback HTTP"]
+    fn live_batch_cancel_retry_merge_and_correct_legacy_site() {
+        use std::{
+            io::{BufRead, BufReader},
+            sync::Arc,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let trigger = stop.clone();
+        let yaml = |name: &str| {
+            format!(
+                "proxies: [{{name: {name}, type: http, server: 127.0.0.1, port: 9}}]\nrules: ['MATCH,DIRECT']\n"
+            )
+        };
+        let worker = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for name in ["A", "B", "A2", "A3", "bad", "B2"] {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut input = BufReader::new(&stream).lines();
+                let first = input.next().unwrap().unwrap();
+                seen.push(first.split_whitespace().nth(1).unwrap().to_owned());
+                for line in input {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                if name == "A2" {
+                    trigger.store(true, Ordering::Relaxed);
+                }
+                let body = if name == "bad" {
+                    "<!doctype html><html>login</html>".into()
+                } else {
+                    yaml(name)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let path = dir.join("control.yaml");
+        fs::write(&path, yaml("Local")).unwrap();
+        let mut catalog = Catalog::default();
+        for source in [
+            Source::Remote(format!("{base}/a")),
+            Source::Remote(format!("{base}/b")),
+            Source::Local(path),
+        ] {
+            catalog = catalog.apply(Operation::Import(source), dir, &exe).unwrap();
+        }
+        let local = catalog.items[2].path.clone();
+        let original_b = catalog.items[1].path.clone();
+        catalog = catalog
+            .apply_via_cancellable(Operation::UpdateAll, dir, &exe, None, Some(&stop))
+            .unwrap();
+        let batch = catalog.take_batch().unwrap();
+        assert_eq!(batch.updated, [1]);
+        assert_eq!(batch.cancelled, [2]);
+        assert_eq!(catalog.items[1].path, original_b);
+        assert_eq!(
+            fs::read_to_string(&catalog.items[0].path).unwrap(),
+            yaml("A2")
+        );
+        catalog = catalog.apply(Operation::UpdateAll, dir, &exe).unwrap();
+        let batch = catalog.take_batch().unwrap();
+        assert_eq!(batch.updated, [1]);
+        assert_eq!(batch.failed.len(), 1);
+        assert_eq!(batch.failed[0].0, 2);
+        assert_eq!(catalog.items[1].path, original_b);
+        catalog = catalog
+            .apply(Operation::UpdateMany(vec![2]), dir, &exe)
+            .unwrap();
+        assert_eq!(catalog.take_batch().unwrap().updated, [2]);
+        assert_eq!(worker.join().unwrap(), ["/a", "/b", "/a", "/a", "/b", "/b"]);
+        assert_eq!(catalog.items[2].path, local);
+        let old = catalog
+            .items
+            .iter()
+            .map(|p| p.path.clone())
+            .collect::<Vec<_>>();
+        let merged = catalog
+            .clone()
+            .apply(
+                Operation::Merge {
+                    name: "QA".into(),
+                    ids: vec![1, 2],
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        assert_eq!(merged.items.len(), 4);
+        let data = fs::read_to_string(&merged.items[3].path).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&data).unwrap();
+        assert_eq!(doc["proxies"].as_sequence().unwrap().len(), 2);
+        assert!(!doc["proxy-groups"].as_sequence().unwrap().is_empty());
+        assert!(data.contains("A3") && data.contains("B2"));
+        for (i, path) in old.iter().enumerate() {
+            assert_eq!(&merged.items[i].path, path);
+        }
+        let host = "com.xingin.xhs";
+        let with_site = catalog
+            .apply(Operation::Select(1), dir, &exe)
+            .unwrap()
+            .apply(
+                Operation::Site {
+                    id: 1,
+                    host: host.into(),
+                    target: Some("A3".into()),
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        let corrected = with_site
+            .clone()
+            .apply(
+                Operation::ConvertSiteToApp {
+                    id: 1,
+                    host: host.into(),
+                    package: host.into(),
+                    expected_target: "A3".into(),
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        assert_eq!(with_site.items[0].routes.sites[host], "A3");
+        let persisted: Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&corrected).unwrap()).unwrap();
+        assert_eq!(persisted.items[0].routes.apps[host], "A3");
+        assert!(!persisted.items[0].routes.sites.contains_key(host));
+    }
+
+    #[test]
+    #[ignore = "requires trusted local Concord and loopback HTTP"]
+    fn live_refresh_recovers_after_outage_without_losing_cached_profile() {
+        use std::io::{BufRead, BufReader};
+        let root = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = |listener: TcpListener, name: &'static str, used| {
+            std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let body = format!(
+                    "proxies: [{{name: {name}, type: http, server: 127.0.0.1, port: 9}}]\nrules: ['MATCH,{name}']\n"
+                );
+                write!(socket, "HTTP/1.1 200 OK\r\nsubscription-userinfo: upload=10; download={used}; total=1000; expire=1798761600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            })
+        };
+        let first = serve(listener, "First", 20);
+        let source = Source::Remote(format!("http://{addr}/sub"));
+        let mut catalog = Catalog::default()
+            .apply(Operation::Import(source), root.path(), &exe)
+            .unwrap();
+        first.join().unwrap();
+        let path = catalog.current();
+        let bytes = fs::read(&path).unwrap();
+        let updated = catalog.items[0].updated;
+        catalog.items[0].interval = Some(1);
+        let due = updated + 60;
+        assert_eq!(catalog.claim_due(due), Some(1));
+        let mut retained = catalog
+            .apply(Operation::UpdateMany(vec![1]), root.path(), &exe)
+            .unwrap();
+        assert_eq!(retained.take_batch().unwrap().failed.len(), 1);
+        assert_eq!(retained.items[0].updated, updated);
+        assert_eq!(retained.current(), path);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(retained.cards()[0].usage.as_ref().unwrap().download, 20);
+        assert_eq!(retained.claim_due(due + 59), None);
+        let second = serve(TcpListener::bind(addr).unwrap(), "Second", 70);
+        let recovered = retained
+            .apply(Operation::Update(1), root.path(), &exe)
+            .unwrap();
+        second.join().unwrap();
+        assert_ne!(recovered.current(), path);
+        assert!(
+            fs::read_to_string(recovered.current())
+                .unwrap()
+                .contains("Second")
+        );
+        assert_eq!(recovered.cards()[0].usage.as_ref().unwrap().download, 70);
+    }
+
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_android_import_survives_picked_cache_removal() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let picked = dir.join("cache/picked");
+        fs::create_dir_all(&picked).unwrap();
+        let path = picked.join("1798437756066-test.yaml");
+        let yaml = "mode: rule\nrules: ['MATCH,REJECT']\n";
+        fs::write(&path, yaml).unwrap();
+        let catalog = Catalog::default()
+            .apply(Operation::Import(Source::Local(path.clone())), dir, &exe)
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        let mut catalog: Catalog =
+            serde_json::from_slice(&serde_json::to_vec(&catalog).unwrap()).unwrap();
+        catalog.adopt_picked_sources(dir);
+        catalog.adopt_picked_sources(dir);
+        let card = &catalog.cards()[0];
+        assert_eq!(card.name, "test.yaml");
+        assert_eq!(read_snapshot(card.local.as_ref().unwrap()).unwrap(), yaml);
+        let id = card.id;
+        let edited = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+        let catalog = catalog
+            .apply(
+                Operation::SaveLocal {
+                    id,
+                    original: file_hash(yaml),
+                    text: edited.into(),
+                },
+                dir,
+                &exe,
+            )
+            .unwrap();
+        let catalog = catalog.apply(Operation::Update(id), dir, &exe).unwrap();
+        assert_eq!(
+            read_snapshot(catalog.cards()[0].local.as_ref().unwrap()).unwrap(),
+            edited
+        );
+    }
+
+    #[test]
     #[ignore = "requires packaged Concord"]
     fn live_scheduled_remote() {
         let root = tempfile::tempdir().unwrap();
@@ -1936,6 +2721,7 @@ mod tests {
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let (plain, skipped) = original.export(false);
         assert_eq!((plain.len(), skipped), (2, 1));
@@ -1980,6 +2766,21 @@ mod tests {
     fn live_library() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
+        // The desktop defaults may offer network takeover. Keep this catalog
+        // regression entirely in a disposable, local-listener-only instance.
+        let mut initial = Files::default();
+        initial.prefs.startup_proxy = false;
+        initial.prefs.startup_tun = false;
+        initial.prefs.startup_running = false;
+        initial.prefs.auto_update_check = false;
+        initial.prefs.auto_restart = false;
+        initial.prefs.allow_lan = false;
+        initial.prefs.geo_days = 0;
+        fs::write(
+            root.join("files.json"),
+            serde_json::to_vec(&initial).unwrap(),
+        )
+        .unwrap();
         let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
         let file = root.join("local.yaml");
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1992,9 +2793,12 @@ mod tests {
             listener.local_addr().unwrap()
         );
         let remote = yaml.replace("direct", "rule");
-        let changed = remote.replace("rule\n", "global\n");
+        let empty_global = remote.replace("rule\n", "global\n");
+        let changed = format!(
+            "{empty_global}proxies:\n  - {{name: LocalQA, type: http, server: 127.0.0.1, port: 1}}\n"
+        );
         std::thread::spawn(move || {
-            for body in [&remote, &changed, "<html>invalid</html>"] {
+            for body in [&remote, &empty_global, &changed, "<html>invalid</html>"] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf).unwrap();
@@ -2117,6 +2921,15 @@ mod tests {
         let s = op(Operation::Select(2), true);
         assert!(s.library.cards[1].routes.apps.is_empty());
         assert_eq!(s.mode.as_str(), "rule");
+        // A refresh can require global mode without supplying a selectable proxy.
+        // Preserve the existing rule mode and saved configuration, then allow a valid retry.
+        let saved = fs::read(root.join("files.json")).unwrap();
+        let blocked = op(Operation::Update(2), false);
+        assert_eq!(blocked.phase, Phase::Running);
+        assert_eq!(blocked.mode.as_str(), "rule");
+        assert_eq!(saved, fs::read(root.join("files.json")).unwrap());
+        let error = blocked.library.result.unwrap().unwrap_err();
+        assert!(error.contains(t().proxy.global_unavailable), "{error}");
         let s = op(Operation::Update(2), true);
         assert_eq!(s.phase, Phase::Running);
         assert_eq!(s.mode.as_str(), "global");
@@ -2140,24 +2953,47 @@ mod tests {
         assert_eq!(s.yaml, "工作");
         op(Operation::Update(1), true);
         let s = op(Operation::Remove(2), true);
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_removed
+        );
         assert_eq!(s.mode.as_str(), "direct");
         assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
         // The card removed before it is kept, with its cache, until it can no longer be
         // undone; coming back it is the enabled configuration again.
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 2);
-        let s = op(Operation::UndoRemove, true);
+        let s = op(
+            Operation::UndoRemove(s.library.removal_ticket.unwrap()),
+            true,
+        );
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_undone
+        );
         assert_eq!(s.library.cards.len(), 2);
         assert_eq!(s.yaml, "工作");
         let s = op(Operation::Remove(2), true);
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_removed
+        );
         assert_eq!(s.mode.as_str(), "direct");
         assert_eq!(s.library.removed.as_deref(), Some("工作"));
         // The next change to a card's content ends the undo and takes the file.
         let s = op(save(yaml.replace("direct", "rule")), true);
+        assert_eq!(
+            s.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_saved
+        );
         assert!(s.library.removed.is_none());
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 1);
         // Local-only service stops when the final card is removed.
         assert_eq!(s.network, crate::network::Mode::Local);
         let removed = op(Operation::Remove(1), true);
+        assert_eq!(
+            removed.library.result.as_ref().unwrap().as_deref().unwrap(),
+            t().service.subscription_removed
+        );
         assert_eq!(removed.phase, Phase::Idle);
         assert!(removed.library.cards.is_empty());
         assert_eq!(
@@ -2196,6 +3032,7 @@ mod tests {
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let dir = tempfile::tempdir().unwrap();
         let exe = PathBuf::from("/nonexistent");
@@ -2417,6 +3254,89 @@ mod tests {
         );
     }
 
+    /// Exercise the same catalog commands used by both editors with a real
+    /// validator. Only generated content may change, never the selected file.
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_editor_transform_patch_reset_and_reorder_keep_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        crate::service::verify_core(&exe).unwrap();
+        let raw = r#"proxies:
+  - {name: HK 1, type: socks5, server: 127.0.0.1, port: 10100}
+  - {name: HK expired, type: socks5, server: 127.0.0.1, port: 10101}
+  - {name: US 1, type: socks5, server: 127.0.0.1, port: 10102}
+proxy-groups:
+  - {name: Pick, type: select, proxies: [HK 1, HK expired, US 1]}
+rules: ["MATCH,Pick"]
+"#;
+        let file = root.join("qa.yaml");
+        fs::write(&file, raw).unwrap();
+        let catalog = Catalog::default()
+            .apply(Operation::Import(Source::Local(file.clone())), root, &exe)
+            .unwrap();
+        let id = catalog.items[0].id;
+        assert_eq!(catalog.items[0].nodes, Some(3));
+        let edit = Operation::Edit {
+            id,
+            name: "filtered".into(),
+            via: FetchVia::Auto,
+            interval: None,
+            source: None,
+            timeout_secs: None,
+            user_agent: None,
+            transform: Some(crate::routing::NodeTransform {
+                include: vec!["HK".into(), "US".into()],
+                exclude: vec!["expired".into()],
+                rename: vec![("HK".into(), "Hong Kong".into())],
+            }),
+        };
+        let catalog = catalog.apply(edit, root, &exe).unwrap();
+        assert_eq!(catalog.items[0].nodes, Some(2));
+        let patch = |s: &str| Operation::Patch {
+            id,
+            patch: Some(s.into()),
+        };
+        let override_one = r#"proxies:
+  - {name: local, type: socks5, server: 127.0.0.1, port: 10103}
+proxy-groups: []
+rules: ["MATCH,DIRECT"]
+"#;
+        let changed = catalog.apply(patch(override_one), root, &exe).unwrap();
+        assert_eq!(changed.items[0].nodes, Some(1));
+        assert!(
+            changed
+                .clone()
+                .apply(patch("rules: ["), root, &exe)
+                .is_err()
+        );
+        assert_eq!(changed.items[0].routes.patch.as_deref(), Some(override_one));
+        let reset = changed
+            .apply(Operation::Patch { id, patch: None }, root, &exe)
+            .unwrap();
+        assert_eq!(reset.items[0].nodes, Some(2));
+        let ordered = reset
+            .apply(
+                Operation::SaveLocalCopy {
+                    id,
+                    name: "copy".into(),
+                },
+                root,
+                &exe,
+            )
+            .unwrap();
+        let copy = ordered.items[1].id;
+        let active = ordered.active_id();
+        let reordered = ordered
+            .apply(Operation::Reorder { id: copy, to: 0 }, root, &exe)
+            .unwrap();
+        assert_eq!(reordered.items[0].id, copy);
+        assert_eq!(reordered.active_id(), active);
+        assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+        assert_eq!(read_snapshot(&reordered.items[1].path).unwrap(), raw);
+    }
+
     /// Restoring and copying versions, with the kernel that validates each one.
     #[test]
     #[ignore = "requires packaged Concord"]
@@ -2532,6 +3452,53 @@ mod tests {
     }
 
     #[test]
+    fn merge_refuses_missing_sources_and_reserves_group_names() {
+        let label = t().subscription.links_auto;
+        let a = format!("proxies:\n  - name: '{label}'\n    type: direct\n");
+        for bad in [
+            "not: [",
+            "proxies: []",
+            "proxy-providers: {}",
+            "proxies: [{}]",
+        ] {
+            assert!(merge_profiles(&[("A", &a), ("B", bad)]).is_err());
+        }
+        let b = "base: &node {name: ' Node ', type: direct}\nproxies: [{<<: *node}]";
+        let merged = merge_profiles(&[("A", &a), ("B", b)]).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        assert_eq!(
+            doc["proxies"][0]["name"].as_str().unwrap(),
+            format!("{label} [A]")
+        );
+        assert_eq!(doc["proxies"][1]["name"], "Node");
+        assert_eq!(doc["proxy-groups"][0]["proxies"][2], "Node");
+    }
+
+    #[test]
+    fn merge_preserves_explicit_suffixes_and_numbers_collisions() {
+        let first = "proxies: [{name: X}, {name: 'X [B] #2'}]";
+        let next = "proxies: [{name: X}]";
+        let result =
+            merge_profiles(&[("A", first), ("B", next), ("B", next), ("B", next)]).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&result).unwrap();
+        let names: Vec<_> = doc["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["X", "X [B] #2", "X [B]", "X [B] #3", "X [B] #4"]);
+        for group in doc["proxy-groups"].as_sequence().unwrap() {
+            let members = group["proxies"].as_sequence().unwrap();
+            assert!(
+                names
+                    .iter()
+                    .all(|name| members.iter().any(|m| m.as_str() == Some(*name)))
+            );
+        }
+    }
+
+    #[test]
     fn merge_profiles_deduplicates_proxy_names() {
         let a = "proxies:\n  - {name: HK-1, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: a}\n  - {name: JP-1, type: ss, server: 1.1.1.2, port: 443, cipher: aes-128-gcm, password: a}\n";
         let b = "proxies:\n  - {name: HK-1, type: ss, server: 2.2.2.2, port: 443, cipher: aes-128-gcm, password: b}\n";
@@ -2567,6 +3534,49 @@ mod tests {
             nodes: Some(1),
             usage: None,
         }
+    }
+
+    #[test]
+    fn check_target_keeps_drafts_and_routing_on_their_own_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stored.yaml");
+        let missing = dir.path().join("gone.yaml");
+        fs::write(&path, "mode: rule").unwrap();
+        let mut primary = batch_profile(1, Source::Local(path.clone()), &path);
+        let mut other = batch_profile(2, Source::Local(missing.clone()), &missing);
+        primary
+            .routes
+            .sites
+            .insert("qa.test".into(), "DIRECT".into());
+        other.routes.sites.insert("qa.test".into(), "REJECT".into());
+        let library = Catalog {
+            items: vec![primary, other],
+            active: Some(1),
+            ..Default::default()
+        };
+        let (stored, routes) = library.check_target(Some(1), None).unwrap();
+        assert_eq!(stored, "mode: rule");
+        assert_eq!(routes.sites["qa.test"], "DIRECT");
+        assert!(library.check_target(Some(2), None).is_none());
+        let (draft, routes) = library
+            .check_target(Some(2), Some("mode: global".into()))
+            .unwrap();
+        assert_eq!(draft, "mode: global");
+        assert_eq!(routes.sites["qa.test"], "REJECT");
+        assert!(
+            library
+                .check_target(Some(3), Some("mode: rule".into()))
+                .is_none()
+        );
+        assert!(library.check_target(None, None).is_none());
+        assert_eq!(
+            library
+                .check_target(None, Some("mode: rule".into()))
+                .unwrap()
+                .1
+                .sites["qa.test"],
+            "DIRECT"
+        );
     }
 
     #[test]
@@ -2615,6 +3625,7 @@ mod tests {
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let stop = AtomicBool::new(true);
         // Update all covers remote profiles only.
@@ -2666,6 +3677,7 @@ mod tests {
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         let stop = AtomicBool::new(false);
         let mut next = catalog
@@ -2700,6 +3712,7 @@ mod tests {
             superseded: Vec::new(),
             removed: None,
             batch: None,
+            copy_warning: false,
         };
         assert!(
             local_only

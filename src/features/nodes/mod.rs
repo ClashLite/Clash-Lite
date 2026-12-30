@@ -94,14 +94,104 @@ pub(crate) fn refresh_source(
     }
 }
 
-pub(crate) fn load_native(mut cmd: FeatureCommand, files: &crate::core::Files) -> FeatureReply {
+pub use clashlite_nodes::model::{GroupDef, LocalRule, MemberSource};
+pub use clashlite_nodes::runtime::panel::Pane;
+
+/// Only a narrow projection is available to mobile callers. A running script
+/// or catalog transaction must never block a Binder query on this mutex.
+pub fn panel(
+    view: Pane<'_>,
+    offset: usize,
+    query: &str,
+) -> Result<serde_json::Value, &'static str> {
+    ensure_translator();
+    let mut guard = RUNTIME.try_lock().map_err(|_| "busy")?;
+    guard.as_mut().ok_or("busy")?.panel(view, offset, query)
+}
+
+pub fn identity() -> Result<(u64, Option<String>), &'static str> {
+    let guard = RUNTIME.try_lock().map_err(|_| "busy")?;
+    let (version, id) = guard.as_ref().ok_or("busy")?.panel_identity();
+    Ok((version, id.map(str::to_owned)))
+}
+
+pub fn rules(revision: u64, profile: &str) -> Result<Vec<LocalRule>, &'static str> {
+    let guard = RUNTIME.try_lock().map_err(|_| "busy")?;
+    let rt = guard.as_ref().ok_or("busy")?;
+    if rt.panel_identity() != (revision, Some(profile)) {
+        return Err("stale");
+    }
+    rt.panel_rules().ok_or("stale")
+}
+
+pub(crate) struct Task {
+    command: FeatureCommand,
+    reply: async_channel::Sender<FeatureReply>,
+    source: Option<(String, std::path::PathBuf, u64)>,
+}
+
+impl Task {
+    pub(crate) fn prepare(
+        command: FeatureCommand,
+        reply: async_channel::Sender<FeatureReply>,
+        catalog: &crate::subscriptions::Catalog,
+    ) -> Self {
+        let source = if command.action == "load_native" {
+            command.payload["id"]
+                .as_u64()
+                .and_then(|id| catalog.editor_source(id))
+        } else {
+            None
+        };
+        Self {
+            command,
+            reply,
+            source,
+        }
+    }
+    pub(crate) fn run(self) {
+        if self.command.action == "close_editor" {
+            if let Some(rt) = runtime().as_mut() {
+                rt.close_panel();
+            }
+            return;
+        }
+        if self.reply.is_closed() {
+            return;
+        }
+        let result = if self.command.action == "load_native" {
+            load_copy(self.command, self.source)
+        } else {
+            handle(self.command)
+        };
+        let _ = self.reply.try_send(result);
+    }
+}
+
+pub(crate) fn load_native(cmd: FeatureCommand, files: &crate::core::Files) -> FeatureReply {
+    let source = cmd.payload["id"]
+        .as_u64()
+        .and_then(|id| files.profiles.editor_source(id));
+    load_copy(cmd, source)
+}
+
+fn load_copy(
+    mut cmd: FeatureCommand,
+    source: Option<(String, std::path::PathBuf, u64)>,
+) -> FeatureReply {
     let labels = &crate::i18n::t().studio;
-    let catalog_id = cmd.payload.get("id").and_then(serde_json::Value::as_u64);
-    let source = match catalog_id {
-        None => Some((labels.nodes.to_owned(), BLANK.to_owned())),
-        Some(id) => files.profiles.snapshot_for_copy(id),
+    let catalog_id = cmd.payload["id"].as_u64();
+    let snapshot = match catalog_id {
+        None => Some((labels.nodes.to_owned(), BLANK.to_owned(), 1)),
+        Some(_) => source.and_then(|(name, path, stamp)| {
+            Some((
+                name,
+                crate::subscriptions::read_snapshot(&path).ok()?,
+                stamp,
+            ))
+        }),
     };
-    let Some((default_name, yaml)) = source else {
+    let Some((default_name, yaml, updated)) = snapshot else {
         return FeatureReply::error(cmd.envelope, "nodes", "profile_changed", labels.stale);
     };
     let name = cmd.payload["name"].as_str().unwrap_or(&default_name).trim();
@@ -124,13 +214,6 @@ pub(crate) fn load_native(mut cmd: FeatureCommand, files: &crate::core::Files) -
     let id = format!("custom-{stamp}-{}", cmd.envelope.base_revision);
     let (binding, revision) = match catalog_id {
         Some(catalog_id) => {
-            let updated = files
-                .profiles
-                .cards()
-                .into_iter()
-                .find(|c| c.id == catalog_id)
-                .map(|c| c.updated)
-                .unwrap_or(1);
             let source_revision = cmd.payload["source_revision"]
                 .as_u64()
                 .unwrap_or(updated)

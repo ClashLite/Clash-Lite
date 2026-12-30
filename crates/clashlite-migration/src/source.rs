@@ -143,15 +143,16 @@ fn walk(
     Ok(())
 }
 
-fn read_blobs(path: &Path) -> Result<(Vec<Blob>, String), String> {
+fn read_blobs(path: &Path, display_name: Option<&str>) -> Result<(Vec<Blob>, String), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| "source_read_failed")?;
     if is_link_or_reparse(&meta) {
         return Err("source_symlink".into());
     }
-    let label = path
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "source".into());
+    let label = display_name.map(str::to_owned).unwrap_or_else(|| {
+        path.file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "source".into())
+    });
     if meta.is_dir() {
         let mut out = Vec::new();
         let mut total = 0u64;
@@ -221,7 +222,17 @@ fn stem(name: &str) -> String {
 }
 
 pub fn load(path: &Path) -> Result<Loaded, String> {
-    let (mut blobs, label) = read_blobs(path)?;
+    load_with_name(path, None)
+}
+
+/// A staged document keeps its original basename for format detection and fingerprinting.
+pub fn load_with_name(path: &Path, display_name: Option<&str>) -> Result<Loaded, String> {
+    if let Some(name) = display_name
+        && (name.contains(['/', '\\']) || name.is_empty() || matches!(name, "." | ".."))
+    {
+        return Err("source_read_failed".into());
+    }
+    let (mut blobs, label) = read_blobs(path, display_name)?;
     blobs.sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
     let mut loaded = classify(blobs, label)?;
     Ok(std::mem::take(&mut loaded))

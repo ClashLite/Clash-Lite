@@ -1,0 +1,13 @@
+<resources>
+    <string name="smart_apps">使用内置 Android 应用规则</string>
+    <string name="smart_prefer">优先使用智能分流规则</string>
+    <string name="smart_dns">使用预设 DNS</string>
+    <string name="apply_rules">应用</string>
+    <string name="source_rules">原订阅规则</string>
+    <string name="smart_group">跟随代理组当前选择</string>
+    <string name="smart_fixed">固定使用此出口，不随代理组切换</string>
+    <string name="smart_target_missing">出口已失效，请重新选择</string>
+    <string name="smart_builtin">内置规则</string>
+    <string name="smart_cached">已保存更新</string>
+    <string name="smart_dns_override">网络设置中的 DNS 优先</string>
+</resources>

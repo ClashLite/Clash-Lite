@@ -18,13 +18,14 @@ use crate::ui::flags::flag_badge;
 use crate::ui::motion::EASE_OUT_EXPO;
 use crate::ui::regions::{node_region, region_matches_query};
 use crate::ui::{Inputs, Phase, latency, session, t};
-use clashlite::routing::{Chain, MAX_CHAIN_HOPS, valid_field};
+use clashlite::routing::editor::{ChainValidationError, Definitions};
+use clashlite::routing::{Chain, MAX_CHAIN_HOPS};
 use clashlite::service::Message;
 use nsh_base::button;
 use nsh_core::animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec};
 use nsh_core::canvas::{CanvasOp, Drawing, FillRule, LineCap, LineJoin, Num, Paint, PathOp};
 use nsh_core::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -274,44 +275,6 @@ impl ChainModalState {
     }
 }
 
-/// Counts how many rules, custom groups, and other chains reference `name`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ChainRefs {
-    pub rules: usize,
-    pub groups: usize,
-    pub chains: usize,
-}
-
-impl ChainRefs {
-    pub fn any(self) -> bool {
-        self.rules > 0 || self.groups > 0 || self.chains > 0
-    }
-}
-
-pub(super) fn chain_references(
-    name: &str,
-    lists: &Lists,
-    skip_chain_idx: Option<usize>,
-) -> ChainRefs {
-    let rules = lists.rules.iter().filter(|r| r.target == name).count();
-    let groups = lists
-        .groups
-        .iter()
-        .filter(|g| g.members.iter().any(|m| m == name))
-        .count();
-    let chains = lists
-        .chains
-        .iter()
-        .enumerate()
-        .filter(|(idx, ch)| Some(*idx) != skip_chain_idx && ch.hops.iter().any(|h| h == name))
-        .count();
-    ChainRefs {
-        rules,
-        groups,
-        chains,
-    }
-}
-
 /// Generates a non-conflicting copy name such as `"东京出口 副本"` or `"Tokyo Copy 2"`.
 pub(super) fn suggest_copy_name(base: &str, existing: &HashSet<String>, suffix: &str) -> String {
     let trimmed = base.trim();
@@ -328,53 +291,6 @@ pub(super) fn suggest_copy_name(base: &str, existing: &HashSet<String>, suffix: 
     format!("{trimmed} {suffix}")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ChainValidationError {
-    NameEmpty,
-    NameInvalid,
-    NameConflict,
-    TooFewHops,
-    TooManyHops,
-    EmptyHop(usize),
-    DuplicateHop(usize),
-    NonConcreteHop(usize),
-    Cycle(usize),
-}
-
-impl ChainValidationError {
-    fn message(&self) -> String {
-        let ct = &t().custom;
-        match self {
-            Self::NameEmpty => ct.chain_name_empty.to_owned(),
-            Self::NameInvalid => ct.chain_name_invalid.to_owned(),
-            Self::NameConflict => ct.chain_name_conflict.to_owned(),
-            Self::TooFewHops => ct.chain_need_two.to_owned(),
-            Self::TooManyHops => ct.chain_max_hops(MAX_CHAIN_HOPS),
-            Self::EmptyHop(_) => ct.chain_hop_empty.to_owned(),
-            Self::DuplicateHop(_) => ct.chain_hop_duplicate.to_owned(),
-            Self::NonConcreteHop(_) => ct.chain_hop_not_concrete.to_owned(),
-            Self::Cycle(_) => ct.chain_hop_cycle.to_owned(),
-        }
-    }
-
-    fn hop_index(&self) -> Option<usize> {
-        match *self {
-            Self::EmptyHop(i)
-            | Self::DuplicateHop(i)
-            | Self::NonConcreteHop(i)
-            | Self::Cycle(i) => Some(i),
-            _ => None,
-        }
-    }
-
-    fn is_name_error(&self) -> bool {
-        matches!(
-            self,
-            Self::NameEmpty | Self::NameInvalid | Self::NameConflict
-        )
-    }
-}
-
 /// Validates a draft chain against all repository routing rules, including
 /// reserved names, conflicts with nodes/groups/other chains, concrete-only
 /// hops after entry, duplicates, and cross-group/chain cycle detection.
@@ -385,147 +301,16 @@ pub(super) fn validate_chain_draft(
     editing_idx: Option<usize>,
     snapshot: &clashlite::proxy::Snapshot,
 ) -> Result<Chain, ChainValidationError> {
-    let name = raw_name.trim();
-    if name.is_empty() {
-        return Err(ChainValidationError::NameEmpty);
-    }
-    if !valid_field(name) {
-        return Err(ChainValidationError::NameInvalid);
-    }
-    if matches!(
-        name,
-        "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP"
-    ) {
-        return Err(ChainValidationError::NameConflict);
-    }
-    let old_name = editing_idx
-        .and_then(|k| lists.chains.get(k))
-        .map(|ch| ch.name.as_str());
-    let name_taken_by_chain = lists
-        .chains
-        .iter()
-        .enumerate()
-        .any(|(idx, ch)| Some(idx) != editing_idx && ch.name == name);
-    let name_taken_by_group = snapshot.groups.iter().any(|g| g.name == name)
-        || lists.groups.iter().any(|g| g.name == name);
-    let name_taken_by_node = snapshot.nodes.contains_key(name) && Some(name) != old_name;
-    if name_taken_by_chain || name_taken_by_group || name_taken_by_node {
-        return Err(ChainValidationError::NameConflict);
-    }
-
-    if hops.len() < 2 {
-        return Err(ChainValidationError::TooFewHops);
-    }
-    if hops.len() > MAX_CHAIN_HOPS {
-        return Err(ChainValidationError::TooManyHops);
-    }
-
-    let mut group_set: HashSet<&str> = snapshot
-        .groups
-        .iter()
-        .map(|g| g.name.as_str())
-        .chain(lists.groups.iter().map(|g| g.name.as_str()))
-        .collect();
-    // Chains cannot be used as later hops either.
-    let other_chain_set: HashSet<&str> = lists
-        .chains
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| Some(*idx) != editing_idx)
-        .map(|(_, ch)| ch.name.as_str())
-        .collect();
-    group_set.extend(other_chain_set.iter().copied());
-
-    let mut seen = HashSet::with_capacity(hops.len());
-    for (idx, hop) in hops.iter().enumerate() {
-        let h = hop.trim();
-        if h.is_empty() {
-            return Err(ChainValidationError::EmptyHop(idx));
-        }
-        if h == name {
-            return Err(ChainValidationError::Cycle(idx));
-        }
-        if matches!(h, "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP") {
-            return Err(ChainValidationError::NonConcreteHop(idx));
-        }
-        if !seen.insert(h) {
-            return Err(ChainValidationError::DuplicateHop(idx));
-        }
-        if idx > 0 && group_set.contains(h) {
-            return Err(ChainValidationError::NonConcreteHop(idx));
-        }
-    }
-
-    if would_create_cycle(name, old_name, hops, lists, snapshot, editing_idx) {
-        return Err(ChainValidationError::Cycle(0));
-    }
-
-    Ok(Chain {
-        name: name.to_owned(),
-        hops: hops.iter().map(|h| h.trim().to_owned()).collect(),
-    })
-}
-
-/// Checks for cycles across custom chains, proxy groups, and snapshot groups.
-fn would_create_cycle<'a>(
-    new_name: &'a str,
-    old_name: Option<&'a str>,
-    new_hops: &'a [String],
-    lists: &'a Lists,
-    snapshot: &'a clashlite::proxy::Snapshot,
-    editing_idx: Option<usize>,
-) -> bool {
-    let mut edges: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
-    let rewrite = |n: &'a str| -> &'a str { if old_name == Some(n) { new_name } else { n } };
-    for g in &snapshot.groups {
-        edges
-            .entry(g.name.as_str())
-            .or_default()
-            .extend(g.members.iter().map(|m| rewrite(m.as_str())));
-    }
-    for g in &lists.groups {
-        edges
-            .entry(g.name.as_str())
-            .or_default()
-            .extend(g.members.iter().map(|m| rewrite(m.as_str())));
-    }
-    for (idx, ch) in lists.chains.iter().enumerate() {
-        if Some(idx) == editing_idx {
-            continue;
-        }
-        edges
-            .entry(ch.name.as_str())
-            .or_default()
-            .extend(ch.hops.iter().map(|h| rewrite(h.as_str())));
-    }
-    edges
-        .entry(new_name)
-        .or_default()
-        .extend(new_hops.iter().map(|h| h.trim()));
-
-    let mut state: HashMap<&str, u8> = HashMap::new();
-    fn dfs<'a>(
-        node: &'a str,
-        edges: &HashMap<&'a str, Vec<&'a str>>,
-        state: &mut HashMap<&'a str, u8>,
-    ) -> bool {
-        match state.get(node).copied().unwrap_or(0) {
-            1 => return true,
-            2 => return false,
-            _ => {}
-        }
-        state.insert(node, 1);
-        if let Some(nexts) = edges.get(node) {
-            for &next in nexts {
-                if dfs(next, edges, state) {
-                    return true;
-                }
-            }
-        }
-        state.insert(node, 2);
-        false
-    }
-    dfs(new_name, &edges, &mut state)
+    clashlite::routing::editor::validate_chain_draft(
+        raw_name,
+        hops,
+        &Definitions {
+            groups: &lists.groups,
+            chains: &lists.chains,
+        },
+        editing_idx,
+        snapshot,
+    )
 }
 
 pub(super) fn can_swap_hops(

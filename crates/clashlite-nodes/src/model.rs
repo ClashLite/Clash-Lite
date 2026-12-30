@@ -231,6 +231,9 @@ pub struct LocalOverlay {
     pub disabled: BTreeSet<String>,
     #[serde(default)]
     pub deleted: BTreeSet<String>,
+    /// Original subscription node ID → active replacement. Never store a URL or a rule here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_replacements: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

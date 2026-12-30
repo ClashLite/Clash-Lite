@@ -33,32 +33,66 @@ fn blend_rgb(base: u32, target: u32, weight: f32) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-pub(super) const BTN_H: f32 = 32.;
+pub(super) const BTN_H: f32 = if cfg!(target_os = "android") {
+    42.
+} else {
+    32.
+};
 pub(super) const CHIP_RADIUS: f32 = 6.;
-pub(super) const CONTROL_RADIUS: f32 = 8.;
-pub(super) const SUBCARD_RADIUS: f32 = 10.;
-pub(super) const CARD_RADIUS: f32 = 12.;
+pub(super) const CONTROL_RADIUS: f32 = if cfg!(target_os = "android") { 10. } else { 8. };
+pub(super) const SUBCARD_RADIUS: f32 = if cfg!(target_os = "android") {
+    12.
+} else {
+    10.
+};
+pub(super) const CARD_RADIUS: f32 = if cfg!(target_os = "android") {
+    14.
+} else {
+    12.
+};
 pub(super) const PILL_RADIUS: f32 = 999.;
 pub(super) const DISABLED_OPACITY: f32 = 0.5;
 pub(super) const PRESSED_OPACITY: f32 = 0.82;
 pub(super) use super::motion::{
-    MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_PANEL, MOTION_TAP,
-    PRESSED_SCALE, SIDEBAR_EASING, expand_enter_spec, pill_spring,
+    MOTION_CONTROL, MOTION_MENU_IN, MOTION_MENU_OUT, MOTION_PAGE, MOTION_TAP, PRESSED_SCALE,
+    expand_enter_spec, pill_spring,
 };
+#[cfg(not(target_os = "android"))]
+pub(super) use super::motion::{MOTION_PANEL, SIDEBAR_EASING};
 /// Hover, press and toggle feedback; long enough to see, short enough not to wait on.
 pub(super) const MOTION_FAST: f32 = MOTION_TAP;
 /// Content that appears after a page, tab or section change.
 pub(super) const MOTION_ENTER: f32 = MOTION_PAGE;
 
-// Type scale. Five steps tuned for compact desktop hierarchy.
+// Type scale. Five steps tuned for compact desktop hierarchy and mobile legibility.
 /// Tags, hints and secondary lines under a label.
-pub(super) const TEXT_CAPTION: f32 = 11.5;
+pub(super) const TEXT_CAPTION: f32 = if cfg!(target_os = "android") {
+    12.
+} else {
+    11.5
+};
 /// Controls, metadata and table cells.
-pub(super) const TEXT_SMALL: f32 = 12.5;
-pub(super) const TEXT_BODY: f32 = 13.5;
+pub(super) const TEXT_SMALL: f32 = if cfg!(target_os = "android") {
+    13.5
+} else {
+    12.5
+};
+pub(super) const TEXT_BODY: f32 = if cfg!(target_os = "android") {
+    14.5
+} else {
+    13.5
+};
 /// Section and card headings.
-pub(super) const TEXT_TITLE: f32 = 15.;
-pub(super) const TEXT_PAGE: f32 = 20.;
+pub(super) const TEXT_TITLE: f32 = if cfg!(target_os = "android") {
+    16.5
+} else {
+    15.
+};
+pub(super) const TEXT_PAGE: f32 = if cfg!(target_os = "android") {
+    21.
+} else {
+    20.
+};
 
 /// Font weights tuned per platform UI font: macOS and Windows use the original
 /// weights; Linux steps down one notch for MiSans VF.
@@ -124,14 +158,36 @@ pub(super) fn ink() -> AdaptiveColor {
 pub(super) fn muted() -> AdaptiveColor {
     tone(0x989da8, 0x5c6270)
 }
+#[cfg(any(target_os = "android", test))]
+pub(super) fn idle_power_fill() -> AdaptiveColor {
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(0x202735, rgb, 0.24),
+            blend_rgb(0xe9eff6, rgb, 0.15),
+        ),
+        None => tone(0x2a3c54, 0xd9e6f6),
+    }
+}
+#[cfg(any(target_os = "android", test))]
+pub(super) fn home_tint() -> AdaptiveColor {
+    match custom_accent() {
+        Some(rgb) => tone(
+            blend_rgb(0x10151d, rgb, 0.16),
+            blend_rgb(0xffffff, rgb, 0.14),
+        ),
+        None => tone(0x11253d, 0xe1efff),
+    }
+}
 pub(super) fn accent() -> AdaptiveColor {
     match custom_accent() {
+        Some(rgb) if cfg!(target_os = "android") => fixed(rgb),
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.22), rgb),
         None => tone(0x53a6ff, 0x146cd6),
     }
 }
 pub(super) fn primary_fill() -> AdaptiveColor {
     match custom_accent() {
+        Some(rgb) if cfg!(target_os = "android") => fixed(rgb),
         Some(rgb) => tone(blend_rgb(rgb, 0xffffff, 0.08), rgb),
         None => tone(0x1f87f5, 0x1677e6),
     }
@@ -153,16 +209,30 @@ pub(super) fn edge_hex() -> u32 {
     if dark() { 0x2c2f36 } else { 0xe4e6eb }
 }
 pub(super) fn accent_hex() -> u32 {
-    match custom_accent() {
+    resolved_accent_hex(custom_accent(), dark(), cfg!(target_os = "android"))
+}
+
+#[test]
+fn android_plot_and_palette_keep_the_same_rgb_in_both_themes() {
+    for night in [false, true] {
+        for color in [0x000000, 0xff69b4, 0xffffff] {
+            assert_eq!(resolved_accent_hex(Some(color), night, true), color);
+        }
+    }
+}
+
+fn resolved_accent_hex(custom: Option<u32>, night: bool, android: bool) -> u32 {
+    match custom {
+        Some(rgb) if android => rgb,
         Some(rgb) => {
-            if dark() {
+            if night {
                 blend_rgb(rgb, 0xffffff, 0.22)
             } else {
                 rgb
             }
         }
         None => {
-            if dark() {
+            if night {
                 0x53a6ff
             } else {
                 0x146cd6
@@ -217,15 +287,27 @@ pub(super) fn danger_soft() -> AdaptiveColor {
 /// Inverted prominent-action palette (dark button on light theme, light on
 /// dark): the probes "run all" action and similar high-contrast inversions.
 pub(super) fn inverse_fill() -> AdaptiveColor {
+    if cfg!(target_os = "android") {
+        return primary_fill();
+    }
     tone(0xf1f3f6, 0x2b3037)
 }
 pub(super) fn inverse_fill_hover() -> AdaptiveColor {
+    if cfg!(target_os = "android") {
+        return primary_hover();
+    }
     tone(0xe2e6ec, 0x414855)
 }
 pub(super) fn inverse_edge() -> AdaptiveColor {
+    if cfg!(target_os = "android") {
+        return primary_fill();
+    }
     tone(0xdfe3e9, 0x242932)
 }
 pub(super) fn inverse_fg() -> AdaptiveColor {
+    if cfg!(target_os = "android") {
+        return on_primary();
+    }
     tone(0x181a20, 0xffffff)
 }
 pub(super) fn warn_soft() -> AdaptiveColor {
@@ -444,7 +526,7 @@ pub(super) fn register_misans() {
 pub(super) fn register_bundled_fonts() {
     use std::sync::Once;
     static EMOJI: Once = Once::new();
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "android")))]
     register_misans();
     EMOJI.call_once(|| {
         drop(register_font(
@@ -615,7 +697,11 @@ pub(super) fn card_tinted(
     content: impl IntoElement,
 ) -> View {
     view()
-        .p_4()
+        .p(px(if cfg!(target_os = "android") {
+            14.
+        } else {
+            16.
+        }))
         .rounded(px(CARD_RADIUS))
         .bg(bg)
         .border_1()
@@ -706,11 +792,10 @@ pub(super) fn modal_header_close(
     heading: impl Into<String>,
     close: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let close_label = clashlite::i18n::t().common.close;
-    let hover = hover_fill();
     view()
         .flex_row()
-        .items_start()
+        .when(cfg!(target_os = "android"), |v| v.items_center())
+        .when(!cfg!(target_os = "android"), |v| v.items_start())
         .justify_between()
         .gap_3()
         .child(
@@ -722,24 +807,47 @@ pub(super) fn modal_header_close(
                 .text_color(ink())
                 .number_of_lines(2),
         )
-        .child(
-            button()
-                .test_id("modal-close")
-                .flex_shrink(0.)
-                .w(px(28.))
-                .h(px(28.))
-                .items_center()
-                .justify_center()
-                .rounded(px(CONTROL_RADIUS))
-                .text_color(muted())
-                .cursor_pointer()
-                .tooltip(setting_tip(close_label))
-                .accessibility_label(close_label)
-                .hover(move |s| s.bg(hover).text_color(ink()))
-                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                .on_press(close)
-                .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.))),
-        )
+        .child(modal_close(close))
+}
+
+pub(super) fn modal_close(close: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    let mobile = cfg!(target_os = "android");
+    let side = if mobile { 44. } else { 28. };
+    let label = clashlite::i18n::t().common.close;
+    button()
+        .test_id("modal-close")
+        .flex_shrink(0.)
+        .w(px(side))
+        .h(px(side))
+        .items_center()
+        .justify_center()
+        .rounded(px(if mobile { 22. } else { CONTROL_RADIUS }))
+        .text_color(muted())
+        .cursor_pointer()
+        .accessibility_label(label)
+        .when(mobile, |b| {
+            b.bg(control()).transition_colors().duration(MOTION_FAST)
+        })
+        .when(!mobile, |b| b.tooltip(setting_tip(label)))
+        .hover(move |s| {
+            s.bg(if mobile {
+                selected_fill()
+            } else {
+                hover_fill()
+            })
+            .text_color(if mobile { accent() } else { ink() })
+        })
+        .active(move |s| {
+            s.bg(if mobile {
+                selected_edge()
+            } else {
+                hover_fill()
+            })
+            .text_color(accent())
+            .scale(PRESSED_SCALE)
+        })
+        .on_press(close)
+        .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.)))
 }
 
 pub(super) fn task_action(
@@ -847,6 +955,15 @@ pub(super) fn action_icon(
     }
 }
 
+fn primary_hover() -> AdaptiveColor {
+    if cfg!(target_os = "android")
+        && let Some(rgb) = custom_accent()
+    {
+        return fixed(blend_rgb(rgb, 0, 0.12));
+    }
+    tone(0x3695f8, 0x1266c7)
+}
+
 pub(super) fn primary_action(
     label: &str,
     enabled: bool,
@@ -857,7 +974,7 @@ pub(super) fn primary_action(
         return b;
     }
     let fill = primary_fill();
-    let hover = tone(0x3695f8, 0x1266c7);
+    let hover = primary_hover();
     b.cursor_pointer()
         .bg(fill)
         .border_color(fill)
@@ -1107,6 +1224,18 @@ impl SegmentSpec {
 }
 
 pub(super) fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f32 {
+    if cfg!(target_os = "android") {
+        let width: f32 = label
+            .chars()
+            .map(|c| match c {
+                'i' | 'l' | ' ' | '.' => 4.5,
+                'A'..='Z' | 'm' | 'w' => 10.,
+                _ if c.is_ascii() => 8.,
+                _ => 13.,
+            })
+            .sum();
+        return (width + if has_icon { 40. } else { 14. }).ceil().max(44.);
+    }
     if size == SegmentSize::Large {
         return 88.;
     }
@@ -1118,6 +1247,112 @@ pub(super) fn segment_width(label: &str, has_icon: bool, size: SegmentSize) -> f
     (text_w + pad).ceil()
 }
 
+/// A non-interactive edge hint follows the actual scroll bounds, including
+/// font and viewport changes. The final option is never covered at the end.
+pub(super) fn horizontal_choices(
+    content: impl IntoElement,
+    content_width: f32,
+    fill: AdaptiveColor,
+) -> View {
+    let viewport = signal(0f32);
+    let measured = signal(content_width);
+    let offset = signal(0f32);
+    let hint = move |left: bool| {
+        view()
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .w(px(23.))
+            .when(left, |v| {
+                v.left(px(0.)).rotate(nsh_core::geometry::deg(180.))
+            })
+            .when(!left, |v| v.right(px(0.)))
+            .pointer_events(PointerEvents::None)
+            .justify_center()
+            .items_end()
+            .bg_linear_to_r()
+            .gradient_from(with_alpha(fill, 0))
+            .gradient_to(fill)
+            .opacity(move || {
+                if if left {
+                    offset.get() > 1.
+                } else {
+                    viewport.get() > 0. && measured.get() - viewport.get() - offset.get() > 1.
+                } {
+                    1_f32
+                } else {
+                    0_f32
+                }
+            })
+            .child(
+                view()
+                    .w(px(16.))
+                    .h(px(20.))
+                    .rounded_full()
+                    .bg(fill)
+                    .items_center()
+                    .justify_center()
+                    .child(symbol(CHEVRON_RIGHT, 16., accent())),
+            )
+    };
+    view()
+        .relative()
+        .w_full()
+        .min_w(px(0.))
+        .overflow_hidden()
+        .on_layout(move |b: &nsh_core::Bounds<nsh_core::Points>| viewport.set(b.size.width.0))
+        .child(
+            scroll()
+                .horizontal()
+                .scrollbar(false)
+                .w_full()
+                .event_throttle(16.)
+                .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
+                    offset.set(e.offset.x.0);
+                    if content_width == 0. {
+                        measured.set(e.content_size.width.0);
+                    }
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_shrink(0.)
+                        .on_layout(move |b: &nsh_core::Bounds<nsh_core::Points>| {
+                            if content_width == 0. {
+                                measured.set(b.size.width.0);
+                            }
+                        })
+                        .child(content),
+                ),
+        )
+        .child(hint(true))
+        .child(hint(false))
+}
+
+pub(super) fn page_tabs(
+    _inputs: super::Inputs,
+    key: &'static str,
+    items: Vec<SegmentSpec>,
+) -> View {
+    #[cfg(not(target_os = "android"))]
+    {
+        sliding_segmented(key, items)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let reserve = if key == "settings-tabs" { 52. } else { 0. };
+        let width = ((_inputs.mobile_width.get() - 40.).clamp(0., 710.) - reserve).max(0.);
+        sliding_segmented_sized(
+            key,
+            SegmentSize::Default,
+            items,
+            weight_semibold(),
+            weight_medium(),
+            Some(width),
+        )
+    }
+}
+
 pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> View {
     sliding_segmented_sized(
         key,
@@ -1125,6 +1360,7 @@ pub(super) fn sliding_segmented(key: &'static str, items: Vec<SegmentSpec>) -> V
         items,
         weight_semibold(),
         weight_medium(),
+        None,
     )
 }
 
@@ -1133,7 +1369,14 @@ pub(super) fn home_segmented(
     size: SegmentSize,
     items: Vec<SegmentSpec>,
 ) -> View {
-    sliding_segmented_sized(key, size, items, weight_semibold(), FontWeight::NORMAL)
+    sliding_segmented_sized(
+        key,
+        size,
+        items,
+        weight_semibold(),
+        FontWeight::NORMAL,
+        None,
+    )
 }
 
 fn sliding_segmented_sized(
@@ -1142,26 +1385,55 @@ fn sliding_segmented_sized(
     items: Vec<SegmentSpec>,
     active_weight: FontWeight,
     inactive_weight: FontWeight,
+    track: Option<f32>,
 ) -> View {
     let seg_h = match size {
         SegmentSize::Default => BTN_H - 6.,
         SegmentSize::Large => 38.,
     };
+    let seg_h = if track.is_some() { 32. } else { seg_h };
+    let inset = if track.is_some() { 3. } else { 2. };
     let active_idx = items.iter().position(|it| it.active);
     let active_enabled = active_idx.is_some_and(|idx| items[idx].enabled);
-    let widths: Vec<f32> = items
+    let mut widths: Vec<f32> = items
         .iter()
         .map(|it| segment_width(&it.label, it.icon.is_some(), size))
         .collect();
+    let outer = 2. * (inset + 1.);
+    if let Some(available) = track.filter(|_| !widths.is_empty()) {
+        // Leave a glimpse of the next label as well as the edge chevron.
+        let required = widths.iter().sum::<f32>() + 2. * (widths.len() - 1) as f32 + outer;
+        let extra = if required <= available {
+            (available - required) / widths.len() as f32
+        } else {
+            let mut used = outer;
+            let mut fit = 0;
+            for w in &widths {
+                if used + w + 30. > available {
+                    break;
+                }
+                used += w + 2.;
+                fit += 1;
+            }
+            if fit == 0 {
+                0.
+            } else {
+                ((available - used - 30.) / fit as f32).clamp(0., 16.)
+            }
+        };
+        for width in &mut widths {
+            *width += extra;
+        }
+    }
     let (pill_left, pill_w, pill_visible) = match active_idx {
         Some(idx) => {
-            let left: f32 = 2. + widths[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
+            let left: f32 = inset + widths[..idx].iter().sum::<f32>() + (idx as f32) * 2.;
             (left, widths[idx], 1_f32)
         }
         None => (2., 0., 0_f32),
     };
     let row_w: f32 = widths.iter().sum::<f32>() + (widths.len().saturating_sub(1) as f32) * 2.;
-    let bar_w = row_w + 6.;
+    let bar_w = row_w + outer;
 
     let mut row = view().flex_row().items_center().gap(px(2.));
     for (idx, item) in items.into_iter().enumerate() {
@@ -1188,11 +1460,18 @@ fn sliding_segmented_sized(
             .flex_row()
             .gap(px(if has_icon { 6. } else { 8. }))
             .when_some(item.icon, |b, icon| b.child(icon))
-            .child(text(item.label).number_of_lines(1).font_weight(if active {
-                active_weight
-            } else {
-                inactive_weight
-            }));
+            .child(
+                text(item.label)
+                    .when(cfg!(target_os = "android"), |v| {
+                        v.max_w_full().min_w(px(0.))
+                    })
+                    .number_of_lines(1)
+                    .font_weight(if active {
+                        active_weight
+                    } else {
+                        inactive_weight
+                    }),
+            );
         let b = if !enabled {
             b.opacity(DISABLED_OPACITY)
                 .text_color(if active { accent() } else { muted() })
@@ -1215,7 +1494,7 @@ fn sliding_segmented_sized(
     let pill = view()
         .key("pill")
         .absolute()
-        .top(px(2.))
+        .top(px(inset))
         .left(px(0.))
         .h(px(seg_h))
         .w(px(pill_w))
@@ -1231,21 +1510,40 @@ fn sliding_segmented_sized(
         .ease_spring(pill_spring())
         .translate_x(px(pill_left));
 
-    view()
+    let bar = view()
         .key(key)
         .flex_row()
         .flex_shrink(0.)
-        .when(!widths.is_empty(), |v| v.w(px(bar_w)))
+        .when(!widths.is_empty(), |v| v.w(px(track.unwrap_or(bar_w))))
         .max_w_full()
         .min_w(px(0.))
         .items_center()
-        .p(px(2.))
+        .p(px(inset))
         .rounded(px(PILL_RADIUS))
         .bg(control())
         .border_1()
-        .border_color(edge())
-        .child(pill)
-        .child(row)
+        .border_color(edge());
+    if cfg!(target_os = "android") {
+        // The frame stays fixed. Only its contents and selection move together.
+        bar.flex_shrink(1.).overflow_hidden().child(
+            view()
+                .w_full()
+                .overflow_hidden()
+                .rounded(px(PILL_RADIUS))
+                .child(horizontal_choices(
+                    view()
+                        .flex_row()
+                        .flex_shrink(0.)
+                        .w(px(row_w))
+                        .child(pill.top(px(0.)).left(px(-inset)))
+                        .child(row),
+                    row_w,
+                    control(),
+                )),
+        )
+    } else {
+        bar.child(pill).child(row)
+    }
 }
 
 pub(super) fn segment_button(
@@ -1776,6 +2074,16 @@ pub(super) fn info_row(
 
 /// Shared popup look + native entrance transition for menus and context menus.
 /// Right-edge triggers pass `align_end = true` so the popup scales from top-right.
+#[cfg(target_os = "android")]
+fn mobile_sheet(s: nsh_core::element::StyleRefinement) -> nsh_core::element::StyleRefinement {
+    s.px(px(12.))
+        .pt(px(12.))
+        .pb(px(safe_area().bottom.0.max(12.) + 10.))
+        .rounded(px(0.))
+        .rounded_tl(px(22.))
+        .rounded_tr(px(22.))
+}
+
 pub(super) fn menu_popup_style(
     s: nsh_core::element::StyleRefinement,
     min_width: f32,
@@ -1794,6 +2102,8 @@ pub(super) fn menu_popup_style(
         .transition_all()
         .duration(MOTION_MENU_IN)
         .ease_out();
+    #[cfg(target_os = "android")]
+    let s = mobile_sheet(s);
     if align_end {
         s.origin_top_right()
     } else {
@@ -1875,6 +2185,8 @@ pub(super) fn dropdown_state(
                 .transition_all()
                 .duration(MOTION_MENU_IN)
                 .ease_out();
+            #[cfg(target_os = "android")]
+            let s = mobile_sheet(s);
             if cfg!(target_os = "macos") {
                 s.origin_center()
             } else {
@@ -1912,7 +2224,11 @@ pub(super) fn dropdown_state(
         })
         .render_item(move |e: &nsh_base::SelectEntry| {
             view()
-                .h(px(34.))
+                .h(px(if cfg!(target_os = "android") {
+                    48.
+                } else {
+                    34.
+                }))
                 .justify_center()
                 .px_2()
                 .cursor_pointer()
@@ -1923,8 +2239,16 @@ pub(super) fn dropdown_state(
         .empty(text(clashlite::i18n::t().common.no_match).text_color(muted()))
 }
 
+pub(super) fn themed_input() -> nsh_base::Input {
+    let input = nsh_base::input();
+    // Native Android hints otherwise use black even on dark surfaces.
+    #[cfg(target_os = "android")]
+    let input = input.placeholder_color(rgb(0x858b96));
+    input
+}
+
 pub(super) fn field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
         .placeholder(hint)
@@ -1967,7 +2291,7 @@ pub(super) fn field_submit(
     hint: &'static str,
     on_submit: impl Fn() + 'static,
 ) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
         .on_key_press(move |k: &str| {
@@ -1986,7 +2310,7 @@ pub(super) fn field_submit(
 }
 
 pub(super) fn masked_field(value: Signal<String>, hint: &'static str) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .masked(true)
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
@@ -2006,22 +2330,51 @@ pub(super) fn menu_item(
     enabled: bool,
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
+    menu_item_icon(None, label, enabled, on_select)
+}
+
+pub(super) fn menu_item_icon(
+    icon: Option<&'static str>,
+    label: &'static str,
+    enabled: bool,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    let destructive = cfg!(target_os = "android") && label == clashlite::i18n::t().common.remove;
+    let color = if !enabled {
+        muted()
+    } else if destructive {
+        danger_color()
+    } else {
+        ink()
+    };
     let hover = hover_fill();
     nsh_base::menu_item()
         .disabled(!enabled)
         .on_select(on_select)
-        .h(px(30.))
+        .h(px(if cfg!(target_os = "android") {
+            48.
+        } else {
+            30.
+        }))
         .px_2()
         .rounded(px(CHIP_RADIUS))
         .flex_row()
         .items_center()
         .text_size(px(TEXT_SMALL))
-        .text_color(if enabled { ink() } else { muted() })
+        .text_color(color)
+        .when_some(icon.filter(|_| cfg!(target_os = "android")), |v, icon| {
+            v.gap_3()
+                .child(symbol(icon, 18., if destructive { color } else { muted() }))
+        })
         .when(!enabled, |m| m.opacity(DISABLED_OPACITY))
         .when(enabled, move |m| {
             m.cursor_pointer().hover(move |s| s.bg(hover))
         })
-        .child(text(label).number_of_lines(1))
+        .child(
+            text(label)
+                .number_of_lines(1)
+                .when(cfg!(target_os = "android"), |v| v.text_size(px(15.))),
+        )
 }
 
 pub(super) fn menu_separator() -> impl IntoElement {
@@ -2033,7 +2386,7 @@ pub(super) fn search_field(
     page: Signal<usize>,
     hint: &'static str,
 ) -> impl IntoElement {
-    nsh_base::input()
+    themed_input()
         .value(move || value.get())
         .on_change(move |q: &str| {
             value.set(q.to_owned());
@@ -2080,35 +2433,55 @@ pub(super) fn modal_frame(
         .animation(nsh_core::ModalAnimation::None)
         .on_close(on_close)
         .close_on_escape(escape_close)
+        .child(modal_panel(
+            max_width,
+            height,
+            escape_close,
+            on_close,
+            padded,
+            panel_content,
+        ))
+}
+
+pub(super) fn modal_panel(
+    max_width: f32,
+    height: Option<f32>,
+    backdrop_close: bool,
+    on_close: impl Fn() + Copy + 'static,
+    padded: bool,
+    panel_content: impl IntoElement,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .p_5()
+        .items_center()
+        .justify_center()
         .child(
             view()
-                .flex_1()
-                .p_5()
-                .items_center()
-                .justify_center()
-                .child(
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x00000078))
-                        .test_id("modal-backdrop")
-                        .when(escape_close, |v| v.on_press(on_close)),
-                )
-                .child(
-                    view()
-                        .w_full()
-                        .max_w(px(max_width))
-                        .when_some(height, |v, h| v.h(relative(h)))
-                        .when(height.is_none(), |v| v.max_h(relative(0.92)))
-                        .bg(surface())
-                        .border_1()
-                        .border_color(edge())
-                        .text_color(ink())
-                        .rounded(px(CARD_RADIUS))
-                        .when(padded, |v| v.p_5().gap_3())
-                        .when(!padded, |v| v.overflow_hidden())
-                        .child(panel_content),
-                ),
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x00000078))
+                .test_id("modal-backdrop")
+                .when(backdrop_close, |v| v.on_press(on_close)),
+        )
+        .child(
+            view()
+                .w_full()
+                .max_w(px(max_width))
+                .when_some(height, |v, h| v.h(relative(h)))
+                .when(height.is_none(), |v| v.max_h(relative(0.92)))
+                .bg(surface())
+                .border_1()
+                .border_color(edge())
+                .text_color(ink())
+                .rounded(px(if cfg!(target_os = "android") {
+                    22.
+                } else {
+                    CARD_RADIUS
+                }))
+                .when(padded, |v| v.p_5().gap_3())
+                .when(!padded, |v| v.overflow_hidden())
+                .child(panel_content),
         )
 }
 

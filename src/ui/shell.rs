@@ -31,6 +31,7 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     sample(y1, y2, t)
 }
 
+#[cfg(not(target_os = "android"))]
 fn ease_sidebar(progress: f32) -> f32 {
     match SIDEBAR_EASING {
         nsh_core::animation::Easing::Bezier(x1, y1, x2, y2) => {
@@ -40,6 +41,7 @@ fn ease_sidebar(progress: f32) -> f32 {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[derive(Clone, Copy)]
 pub(super) struct SidebarAnim {
     /// Visual collapsed state kept in sync with the pane motion so labels
@@ -70,6 +72,7 @@ pub(super) struct SidebarAnim {
     owner: Owner,
 }
 
+#[cfg(not(target_os = "android"))]
 fn set_cached_width(sig: Signal<f32>, next: f32) {
     let prev = sig.get_untracked();
     let endpoint = next == SIDEBAR_COLLAPSED_WIDTH || next == SIDEBAR_WIDTH;
@@ -213,6 +216,7 @@ impl TestPageSnapshot {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl SidebarAnim {
     fn new(initial_small: bool) -> Self {
         let width = if initial_small {
@@ -479,6 +483,33 @@ fn full_page_header(
     })
 }
 
+pub(super) fn update_breakpoints(inputs: Inputs, width: usize, height: f32) {
+    let set_bool = |sig: Signal<bool>, next: bool| {
+        if next != sig.get_untracked() {
+            sig.set(next);
+        }
+    };
+    let set_usize = |sig: Signal<usize>, next: usize| {
+        if next != sig.get_untracked() {
+            sig.set(next);
+        }
+    };
+    set_bool(inputs.home_two_col, dashboard::is_two_columns(width));
+    set_bool(inputs.home_top_split, width >= 940);
+    set_usize(inputs.probe_cols, pages::site_columns(width));
+    set_usize(inputs.profile_cols, pages::profile_columns(width));
+    set_usize(inputs.columns, pages::node_columns(width as f32));
+    if height > 0. {
+        set_usize(inputs.node_rows, pages::node_rows(height));
+    }
+    let links_tier = u8::from(width >= 1010) | (u8::from(width < 600) << 1);
+    if links_tier != inputs.links_tier.get_untracked() {
+        inputs.links_tier.set(links_tier);
+    }
+    set_bool(inputs.rules_wide, width >= 980);
+}
+
+#[cfg(not(target_os = "android"))]
 pub(super) fn shell(
     open: Signal<bool>,
     page: Signal<Page>,
@@ -721,35 +752,9 @@ pub(super) fn shell(
                     if width == 0 {
                         return;
                     }
-                    let set_bool = |sig: Signal<bool>, next: bool| {
-                        if next != sig.get_untracked() {
-                            sig.set(next);
-                        }
-                    };
-                    let set_usize = |sig: Signal<usize>, next: usize| {
-                        if next != sig.get_untracked() {
-                            sig.set(next);
-                        }
-                    };
                     // Update each page's breakpoint signal independently so dragging
                     // or gliding the sidebar never triggers pixel-by-pixel page rebuilds.
-                    set_bool(inputs.home_two_col, dashboard::is_two_columns(width));
-                    // Keep the service and traffic cards side by side a little earlier so
-                    // small windows do not stack two wide, sparse cards.
-                    set_bool(inputs.home_top_split, width >= 940);
-                    set_usize(inputs.probe_cols, pages::site_columns(width));
-                    set_usize(inputs.profile_cols, pages::profile_columns(width));
-                    set_usize(inputs.columns, pages::node_columns(width as f32));
-                    if frame.size.height.0 > 0. {
-                        set_usize(inputs.node_rows, pages::node_rows(frame.size.height.0));
-                    }
-                    // Keep the compact process column switch below the 860px
-                    // auto-collapse band (~630px expanded <-> ~753px collapsed).
-                    let links_tier = u8::from(width >= 1010) | (u8::from(width < 600) << 1);
-                    if links_tier != inputs.links_tier.get_untracked() {
-                        inputs.links_tier.set(links_tier);
-                    }
-                    set_bool(inputs.rules_wide, width >= 980);
+                    update_breakpoints(inputs, width, frame.size.height.0);
                 })
                 .child(dynamic(move || {
                     let current = page.get();
@@ -776,11 +781,7 @@ pub(super) fn shell(
                     let _ = inputs.locale_rev.get();
                     let save_failed = inputs.save_failed.get();
                     let main_settings = current == Page::Settings;
-                    let content = if current == Page::Home {
-                        home(page, inputs).into_element()
-                    } else {
-                        page_body(page, inputs, sections, rev)
-                    };
+                    let content = page_body(page, inputs, sections, rev);
                     page_content(current, content, save_failed, main_settings)
                 })),
         )
@@ -918,7 +919,12 @@ pub(super) fn ui_font_stack() -> &'static str {
     }
 }
 
-fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Signal<f32>) -> View {
+pub(super) fn with_overlays(
+    root: View,
+    page: Signal<Page>,
+    inputs: Inputs,
+    shell_width: Signal<f32>,
+) -> View {
     let toast_motion = motion();
     let toast_content_motion = motion();
     let last_toast_seq = signal(0u64);
@@ -929,15 +935,18 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
         let _ = inputs.locale_rev.get();
         let current = page.get();
         let status = session::status();
-        view()
-            .when(
-                current == Page::Home && !status.update_prompt && !status.update_confirm,
-                |v| {
-                    v.when_some(inputs.dashboard.get(), |v, draft| {
-                        v.child(dashboard::editor(inputs.dashboard, draft))
-                    })
-                },
-            )
+        let available = !status.update_prompt && !status.update_confirm;
+        let overlays = view();
+        #[cfg(target_os = "android")]
+        let overlays = overlays.when(current == Page::Settings && available, |v| {
+            v.child(pages::settings::appearance_overlays(inputs))
+        });
+        overlays
+            .when(current == Page::Home && available, |v| {
+                v.when_some(inputs.dashboard.get(), |v, draft| {
+                    v.child(dashboard::editor(inputs.dashboard, draft))
+                })
+            })
             .when(status.update_prompt || status.update_confirm, |v| {
                 v.child(pages::update_dialog(inputs.expanded_update_note))
             })
@@ -1026,7 +1035,16 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
             .absolute()
             .left(px(0.))
             .right(px(0.))
-            .top(px(TITLE_BAR_HEIGHT - 20.))
+            .top(move || {
+                #[cfg(target_os = "android")]
+                {
+                    px(safe_area().top.0.max(24.) + 56.)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    px(TITLE_BAR_HEIGHT - 20.)
+                }
+            })
             .items_center()
             .pointer_events(PointerEvents::None)
             .child(
@@ -1078,7 +1096,7 @@ fn with_overlays(root: View, page: Signal<Page>, inputs: Inputs, shell_width: Si
     }))
 }
 
-fn page_content(
+pub(super) fn page_content(
     current: Page,
     content: AnyElement,
     save_failed: bool,
@@ -1098,10 +1116,47 @@ fn page_content(
             )
         })
     };
+    let pad_x = if cfg!(target_os = "android") {
+        12.
+    } else {
+        20.
+    };
+    #[cfg(target_os = "android")]
+    if current == Page::Proxy {
+        // The node list owns its scroll viewport. Keep the footer above the dock.
+        return view()
+            .flex_1()
+            .min_h(px(0.))
+            .px(px(pad_x))
+            .pt(px(12.))
+            .pb(move || px(super::shell_mobile::dock_space() + 2.))
+            .items_center()
+            .child(
+                banner(
+                    view()
+                        .w_full()
+                        .max_w(px(CONTENT_MAX_WIDTH))
+                        .flex_1()
+                        .min_h(px(0.))
+                        .gap_2(),
+                )
+                .child(content),
+            )
+            .into_element();
+    }
     // Connections scrolls a virtualized table inside its card so the toolbar and
     // table header stay put.
     if current == Page::Links {
-        let frame = view().flex_1().px_5().pt_3().pb_5().items_center();
+        let frame = view()
+            .flex_1()
+            .px(px(pad_x))
+            .pt_3()
+            .pb(px(if cfg!(target_os = "android") {
+                14.
+            } else {
+                20.
+            }))
+            .items_center();
         let panel = view().flex_1().w_full().max_w(px(CONTENT_MAX_WIDTH));
         return frame
             .child(panel.child(banner(view().flex_1().gap_3()).child(content)))
@@ -1112,12 +1167,12 @@ fn page_content(
     if current == Page::Logs || main_settings {
         return view()
             .flex_1()
-            .rounded_tl(px(14.))
+            .when(!cfg!(target_os = "android"), |v| v.rounded_tl(px(14.)))
             .overflow_hidden()
             .when(save_failed && !main_settings, |v| {
                 v.child(
                     view()
-                        .px_5()
+                        .px(px(pad_x))
                         .pt_3()
                         .items_center()
                         .child(banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)))),
@@ -1137,11 +1192,16 @@ fn page_content(
         Page::Settings => "settings-scroll",
         Page::Links | Page::Logs => unreachable!(),
     };
+    let frame = view().px(px(pad_x)).pt_1().pb_5().items_center();
+    #[cfg(target_os = "android")]
+    let frame = frame
+        .pt(px(12.))
+        .pb(move || px(super::shell_mobile::dock_space()));
     scroll()
         .test_id(scroll_id)
         .flex_1()
-        .scrollbar(true)
-        .child(view().px_5().pt_1().pb_5().items_center().child(
+        .scrollbar(!cfg!(target_os = "android"))
+        .child(frame.child(
             banner(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).gap_3().pb_3()).child(content),
         ))
         .into_element()
@@ -1177,6 +1237,7 @@ fn sidebar_pill_bottom_y() -> f32 {
     sidebar_pill_y(Page::Test).unwrap_or(0.) + 40.
 }
 
+#[cfg(not(target_os = "android"))]
 fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> impl IntoElement {
     let small = anim.shown_small;
     let nav_items = {
@@ -1325,23 +1386,50 @@ fn sidebar_overlay(page: Signal<Page>, anim: SidebarAnim, inputs: Inputs) -> imp
         )
 }
 
-fn page_body(
+pub(super) fn page_body(
     page: Signal<Page>,
     inputs: Inputs,
     sections: [Signal<Option<features::Tab>>; 2],
     rev: Signal<u64>,
 ) -> AnyElement {
     match page.get() {
-        Page::Home => unreachable!(),
+        Page::Home => home(page, inputs).into_element(),
         Page::Proxy => proxies(inputs, page).into_element(),
-        Page::Files => features::section(Page::Files, page, sections[0], move || {
-            files(inputs, sections[0]).into_element()
+        Page::Files => features::section(Page::Files, inputs, sections[0], move || {
+            let content = files(inputs, sections[0]);
+            #[cfg(target_os = "android")]
+            let content = view()
+                .gap_3()
+                .when(session::status().library.cards.len() >= 2, |v| {
+                    v.child(pages::library::header_controls(inputs, rev, sections[0]))
+                })
+                .child(content);
+            content.into_element()
         }),
-        Page::Links => links(inputs, page).into_element(),
+        Page::Links => {
+            let content = links(inputs, page);
+            #[cfg(target_os = "android")]
+            let content = view()
+                .flex_1()
+                .min_h(px(0.))
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .child(pages::links::live_status(inputs))
+                        .child(pages::links::header_controls(inputs, rev)),
+                )
+                .child(content);
+            content.into_element()
+        }
         Page::Rules => rules(inputs, page).into_element(),
         Page::Logs => pages::logs::logs_with(inputs, rev).into_element(),
         Page::Test => tests(inputs, page).into_element(),
-        Page::Settings => features::section(Page::Settings, page, sections[1], move || {
+        Page::Settings => features::section(Page::Settings, inputs, sections[1], move || {
             settings(inputs, rev, sections[1]).into_element()
         }),
     }
@@ -1349,7 +1437,7 @@ fn page_body(
 
 /// Minimize, maximize and close for the title bar the app draws on Windows and Linux.
 /// The platform runs each press, so close still only hides the window.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "android")))]
 fn window_buttons() -> impl IntoElement {
     use nsh_core::desktop::{WindowControl, WindowMode};
     let maximized = desktop::window_state().is_some_and(|s| s.mode == WindowMode::Maximized);

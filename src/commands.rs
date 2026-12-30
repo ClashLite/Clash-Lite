@@ -149,6 +149,9 @@ pub fn proxy_env_command(port: u16, env_type: crate::preferences::EnvType) -> St
 }
 
 pub fn reveal_folder(folder: &std::path::Path) {
+    if cfg!(target_os = "android") {
+        return;
+    }
     if std::fs::create_dir_all(folder).is_ok() {
         let opener = if cfg!(windows) {
             "explorer.exe"
@@ -162,17 +165,28 @@ pub fn reveal_folder(folder: &std::path::Path) {
 }
 
 pub fn open_url(url: &str) {
+    let _ = try_open_url(url);
+}
+
+pub fn try_open_url(url: &str) -> bool {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return;
+        return false;
     }
     #[cfg(windows)]
-    let _ = std::process::Command::new("rundll32")
+    let opened = std::process::Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
-        .spawn();
+        .spawn()
+        .is_ok();
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let opened = std::process::Command::new("open").arg(url).spawn().is_ok();
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    let opened = std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .is_ok();
+    #[cfg(target_os = "android")]
+    let opened = crate::platform::android::open_url(url).is_ok();
+    opened
 }
 
 // Native menus size themselves to their longest entry. Match the width

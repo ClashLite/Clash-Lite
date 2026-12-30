@@ -50,6 +50,16 @@ pub fn node_region(name: &str, kind: Option<&str>) -> Option<String> {
     node_region_cow(name, kind).map(std::borrow::Cow::into_owned)
 }
 
+/// A complete region query can match an alias. A node name such as "JP 02"
+/// must still narrow the results to that node.
+pub fn query_region(query: &str) -> Option<&'static str> {
+    let query = query.trim().to_lowercase();
+    regions()
+        .iter()
+        .find(|(code, words)| code.eq_ignore_ascii_case(&query) || words.contains(&query))
+        .map(|(code, _)| code.as_str())
+}
+
 pub fn is_known_region_code(code: &str) -> bool {
     regions().iter().any(|(c, _)| c == code)
 }
@@ -207,6 +217,15 @@ pub fn region_codes() -> impl Iterator<Item = &'static String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_distinguishes_full_aliases_from_node_labels() {
+        assert_eq!(query_region("  Hong Kong "), Some("HK"));
+        assert_eq!(query_region("日本"), Some("JP"));
+        assert_eq!(query_region("Jp"), Some("JP"));
+        assert_eq!(query_region("JP 02"), None);
+        assert_eq!(query_region(""), None);
+    }
 
     #[test]
     fn names_map_to_regions() {

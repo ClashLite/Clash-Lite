@@ -5,6 +5,7 @@ use clashlite::routing::{Custom, Group as CustomGroup};
 fn sample_lists() -> Lists {
     Lists {
         id: 1,
+        version: 0,
         rules: vec![Custom {
             kind: "DOMAIN".into(),
             value: "example.com".into(),
@@ -155,7 +156,7 @@ fn copy_name_and_reference_counts_are_accurate() {
     let second = suggest_copy_name("Tokyo", &existing, "副本");
     assert_eq!(second, "Tokyo 副本 2");
 
-    let refs = chain_references("Tokyo", &lists, Some(0));
+    let refs = lists.removal("Tokyo").references;
     assert_eq!(refs.rules, 1);
     assert_eq!(refs.groups, 1);
     assert_eq!(refs.chains, 0);

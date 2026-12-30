@@ -18,6 +18,73 @@ fn active(preset: Preset) -> Active {
 }
 
 #[test]
+fn smart_drafts_never_change_saved_options_or_reuse_the_previous_exit() {
+    let defaults = Settings::draft(Preset::Mainland, None);
+    assert!(defaults.auto && defaults.prefer && defaults.apps);
+    assert!(!defaults.dns && defaults.target.is_empty());
+    let legacy: Settings =
+        serde_json::from_str(r#"{"preset":"mainland","target":"Pick","dns":true,"auto":false}"#)
+            .unwrap();
+    let next = Settings::draft(Preset::Overseas, Some(&legacy));
+    assert!(next.preset == Preset::Overseas && next.target.is_empty());
+    assert!(next.dns && !next.prefer && !next.auto && !next.apps);
+    assert_eq!(legacy.target, "Pick");
+    assert!(legacy.preset == Preset::Mainland);
+    let mut active = Active::new(legacy);
+    assert!(!active.has_saved_revision());
+    active.app_revision = "old".into();
+    assert!(!active.has_saved_revision());
+    active.settings.apps = true;
+    assert!(active.has_saved_revision());
+    active.settings.apps = false;
+    active.revision = "domains".into();
+    assert!(active.has_saved_revision());
+}
+
+#[test]
+fn smart_exits_keep_groups_and_fixed_hops_distinct_without_fallback_policies() {
+    use crate::routing::{Chain, Group};
+    let mut routes = Routes::default();
+    routes.groups.push(Group {
+        name: "Local".into(),
+        kind: "select".into(),
+        members: vec!["A".into()],
+        url: String::new(),
+        interval: 0,
+    });
+    routes.chains.push(Chain {
+        name: "Chain".into(),
+        hops: vec!["Pick".into(), "A".into()],
+    });
+    let mut available = vec![
+        ("Pick".into(), true),
+        ("A".into(), false),
+        ("Pick".into(), false),
+    ];
+    available.extend(
+        [
+            "direct",
+            "PASS",
+            "reject",
+            "REJECT-DROP",
+            "Reject-TinyGif",
+            "",
+            "bad,line",
+        ]
+        .map(|s| (s.to_owned(), false)),
+    );
+    assert_eq!(
+        proxy_targets(&routes, &available).collect::<Vec<_>>(),
+        [
+            ("Pick", true),
+            ("A", false),
+            ("Local", true),
+            ("Chain", false)
+        ]
+    );
+}
+
+#[test]
 fn default_and_legacy_profiles_keep_their_rules() {
     let routes: Routes = serde_json::from_str("{}").unwrap();
     assert!(routes.smart.is_none());
@@ -186,6 +253,39 @@ fn live_profile_toggle() {
     }
 }
 
+/// Standalone Android tests run outside the JVM. Replay the native HTTP
+/// bridge's files, with only the two known preset paths allowed.
+#[cfg(target_os = "android")]
+#[test]
+#[ignore = "requires manifest.json and presets-{mainland,overseas}.yaml in the ADB test directory"]
+fn live_android_downloaded_presets() {
+    let manifest = serde_json::from_slice(&fs::read("manifest.json").unwrap()).unwrap();
+    let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = active(preset);
+        let name = preset.name();
+        let data = fs::read(format!("presets-{name}.yaml")).unwrap();
+        a.refresh_from(dir.path(), &manifest, |path| {
+            assert_eq!(path, format!("presets/{name}.yaml"));
+            Ok(data.clone())
+        })
+        .unwrap();
+        let effective = a
+            .cached(dir.path())
+            .unwrap_or_else(|| preset.builtin().replace("\r\n", "\n"));
+        assert_eq!(digest(effective.as_bytes()), digest(&data));
+        let routes = Routes {
+            smart: Some(a),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::core::inspect(&exe, dir.path(), PROFILE, &routes).unwrap(),
+            1
+        );
+    }
+}
+
 #[test]
 #[ignore = "contacts the public ClashLite-Rules repository"]
 fn live_public_manifest() {
@@ -316,6 +416,7 @@ fn priority_and_process_switches_preserve_existing_profiles() {
         };
         let (local, foreign) = match std::env::consts::OS {
             "windows" => ("Douyin.exe", "Codex.exe"),
+            "android" => ("com.tencent.mm", "org.telegram.messenger"),
             "macos" => ("WeChat", "Claude"),
             _ => ("wechat", "codex"),
         };
@@ -343,6 +444,45 @@ fn priority_and_process_switches_preserve_existing_profiles() {
     }
 }
 
+#[cfg(target_os = "android")]
+#[test]
+fn android_apps_use_bundled_packages_without_a_remote_list() {
+    let dir = tempfile::tempdir().unwrap();
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let mut a = active(preset);
+        a.settings.apps = true;
+        let name = preset.name();
+        let manifest = serde_json::json!({"schema":1,"presets":{(name):{
+            "path":format!("presets/{name}.yaml"),
+            "sha256":digest(preset.builtin().replace("\r\n", "\n").as_bytes())
+        }}});
+        a.refresh_from(dir.path(), &manifest, |_| panic!("unexpected download"))
+            .unwrap();
+        let mut rules = Vec::new();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        let (china, overseas) = if preset == Preset::Mainland {
+            ("DIRECT", "Pick")
+        } else {
+            ("Pick", "DIRECT")
+        };
+        for (pkg, target) in [
+            ("com.tencent.mm", china),
+            ("org.telegram.messenger", overseas),
+        ] {
+            assert!(rules.contains(&Value::String(format!("PROCESS-NAME,{pkg},{target}"))));
+        }
+        a.settings.apps = false;
+        rules.clear();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        assert!(
+            !rules
+                .iter()
+                .any(|v| v.as_str().unwrap().starts_with("PROCESS-NAME,"))
+        );
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 #[test]
 fn application_refresh_checks_platform_integrity_and_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -505,4 +645,237 @@ fn unix_application_lists_omit_ambiguous_et_binary() {
     assert!(!linux.lines().any(|l| l.trim() == "- et"));
     assert!(!macos.lines().any(|l| l.trim() == "- et"));
     assert!(windows.lines().any(|l| l.trim() == "- et.exe"));
+}
+
+#[test]
+fn android_domain_refresh_is_independent_of_application_lists() {
+    for apps in [
+        None,
+        Some(serde_json::json!({"linux":{},"windows":{},"macos":{}})),
+        Some(serde_json::json!({"android":{"path":"applications/android.yaml"}})),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = active(Preset::Mainland);
+        a.settings.apps = true;
+        a.app_revision = "stale".into();
+        let rules = a.settings.preset.builtin().replace("qq.com", "mobile.test");
+        let mut manifest = serde_json::json!({"schema":1,"presets":{"mainland":{
+            "path":"presets/mainland.yaml","sha256":digest(rules.as_bytes()),"count":rules.lines().count()-1
+        }}});
+        if let Some(apps) = apps {
+            manifest["applications"] = apps;
+        }
+        a.refresh_for_platform(
+            dir.path(),
+            &manifest,
+            |path| {
+                assert_eq!(path, "presets/mainland.yaml");
+                Ok(rules.as_bytes().to_vec())
+            },
+            false,
+        )
+        .unwrap();
+        assert!(a.app_revision.is_empty());
+        assert_eq!(a.cached(dir.path()).as_deref(), Some(rules.as_str()));
+    }
+}
+
+#[test]
+fn android_refresh_keeps_last_valid_domains_for_both_presets() {
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = active(preset);
+        let mut rules = Vec::new();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        assert!(!rules.is_empty());
+        let line = preset
+            .builtin()
+            .lines()
+            .find(|s| s.starts_with("- DOMAIN-SUFFIX,") && s.contains("qq.com,"))
+            .unwrap();
+        let data = preset
+            .builtin()
+            .replace(line, &line.replace("qq.com", "fixture.test"));
+        let path = format!("presets/{}.yaml", preset.name());
+        let mut m = serde_json::json!({"schema":1,"presets":{(preset.name()):{"path":path,"sha256":digest(data.as_bytes()),"count":data.lines().count()-1}}});
+        a.refresh_for_platform(
+            dir.path(),
+            &m,
+            |p| {
+                assert_eq!(p, path);
+                Ok(data.as_bytes().to_vec())
+            },
+            false,
+        )
+        .unwrap();
+        rules.clear();
+        a.append(dir.path(), &mut rules, &[], &[]).unwrap();
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.as_str().unwrap().contains("fixture.test"))
+        );
+        let previous = a.revision.clone();
+        m["presets"][preset.name()]["sha256"] = digest(b"expected").into();
+        for result in [Err(t().smart.failed), Ok(b"truncated".to_vec())] {
+            assert!(
+                a.refresh_for_platform(dir.path(), &m, |_| result.clone(), false)
+                    .is_err()
+            );
+            assert_eq!(a.revision, previous);
+            assert_eq!(a.cached(dir.path()).unwrap(), data);
+        }
+    }
+}
+
+#[test]
+fn smart_boundary_digest_and_rollback() {
+    check_smart_boundaries(|_, _| {});
+}
+
+#[test]
+#[ignore = "requires packaged Concord and Geo data"]
+fn live_smart_boundary_load() {
+    let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+    check_smart_boundaries(|dir, active| {
+        let routes = Routes {
+            smart: Some(active.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::core::inspect(&exe, dir, PROFILE, &routes).unwrap(),
+            1
+        );
+    });
+}
+
+fn check_smart_boundaries(check: impl Fn(&Path, &Active)) {
+    let dir = tempfile::tempdir().unwrap();
+    for preset in [Preset::Mainland, Preset::Overseas] {
+        let mut a = active(preset);
+        let base = preset.builtin();
+        let mut lines: Vec<_> = base.lines().collect();
+        let tail = lines.split_off(lines.len() - 3).join("\n");
+        let head = lines.join("\n");
+        for size in LIMIT - 1..=LIMIT + 1 {
+            let mut raw = format!("{head}\n");
+            let row = "- DOMAIN-SUFFIX,example.org,DIRECT\n";
+            let remaining = size - raw.len() - tail.len();
+            let n = remaining / row.len() - 1;
+            raw.push_str(&row.repeat(n));
+            raw.push_str(&row.replace("example", &"a".repeat(7 + remaining % row.len())));
+            raw.push_str(&tail);
+            assert_eq!(raw.len(), size);
+            let hash = digest(raw.as_bytes());
+            let prev = a.revision.clone();
+            let result = a.install(
+                dir.path(),
+                raw.as_bytes(),
+                &hash,
+                Some(raw.lines().count() as u64 - 1),
+            );
+            if size > LIMIT {
+                assert!(result.is_err());
+                assert_eq!(a.revision, prev);
+                assert!(cached(dir.path(), &prev).is_some());
+            } else {
+                result.unwrap();
+                assert_eq!(cached(dir.path(), &hash).unwrap(), raw);
+                check(dir.path(), &a);
+            }
+        }
+    }
+}
+
+/// Replace DIRECT with a recording loopback peer to avoid contacting public destinations.
+/// The real kernel still chooses, opens and writes to the selected outbound socket.
+#[test]
+#[ignore = "requires packaged Concord and Geo data"]
+fn live_route_matrix() {
+    use crate::core::{Core, Files};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+    for (preset, expected) in [
+        (None, [0, 1, 1, 2]),
+        (Some(Preset::Mainland), [0, 1, 1, 2]),
+        (Some(Preset::Overseas), [1, 0, 0, 2]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = String::from("proxies:\n");
+        let listeners = ["Local", "Pick", "Manual"].map(|name| {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            server.set_nonblocking(true).unwrap();
+            raw.push_str(&format!(
+                "  - {{name: {name}, type: http, server: 127.0.0.1, port: {}}}\n",
+                server.local_addr().unwrap().port()
+            ));
+            server
+        });
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        raw.push_str(&format!(
+            "mixed-port: {port}\nrules: ['DOMAIN-SUFFIX,qq.com,DIRECT','MATCH,Pick']\n"
+        ));
+        let mut v: Value = serde_yaml::from_str(&raw).unwrap();
+        let mut routes = Routes::default();
+        routes
+            .sites
+            .insert("manual.invalid".into(), "Manual".into());
+        if let Some(preset) = preset {
+            let mut a = active(preset);
+            a.settings.prefer = true;
+            routes.smart = Some(a);
+        }
+        overlay_in(&mut v, &routes, dir.path()).unwrap();
+        for line in v["rules"].as_sequence_mut().unwrap() {
+            let mut rule = line.as_str().unwrap().replace(",DIRECT", ",Local");
+            if rule.starts_with("GEOIP,") && !rule.ends_with(",no-resolve") {
+                rule.push_str(",no-resolve");
+            }
+            *line = rule.into();
+        }
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let core = Core::start_raw(
+            &files,
+            dir.path(),
+            None,
+            &serde_yaml::to_string(&v).unwrap(),
+        )
+        .unwrap();
+        for (domain, want) in ["qq.com", "github.com", "fallback.invalid", "manual.invalid"]
+            .into_iter()
+            .zip(expected)
+        {
+            let mut client = TcpStream::connect(("127.0.0.1", core.http_port.unwrap())).unwrap();
+            write!(
+                client,
+                "CONNECT {domain}:443 HTTP/1.1\r\nHost: {domain}:443\r\n\r\n"
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                if let Some((actual, peer)) = listeners
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, l)| l.accept().ok().map(|(p, _)| (i, p)))
+                {
+                    assert_eq!(actual, want, "{domain}");
+                    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut line = String::new();
+                    std::io::BufRead::read_line(&mut std::io::BufReader::new(peer), &mut line)
+                        .unwrap();
+                    assert!(line.contains(domain), "{line}");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "no outbound for {domain}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 }

@@ -21,7 +21,41 @@ pub(super) fn webdav_client_from_store() -> Result<(webdav::Client, u32), String
     Ok((client, cfg.keep.clamp(1, MAX_WEBDAV_KEEP)))
 }
 
-pub(crate) fn spawn_webdav_upload(files: Files, include_links: bool) {
+/// Capture a validated immutable remote selection. Network IO happens off
+/// the service loop. The caller still has to preview and confirm this bundle.
+pub fn mobile_download(
+    revision: u64,
+    name: String,
+) -> Result<impl FnOnce() -> Result<Bundle, String> + Send + 'static, String> {
+    let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard.as_ref().ok_or_else(|| diag_text("not_initialized"))?;
+    if state.busy || state.revision != revision {
+        return Err(diag_text("busy"));
+    }
+    let selected = state
+        .webdav_versions
+        .iter()
+        .find(|v| v.name == name)
+        .ok_or_else(|| diag_text("webdav_invalid_name"))?;
+    let limit = crate::backup::mobile::LIMIT as u64;
+    if selected.bytes > limit {
+        return Err(diag_text("bundle_too_large"));
+    }
+    let config = state
+        .webdav
+        .as_ref()
+        .ok_or_else(|| diag_text("webdav_not_configured"))?;
+    let client = webdav::Client::from_config(config, &key_path(&state.root))
+        .map_err(|code| diag_text(&code))?;
+    Ok(move || {
+        let data = client
+            .download_bounded(&name, limit)
+            .map_err(|code| diag_text(&code))?;
+        crate::backup::mobile::preview_bytes(&data).map_err(str::to_owned)
+    })
+}
+
+pub(crate) fn spawn_webdav_upload(files: Files, include_links: bool, mobile_revision: Option<u64>) {
     let (client, keep) = match webdav_client_from_store() {
         Ok(v) => v,
         Err(code) => {
@@ -32,7 +66,7 @@ pub(crate) fn spawn_webdav_upload(files: Files, include_links: bool) {
     {
         let mut guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = guard.as_mut() {
-            if s.busy {
+            if s.busy || mobile_revision.is_some_and(|r| r != s.revision) {
                 s.error = Some(diag_text("busy"));
                 s.revision = s.revision.saturating_add(1);
                 drop(guard);
@@ -47,15 +81,20 @@ pub(crate) fn spawn_webdav_upload(files: Files, include_links: bool) {
     }
     crate::session::poke();
     std::thread::spawn(move || {
-        let (bundle, _skipped) = Bundle::new(&files, include_links);
-        let bytes = match serde_json::to_vec(&bundle) {
-            Ok(b) if (b.len() as u64) <= MAX_BUNDLE_BYTES => b,
-            Ok(_) => {
-                set_feedback(None, Some(diag_text("bundle_too_large")));
-                return;
+        let encoded = if mobile_revision.is_some() {
+            crate::backup::mobile::remote_bytes(&files, include_links).map_err(str::to_owned)
+        } else {
+            let (bundle, _skipped) = Bundle::new(&files, include_links);
+            match serde_json::to_vec(&bundle) {
+                Ok(b) if (b.len() as u64) <= MAX_BUNDLE_BYTES => Ok(b),
+                Ok(_) => Err(diag_text("bundle_too_large")),
+                Err(_) => Err(diag_text("bundle_invalid")),
             }
-            Err(_) => {
-                set_feedback(None, Some(diag_text("bundle_invalid")));
+        };
+        let bytes = match encoded {
+            Ok(bytes) => bytes,
+            Err(issue) => {
+                set_feedback(None, Some(issue));
                 return;
             }
         };

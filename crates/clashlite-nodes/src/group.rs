@@ -124,6 +124,7 @@ pub fn unmanaged_groups(profile: &Profile) -> Vec<(String, Vec<String>)> {
     else {
         return out;
     };
+    let changes = super::source_refs::changes(profile);
     for group in groups {
         let Some(name) = group.get("name").and_then(Value::as_str).map(str::trim) else {
             continue;
@@ -138,10 +139,9 @@ pub fn unmanaged_groups(profile: &Profile) -> Vec<(String, Vec<String>)> {
             .get("proxies")
             .and_then(Value::as_array)
             .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
+                super::source_refs::members(list, &changes)
+                    .into_iter()
+                    .map(str::to_owned)
                     .collect()
             })
             .unwrap_or_default();

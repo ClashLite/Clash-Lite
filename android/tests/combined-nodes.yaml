@@ -1,0 +1,3 @@
+proxies:
+  - {name: WebExit, type: http, server: 127.0.0.1, port: 19282}
+  - {name: Filtered, type: http, server: 127.0.0.1, port: 19281}

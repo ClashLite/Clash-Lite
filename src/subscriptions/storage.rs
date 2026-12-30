@@ -14,6 +14,10 @@ use crate::i18n::t;
 /// files survive a restart inside the undo window and are discarded on the next load.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RemovedCard {
+    /// A specific undo window, independent of the visible name and of profile
+    /// IDs that survive an undo and a second deletion. Never restored from disk.
+    #[serde(skip)]
+    pub(crate) ticket: u64,
     pub(super) index: usize,
     pub(super) profile: Profile,
     pub(super) was_active: bool,
@@ -22,6 +26,21 @@ pub struct RemovedCard {
 }
 
 impl RemovedCard {
+    pub(super) fn next_ticket() -> u64 {
+        use std::sync::{
+            LazyLock,
+            atomic::{AtomicU64, Ordering},
+        };
+        static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| {
+            let start = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros() as u64;
+            AtomicU64::new(start.max(1))
+        });
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Whether the card was the enabled configuration when it was removed.
     pub(crate) fn was_active(&self) -> bool {
         self.was_active
@@ -71,9 +90,9 @@ pub struct Version {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct HistoryIndex(Vec<Version>);
+pub(super) struct HistoryIndex(pub(super) Vec<Version>);
 
-fn history_dir(dir: &Path, id: u64) -> PathBuf {
+pub(super) fn history_dir(dir: &Path, id: u64) -> PathBuf {
     dir.join("history").join(id.to_string())
 }
 
@@ -90,7 +109,7 @@ fn atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
 
 /// Writes a profile the app owns, such as a restored backup or converted share links.
 /// A name the user chose for a card: trimmed, 1 to 64 characters, none a control one.
-pub(super) fn user_name(name: String) -> Result<String> {
+pub fn user_name(name: String) -> Result<String> {
     let name = name.trim().to_owned();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(t().subscription.name_length);
@@ -132,6 +151,13 @@ pub(super) fn read(input: impl Read) -> Result<String> {
         return Err(t().subscription.too_large);
     }
     String::from_utf8(data).map_err(|_| t().subscription.utf8)
+}
+
+#[derive(PartialEq)]
+enum RestoreLinks {
+    Unique,
+    #[cfg(any(target_os = "android", test))]
+    ExistingCards,
 }
 
 impl Catalog {
@@ -245,6 +271,13 @@ impl Catalog {
         }
     }
 
+    /// Only for a candidate snapshot. Remove references without deleting
+    /// files in the live catalog until persistence succeeds.
+    pub(crate) fn omit_removals(&mut self) {
+        self.removed = None;
+        self.superseded.clear();
+    }
+
     /// Ends the undo window recorded by an earlier run, which has no strip to show it.
     pub(crate) fn discard_removed(&mut self, dir: &Path) {
         self.close_removal();
@@ -274,6 +307,14 @@ impl Catalog {
 
     /// Profiles whose snapshot cannot be read are left out and counted.
     pub fn export(&self, links: bool) -> (Vec<Exported>, usize) {
+        self.export_bounded(links, usize::MAX)
+            .expect("address space exceeds retained snapshots")
+    }
+    pub(crate) fn export_bounded(
+        &self,
+        links: bool,
+        mut remaining: usize,
+    ) -> Result<(Vec<Exported>, usize)> {
         let mut out = Vec::new();
         let mut skipped = 0;
         for p in &self.items {
@@ -281,6 +322,9 @@ impl Catalog {
                 skipped += 1;
                 continue;
             };
+            remaining = remaining
+                .checked_sub(config.len())
+                .ok_or(t().backup.too_large)?;
             out.push(Exported {
                 name: p.name.clone(),
                 link: links.then(|| self.link(p.id)).flatten(),
@@ -294,7 +338,7 @@ impl Catalog {
                 config,
             });
         }
-        (out, skipped)
+        Ok((out, skipped))
     }
     /// Adds backed-up profiles next to the existing ones. Every file written here
     /// is created by the app inside `dir`; nothing in the backup names a path.
@@ -306,17 +350,40 @@ impl Catalog {
     /// uses it when no usable kernel exists: every profile is then stored unenabled with
     /// an unknown node count, and enabling or updating one later validates it again.
     pub(crate) fn restore_with(
-        mut self,
+        self,
         saved: Vec<Exported>,
         dir: &Path,
         exe: &Path,
         verify: bool,
     ) -> Result<Self> {
+        self.restore_items(saved, dir, exe, verify, RestoreLinks::Unique)
+    }
+
+    /// The old app identifies a card by its id, not its URL. Only an in-place
+    /// upgrade into an empty catalog may carry over such independent cards.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn from_legacy(
+        saved: Vec<Exported>,
+        dir: &Path,
+        exe: &Path,
+        verify: bool,
+    ) -> Result<Self> {
+        Self::default().restore_items(saved, dir, exe, verify, RestoreLinks::ExistingCards)
+    }
+
+    fn restore_items(
+        mut self,
+        saved: Vec<Exported>,
+        dir: &Path,
+        exe: &Path,
+        verify: bool,
+        links: RestoreLinks,
+    ) -> Result<Self> {
         fs::create_dir_all(dir).map_err(|_| io())?;
         if verify {
             crate::service::verify_core(exe)?;
         }
-        let mut accepted = Vec::new();
+        let mut accepted: Vec<(Exported, Option<Source>, Option<usize>)> = Vec::new();
         for mut e in saved {
             e.name = e.name.trim().to_owned();
             if e.name.is_empty()
@@ -330,12 +397,14 @@ impl Catalog {
                 Some(Err(_)) => continue,
                 None => None,
             };
-            if link
-                .as_ref()
-                .is_some_and(|s| self.items.iter().any(|p| &p.source == s))
-                || e.config.len() as u64 > MAX
-                || looks_like_html(&e.config)
-            {
+            let duplicate = links == RestoreLinks::Unique
+                && link.as_ref().is_some_and(|s| {
+                    self.items.iter().any(|p| p.source.same_endpoint(s))
+                        || accepted.iter().any(|(_, source, _)| {
+                            source.as_ref().is_some_and(|prior| prior.same_endpoint(s))
+                        })
+                });
+            if duplicate || e.config.len() as u64 > MAX || looks_like_html(&e.config) {
                 continue;
             }
             e.routes.retain_matching(&e.config);
@@ -571,6 +640,25 @@ mod tests {
             serde_json::to_vec(&catalog.cards()).unwrap(),
             serde_json::to_vec(&before_cards).unwrap()
         );
+    }
+
+    #[test]
+    fn restore_compares_endpoints_without_remarks_but_keeps_different_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from("/nonexistent");
+        let a = "https://example.invalid/feed?k=1#Lab A";
+        let b = "https://example.invalid/feed?k=1#Lab%20B";
+        let c = "https://example.invalid/feed?k=2#Lab A";
+        let entry = |link| exported("feed", Some(link), "rules: ['MATCH,DIRECT']\n");
+        let catalog = Catalog::default()
+            .restore_with(vec![entry(a), entry(b), entry(c)], dir.path(), &exe, false)
+            .unwrap();
+        let catalog = catalog
+            .restore_with(vec![entry(b)], dir.path(), &exe, false)
+            .unwrap();
+        assert_eq!(catalog.cards().len(), 2);
+        assert_eq!(catalog.link(catalog.cards()[0].id).as_deref(), Some(a));
+        assert_eq!(catalog.link(catalog.cards()[1].id).as_deref(), Some(c));
     }
 
     #[test]

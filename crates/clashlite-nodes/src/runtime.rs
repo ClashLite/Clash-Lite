@@ -19,6 +19,8 @@ use super::localnode;
 use super::model::*;
 use clashlite_common::{Diagnostic, FeatureCommand, FeatureReply, RequestEnvelope, Severity};
 
+pub mod panel;
+
 const STORE_FILE: &str = "nodes_store.json";
 // Selection clicks are kept in a small durable overlay so a click does not
 // rewrite and fsync the full node store. Any full commit writes the complete
@@ -2613,10 +2615,19 @@ impl Runtime {
                         .get(&node_id)
                         .map(|r| r.name.clone())
                         .unwrap_or_default();
-                    let affected_groups = localnode::groups_referencing_node(profile, &node_id);
+                    let mut affected_groups = localnode::groups_referencing_node(profile, &node_id);
+                    let source_groups = super::group::unmanaged_groups(profile)
+                        .into_iter()
+                        .filter(|(_, members)| members.contains(&node_name))
+                        .map(|(name, _)| name)
+                        .collect::<Vec<_>>();
                     let affected_rules = localnode::rules_referencing_node(profile, &node_id);
-                    let rewritten =
+                    let mut rewritten =
                         localnode::delete_node_with_replacement(profile, &node_id, replacement)?;
+                    if replacement.is_some() {
+                        rewritten += source_groups.len();
+                    }
+                    affected_groups.extend(source_groups);
                     let replacement_name = replacement
                         .and_then(|id| profile.nodes.get(id))
                         .map(|r| r.name.clone());

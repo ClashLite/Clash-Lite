@@ -32,6 +32,10 @@ on:
         description: 仅续发已打标签的草稿或失败发布时填 vX.Y.Z，忽略版本和渠道选项
         type: string
         default: ''
+      include_android:
+        description: 同步构建全部 Android APK（arm64-v8a / armeabi-v7a / x86_64）
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ (inputs.mode == 'publish' || inputs.mode == 'draft') && 'desktop-release' || github.run_id }}
@@ -73,6 +77,15 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           SUFFIX: ${{ inputs.suffix }}
         run: python scripts/release.py plan
+
+  android:
+    name: Build Android APKs
+    needs: validate
+    if: inputs.mode != 'preview' && inputs.include_android
+    uses: ./.github/workflows/android.yml
+    with:
+      build_apk: true
+      abi: all
 
   build:
     name: Build ${{ matrix.name }}

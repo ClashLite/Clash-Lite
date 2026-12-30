@@ -1,5 +1,9 @@
 use super::*;
-use clashlite::connections::Flow;
+#[cfg(test)]
+use clashlite::connections::matches_flow;
+use clashlite::connections::{
+    Flow, display_host, exit_node, host_only, is_direct, matches_route, metric,
+};
 
 mod detail;
 
@@ -18,21 +22,6 @@ fn speed_weight(value: Option<u64>) -> FontWeight {
         Some(n) if n > 0 => FontWeight::MEDIUM,
         _ => FontWeight::NORMAL,
     }
-}
-fn metric(flow: &Flow, index: usize) -> u64 {
-    match index {
-        1 => flow.down,
-        2 => flow.up,
-        3 => flow.download_rate.unwrap_or_default(),
-        4 => flow.upload_rate.unwrap_or_default(),
-        _ => 0,
-    }
-}
-#[cfg(test)]
-fn matches_flow(flow: &Flow, q: &str) -> bool {
-    [&flow.process, &flow.host, &flow.ip, &flow.chain, &flow.rule]
-        .iter()
-        .any(|v| v.to_lowercase().contains(q))
 }
 /// The five fields `matches_flow` searches, lowercased once and cached per flow.
 fn search_fields(flow: &Flow) -> [String; 5] {
@@ -243,57 +232,6 @@ impl LinkViewCache {
         result
     }
 }
-/// The chain's last hop is the exit the core actually used (`PROXY → Group → Node`).
-fn exit_node(chain: &str) -> &str {
-    chain
-        .rsplit(" → ")
-        .next()
-        .map_or(chain, str::trim)
-        .trim_matches(|c| c == ' ' || c == '\t')
-}
-fn is_direct(chain: &str) -> bool {
-    exit_node(chain).eq_ignore_ascii_case("DIRECT")
-}
-fn matches_route(flow: &Flow, route: usize) -> bool {
-    match route {
-        1 => !is_direct(&flow.chain),
-        2 => is_direct(&flow.chain),
-        _ => true,
-    }
-}
-/// Strips a trailing `:80`/`:443` for display; the detail popup keeps the full host.
-fn display_host(host: &str) -> String {
-    strip_port(host, true).to_owned()
-}
-/// Host without any port, for site-icon lookup.
-fn host_only(host: &str) -> &str {
-    strip_port(host, false)
-}
-fn strip_port(host: &str, only_default: bool) -> &str {
-    if let Some(rest) = host.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            let suffix = &rest[end + 1..];
-            if let Some(port) = suffix.strip_prefix(':')
-                && port.bytes().all(|b| b.is_ascii_digit())
-                && (!only_default || port == "80" || port == "443")
-            {
-                return &host[..host.len() - suffix.len()];
-            }
-        }
-        return host;
-    }
-    // One colon: host:port. Anything with more colons is a bare IPv6 literal.
-    if host.matches(':').count() == 1
-        && let Some((name, port)) = host.split_once(':')
-        && !name.is_empty()
-        && !port.is_empty()
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && (!only_default || port == "80" || port == "443")
-    {
-        return name;
-    }
-    host
-}
 /// A compact area sparkline drawn directly as canvas vector operations.
 /// Empty or all-zero input draws the flat baseline; no curve is invented.
 fn sparkline_drawing(values: &[u64], color: u32) -> nsh_core::canvas::Drawing {
@@ -400,6 +338,15 @@ pub(in crate::ui) fn running(rev: Signal<u64>) -> nsh_core::element::Memo<bool> 
     })
 }
 
+// Explicit close commands invalidate a frozen list. Request a fresh snapshot
+// after the command so failures and newly opened connections remain visible.
+fn disconnect_and_refresh(i: Inputs, id: Option<String>) {
+    session::PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+    i.sync_link_traffic();
+    session::send(Message::CloseConnections(id));
+    refresh(Page::Links);
+}
+
 pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
     let active = running(rev);
     dynamic(move || {
@@ -413,12 +360,8 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
             move || {
                 let next = !current;
                 session::PAUSED.store(next, std::sync::atomic::Ordering::Relaxed);
-                i.links_paused.set(next);
-                if next {
-                    i.links_frozen.set(Some(session::home_traffic().samples));
-                } else {
-                    i.links_frozen.set(None);
-                    i.link_rate.set(session::rate());
+                i.sync_link_traffic();
+                if !next {
                     refresh(Page::Links);
                 }
             },
@@ -437,8 +380,6 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
 pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let f = i.links;
     let running = session::status().phase == Phase::Running;
-    let paused = i.links_paused;
-    let frozen = i.links_frozen;
     let route_filter = f.tab;
     let tier = i.links_tier.get();
     let wide = tier & 1 != 0;
@@ -459,16 +400,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let l = &t().links;
         let chart_w = if extreme { 76. } else { 128. };
         let big = if extreme { 20. } else { 24. };
-        let samples = nsh_core::element::computed(move || {
-            if paused.get() {
-                frozen
-                    .get()
-                    .unwrap_or_else(|| session::home_traffic().samples)
-            } else {
-                i.links_tick.get();
-                session::home_traffic().samples
-            }
-        });
+        // Pausing freezes rates and history from one session read.
+        let samples = nsh_core::element::computed(move || i.link_traffic.get().1);
         let panel = |label: &'static str,
                      rate: fn(clashlite::core::Rate) -> u64,
                      color_hex: u32,
@@ -486,7 +419,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 })
             });
             let metric =
-                nsh_core::element::computed(move || split_rate(i.link_rate.get().map(rate)));
+                nsh_core::element::computed(move || split_rate(i.link_traffic.get().0.map(rate)));
             view()
                 .flex_row()
                 .flex_1()
@@ -542,11 +475,14 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .child(view().w(px(1.)).h(px(48.)).bg(edge()))
             .child(panel(l.up_speed, |r| r.up, mint_hex(), |s| s.1))
     };
+    let search = f.search(t().links.search);
+    #[cfg(target_os = "android")]
+    let search = view().w_full().flex_row().child(search);
     let tools = view()
-        .flex_row()
+        .when(!cfg!(target_os = "android"), |v| v.flex_row())
         .items_center()
         .gap_2()
-        .child(f.search(t().links.search))
+        .child(search)
         .child(dynamic(move || {
             let l = &t().links;
             let current = route_filter.get();
@@ -580,12 +516,16 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             420.,
             view()
                 .gap_3()
-                .child(title(t().links.close_all))
+                .child(dialog_title(t().links.close_all, close))
+                .child(dynamic(move || {
+                    let (_, total) = i.links_counts.get();
+                    subtle(t().links.count(total))
+                }))
                 .child(dialog_footer(vec![
                     action(t().common.cancel, true, close).into_element(),
                     danger_action(t().links.confirm_close_all, running, move || {
                         i.links_close_confirm.set(false);
-                        session::send(Message::CloseConnections(None));
+                        disconnect_and_refresh(i, None);
                     })
                     .into_element(),
                 ])),
@@ -634,8 +574,11 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         && (std::sync::Arc::ptr_eq(old_flows, &flows)
                             || (old_flows.is_empty() && flows.is_empty()))
                 });
-                if !same {
+                // A rebuilt empty table also has to clear the previous count.
+                if counts.get_untracked() != (flows.len(), total) {
                     counts.set((flows.len(), total));
+                }
+                if !same {
                     data.set((flows, error, total));
                 }
             });
@@ -726,6 +669,15 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .bg(surface())
                 .overflow_hidden()
                 .child(head);
+            // Only the empty state needs clearance. Live rows scroll under the dock.
+            #[cfg(target_os = "android")]
+            let table = table.mb(move || {
+                px(if !running || data.with(|d| d.0.is_empty()) {
+                    (crate::ui::shell_mobile::dock_space() - 20.).max(0.)
+                } else {
+                    0.
+                })
+            });
             let message = dynamic(move || {
                 data.with(|(flows, error, total)| {
                     let mut message = view();
@@ -933,6 +885,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .scrollbar(true)
                 .w_full()
                 .flex_1();
+                #[cfg(target_os = "android")]
+                let rows = rows.footer(view().h(move || px(crate::ui::shell_mobile::dock_space())));
                 body = body.child(rows);
             }
             table.child(body.child(message))
@@ -1214,11 +1168,24 @@ fn cached_view_matches_baseline_filter_route_and_sort() {
                 (0, true),
                 (1, true),
                 (1, false),
+                (2, true),
+                (2, false),
                 (3, true),
                 (3, false),
                 (4, true),
+                (4, false),
             ] {
                 let expected = baseline_ids(&snapshot, q, route, order, desc);
+                let mobile =
+                    clashlite::connections::select_flows(snapshot.clone(), q, route, order, desc);
+                assert_eq!(
+                    mobile
+                        .iter()
+                        .map(|flow| flow.id.clone())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "shared connection order: q={q}, route={route}, order={order}, desc={desc}"
+                );
                 let mut cache = LinkViewCache::default();
                 assert_eq!(
                     cached_ids(&mut cache, &snapshot, q, route, order, desc),
@@ -1409,4 +1376,137 @@ fn cached_view_reuses_unchanged_result_and_resorts_on_rate_change() {
     );
     assert_eq!(r3[0].process, "X3.exe");
     assert!(!std::sync::Arc::ptr_eq(&r2, &r3));
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    #[component]
+    fn TrafficPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .size_full()
+            .child(header_controls(i, signal(0)))
+            .child(compact("refresh-sample", true, move || {
+                i.sync_link_traffic()
+            }))
+            .child(dynamic(move || {
+                let (rate, samples) = i.link_traffic.get();
+                text(format!(
+                    "sample-{}-{}",
+                    rate.unwrap().down,
+                    samples.front().unwrap().0
+                ))
+            }))
+    }
+
+    #[test]
+    fn connections_freeze_rate_and_history_and_resume_after_cache_release() {
+        let _guard = crate::ui::tests::preview_session();
+        crate::ui::tests::install_demo_session();
+        let prior = session::status();
+        let update = |down, first| {
+            let mut status = clashlite::service::Status {
+                phase: Phase::Running,
+                yaml: "fixture.yaml".into(),
+                rate: Some(clashlite::core::Rate { down, up: 0 }),
+                ..Default::default()
+            };
+            status.samples = std::sync::Arc::new([(first, 0), (down, 0)].into());
+            session::note_status(status);
+        };
+        update(10, 50);
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TrafficPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("sample-10-50").unwrap();
+        app.press(t().links.pause).unwrap();
+        update(25, 60);
+        app.press("refresh-sample").unwrap();
+        app.wait_for(t().links.resume).unwrap();
+        assert!(app.shows("sample-10-50"));
+        app.press(t().links.resume).unwrap();
+        app.wait_for("sample-25-60").unwrap();
+        update(25, 70);
+        app.press("refresh-sample").unwrap();
+        app.wait_for("sample-25-70").unwrap();
+        app.press(t().links.pause).unwrap();
+        app.wait_for(t().links.resume).unwrap();
+        session::release_ui_caches();
+        update(40, 80);
+        app.press("refresh-sample").unwrap();
+        app.wait_for(t().links.pause).unwrap();
+        app.wait_for("sample-40-80").unwrap();
+        drop(app);
+        session::note_status((*prior).clone());
+    }
+}
+
+#[cfg(test)]
+mod route_touch_tests {
+    use super::*;
+    use nsh_testing::{TouchAction, TouchPointer};
+
+    #[component]
+    fn RulePreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let page = signal(Page::Links);
+        let flow = std::sync::Arc::new(Flow {
+            id: "qa".into(),
+            host: "one.test:443".into(),
+            process: "org.demo.app".into(),
+            network: "TCP".into(),
+            chain: "DIRECT".into(),
+            ..Default::default()
+        });
+        i.flow_detail.set(Some(flow.clone()));
+        view().size_full().child(dynamic(move || {
+            if page.get() == Page::Rules && i.route_open.get() && i.flow_detail.get().is_none() {
+                let kind = if i.site.get() { "domain" } else { "package" };
+                return text(format!("{kind}-{}", i.process.get())).into_element();
+            }
+            detail::connection_detail_modal(i, page, flow.clone()).into_element()
+        }))
+    }
+
+    #[test]
+    fn connection_rule_menu_accepts_taps_and_ignores_touch_cancel() {
+        let _guard = crate::ui::tests::preview_session();
+        for (item, expected) in [
+            ("flow-rule-by-host", "domain-one.test"),
+            ("flow-rule-by-process", "package-org.demo.app"),
+        ] {
+            let config = nsh_engine::EngineConfig {
+                ui_sets: vec![widget_registry()],
+                ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RulePreview>())
+            };
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+            app.set_viewport(nsh_core::Size::new(px(360.), px(800.)))
+                .unwrap();
+            let trigger = "id:flow-detail-new-rule";
+            app.wait_for(trigger).unwrap();
+            // Headless touch dispatches raw contacts. A completed platform tap
+            // also sends PressUp/Press, which Headless::press supplies.
+            app.touch(&[TouchPointer::new(
+                1,
+                vec![
+                    TouchAction::Down {
+                        target: trigger.into(),
+                        position: None,
+                    },
+                    TouchAction::Cancel,
+                ],
+            )])
+            .unwrap();
+            let item = format!("id:{item}");
+            assert!(!app.shows(&item));
+            app.press(trigger).unwrap();
+            app.wait_for(&item).unwrap();
+            app.press(&item).unwrap();
+            app.wait_for(expected).unwrap();
+        }
+    }
 }

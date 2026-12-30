@@ -48,6 +48,7 @@ impl CustomForm {
 
 pub(super) struct Lists {
     pub(super) id: u64,
+    version: u64,
     pub(super) rules: Vec<Custom>,
     pub(super) rule_sets: Vec<RuleSet>,
     pub(super) groups: Vec<Group>,
@@ -55,16 +56,53 @@ pub(super) struct Lists {
 }
 impl Lists {
     pub(super) fn active() -> Option<Self> {
-        let s = session::status();
+        let (s, version) = session::library_view();
         let p = s.library.cards.iter().find(|v| v.active)?;
-        Some(Self {
+        Some(Self::from_card(p, version))
+    }
+
+    fn from_card(p: &clashlite::subscriptions::Card, version: u64) -> Self {
+        Self {
+            version,
             id: p.id,
             rules: p.routes.custom.clone(),
             rule_sets: p.routes.rule_sets.clone(),
             groups: p.routes.groups.clone(),
             chains: p.routes.chains.clone(),
-        })
+        }
     }
+
+    pub(super) fn removal(&self, name: &str) -> clashlite::routing::editor::Removal {
+        clashlite::routing::editor::Removal::plan(name, &self.rules, &self.groups, &self.chains)
+    }
+
+    // Never apply a preview to a different subscription or a newly edited draft.
+    fn delete_confirmed(
+        i: Inputs,
+        id: u64,
+        version: u64,
+        plan: &clashlite::routing::editor::Removal,
+    ) {
+        let (status, current) = session::library_view();
+        let Some(card) = status
+            .library
+            .cards
+            .iter()
+            .find(|card| card.active && card.id == id)
+            .filter(|_| current == version && !status.library.busy)
+        else {
+            i.notify_error(t().subscription.changed);
+            return;
+        };
+        if plan.blocked_by(&card.routes) {
+            i.notify_error(t().routing.missing_target);
+            return;
+        }
+        let mut next = Self::from_card(card, version);
+        plan.apply(&mut next.rules, &mut next.groups, &mut next.chains);
+        next.save();
+    }
+
     pub(super) fn save(self) {
         session::send(Message::Subscription(Operation::Custom {
             id: self.id,
@@ -369,7 +407,7 @@ pub(in crate::ui) fn match_tester_card(
     let query = i.custom.match_query;
     let current = query.get();
     let profile_rules = session::rules();
-    let hit = (!current.trim().is_empty())
+    let hit = (profile_rules.loaded && !current.trim().is_empty())
         .then(|| clashlite::routing::match_rule(&current, routes, &profile_rules.items));
     card(
         view()
@@ -578,47 +616,10 @@ pub(super) fn chain_candidates(
     lists: &Lists,
     editing_name: &str,
 ) -> (Vec<String>, Vec<String>) {
-    let mut group_set: std::collections::HashSet<String> =
-        snapshot.groups.iter().map(|g| g.name.clone()).collect();
-    for g in &lists.groups {
-        group_set.insert(g.name.clone());
-    }
-    let chain_set: std::collections::HashSet<&str> =
-        lists.chains.iter().map(|ch| ch.name.as_str()).collect();
-    let is_generated_hop = |name: &str| {
-        chain_set.contains(name)
-            || lists
-                .chains
-                .iter()
-                .any(|ch| name.starts_with(&format!("{} #", ch.name)))
-    };
-    let mut concrete = Vec::new();
-    for name in snapshot.nodes.keys() {
-        if matches!(
-            name.as_str(),
-            "DIRECT" | "REJECT" | "GLOBAL" | "PASS" | "REJECT-DROP"
-        ) || group_set.contains(name)
-            || is_generated_hop(name)
-        {
-            continue;
-        }
-        concrete.push(name.clone());
-    }
-    let mut groups: Vec<String> = snapshot
-        .groups
-        .iter()
-        .map(|g| g.name.clone())
-        .filter(|name| name != "GLOBAL")
-        .collect();
-    for g in &lists.groups {
-        if !groups.contains(&g.name) {
-            groups.push(g.name.clone());
-        }
-    }
-    for ch in &lists.chains {
-        if ch.name != editing_name && !groups.contains(&ch.name) {
-            groups.push(ch.name.clone());
-        }
-    }
-    (concrete, groups)
+    clashlite::routing::editor::chain_candidates(
+        snapshot,
+        &lists.groups,
+        &lists.chains,
+        editing_name,
+    )
 }

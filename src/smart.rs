@@ -1,6 +1,9 @@
 //! Local-first routing presets. Remote updates can replace domains and per-platform process names, never DNS.
 use crate::i18n::t;
 mod applications;
+// The upstream manifest currently publishes desktop process lists only.
+// Android uses its packaged list independently of remote domain revisions.
+const REMOTE_APP_LISTS: bool = !cfg!(target_os = "android");
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use sha2::{Digest, Sha256};
@@ -46,6 +49,42 @@ pub struct Settings {
     pub prefer: bool,
 }
 
+impl Settings {
+    /// Defaults apply only to new presets. A different routing direction
+    /// requires an explicit exit, even if the previous one is still available.
+    pub fn draft(preset: Preset, current: Option<&Self>) -> Self {
+        Self {
+            preset,
+            target: String::new(),
+            dns: current.is_some_and(|s| s.dns),
+            auto: current.is_none_or(|s| s.auto),
+            apps: current.is_none_or(|s| s.apps),
+            prefer: current.is_none_or(|s| s.prefer),
+        }
+    }
+}
+
+/// In source order, followed by profile groups and chains. A group follows
+/// its current selection. A node or a chain is a fixed destination.
+pub fn proxy_targets<'a>(
+    routes: &'a crate::routing::Routes,
+    available: &'a [(String, bool)],
+) -> impl Iterator<Item = (&'a str, bool)> {
+    let mut seen = std::collections::HashSet::new();
+    available
+        .iter()
+        .map(|(name, group)| (name.as_str(), *group))
+        .chain(routes.groups.iter().map(|g| (g.name.as_str(), true)))
+        .chain(routes.chains.iter().map(|c| (c.name.as_str(), false)))
+        .filter(move |&(name, _)| {
+            crate::routing::valid_field(name)
+                && !name.eq_ignore_ascii_case("DIRECT")
+                && !name.eq_ignore_ascii_case("PASS")
+                && !is_reject_policy(name)
+                && seen.insert(name)
+        })
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Active {
     pub settings: Settings,
@@ -86,6 +125,10 @@ impl Active {
             revision: String::new(),
             app_revision: String::new(),
         }
+    }
+
+    pub fn has_saved_revision(&self) -> bool {
+        !self.revision.is_empty() || (self.settings.apps && !self.app_revision.is_empty())
     }
 
     pub fn due(&self) -> Option<u64> {
@@ -207,6 +250,16 @@ impl Active {
         manifest: &serde_json::Value,
         download: impl Fn(&str) -> Result<Vec<u8>>,
     ) -> Result<()> {
+        self.refresh_for_platform(dir, manifest, download, REMOTE_APP_LISTS)
+    }
+
+    fn refresh_for_platform(
+        &mut self,
+        dir: &Path,
+        manifest: &serde_json::Value,
+        download: impl Fn(&str) -> Result<Vec<u8>>,
+        remote_app_lists: bool,
+    ) -> Result<()> {
         let preset = self.settings.preset;
         let path = format!("presets/{}.yaml", preset.name());
         let entry = &manifest["presets"][preset.name()];
@@ -219,16 +272,17 @@ impl Active {
         }
         // A v0.5.2 manifest predates the expanded built-in domains. Clear any stale
         // pre-expansion cache revision so upgraded profiles use the built-in rules.
-        if manifest
-            .get("applications")
-            .and_then(|v| v.as_object())
-            .is_none()
+        if remote_app_lists
+            && manifest
+                .get("applications")
+                .and_then(|v| v.as_object())
+                .is_none()
         {
             self.revision.clear();
             self.checked = crate::subscriptions::now();
             return Ok(());
         }
-        let apps = if self.settings.apps {
+        let apps = if remote_app_lists && self.settings.apps {
             Some(applications::refresh(
                 dir,
                 &manifest["applications"][std::env::consts::OS],
@@ -246,6 +300,8 @@ impl Active {
         }
         if let Some(hash) = apps {
             self.app_revision = hash;
+        } else if !remote_app_lists {
+            self.app_revision.clear();
         }
         self.checked = crate::subscriptions::now();
         Ok(())
@@ -336,6 +392,24 @@ fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(target_os = "android")]
+fn fetch(path: &str, port: Option<u16>) -> Result<Vec<u8>> {
+    let response = crate::platform::android::request(
+        &format!("{BASE}/{path}"),
+        port,
+        port.is_none(),
+        concat!("ClashLite/", env!("CARGO_PKG_VERSION")),
+        15,
+        LIMIT,
+    )
+    .map_err(|_| t().smart.failed)?;
+    if !(200..=299).contains(&response.status) {
+        return Err(t().smart.failed);
+    }
+    fs::read(response.body.path()).map_err(|_| t().smart.failed)
+}
+
+#[cfg(not(target_os = "android"))]
 fn fetch(path: &str, port: Option<u16>) -> Result<Vec<u8>> {
     let mut curl = crate::subscriptions::curl()?;
     curl.args([
