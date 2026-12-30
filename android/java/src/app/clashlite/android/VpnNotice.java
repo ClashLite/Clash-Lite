@@ -33,7 +33,7 @@ final class VpnNotice {
         int icon = 0;
         try {
             ComponentName tile = new ComponentName(context, ClashLiteTileService.class);
-            icon = context.getPackageManager().getServiceInfo(tile, 0).getIconResource();
+            icon = context.getPackageManager().getServiceInfo(tile, PackageManager.MATCH_DISABLED_COMPONENTS).getIconResource();
         } catch (PackageManager.NameNotFoundException | SecurityException ignored) {
             // Use the application icon on devices without quick settings.
         }

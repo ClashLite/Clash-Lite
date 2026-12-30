@@ -3,6 +3,7 @@ package app.clashlite.home
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.dp
+import app.clashlite.R
 import app.clashlite.ui.contrastAgainst
 import app.clashlite.ui.fieldFill
 import app.clashlite.ui.flagResource
@@ -15,11 +16,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeTest {
-    @Test fun firstConnectionOffersChoiceOnlyOnAnAvailableNetworkUntilDecided() {
-        for (connected in listOf(false, true)) for (online in listOf(false, true)) {
-            assertEquals(connected && online, offerExitLookup(connected, online, false))
-            assertFalse(offerExitLookup(connected, online, true))
+    @Test fun networkTypeKeepsMobilePriorityAndUnknownSeparateFromIsp() {
+        assertEquals(R.string.mobile_network, exitNetworkLabel(true, true))
+        assertEquals(R.string.mobile_network, exitNetworkLabel(true, null))
+        assertEquals(R.string.mobile_ip_dc, exitNetworkLabel(false, true))
+        assertEquals(R.string.mobile_ip_isp, exitNetworkLabel(false, false))
+        assertEquals(R.string.mobile_ip_unknown, exitNetworkLabel(false, null))
+    }
+
+    @Test fun automaticLookupRequiresAConnectedExitAndAnAvailableNetwork() {
+        for (enabled in listOf(false, true)) for (connected in listOf(false, true)) {
+            assertFalse(automaticExitLookup(connected, 0L, enabled))
+            assertEquals(connected && enabled, automaticExitLookup(connected, 42L, enabled))
         }
+    }
+
+    @Test fun manualRefreshRunsOnceAndDoesNotEnableAutomaticChecks() {
+        val view = ExitState(automatic = false)
+        view.toggle()
+        view.show(view.disclosure, "192.0.2.1")
+        view.requestLookup()
+        assertTrue(view.takeRefresh())
+        assertFalse(view.takeRefresh())
+        assertFalse(view.automatic)
+        assertFalse(view.revealed)
+        assertEquals("hidden", view.address("hidden"))
+        view.retryAutomatic()
+        assertEquals(0, view.recheck)
     }
 
     @Test fun automaticRetryIsBoundedAndNeverReplaysAManualRefresh() {

@@ -150,14 +150,11 @@
     <string name="mobile_decode">识别</string>
     <string name="mobile_cancel_pick">已取消选择</string>
     <string name="mobile_auto_ip">自动查询出口 IP</string>
-    <string name="mobile_ip_once">仅本次</string>
-    <string name="mobile_ip_always">自动查询</string>
     <string name="mobile_ip_error">查询 IP 失败</string>
     <string name="mobile_ip_dc">机房</string>
     <string name="mobile_ip_isp">运营商</string>
     <string name="mobile_ip_unknown">网络类型未知</string>
     <string name="mobile_node_changed">已切换节点</string>
-    <string name="mobile_ip_lookup">公网 IP 查询</string>
     <string name="mobile_missing_app">未找到应用，请刷新列表。</string>
     <string name="mobile_owner_required">无法单独识别此应用的连接。</string>
     <string name="mobile_route_bypass">当前应用未由 VPN 接管，加入代理范围后规则才能生效。</string>
@@ -210,6 +207,10 @@
     <string name="mobile_unrestricted">不受限</string>
     <string name="mobile_optimized">已优化</string>
     <string name="mobile_tile">快捷设置磁贴</string>
+    <string name="mobile_tile_remove">移除快捷设置磁贴</string>
+    <string name="mobile_tile_remove_detail">将停用 ClashLite 磁贴，不会断开 VPN。需要时可在这里重新添加。</string>
+    <string name="mobile_tile_disabled">已停用快捷设置磁贴</string>
+    <string name="mobile_tile_error">无法更改磁贴状态，请重试</string>
     <string name="mobile_tile_added">已添加快捷设置磁贴</string>
     <string name="mobile_tile_present">磁贴已添加</string>
     <string name="mobile_tile_cancel">未添加磁贴</string>
@@ -228,7 +229,7 @@
     <string name="mobile_scope_bypass">未接管</string>
     <string name="mobile_scope_edit">编辑 VPN 范围</string>
     <string name="mobile_scope_applied">VPN 接管范围已保存</string>
-    <string name="mobile_auto_ip_note">通过 api.ipquery.io 查询，本机加密缓存最多 15 分钟。</string>
+    <string name="mobile_auto_ip_note">连接后通过 api.ipquery.io 查询出口，本机加密缓存 15 分钟。关闭后仍可手动刷新。</string>
     <string name="mobile_core_control">内核控制</string>
     <string name="mobile_scope_profile">请先添加订阅，再为应用设置分流目标</string>
     <string name="node_actions">节点操作</string>

@@ -86,15 +86,32 @@ private val night = darkColorScheme(
 
 internal val ColorScheme.isDark: Boolean get() = background.luminance() < .4f
 
-// 与桌面 Dev 的 pages::latency 一致。负值表示未测，零表示超时。
-internal fun ColorScheme.latencyColor(ms: Int): Color = when {
-    ms < 0 -> onSurfaceVariant
-    ms == 0 -> error
-    ms < 100 -> tertiary
-    ms < 300 -> accentText(primaryContainer)
-    ms <= 500 -> amber
-    else -> error
+// 测速颜色不参与用户取色。延迟沿用桌面分档，带宽按原始字节/秒分档。
+private enum class Measurement(val light: Color, val dark: Color) {
+    Fast(Color(0xff006b4b), Color(0xff77e6b7)),
+    Good(Color(0xff155eb4), Color(0xff9acbff)),
+    Slow(Color(0xff934c00), Color(0xffffce85)),
+    Poor(Color(0xffb3263b), Color(0xffffb1bc));
+
+    fun ink(darkTheme: Boolean) = if (darkTheme) dark else light
 }
+
+internal fun ColorScheme.latencyColor(ms: Int): Color {
+    if (ms < 0) return onSurfaceVariant
+    return when (ms) {
+        in 1..99 -> Measurement.Fast
+        in 100..299 -> Measurement.Good
+        in 300..500 -> Measurement.Slow
+        else -> Measurement.Poor
+    }.ink(isDark)
+}
+
+internal fun ColorScheme.bandwidthColor(bytesPerSecond: Long): Color = when {
+    bytesPerSecond >= 10L * 1024 * 1024 -> Measurement.Fast
+    bytesPerSecond >= 5L * 1024 * 1024 -> Measurement.Good
+    bytesPerSecond >= 1024L * 1024 -> Measurement.Slow
+    else -> Measurement.Poor
+}.ink(isDark)
 
 internal fun ColorScheme.panelBorder(highlighted: Boolean = false): BorderStroke? =
     if (highlighted) BorderStroke(1.5.dp, primary.copy(if (isDark) .48f else .16f)) else null
@@ -375,6 +392,7 @@ fun LiteMenuOption(
     mark: ChoiceMark? = null,
     editSelected: String? = null,
     maxLines: Int = Int.MAX_VALUE,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val colors = palette
@@ -386,7 +404,7 @@ fun LiteMenuOption(
     val action = if (selected && editSelected != null)
         Modifier.clickable(role = Role.Button, onClickLabel = editSelected, onClick = onClick)
     else Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick)
-    MenuRow(label, mark, ink, fill, selected, action, maxLines)
+    MenuRow(label, mark, ink, fill, selected, action, maxLines, trailing)
 }
 
 internal fun ColorScheme.menuActionInk(danger: Boolean): Color =
@@ -410,7 +428,7 @@ internal fun LiteMenuDivider() {
 @Composable
 private fun MenuRow(
     label: String, mark: ChoiceMark?, ink: Color, fill: Color, selected: Boolean, action: Modifier,
-    maxLines: Int = Int.MAX_VALUE
+    maxLines: Int = Int.MAX_VALUE, trailing: (@Composable () -> Unit)? = null
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp))
@@ -429,6 +447,7 @@ private fun MenuRow(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = maxLines, overflow = TextOverflow.Ellipsis, color = ink
         )
+        trailing?.invoke()
         if (selected) Glyph(R.drawable.ic_tick_02, size = 16.dp)
     }
 }

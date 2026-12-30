@@ -13,7 +13,7 @@ public final class TileEntryActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         try {
-            if (state != null) return;
+            if (state != null || !ClashLiteTileService.isAvailable(this)) return;
             Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
             if (launch == null) return;
             request.arm(SystemClock.elapsedRealtime());

@@ -214,8 +214,9 @@
 
 ### Android 调研
 
-- [ ] `v0.7` 评估 Concord 以库或子进程方式在 Android 运行及 `VpnService` 接入可行性
-- [ ] `v0.9` 验证内核与存储模块交叉编译，评估 NSH 移动端或原生界面方案并输出结论
+- [x] [真机验证](android-compose-qa.md) Concord、`VpnService`、应用接管与连接恢复
+- [x] [交叉编译验证](android-performance.md#062-本地构建矩阵)共享核心与存储，采用 [Compose + Binder + Rust 服务](ARCHITECTURE.md#android-与桌面端的复用边界)
+- [ ] 按 [Android 验收清单](android-compose.md)复核远程构建、低版本真机与正式签名迁移
 
 ### iOS 调研
 

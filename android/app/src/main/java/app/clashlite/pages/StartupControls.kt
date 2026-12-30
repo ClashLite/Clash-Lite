@@ -125,7 +125,21 @@ internal fun TileControl(client: ServiceClient) {
     var guide by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf(false) }
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    SettingAction(title, tr(R.string.add), enabled = !pending) {
+    var available by remember(context) { mutableStateOf(ClashLiteTileService.isAvailable(context)) }
+    var removing by remember { mutableStateOf(false) }
+
+    fun setAvailable(next: Boolean): Boolean {
+        if (runCatching { ClashLiteTileService.setAvailable(context, next) }.getOrDefault(false)) {
+            available = next
+            return true
+        }
+        client.problem(context.getString(R.string.mobile_tile_error))
+        return false
+    }
+
+    fun addTile() {
+        val restoring = !available
+        if (pending || !setAvailable(true)) return
         if (Build.VERSION.SDK_INT < 33) {
             guide = true
         } else {
@@ -140,12 +154,29 @@ internal fun TileControl(client: ServiceClient) {
                             client.success(context.getString(R.string.mobile_tile_added))
                         StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
                             client.say(context.getString(R.string.mobile_tile_present))
-                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED ->
-                            client.say(context.getString(R.string.mobile_tile_cancel))
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> {
+                            if (!restoring || setAvailable(false)) {
+                                client.say(context.getString(R.string.mobile_tile_cancel))
+                            }
+                        }
                         else -> guide = true
                     }
                 }
             }.onFailure { pending = false; guide = true }
+        }
+    }
+    SettingRow(title) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LiteTool(::addTile, enabled = !pending, tone = Tone.Accent) { Text(tr(R.string.add)) }
+            if (available) IconTool(R.drawable.ic_delete_02, tr(R.string.mobile_tile_remove),
+                enabled = !pending, compact = true) { removing = true }
+        }
+    }
+    if (removing) LiteDialog(tr(R.string.mobile_tile_remove), { removing = false }) {
+        Text(tr(R.string.mobile_tile_remove_detail))
+        ConfirmActions(tr(R.string.remove), { removing = false }, enabled = !pending, tone = Tone.Danger) {
+            removing = false
+            if (setAvailable(false)) client.success(context.getString(R.string.mobile_tile_disabled))
         }
     }
     if (guide) LiteDialog(title, { guide = false }) {

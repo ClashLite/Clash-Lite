@@ -3,6 +3,7 @@ package app.clashlite.android
 import android.content.*
 import android.os.IBinder
 import androidx.compose.runtime.*
+import androidx.core.content.edit
 import app.clashlite.R
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -79,6 +80,16 @@ internal data class Speed(val down: Long, val up: Long)
 /** Only a live foreground Activity holds this client. The VPN keeps running after unbind. */
 @Stable
 internal class ServiceClient(private val context: Context, private val scope: CoroutineScope) {
+    private val appearance = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+    var autoIp by mutableStateOf(appearance.getBoolean("autoIp", true))
+        private set
+
+    fun changeAutoIp(enabled: Boolean) {
+        autoIp = enabled
+        appearance.edit { putBoolean("autoIp", enabled) }
+        if (!enabled) send("clear_exit")
+    }
+
     var state by mutableStateOf(Overview())
         private set
     var speed by mutableStateOf(Speed(0, 0))

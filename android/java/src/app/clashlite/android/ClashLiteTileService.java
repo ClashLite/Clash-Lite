@@ -1,12 +1,34 @@
 package app.clashlite.android;
 
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
 /** Quick Settings tile that reflects and toggles the Clash Lite VPN state. */
 public final class ClashLiteTileService extends TileService {
+    public static boolean isAvailable(Context context) {
+        int state = context.getPackageManager().getComponentEnabledSetting(
+                new ComponentName(context, ClashLiteTileService.class));
+        return state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                || state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+    }
+
+    // Only change this package's tile. The VPN runs in the same process as the tile.
+    public static boolean setAvailable(Context context, boolean available) {
+        if (isAvailable(context) != available) {
+            context.getPackageManager().setComponentEnabledSetting(
+                    new ComponentName(context, ClashLiteTileService.class),
+                    available ? PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                              : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+        }
+        return isAvailable(context) == available;
+    }
+
     @Override
     public void onStartListening() {
         super.onStartListening();
@@ -28,7 +50,7 @@ public final class ClashLiteTileService extends TileService {
         try {
             // An unlock callback can race a notification or an app action.
             // Never invert a newer decision by issuing a blind toggle.
-            if (requestedStop != ClashLiteVpnService.isRunning()) return;
+            if (!isAvailable(this) || requestedStop != ClashLiteVpnService.isRunning()) return;
             if (requestedStop) {
                 startService(new Intent(this, ClashLiteVpnService.class)
                         .setAction(ClashLiteVpnService.ACTION_STOP));

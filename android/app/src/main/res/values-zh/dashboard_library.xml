@@ -4,7 +4,6 @@
     <string name="library_remove_inactive">删除此订阅不会影响当前使用的配置。</string>
     <string name="network_ip">当前网络 IP</string>
     <string name="query_ip">查询 IP</string>
-    <string name="ip_source">通过当前网络向 api.ipquery.io 查询公网 IP。结果在本机加密缓存，15 分钟内可复用。</string>
     <string name="traffic_week">近 7 天</string>
     <string name="empty_week">还没有流量记录</string>
 </resources>

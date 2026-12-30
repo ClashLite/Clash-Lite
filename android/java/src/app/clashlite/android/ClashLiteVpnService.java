@@ -393,6 +393,7 @@ public final class ClashLiteVpnService extends VpnService {
     private void refreshTileState() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
+                if (!ClashLiteTileService.isAvailable(this)) return;
                 TileService.requestListeningState(
                         this, new ComponentName(this, ClashLiteTileService.class));
             } catch (Exception ignored) {

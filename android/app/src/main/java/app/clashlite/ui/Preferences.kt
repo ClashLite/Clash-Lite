@@ -56,7 +56,7 @@ internal fun AdaptiveTabs(labels: List<String>, selected: Int, choose: (Int) -> 
 internal fun SettingRow(
     title: String, detail: String? = null, icon: Int? = null,
     open: (() -> Unit)? = null, mark: ChoiceMark? = null, detailLines: Int = Int.MAX_VALUE,
-    trailing: @Composable () -> Unit
+    detailEnd: (@Composable () -> Unit)? = null, trailing: @Composable () -> Unit
 ) {
     val interaction = if (open == null) Modifier else Modifier.optionHover().clickable(role = Role.Button, onClick = open)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -67,7 +67,14 @@ internal fun SettingRow(
             else if (icon != null) Glyph(icon, size = 19.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-                if (!detail.isNullOrBlank()) Caption(detail, maxLines = detailLines)
+                if (detailEnd != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!detail.isNullOrBlank()) Text(detail, Modifier.weight(1f, fill = false),
+                            fontSize = 12.5.sp, lineHeight = 18.sp, color = palette.onSurfaceVariant,
+                            maxLines = detailLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        detailEnd()
+                    }
+                } else if (!detail.isNullOrBlank()) Caption(detail, maxLines = detailLines)
             }
             Box(Modifier.widthIn(max = limit), contentAlignment = Alignment.CenterEnd) { trailing() }
         }

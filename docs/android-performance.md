@@ -8,7 +8,7 @@
 
 | 状态 | 编号 | 检查项 | 验收条件 | 原项 |
 | --- | --- | --- | --- | --- |
-| [ ] | R01 | 构建矩阵与 CI | 按 ABI 核对资源、原生库、打包、压缩、摘要及产物。ARM64 首发，其他架构分别验证。获准触发 CI 后单独记录 | A1–A5 |
+| [ ] | R01 | 构建矩阵与 CI | 按 ABI 核对资源、原生库、打包、压缩、摘要及产物。ARM64 首发，其他架构分别验证。按同一提交记录 CI 验收 | A1–A5 |
 | [x] | R02 | 正式签名和版本 | 正式包 `app.clashlite` 对比 0.1.2 证书，版本码高于已发布最高值。Dev 与正式版隔离，仓库无私钥 | G1 |
 | [ ] | R03 | 无损迁移 | 隔离环境旧版加密订阅、节点、分流、主题和语言免卸载升级。验证幂等、失败回滚和外部规则重试 | G2 |
 | [ ] | R04 | Android 8 兼容 | API 26–28 分开核对 Compose、JNI、内核、TUN 与包名能力。无能力时有明确降级，未经实测不宣称支持 | G5 |
@@ -66,7 +66,8 @@ python -B scripts/android_audit.py --compose --declared-range --framework-sdk 36
 
 ## Compose 构建与迁移包
 
-- [Android checks](../.github/workflows/android.yml) 读取 `Cargo.toml` 的版本，编译共享 Rust 与 Android FFI，执行 Java、JVM 单测和 Lint。每种 ABI 产出 API 26、29 两份 R8 测量包、审计报告和摘要。仅使用独立 Dev 身份和调试证书。
+- 推送到 `android` 只触发 [Android checks](../.github/workflows/android.yml)，桌面发布保留手动入口。手动调用时可选单个 ABI 或关闭 APK 构建。推送默认检查全部三种 ABI，构建摘要逐包记录字节数及 SHA-256。每个架构的工作流产物含两份 APK、两份 JSON 审计报告和一份 `SHA256SUMS.txt`。
+- 工作流读取 `Cargo.toml` 的版本，编译共享 Rust 与 Android FFI，执行 Java、JVM 单测和 Lint。每种 ABI 产出 API 26、29 两份 R8 测量包、审计报告和摘要。仅使用独立 Dev 身份和调试证书。
 - 环境使用 JDK 17、平台 35 和 36、构建工具 35.0.0、NDK 27.2.12479018、仓库 Rust 工具链和 Python Brotli。Concord `v0.1.1+3` 对应 `fcd534e14290150415c52bff02509ad330499105`。使用原始源码和空输出目录。
 - CLI 与 JNI 共用同一份 Concord 库，CLI 子进程和 VPN 进程的可写内存仍独立。Geo 根据 `scripts/geodata.lock` 校验后以 CLB1 压缩，展开上限 64 MiB。API 29 的备用转发库固定为 2.21.0，下载和已有文件均校验 SHA-256。
 - 用 `-PclashLiteMinApi=26 -PclashLiteSharedCore=.local/shared/libconcord.so :app:assembleDebug` 复核同一套库和压缩 Geo，保留可调试的独立 Dev 身份。
@@ -94,7 +95,7 @@ if ($LASTEXITCODE) { throw "Candidate" }
 | 状态 | 复核点 | 结果 |
 | --- | --- | --- |
 | [x] | R01 本地 | Gradle 测量变体。每包仅含指定 ABI，逐包核对名称、版本、启动 Activity、DEX、JNI、Geo、R8、基准配置、签名、16 KiB 对齐及 SHA-256。工作流 YAML、13 个 Shell 代码块和 6 种架构输入在本地检查通过 |
-| [ ] | R01 远程 | 本轮未触发 GitHub Actions |
+| [ ] | R01 远程 | 核对 Android checks 的提交、三项打包任务、六份 APK、摘要及审计文件 |
 | [x] | R04 静态 | 三种架构的 API 26 包逐级对照 Android 8.0、8.1、9、10，缺失必需导入均为 0，无 ELF TLS 或过高的编译版本。ARM64 测量包 Lint 为 0 错误、10 警告 |
 | [ ] | R04 设备 | Android 8.0、8.1、9 的首次启动、系统授权、JNI 加载和 TUN 回包待真机。静态扫描每包列出 379 处高版本引用，包含 Compose 和 R8 合并的调用点，不能据此认定全部路径可运行 |
 

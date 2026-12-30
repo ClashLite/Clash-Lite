@@ -1,8 +1,6 @@
 name: Desktop release
 
 on:
-  push:
-    branches: [android]
   workflow_dispatch:
     inputs:
       bump:
@@ -47,8 +45,8 @@ permissions:
   contents: read
 
 env:
-  RESUME: ${{ inputs.resume || '' }}
-  MODE: ${{ inputs.mode || 'build' }}
+  RESUME: ${{ inputs.resume }}
+  MODE: ${{ inputs.mode }}
   CLASHLITE_OFFICIAL_RELEASE: '1'
 
 jobs:
@@ -74,16 +72,16 @@ jobs:
       - name: Compute release plan
         id: plan
         env:
-          PLATFORM: ${{ inputs.platforms || 'all' }}
-          BUMP: ${{ inputs.bump || 'patch' }}
-          CHANNEL: ${{ inputs.channel || 'alpha' }}
-          SUFFIX: ${{ inputs.suffix || '' }}
+          PLATFORM: ${{ inputs.platforms }}
+          BUMP: ${{ inputs.bump }}
+          CHANNEL: ${{ inputs.channel }}
+          SUFFIX: ${{ inputs.suffix }}
         run: python scripts/release.py plan
 
   android:
     name: Build Android APKs
     needs: validate
-    if: github.event_name == 'push' || (inputs.mode != 'preview' && inputs.include_android)
+    if: inputs.mode != 'preview' && inputs.include_android
     uses: ./.github/workflows/android.yml
     with:
       build_apk: true
@@ -92,7 +90,7 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: validate
-    if: github.event_name == 'push' || inputs.mode != 'preview'
+    if: inputs.mode != 'preview'
     env:
       VERSION: ${{ needs.validate.outputs.version }}
       CARGO_PROFILE_DEV_DEBUG: '0'

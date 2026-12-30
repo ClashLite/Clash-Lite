@@ -58,8 +58,33 @@ class ThemeTest {
                 for (tone in listOf(TagTone.Muted, TagTone.Positive, TagTone.Pending)) {
                     assertEquals(default.tagColors(tone), scheme.tagColors(tone))
                 }
-                for (delay in listOf(-1, 0, 1, 99, 300, 500, 501)) {
+                for (delay in listOf(-1, 0, 1, 99, 100, 180, 299, 300, 500, 501)) {
                     assertEquals(default.latencyColor(delay), scheme.latencyColor(delay))
+                }
+            }
+        }
+    }
+
+    @Test fun performanceColorsStayDistinctReadableAndIndependentOfTheAccent() {
+        val mib = 1024L * 1024
+        for (dark in listOf(false, true)) {
+            val base = liteColors(dark, 0)
+            val bands = listOf(99, 100, 300, 501).map(base::latencyColor)
+            assertEquals(4, bands.distinct().size)
+            for (accent in swatches + 0) {
+                val colors = liteColors(dark, accent)
+                assertEquals(bands[3], colors.latencyColor(0))
+                assertEquals(bands[0], colors.latencyColor(1))
+                assertEquals(bands[1], colors.latencyColor(299))
+                assertEquals(bands[2], colors.latencyColor(500))
+                assertEquals(colors.onSurfaceVariant, colors.latencyColor(-1))
+                for ((rate, index) in listOf(0L to 3, (mib - 1) to 3, mib to 2, (5*mib - 1) to 2,
+                    5*mib to 1, (10*mib - 1) to 1, 10*mib to 0, Long.MAX_VALUE to 0)) {
+                    assertEquals(bands[index], colors.bandwidthColor(rate))
+                }
+                for (ink in bands) for (fill in listOf(colors.surface, colors.surfaceContainer,
+                    colors.primaryContainer, colors.surfaceContainerHigh, colors.background)) {
+                    assertTrue("dark=$dark ink=$ink fill=$fill", contrast(ink, fill) >= 4.5f)
                 }
             }
         }

@@ -123,8 +123,9 @@ internal fun BandwidthPanel(client: ServiceClient, tools: NetworkTools) {
         rows.forEach { row ->
             SettingDivider()
             SettingRow(row.text("node")) {
-                if (row.optLong("rate") > 0) ValueTag(row.text("label"), TagTone.Positive)
-                else Caption(tr(R.string.probe_unavailable), palette.error)
+                val rate = row.optLong("rate")
+                val ink = palette.bandwidthColor(rate)
+                StatusTag(if (rate > 0) row.text("label") else tr(R.string.probe_unavailable), ink, ink.copy(alpha = .08f))
             }
         }
     }

@@ -144,6 +144,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_session_survives_a_forced_save_and_month_rollover() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = || History::load(dir.path());
+        let mut history = load();
+        let last = 19782; // 2024-02-29
+        history.add(last, 2499, 489);
+        history.save(false);
+        assert_eq!(load().summary(last).today, (0, 0));
+
+        history.save(true);
+        let mut next = load();
+        assert_eq!(next.summary(last).today, (2499, 489));
+        assert_eq!(next.summary(last + 1).month, (0, 0));
+        next.add(last + 1, 71, 23);
+        next.save(true);
+        next.save(true);
+        let after = load().summary(last + 1);
+        assert_eq!(after.month, (71, 23));
+        assert_eq!(after.today, after.month);
+        assert_eq!(after.days[after.days.len() - 2], (last, 2499, 489));
+    }
+
+    #[test]
     fn sums_days_months_and_prunes_old_entries() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = History::load(dir.path());

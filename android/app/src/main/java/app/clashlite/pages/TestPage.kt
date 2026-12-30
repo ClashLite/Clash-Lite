@@ -206,7 +206,11 @@ private fun ProbeChoice(client: ServiceClient, page: Members, target: String?, c
                     LiteMenuOption(all, target == null) { open = false; choose(null) }
                 }
                 items(rows, key = Server::name) { node ->
-                    LiteMenuOption(node.name, node.name == target, maxLines = 1) { open = false; choose(node.name) }
+                    LiteMenuOption(node.name, node.name == target, maxLines = 1,
+                        trailing = if (node.ms >= 0) ({ DelayLabel(node.ms) }) else null) {
+                        open = false
+                        choose(node.name)
+                    }
                 }
                 if (loading) item(-2) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 else if (rows.isEmpty()) item(-3) { Caption(tr(R.string.no_results)) }

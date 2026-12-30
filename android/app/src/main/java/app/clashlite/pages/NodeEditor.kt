@@ -143,13 +143,14 @@ private fun DraftRow(editor: DraftWorkspace, row: JSONObject) {
                 else -> ""
             }
             val delay = when {
-                !row.isNull("delay") -> row.optLong("delay").toString() + " ms"
-                row.text("probe").isNotBlank() -> tr(R.string.timeout)
-                else -> ""
+                !row.isNull("delay") -> row.optInt("delay", -1)
+                row.text("probe").isNotBlank() -> 0
+                else -> -1
             }
-            val detail = listOf(row.text("kind"), row.text("region"), state, delay)
+            val detail = listOf(row.text("kind"), row.text("region"), state)
                 .filter(String::isNotBlank).joinToString(" · ")
-            SettingRow(name, detail, open = if (enabled) ({ editor.show(DraftForm.NodeActions, row) }) else null) {
+            SettingRow(name, detail, open = if (enabled) ({ editor.show(DraftForm.NodeActions, row) }) else null,
+                detailLines = 2, detailEnd = if (delay >= 0) ({ DelayLabel(delay) }) else null) {
                 Row {
                     LiteTool({
                         if (selected) editor.selected.remove(id) else editor.selected.add(id)

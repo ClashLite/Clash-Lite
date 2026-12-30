@@ -18,6 +18,13 @@
     <string name="close_panel">关闭</string>
     <string name="add">添加</string>
     <string name="remote">远程链接</string>
+    <string name="file_source_title">选择本地文件</string>
+    <string name="file_source_phone">手机存储</string>
+    <string name="file_source_download">下载</string>
+    <string name="file_source_xiaomi">小米文件管理</string>
+    <string name="file_source_system">系统文件选择器</string>
+    <string name="file_source_other">其他文件管理器</string>
+    <string name="file_source_fallback">所选入口不可用，已打开系统文件选择器</string>
     <string name="local_yaml">本地 YAML</string>
     <string name="mainland">国内智能分流</string>
     <string name="overseas">海外回国分流</string>

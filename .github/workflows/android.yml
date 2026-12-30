@@ -1,5 +1,7 @@
 name: Android checks
 on:
+  push:
+    branches: [android]
   workflow_call:
     inputs:
       build_apk:
@@ -112,14 +114,14 @@ jobs:
       - name: Compile Java glue (-Werror) and run helper unit tests
         run: |
           python3 scripts/android.py prepare --allow-missing-concord
-          python3 -m unittest scripts/test_android.py
+          python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact
       - name: Compose unit tests and lint without a device
         run: |
           android/gradlew -p android --no-daemon -x :app:prepareEngine :app:testDebugUnitTest :app:lintDebug
   package-apk:
     name: package ${{ matrix.abi }} APK
     needs: check
-    if: inputs.build_apk
+    if: github.event_name == 'push' || inputs.build_apk
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -204,6 +206,16 @@ jobs:
             python3 scripts/android_audit.py --compose --declared-range "$APK" > "verified/audit-api$API.json"
           done
           (cd verified && sha256sum *.apk > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
+          {
+            echo "### Compose Dev · $ANDROID_ABI"
+            echo '| APK | Bytes | SHA-256 |'
+            echo '| --- | ---: | --- |'
+            while read -r digest file; do
+              file="${file#\*}"
+              bytes="$(stat -c %s "verified/$file")"
+              printf '| `%s` | %s | `%s` |\n' "$file" "$bytes" "$digest"
+            done < verified/SHA256SUMS.txt
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: clashlite-android-dev-v${{ needs.check.outputs.version }}-${{ matrix.abi }}

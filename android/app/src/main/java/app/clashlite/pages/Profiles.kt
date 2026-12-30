@@ -62,7 +62,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         if (uri == null) client.say(context.getString(R.string.mobile_cancel_pick))
         else document = Pick(uri, image)
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected(it, false) }
+    val pickLocal = rememberLocalPicker(client) { selected(it, false) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected(it, true) }
     LaunchedEffect(share) {
         if (share != null) {
@@ -126,10 +126,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         LiteAction({ draft("") }, Modifier.weight(1f), !busy, icon = R.drawable.ic_link_01) {
             Text(tr(R.string.remote), maxLines = 1)
         }
-        LiteAction({
-            runCatching { picker.launch(arrayOf("*/*")) }
-                .onFailure { client.problem(context.getString(R.string.mobile_storage)) }
-        }, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_code) {
+        LiteAction(pickLocal, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_folder_open) {
             Text(tr(R.string.local_yaml), maxLines = 1)
         }
         IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }

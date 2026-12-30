@@ -1157,6 +1157,7 @@ fn serve_with_geo(
                             }
                             Ok(None) => {}
                             Err(e) => {
+                                history.save(true);
                                 tasks.retire();
                                 let issue =
                                     session.core_failed(files.prefs.fail_closed, core.as_ref());
@@ -2866,6 +2867,11 @@ fn serve_with_geo(
             if let Some(next) = requested_network
                 && net::applies_now(next, core.is_some())
             {
+                // Disconnecting leaves the local core running. Flush before the VPN
+                // loses foreground priority, even during the first minute of use.
+                if session.mode.active() && next == Mode::Local {
+                    history.save(true);
+                }
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 let tun_changed = next.tun() != session.mode.tun();
                 #[cfg(any(target_os = "macos", target_os = "linux"))]

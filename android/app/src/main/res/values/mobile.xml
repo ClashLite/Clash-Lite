@@ -154,14 +154,11 @@
     <string name="mobile_decode">Read QR</string>
     <string name="mobile_cancel_pick">Selection cancelled</string>
     <string name="mobile_auto_ip">Check IP automatically</string>
-    <string name="mobile_ip_once">Just once</string>
-    <string name="mobile_ip_always">Automatic</string>
     <string name="mobile_ip_error">Could not check the IP</string>
     <string name="mobile_ip_dc">Datacenter</string>
     <string name="mobile_ip_isp">ISP</string>
     <string name="mobile_ip_unknown">Unknown network</string>
     <string name="mobile_node_changed">Node switched</string>
-    <string name="mobile_ip_lookup">IP lookup</string>
     <string name="mobile_missing_app">App unavailable. Refresh the list.</string>
     <string name="mobile_owner_required">A rule needs a unique package owner.</string>
     <string name="mobile_route_bypass">Outside VPN scope. This rule will take effect once the app is included.</string>
@@ -214,6 +211,10 @@
     <string name="mobile_unrestricted">Unrestricted</string>
     <string name="mobile_optimized">Optimized</string>
     <string name="mobile_tile">Quick Settings tile</string>
+    <string name="mobile_tile_remove">Remove Quick Settings tile</string>
+    <string name="mobile_tile_remove_detail">This disables the ClashLite tile without disconnecting the VPN. You can add it again here.</string>
+    <string name="mobile_tile_disabled">Quick Settings tile disabled</string>
+    <string name="mobile_tile_error">Could not change the tile. Try again.</string>
     <string name="mobile_tile_added">Quick Settings tile added</string>
     <string name="mobile_tile_present">Tile already added</string>
     <string name="mobile_tile_cancel">Tile was not added</string>
@@ -232,7 +233,7 @@
     <string name="mobile_scope_bypass">Outside VPN</string>
     <string name="mobile_scope_edit">Edit VPN scope</string>
     <string name="mobile_scope_applied">VPN scope saved</string>
-    <string name="mobile_auto_ip_note">Queries api.ipquery.io. Cached locally with encryption for up to 15 min.</string>
+    <string name="mobile_auto_ip_note">Check the VPN exit via api.ipquery.io when connected. Results are encrypted on this device for 15 minutes. Manual refresh remains available.</string>
     <string name="mobile_core_control">Core control</string>
     <string name="mobile_scope_profile">Add a subscription to choose an app route.</string>
     <string name="node_actions">Node actions</string>

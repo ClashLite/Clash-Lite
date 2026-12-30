@@ -18,6 +18,15 @@
     <string name="close_panel">Close</string>
     <string name="add">Add</string>
     <string name="remote">Remote URL</string>
+    <string name="file_source_title">Choose a local file</string>
+    <string name="file_source_phone">Phone storage</string>
+    <!-- Display label only. The document picker receives a primary: document URI. -->
+    <string name="file_source_primary_alias" translatable="false">/sdcard</string>
+    <string name="file_source_download">Downloads</string>
+    <string name="file_source_xiaomi">Xiaomi File Manager</string>
+    <string name="file_source_system">System file picker</string>
+    <string name="file_source_other">Other file managers</string>
+    <string name="file_source_fallback">Source unavailable. Opened the system file picker.</string>
     <string name="local_yaml">Local YAML</string>
     <string name="mainland">Mainland China</string>
     <string name="overseas">Overseas access to China</string>

@@ -114,12 +114,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             SettingDivider()
-                            var automatic by remember { mutableStateOf(prefs.getBoolean("autoIp", false)) }
-                            Toggle(stringResource(R.string.mobile_auto_ip), automatic, stringResource(R.string.mobile_auto_ip_note)) {
-                                automatic = it
-                                prefs.edit { putBoolean("autoIp", it) }
-                                if (!it) client.send("clear_exit")
-                            }
+                            Toggle(stringResource(R.string.mobile_auto_ip), client.autoIp,
+                                stringResource(R.string.mobile_auto_ip_note), onChange = client::changeAutoIp)
                         }
                     }
                 }

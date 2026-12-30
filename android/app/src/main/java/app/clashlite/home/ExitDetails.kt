@@ -8,16 +8,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.core.content.edit
 import app.clashlite.R
 import app.clashlite.android.*
 import app.clashlite.ui.*
-import android.content.Context
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -30,12 +27,11 @@ import java.util.Locale
 private data class ExitRoute(val network: Long, val mode: String, val node: String, val connected: Boolean,
                              val port: Int, val started: Long, val core: Long, val generation: Long)
 
-// 缺少偏好表示尚未询问。明确关闭和「仅本次」都不能因下次连接而变成持续授权。
-internal fun offerExitLookup(connected: Boolean, hasNetwork: Boolean, decided: Boolean): Boolean =
-    connected && hasNetwork && !decided
+// 自动查询仅走已连接的出口。未连接时只响应用户主动查询，避免暴露本地公网地址。
+internal fun automaticExitLookup(connected: Boolean, network: Long, enabled: Boolean): Boolean =
+    connected && network != 0L && enabled
 
-internal class ExitState(automatic: Boolean = false) {
-    var automatic by mutableStateOf(automatic)
+internal class ExitState(val automatic: Boolean = false) {
     var result by mutableStateOf<JSONObject?>(null)
     var token by mutableLongStateOf(0L)
     var refresh by mutableIntStateOf(0)
@@ -66,7 +62,6 @@ internal class ExitState(automatic: Boolean = false) {
     }
     var loading by mutableStateOf(false)
     var failed by mutableStateOf(false)
-    var ask by mutableStateOf(false)
     private var sequence = 0L
     private var visible by mutableStateOf<String?>(null)
     var disclosure by mutableLongStateOf(0L)
@@ -98,14 +93,13 @@ internal class ExitState(automatic: Boolean = false) {
 
 @Composable
 internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
     val state = client.state
     val network = networkHandle()
     val route = ExitRoute(network, state.mode, state.node, state.connected, state.port, state.started,
         state.coreGeneration, client.generation)
     val canQuery = foreground && client.ready && !state.authorizing && state.phase in listOf("running", "idle")
-    val view = remember(route, state.id, canQuery) { ExitState(prefs.getBoolean("autoIp", false)) }
+    val automatic = automaticExitLookup(state.connected, network, client.autoIp)
+    val view = remember(route, state.id, canQuery, automatic) { ExitState(automatic) }
     StartedEffect(view) { view::hide }
     val chinese = LocalConfiguration.current.locales[0].language == "zh"
     suspend fun fetch(reveal: Boolean): JSONObject? = client.request("exit_result", "token" to view.token,
@@ -129,19 +123,13 @@ internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState
                     return@LaunchedEffect
                 }
             }
-            if (pending == 0L && (!view.automatic || network == 0L)) {
-                if (offerExitLookup(state.connected, network != 0L, prefs.contains("autoIp"))) {
-                    delay(650)
-                    if (!prefs.contains("autoIp")) view.ask = true
-                }
-                return@LaunchedEffect
-            }
+            if (pending == 0L && !view.automatic) return@LaunchedEffect
         }
         view.loading = true
         view.failed = false
         view.clearResult()
         try {
-            // 已有请求只接续轮询。单次授权离开首页后不再额外发起查询。
+            // 切回首页时接续已有请求，手动刷新不改变自动查询偏好。
             if (!manual && pending == 0L) delay(450)
             view.token = if (pending != 0L) pending else
                 client.request("start_exit", "network" to network, "refresh" to manual)?.optLong("token") ?: 0L
@@ -170,7 +158,7 @@ internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState
     }
     LaunchedEffect(view, view.failed) {
         if (canQuery && view.automatic && view.failed && state.connected) {
-            // 等内核的 30 秒失败缓存失效，不在后台或首次单次授权后重试。
+            // 等内核的 30 秒失败缓存失效，自动查询最多重试一次。
             delay(31_000)
             view.retryAutomatic()
         }
@@ -189,18 +177,6 @@ internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState
         if (request != view.disclosure) return@LaunchedEffect
         if (reply?.text("state") == "ready") view.show(request, reply.text("address"))
         else { view.clearResult(); view.failed = true }
-    }
-    fun decide(automatic: Boolean) {
-        prefs.edit { putBoolean("autoIp", automatic) }
-        view.automatic = automatic
-        view.ask = false
-    }
-    if (view.ask) LiteDialog(tr(R.string.mobile_ip_lookup), { decide(false) }) {
-        Text(tr(R.string.ip_source))
-        DialogFooter {
-            DialogAction({ decide(false); view.refresh++ }, tone = Tone.Secondary) { Text(tr(R.string.mobile_ip_once)) }
-            DialogAction({ decide(true) }) { Text(tr(R.string.mobile_ip_always)) }
-        }
     }
     return view
 }
@@ -233,7 +209,7 @@ internal fun ExitMap(state: Overview, view: ExitState, mapWidth: Dp, pulse: Stat
 internal fun riskValue(risk: Int?): Int? = risk?.takeIf { it in 0..100 }
 
 @Composable
-private fun RiskBadge(value: Int) {
+private fun RiskBadge(value: Int, full: Boolean = false) {
     val risk = riskValue(value) ?: return
     val (title, color) = when (risk) {
         in 0..24 -> R.string.zen_low to palette.tertiary
@@ -243,14 +219,15 @@ private fun RiskBadge(value: Int) {
     }
     val description = tr(R.string.risk) + " $risk/100"
     Surface(Modifier.semantics { contentDescription = description }, shape = CircleShape, color = color.copy(.11f)) {
-        Text(tr(title) + " · " + risk, Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+        Text(tr(title) + " · " + (if (full) "$risk/100" else risk.toString()),
+            Modifier.padding(horizontal = 9.dp, vertical = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
             lineHeight = 16.sp, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
-private fun ExitState.requestLookup() {
+internal fun ExitState.requestLookup() {
     hide()
-    if (!automatic && result == null && !failed) ask = true else refresh++
+    refresh++
 }
 
 @Composable
@@ -290,34 +267,51 @@ private fun AddressLine(state: Overview, view: ExitState) {
 }
 
 @Composable
-private fun Location(state: Overview, view: ExitState, full: Boolean = false, open: (() -> Unit)? = null) {
+private fun Location(state: Overview, view: ExitState, open: (() -> Unit)? = null) {
     val info = view.result
     val source = tr(if (state.connected) R.string.exit_ip else R.string.network_ip)
     val location = info?.text("location").orEmpty()
-    val subtitle = if (full) location else location.substringAfterLast(" · ")
+    val subtitle = location.substringAfterLast(" · ")
     val detail = listOf(source, subtitle).filter { it.isNotBlank() }.joinToString(" · ")
-    val network = if (info == null) "" else tr(when {
-        info.optBoolean("mobile") -> R.string.mobile_network
-        info.optBoolean("hosting") -> R.string.mobile_ip_dc
-        !info.isNull("hosting") -> R.string.mobile_ip_isp
-        else -> R.string.mobile_ip_unknown
-    })
     val interaction = if (open == null) Modifier else Modifier.clip(CircleShape)
         .clickable(role = Role.Button, onClickLabel = tr(R.string.zen_address), onClick = open)
     Row(Modifier.fillMaxWidth().then(interaction), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         Text(detail, Modifier.weight(1f, fill = false), color = palette.onSurfaceVariant,
-            fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = if (full) 3 else 1, overflow = TextOverflow.Ellipsis)
+            fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (info != null) RiskBadge(info.optInt("risk", -1))
     }
-    if (full && network.isNotEmpty()) Caption(network)
+}
+
+internal fun exitNetworkLabel(mobile: Boolean, hosting: Boolean?): Int = when {
+    mobile -> R.string.mobile_network
+    hosting == true -> R.string.mobile_ip_dc
+    hosting == false -> R.string.mobile_ip_isp
+    else -> R.string.mobile_ip_unknown
 }
 
 @Composable
 private fun AddressDetails(state: Overview, view: ExitState, close: () -> Unit) {
-    LiteDialog(tr(R.string.zen_address), close, secure = true) {
-        AddressLine(state, view)
-        Location(state, view, full = true)
+    LiteDialog(tr(if (state.connected) R.string.exit_ip else R.string.network_ip), close, secure = true) {
+        Surface(shape = MaterialTheme.shapes.medium, color = palette.surfaceContainerLow) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp)) {
+                AddressLine(state, view)
+            }
+        }
+        view.result?.let { info ->
+            val network = exitNetworkLabel(info.optBoolean("mobile"), info.opt("hosting") as? Boolean)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RegionBadge(info.text("country"), 22.dp, describe = false)
+                Text(info.text("location").ifBlank { "—" }, Modifier.weight(1f), fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                ValueTag(tr(network), TagTone.Muted)
+            }
+            riskValue(info.optInt("risk", -1))?.let { score ->
+                SettingDivider()
+                SettingRow(tr(R.string.risk)) { RiskBadge(score, full = true) }
+            }
+        }
     }
 }
 

@@ -198,6 +198,10 @@ fn start_with(
         if let Some(token) = lookup.existing(&key, now(), refresh) {
             return Ok(json!({"token":token}));
         }
+        // UI 发起自动查询后 VPN 可能已断开。只允许手动刷新新建直连请求。
+        if !refresh && (network == 0 || route == Route::Local) {
+            return Err("offline");
+        }
         let Some(token) = lookup.begin(key.clone()) else {
             return Ok(json!({"state":"busy"}));
         };
@@ -445,7 +449,9 @@ mod tests {
         clear();
         assert_eq!(cached(&s, 17, true)["state"], "empty");
         assert!(requests.try_recv().is_err());
-        let token = start(&s, 17, false).unwrap();
+        assert_eq!(start(&s, 17, false), Err("offline"));
+        assert!(requests.try_recv().is_err());
+        let token = start(&s, 17, true).unwrap();
         let (route, reply) = requests.recv_timeout(WAIT).unwrap();
         assert_eq!(route, Route::Local);
         for _ in 0..10 {
@@ -493,6 +499,8 @@ mod tests {
         s.network = clashlite::network::Mode::Tun;
         assert_eq!(start(&s, 18, false), Err("offline"));
         s.http_port = Some(12345);
+        assert_eq!(start(&s, 0, false), Err("offline"));
+        assert!(requests.try_recv().is_err());
         let next = start(&s, 18, false).unwrap();
         let (route, reply) = requests.recv_timeout(WAIT).unwrap();
         assert_eq!(route, Route::Proxy(12345));
