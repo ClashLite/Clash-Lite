@@ -40,7 +40,7 @@ fn read_policy(packet: Value) -> Value {
     assert!(
         matches!(
             packet["op"].as_str(),
-            Some("profile_rules" | "rules" | "targets" | "rule_for_connection")
+            Some("profile_rules" | "rules" | "targets" | "smart_target" | "rule_for_connection")
         ) || (packet["op"] == "overlay" && packet["command"]["action"] == "match")
     );
     let mut value = call(packet.clone());
@@ -71,14 +71,79 @@ impl Matrix {
         read_policy(json!({"op":"overlay","id":self.id,"command":{"action":"match","input":input}}))
     }
 
+    fn check_smart_targets(&self) {
+        let rules = self.options();
+        let version = &rules["version"];
+        assert_eq!(
+            rules["smart_defaults"],
+            json!({
+                "preset":"mainland","target":"","dns":false,"auto":true,"apps":true,"prefer":true
+            })
+        );
+        assert!(rules["smart"].is_null());
+        assert_eq!(rules["smart_cached"], false);
+        let lookup = |target: &str| {
+            json!({"op":"smart_target", "id":self.id,
+            "version":version,"target":target})
+        };
+        session::release_ui_caches();
+        assert_eq!(read_policy(lookup("Proxy"))["group"], true);
+        assert_eq!(read_policy(lookup("qa-a"))["group"], false);
+        let mut stale = lookup("Proxy");
+        stale["version"] = json!(version.as_u64().unwrap().wrapping_add(1));
+        reject(stale, "stale");
+        for target in [
+            "",
+            "gone",
+            "DIRECT",
+            "PASS",
+            "REJECT",
+            "REJECT-DROP",
+            "REJECT-TINYGIF",
+        ] {
+            let status = read_policy(lookup(target));
+            assert_eq!(status.get("group"), Some(&Value::Null));
+            reject(
+                json!({"op":"smart","id":self.id,"version":version,"settings":{
+                    "preset":"mainland","target":target,"dns":false,"auto":false,"prefer":true,"apps":false
+                }}),
+                "smart_target_missing",
+            );
+        }
+        assert_eq!(self.options(), rules);
+    }
+
     fn preset(&self, preset: Option<&str>, prefer: bool) {
-        let value = preset.map(|name| json!({"preset":name,"target":"qa-a","dns":false,"auto":false,"prefer":prefer,"apps":false}));
+        self.preset_exit(preset, prefer, "qa-a");
+    }
+
+    fn preset_exit(&self, preset: Option<&str>, prefer: bool, target: &str) {
+        let value = preset.map(|name| json!({"preset":name,"target":target,"dns":false,"auto":false,"prefer":prefer,"apps":false}));
         let settings = json!(value);
         call(json!({"op":"smart","id":self.id,"version":common::revision(),"settings":settings}));
         until("smart saved", |s| {
             s["phase"] == "running" && s["busy"] == false && self.options()["smart"] == settings
         });
         assert_eq!(self.preview(CN)["dynamic"], preset.is_some());
+    }
+
+    fn check_exit_switch(&self) {
+        let select = |node: &str| {
+            until("group available", |s| {
+                s["groups_ready"] == true && s["busy"] == false
+            });
+            call(json!({"op":"select","id":self.id,"group":"Proxy","node":node}));
+            until("group switched", |s| {
+                s["node"] == node && s["busy"] == false
+            });
+        };
+        // The same change should only affect the preset bound to the live group.
+        select("qa-b");
+        self.pair(136, None, Some(&self.a));
+        self.preset_exit(Some("mainland"), true, "Proxy");
+        self.pair(138, None, Some(&self.b));
+        select("qa-a");
+        self.pair(140, None, Some(&self.a));
     }
 
     fn retarget(&self, target: Option<&str>) {
@@ -337,6 +402,7 @@ fn mobile_routing() {
         }}),
         "offline",
     );
+    m.check_smart_targets();
     m.check_apps();
     let missing = json!({"op":"refresh_smart","id":m.id,"version":common::revision()});
     reject(missing, "stale");
@@ -382,6 +448,7 @@ fn mobile_routing() {
     m.preset(Some("mainland"), true);
     m.pair(116, None, Some(&m.a));
     m.flows(previous_core);
+    m.check_exit_switch();
     m.preset(Some("overseas"), true);
     m.pair(118, Some(&m.a), None);
     m.site(CN, Some("qa-b"));

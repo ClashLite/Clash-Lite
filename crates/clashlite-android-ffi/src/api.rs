@@ -445,6 +445,11 @@ enum Call {
         value: String,
         target: Option<String>,
     },
+    SmartTarget {
+        id: String,
+        version: u64,
+        target: String,
+    },
     Smart {
         id: String,
         version: u64,
@@ -854,19 +859,21 @@ fn target_page(
     query: &str,
     offset: usize,
 ) -> Value {
-    let mut seen = std::collections::HashSet::new();
     let q = query.trim().to_lowercase();
-    let choices = available
-        .iter()
+    let choices = smart::proxy_targets(routes, available)
         .map(|(name, _)| name)
-        .chain(routes.groups.iter().map(|g| &g.name))
-        .chain(routes.chains.iter().map(|c| &c.name))
-        .filter(|name| {
-            !matches!(name.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS")
-                && (q.is_empty() || name.to_lowercase().contains(&q))
-                && seen.insert(name.as_str())
-        });
+        .filter(|name| q.is_empty() || name.to_lowercase().contains(&q));
     page(choices, offset)
+}
+
+// Use the complete profile, not the first page delivered to the selector.
+fn smart_group(
+    routes: &clashlite::routing::Routes,
+    available: &[(String, bool)],
+    target: &str,
+) -> Option<bool> {
+    smart::proxy_targets(routes, available)
+        .find_map(|(name, group)| (name == target).then_some(group))
 }
 
 fn override_page(
@@ -1640,6 +1647,13 @@ fn dispatch(call: Call) -> Result<Value> {
                 let mut page = target_page(routes, &view.targets, "", 0);
                 page["version"] = library_version.into();
                 page["smart"] = json!(routes.smart.as_ref().map(|a| &a.settings));
+                page["smart_defaults"] =
+                    json!(smart::Settings::draft(smart::Preset::Mainland, None));
+                page["smart_cached"] = routes
+                    .smart
+                    .as_ref()
+                    .is_some_and(smart::Active::has_saved_revision)
+                    .into();
                 page["checked"] = json!(routes.smart.as_ref().map(|a| a.checked));
                 Ok(page)
             })
@@ -1765,10 +1779,35 @@ fn dispatch(call: Call) -> Result<Value> {
                 })
             }
         }
-        Call::Smart { id, settings, .. } => subscription(Operation::Smart {
-            id: policies::active(&s, &id)?.id,
-            settings,
-        }),
+        Call::SmartTarget {
+            id,
+            version,
+            target,
+        } => {
+            if version != library_version {
+                return Err("stale");
+            }
+            let routes = &policies::active(&s, &id)?.routes;
+            policies::read(version, |view| {
+                Ok(json!({"group": smart_group(routes, &view.targets, &target)}))
+            })
+        }
+        Call::Smart { id, settings, .. } => {
+            let profile = policies::active(&s, &id)?;
+            if let Some(draft) = &settings {
+                let view = session::routing_view();
+                if view.version != library_version || !view.rules.loaded {
+                    return Err("stale");
+                }
+                if smart_group(&profile.routes, &view.targets, &draft.target).is_none() {
+                    return Err("smart_target_missing");
+                }
+            }
+            subscription(Operation::Smart {
+                id: profile.id,
+                settings,
+            })
+        }
         #[cfg(target_os = "android")]
         Call::ImportFile { file } => {
             use clashlite::platform::android;
@@ -2316,6 +2355,11 @@ mod tests {
         assert!(first.to_string().len() < LIMIT);
         assert_eq!(first["count"], 5000);
         assert_eq!(first["rows"].as_array().unwrap().len(), PAGE_SIZE);
+        assert_eq!(
+            smart_group(&routes, &targets, &targets[4999].0),
+            Some(false)
+        );
+        assert_eq!(smart_group(&routes, &targets, "DIRECT"), None);
         let last = target_page(&routes, &targets, "", 4999);
         assert_eq!(last["rows"], json!([targets[4999].0]));
         let search = target_page(&routes, &targets, "REGION 499", 1);

@@ -18,6 +18,73 @@ fn active(preset: Preset) -> Active {
 }
 
 #[test]
+fn smart_drafts_never_change_saved_options_or_reuse_the_previous_exit() {
+    let defaults = Settings::draft(Preset::Mainland, None);
+    assert!(defaults.auto && defaults.prefer && defaults.apps);
+    assert!(!defaults.dns && defaults.target.is_empty());
+    let legacy: Settings =
+        serde_json::from_str(r#"{"preset":"mainland","target":"Pick","dns":true,"auto":false}"#)
+            .unwrap();
+    let next = Settings::draft(Preset::Overseas, Some(&legacy));
+    assert!(next.preset == Preset::Overseas && next.target.is_empty());
+    assert!(next.dns && !next.prefer && !next.auto && !next.apps);
+    assert_eq!(legacy.target, "Pick");
+    assert!(legacy.preset == Preset::Mainland);
+    let mut active = Active::new(legacy);
+    assert!(!active.has_saved_revision());
+    active.app_revision = "old".into();
+    assert!(!active.has_saved_revision());
+    active.settings.apps = true;
+    assert!(active.has_saved_revision());
+    active.settings.apps = false;
+    active.revision = "domains".into();
+    assert!(active.has_saved_revision());
+}
+
+#[test]
+fn smart_exits_keep_groups_and_fixed_hops_distinct_without_fallback_policies() {
+    use crate::routing::{Chain, Group};
+    let mut routes = Routes::default();
+    routes.groups.push(Group {
+        name: "Local".into(),
+        kind: "select".into(),
+        members: vec!["A".into()],
+        url: String::new(),
+        interval: 0,
+    });
+    routes.chains.push(Chain {
+        name: "Chain".into(),
+        hops: vec!["Pick".into(), "A".into()],
+    });
+    let mut available = vec![
+        ("Pick".into(), true),
+        ("A".into(), false),
+        ("Pick".into(), false),
+    ];
+    available.extend(
+        [
+            "direct",
+            "PASS",
+            "reject",
+            "REJECT-DROP",
+            "Reject-TinyGif",
+            "",
+            "bad,line",
+        ]
+        .map(|s| (s.to_owned(), false)),
+    );
+    assert_eq!(
+        proxy_targets(&routes, &available).collect::<Vec<_>>(),
+        [
+            ("Pick", true),
+            ("A", false),
+            ("Local", true),
+            ("Chain", false)
+        ]
+    );
+}
+
+#[test]
 fn default_and_legacy_profiles_keep_their_rules() {
     let routes: Routes = serde_json::from_str("{}").unwrap();
     assert!(routes.smart.is_none());

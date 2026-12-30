@@ -22,6 +22,39 @@ import android_recheck
 
 
 class MobileParityTests(unittest.TestCase):
+    def test_targeted_recheck_runs_only_requested_groups_without_repeating_service_cases(self):
+        selected = list(android_recheck.plan(["mobile_routing", "smart", "mobile_routing"]))
+        self.assertEqual([label for label, _, _ in selected], ["smart", "mobile_routing"])
+        self.assertEqual(selected[1][1], ["-p", "clashlite-android-ffi", "--test", "mobile_routing"])
+        self.assertEqual(selected[1][2], ("mobile_routing",))
+        self.assertEqual(set(selected[0][2]), {
+            "smart::tests::live_route_matrix", "smart::tests::live_profile_toggle",
+            "smart::tests::live_smart_boundary_load",
+        })
+        self.assertEqual(list(android_recheck.plan(["service", "mobile_dns"])),
+                         list(android_recheck.plan("service")))
+        self.assertEqual(list(android_recheck.plan(["all", "smart"])), list(android_recheck.plan("all")))
+        self.assertEqual(list(android_recheck.plan([])), [])
+        self.assertEqual(list(android_recheck.plan(["smart::tests::live_public_manifest"])), [])
+
+    def test_recheck_cli_filters_before_running_cargo_and_propagates_failure(self):
+        argv = ["android_recheck.py", "--concord", __file__, "--suite", "mobile_dns",
+                "--suite", "mobile_dns", "--suite", "mobile_routing"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(android_recheck, "check_local_files"), \
+             mock.patch.object(android_recheck.subprocess, "run") as run, mock.patch("builtins.print"):
+            run.side_effect = [
+                mock.Mock(returncode=0, stdout="test mobile_dns ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;"),
+                mock.Mock(returncode=1, stdout="test mobile_routing ... FAILED"),
+            ]
+            self.assertEqual(android_recheck.main(), 1)
+            self.assertEqual([item.args[0][-1] for item in run.call_args_list], ["mobile_dns", "mobile_routing"])
+            run.reset_mock()
+            argv[-1] = "smart::tests::live_public_manifest"
+            with mock.patch.object(sys, "stderr"):
+                with self.assertRaises(SystemExit):
+                    android_recheck.main()
+            run.assert_not_called()
+
     def test_local_suite_requires_all_named_cases_and_no_ambient_manual_tests(self):
         full = list(android_recheck.plan("all"))
         seen = [case for _, _, tests in full for case in tests]

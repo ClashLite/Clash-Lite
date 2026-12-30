@@ -7,7 +7,7 @@ import org.junit.Test
 
 class OverviewTest {
     @Test fun aRuleReloadMustNeverReplayChanges() {
-        listOf("rules", "targets", "profile_rules", "rule_for_connection").forEach {
+        listOf("rules", "targets", "smart_target", "profile_rules", "rule_for_connection").forEach {
             assertTrue(canRepeatRuleQuery(it))
         }
         assertTrue(canRepeatRuleQuery("overlay", "match"))

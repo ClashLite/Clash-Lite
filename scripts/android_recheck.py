@@ -44,6 +44,11 @@ LOCAL = {
         "features::network::tests::native_concord_loopback",
         "geo::tests::live_install_accepts_bundled_and_rolls_back_corrupt",
     ),
+    "smart": (
+        "smart::tests::live_profile_toggle",
+        "smart::tests::live_route_matrix",
+        "smart::tests::live_smart_boundary_load",
+    ),
     "nodes": (
         "core::tests::live_chain_loopback",
         "core::tests::live_reject_quarantined_node",
@@ -104,12 +109,14 @@ def check_local_files(exe: Path, locks: Path) -> None:
                 raise SystemExit(f"Digest mismatch for local {path.name}")
 
 
-def plan(suite: str):
+def plan(suite: str | list[str]):
+    # Walk the allowlist once. Overlapping --suite selections never repeat a case.
+    selected = {suite} if isinstance(suite, str) else set(suite)
     for name, cases in LOCAL.items():
-        if suite in ("all", name):
+        if "all" in selected or name in selected:
             yield name, ["-p", "clashlite", "--lib"], cases
-    if suite in ("all", "service"):
-        for binary, case in SERVICE.items():
+    for binary, case in SERVICE.items():
+        if "all" in selected or "service" in selected or binary in selected:
             yield binary, ["-p", "clashlite-android-ffi", "--test", binary], (case,)
 
 
@@ -123,14 +130,15 @@ def verified(output: str, cases: tuple[str, ...]) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--concord", required=True, type=Path, help="Pinned local executable beside both Geo files")
-    parser.add_argument("--suite", choices=(*LOCAL, "service", "all"), default="all")
+    parser.add_argument("--suite", choices=(*LOCAL, *SERVICE, "service", "all"), action="append",
+                        help="Run a named group or Android service binary. Repeat to combine groups. Default: all.")
     args = parser.parse_args()
     exe = args.concord.resolve(strict=True)
     check_local_files(exe, ROOT / "scripts")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CLASHLITE_TEST_")}
     env.update(CLASHLITE_TEST_EXE=str(exe), CARGO_NET_OFFLINE="true")
     results = []
-    for label, target, cases in plan(args.suite):
+    for label, target, cases in plan(args.suite or "all"):
         print(f"==> {label} ({len(cases)} local tests)", flush=True)
         run = subprocess.run(["cargo", "test", "--offline", "--locked", *target, "--", "--exact", "--ignored",
                               "--test-threads=1", "--color", "never", *cases],

@@ -19,22 +19,17 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import app.clashlite.home.ModeChooser
 
-private data class SmartPreset(
-    val preset: String, val target: String, val dns: Boolean, val auto: Boolean, val apps: Boolean, val prefer: Boolean
+private data class Policies(
+    val targets: Targets, val smart: SmartPreset?, val defaults: SmartPreset, val cached: Boolean,
+    val checked: Long, val version: Long
 ) {
-    fun fields(): JSONObject = JSONObject().put("preset", preset).put("target", target)
-        .put("dns", dns).put("auto", auto).put("apps", apps).put("prefer", prefer)
-}
-
-private data class Policies(val targets: Targets, val smart: SmartPreset?, val checked: Long, val version: Long) {
     companion object {
-        fun parse(json: JSONObject): Policies {
-            val smart = json.optJSONObject("smart")?.run {
-                SmartPreset(text("preset"), text("target"), optBoolean("dns"),
-                    optBoolean("auto"), optBoolean("apps"), optBoolean("prefer"))
-            }
-            return Policies(Targets(json.array("rows").strings(), json.getInt("count")), smart, json.optLong("checked"), json.getLong("version"))
-        }
+        fun parse(json: JSONObject) = Policies(
+            Targets(json.array("rows").strings(), json.getInt("count")),
+            json.optJSONObject("smart")?.let(SmartPreset::read),
+            SmartPreset.read(json.getJSONObject("smart_defaults")), json.getBoolean("smart_cached"),
+            json.optLong("checked"), json.getLong("version")
+        )
     }
 }
 
@@ -215,21 +210,42 @@ private fun StartCore(client: ServiceClient) {
 }
 
 @Composable
+private fun rememberSmartExit(client: ServiceClient, version: Long, target: String, retry: Int): SmartExit {
+    if (target.isBlank()) return SmartExit.Empty
+    val state = client.state
+    val ready = client.ready && version == state.results
+    // Resolve even a saved group beyond the visible page. Invalidate old replies on a rebind.
+    var exit by remember(client.generation, state.id, version, state.rulesRevision, target, ready, retry) {
+        mutableStateOf(SmartExit.Checking)
+    }
+    LaunchedEffect(client.generation, state.id, version, state.rulesRevision, target, ready, retry) {
+        if (!ready) return@LaunchedEffect
+        val reply = client.request("smart_target", "id" to state.id, "version" to version, "target" to target)
+        exit = when {
+            reply == null -> SmartExit.Failed
+            reply.isNull("group") -> SmartExit.Missing
+            reply.getBoolean("group") -> SmartExit.Group
+            else -> SmartExit.Fixed
+        }
+    }
+    return exit
+}
+
+@Composable
 private fun SmartRules(client: ServiceClient, data: Policies, bottom: Dp) {
-    val smart = data.smart
-    val id = client.state.id
-    var preset by remember(id, smart) { mutableStateOf(smart?.preset.orEmpty()) }
-    var target by remember(id, smart, data.targets) { mutableStateOf(smart?.target ?: data.targets.rows.firstOrNull().orEmpty()) }
-    var dns by remember(id, smart) { mutableStateOf(smart?.dns ?: false) }
-    var auto by remember(id, smart) { mutableStateOf(smart?.auto ?: false) }
-    var apps by remember(id, smart) { mutableStateOf(supportsAppRoutes && smart?.apps == true) }
-    var prefer by remember(id, smart) { mutableStateOf(smart?.prefer ?: false) }
+    val state = client.state
+    val id = state.id
+    val saved = data.smart?.forDevice(supportsAppRoutes)
+    var editing by remember(id, saved) { mutableStateOf(saved) }
+    var retry by remember(id) { mutableIntStateOf(0) }
+    val draft = editing
     val choices = listOf("", "mainland", "overseas")
-    val draft = if (preset.isEmpty()) null else SmartPreset(preset, target, dns, auto, apps, prefer)
-    val valid = draft == null || (target.isNotBlank() && data.targets.count > 0)
+    val exit = rememberSmartExit(client, data.version, draft?.target.orEmpty(), retry)
+    val save = key(client.generation, id) { rememberRouteSave(client, data.version) {} }
+    val ready = save.current && !save.pending && state.results == data.version
     Feed(bottom) {
         item("mode") {
-            if (client.state.phase == "running") SectionPanel(R.drawable.ic_globe_02, tr(R.string.mode)) {
+            if (state.phase == "running") SectionPanel(R.drawable.ic_globe_02, tr(R.string.mode)) {
                 Box(Modifier.fillMaxWidth().heightIn(min = SettingHeight), contentAlignment = Alignment.Center) {
                     ModeChooser(client)
                 }
@@ -238,42 +254,58 @@ private fun SmartRules(client: ServiceClient, data: Policies, bottom: Dp) {
         item("preset") {
             SectionPanel(R.drawable.ic_filter, tr(R.string.mobile_ruleset)) {
                 ChoiceMenu("", listOf(tr(R.string.source_rules), tr(R.string.mainland), tr(R.string.overseas)),
-                    choices.indexOf(preset)) { preset = choices[it] }
+                    choices.indexOf(draft?.preset.orEmpty())) {
+                    editing = draft.selectPreset(choices[it], data.defaults, supportsAppRoutes)
+                }
                 if (draft != null) {
                     SettingDivider()
-                    if (data.targets.count > 0) RouteChoice(client, data.targets, false, target) { target = it }
-                    else Caption(tr(R.string.mobile_select_exit))
+                    if (data.targets.count > 0) RouteChoice(client, data.targets, false, draft.target) {
+                        editing = draft.copy(target = it)
+                    }
+                    when (exit) {
+                        SmartExit.Empty -> Caption(tr(R.string.mobile_select_exit))
+                        SmartExit.Group -> Caption(tr(R.string.smart_group))
+                        SmartExit.Fixed -> Caption(tr(R.string.smart_fixed))
+                        SmartExit.Missing -> Caption(tr(R.string.smart_target_missing), palette.error)
+                        SmartExit.Failed -> LiteTool({ retry++ }) { Text(tr(R.string.mobile_retry)) }
+                        SmartExit.Checking -> Caption(tr(R.string.mobile_loading))
+                    }
                     SettingDivider()
-                    Toggle(tr(R.string.smart_dns), dns) { dns = it }
+                    Toggle(tr(R.string.smart_dns), draft.dns) { editing = draft.copy(dns = it) }
+                    if (draft.dns && (state.secureDns || state.customDns)) Caption(tr(R.string.smart_dns_override))
                     SettingDivider()
                     if (supportsAppRoutes) {
-                        Toggle(tr(R.string.smart_apps), apps) { apps = it }
+                        Toggle(tr(R.string.smart_apps), draft.apps) { editing = draft.copy(apps = it) }
                         SettingDivider()
-                    } else if (smart?.apps == true) {
+                    } else if (data.smart?.apps == true) {
                         Caption(tr(R.string.mobile_owner_unavailable))
                         SettingDivider()
                     }
-                    Toggle(tr(R.string.smart_prefer), prefer) { prefer = it }
+                    Toggle(tr(R.string.smart_prefer), draft.prefer) { editing = draft.copy(prefer = it) }
                     SettingDivider()
-                    Toggle(tr(R.string.auto_update), auto) { auto = it }
-                    if (draft == smart) {
+                    Toggle(tr(R.string.auto_update), draft.auto) { editing = draft.copy(auto = it) }
+                    if (draft == saved) {
+                        val source = tr(if (data.cached) R.string.smart_cached else R.string.smart_builtin)
                         val stamp = data.checked.takeIf { it > 0 }?.let {
                             tr(R.string.rule_checked, java.text.DateFormat.getDateTimeInstance(
                                 java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it * 1000)))
                         }
                         SettingDivider()
-                        SettingRow(tr(R.string.rule_refresh), stamp) {
-                            IconTool(R.drawable.ic_refresh, tr(R.string.rule_refresh), enabled = !client.state.busy) {
-                                client.send("refresh_smart", "id" to id, "version" to data.version)
+                        SettingRow(tr(R.string.rule_refresh), listOfNotNull(source, stamp).joinToString(" · ")) {
+                            IconTool(R.drawable.ic_refresh, tr(R.string.rule_refresh), enabled = ready) {
+                                save.submit("refresh_smart", "id" to id)
                             }
                         }
                     }
                 }
-                if (draft != smart) {
+                if (draft != saved) {
                     Spacer(Modifier.height(8.dp))
-                    LiteAction({ client.send("smart", "id" to id, "version" to data.version, "settings" to draft?.fields()) },
-                        Modifier.fillMaxWidth(), valid && !client.state.busy) {
-                        Text(tr(R.string.apply_rules))
+                    DialogFooter {
+                        LiteTool({ editing = saved }, enabled = !save.pending, tone = Tone.Plain) {
+                            Text(tr(R.string.cancel))
+                        }
+                        LiteAction({ save.submit("smart", "id" to id, "settings" to draft?.fields()) },
+                            enabled = ready && draft.canApply(exit)) { Text(tr(R.string.apply_rules)) }
                     }
                 }
             }

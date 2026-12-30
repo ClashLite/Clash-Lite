@@ -49,6 +49,42 @@ pub struct Settings {
     pub prefer: bool,
 }
 
+impl Settings {
+    /// Defaults apply only to new presets. A different routing direction
+    /// requires an explicit exit, even if the previous one is still available.
+    pub fn draft(preset: Preset, current: Option<&Self>) -> Self {
+        Self {
+            preset,
+            target: String::new(),
+            dns: current.is_some_and(|s| s.dns),
+            auto: current.is_none_or(|s| s.auto),
+            apps: current.is_none_or(|s| s.apps),
+            prefer: current.is_none_or(|s| s.prefer),
+        }
+    }
+}
+
+/// In source order, followed by profile groups and chains. A group follows
+/// its current selection. A node or a chain is a fixed destination.
+pub fn proxy_targets<'a>(
+    routes: &'a crate::routing::Routes,
+    available: &'a [(String, bool)],
+) -> impl Iterator<Item = (&'a str, bool)> {
+    let mut seen = std::collections::HashSet::new();
+    available
+        .iter()
+        .map(|(name, group)| (name.as_str(), *group))
+        .chain(routes.groups.iter().map(|g| (g.name.as_str(), true)))
+        .chain(routes.chains.iter().map(|c| (c.name.as_str(), false)))
+        .filter(move |&(name, _)| {
+            crate::routing::valid_field(name)
+                && !name.eq_ignore_ascii_case("DIRECT")
+                && !name.eq_ignore_ascii_case("PASS")
+                && !is_reject_policy(name)
+                && seen.insert(name)
+        })
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Active {
     pub settings: Settings,
@@ -89,6 +125,10 @@ impl Active {
             revision: String::new(),
             app_revision: String::new(),
         }
+    }
+
+    pub fn has_saved_revision(&self) -> bool {
+        !self.revision.is_empty() || (self.settings.apps && !self.app_revision.is_empty())
     }
 
     pub fn due(&self) -> Option<u64> {

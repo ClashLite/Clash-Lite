@@ -68,7 +68,7 @@ internal data class Overview(
 
 /** A late rules reply can only replay read-only operations. */
 internal fun canRepeatRuleQuery(op: String, action: String? = null): Boolean = when (op) {
-    "rule_for_connection", "rules", "profile_rules", "targets" -> true
+    "rule_for_connection", "rules", "profile_rules", "targets", "smart_target" -> true
     "overlay" -> action == "match"
     else -> false
 }
@@ -303,6 +303,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             "scope_invalid" -> R.string.mobile_scope_damaged
             "scope_changed" -> R.string.mobile_scope_changed
             "invalid_domain" -> R.string.mobile_invalid_domain
+            "smart_target_missing" -> R.string.smart_target_missing
             "missing_app" -> R.string.mobile_missing_app
             "shared_uid" -> R.string.mobile_owner_required
             "no_target" -> R.string.mobile_no_rule_target

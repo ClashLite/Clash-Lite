@@ -63,14 +63,7 @@ pub(super) fn panel(
                 let current = current.clone();
                 SegmentSpec::new(label, selected == mode, ready, move || {
                     if mode != selected {
-                        let settings = mode.map(|preset| Settings {
-                            preset,
-                            target: String::new(),
-                            dns: current.as_ref().is_some_and(|s| s.dns),
-                            auto: current.as_ref().is_none_or(|s| s.auto),
-                            apps: current.as_ref().is_none_or(|s| s.apps),
-                            prefer: current.as_ref().is_none_or(|s| s.prefer),
-                        });
+                        let settings = mode.map(|preset| Settings::draft(preset, current.as_ref()));
                         draft.set(Some((id, settings)));
                     }
                 })
@@ -97,20 +90,10 @@ pub(super) fn panel(
         .child(subtle(choices.iter().find(|c| c.0 == selected).unwrap().2));
     let mut valid = true;
     if let Some(settings) = current.clone() {
-        let mut targets = session::route_targets().as_ref().clone();
-        for g in &profile.routes.groups {
-            if !targets.iter().any(|(name, _)| *name == g.name) {
-                targets.push((g.name.clone(), true));
-            }
-        }
-        for ch in &profile.routes.chains {
-            if !targets.iter().any(|(name, _)| *name == ch.name) {
-                targets.push((ch.name.clone(), false));
-            }
-        }
-        targets.retain(|(name, _)| {
-            !matches!(name.as_str(), "DIRECT" | "REJECT" | "PASS" | "REJECT-DROP")
-        });
+        let available = session::route_targets();
+        let targets = clashlite::smart::proxy_targets(&profile.routes, &available)
+            .map(|(name, group)| (name.to_owned(), group))
+            .collect::<Vec<_>>();
         let selected = targets.iter().find(|(name, _)| *name == settings.target);
         valid = selected.is_some();
         let hint = match selected {
@@ -259,12 +242,10 @@ pub(super) fn panel(
                 draft.set(None);
             }));
     } else if let Some(active) = active {
-        let source = if active.revision.is_empty()
-            && (!active.settings.apps || active.app_revision.is_empty())
-        {
-            tr.builtin
-        } else {
+        let source = if active.has_saved_revision() {
             tr.cached
+        } else {
+            tr.builtin
         };
         footer = footer
             .child(subtle(source))

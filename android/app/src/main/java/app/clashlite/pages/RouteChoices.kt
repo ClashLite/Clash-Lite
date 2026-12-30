@@ -59,7 +59,8 @@ internal fun RouteChoice(client: ServiceClient, targets: Targets, policies: Bool
         return
     }
     var open by remember { mutableStateOf(false) }
-    ChoiceAnchor(title, targetLabel(value), open, { open = true }) {
+    val label = if (value.isBlank()) tr(R.string.mobile_select_exit) else targetLabel(value)
+    ChoiceAnchor(title, label, open, { open = true }) {
         if (open) LiteDialog(title, { open = false }, tr(R.string.cancel), secure = true) {
             var search by remember { mutableStateOf("") }
             LiteField(search, tr(R.string.search), search = true) { search = it }
