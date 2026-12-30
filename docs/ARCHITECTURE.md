@@ -116,7 +116,7 @@ flowchart TD
 | 应用分类 | Android 读取 `assets/smart/android.yaml` 中的包名，复用桌面端分类顺序和国内、海外预设。规则仓库仅有桌面应用表，Android 独立更新域名库。 |
 | 系统接管 | VPN 包名范围决定哪些应用进入隧道，应用规则决定隧道内的出口。`ClashLiteVpnService` 负责 TUN 生命周期。包名、UID、子规则和外部规则集按共享配置选择转发能力。最低 API 28，由 Concord 直接接管 TUN。逐连接匹配包名需要运行系统达到 API 29。以系统 UID 范围及合成流量回包分别验收 |
 | 网络请求 | 远程订阅、智能分流和 Geo 下载使用 `platform::android::request`。带宽与连通性测试使用支持取消的 `probe_http`。响应解析、限制和错误分类留在共享层。 |
-| 安装与升级 | 默认使用 `app.clashlite.android`。正式候选显式指定 `app.clashlite`，与 Dev 同为最低 API 28，使用同架构的 Dev 包核对内核摘要。0.1.x 只按架构和通道选包，保持旧版更新拦截。[升级检查](../scripts/check-android-upgrade.ps1) 核对 0.1.2 证书、包名和递增版本码。签名通过后仍需验证原位迁移，见[发布核对表](android-performance.md#062-更新发布) |
+| 安装与升级 | 默认使用 `app.clashlite.android`。正式候选显式指定 `app.clashlite`，与 Dev 同为最低 API 28，使用同架构的 Dev 包核对内核摘要。0.1.x 只按架构和通道选包，保持旧版更新拦截。[升级检查](../scripts/check-android-upgrade.ps1) 核对 0.1.2 证书、包名和递增版本码。签名通过后仍需验证原位迁移，见[发布核对表](ANDROID.md#062-更新发布) |
 | 系统兼容性 | `python scripts/android_audit.py --compose --declared-range APP.apk` 使用本地 SDK 的 `api-versions.xml`，列出各 DEX 对 API 26 之后字段及方法的引用，包括继承调用。结合调用点检查版本分支。结果不包含反射和动态加载，也不判断代码路径是否执行。 |
 | 旧版迁移 | 仅同包升级且没有 `files.json` 时读取旧偏好和 Android Keystore。校验所有订阅后统一保存，原偏好保持不变。远程链接使用新客户端的本地密钥加密，运行时 YAML 保存在应用私有目录。未支持的外部规则集或无法解析的目标会中止本次导入。正式签名的免卸载升级仍需在独立测试设备验证。 |
 

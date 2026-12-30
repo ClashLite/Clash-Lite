@@ -18,7 +18,7 @@
 
 ## Android 开发
 
-先查 [Android 功能清单](docs/android-compose.md)、[设计规范](design.md#android-架构与设计要求)和[复用边界](docs/ARCHITECTURE.md#android-与桌面端的复用边界)。与桌面端对照业务行为和失败回滚。手机端保留原生布局，仅暴露 Android 可执行的操作。
+先查 [Android 开发与验收](docs/ANDROID.md)、[设计规范](design.md#android-架构与设计要求)和[复用边界](docs/ARCHITECTURE.md#android-与桌面端的复用边界)。与桌面端对照业务行为和失败回滚。手机端保留原生布局，仅暴露 Android 可执行的操作。
 
 | 改动 | 入口与约束 |
 | --- | --- |
@@ -29,8 +29,8 @@
 
 ### Android 验证与打包
 
-1. 修改前查 [测试记录](docs/android-compose-qa.md)，用合成输入复现。修改后执行对应的 Rust、JVM 或脚本用例，落到同一编号。区分离线用例、构建和真机结果，只有验收通过才能打勾。
-2. 工作流或打包改动先跑 `python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact`。按[构建说明](docs/android-performance.md#compose-构建与迁移包)准备 Android 依赖，运行 Gradle 的 `:app:testDebugUnitTest` 和 `:app:lintDebug`。跳过 prepareEngine 的结果仅用于静态检查和 JVM 测试。实际 APK 须另验内核、Geo、签名、对齐和摘要。
+1. 修改前查 [测试记录](docs/ANDROID.md#验收记录)，用合成输入复现。修改后执行对应的 Rust、JVM 或脚本用例，落到同一编号。区分离线用例、构建和真机结果，只有验收通过才能打勾。
+2. 工作流或打包改动先跑 `python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact`。按[构建说明](docs/ANDROID.md#compose-构建与迁移包)准备 Android 依赖，运行 Gradle 的 `:app:testDebugUnitTest` 和 `:app:lintDebug`。跳过 prepareEngine 的结果仅用于静态检查和 JVM 测试。实际 APK 须另验内核、Geo、签名、对齐和摘要。
 3. ADB 先核对设备、包名和正在使用的 VPN。独立 Dev 使用 `app.clashlite.android`。未经授权不安装、清数据或接管流量。正式包 `app.clashlite` 覆盖升级需核对 0.1.2 证书、递增版本码、最低 API 与原数据，禁止用卸载绕过签名冲突。
 4. [Android checks](.github/workflows/android.yml) 仅在 android 分支推送、手动运行或被显式调用时执行。最低系统统一为 Android 9（API 28），以 [Gradle 配置](android/gradle.properties)为准。推送并行构建三种 ABI，每种一份独立 Dev 测量包。CI 只读，不用正式密钥。用户要求跳过 CI 时在提交消息中使用 `[skip ci]`。0.1.x 旧更新器无法筛选最低系统版本。保留升级预检和清单拦截，禁止把 API 28 包投放到旧版更新入口。正式包、标签、跨分支合并和发布均需单独授权。
 

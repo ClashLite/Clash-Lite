@@ -1,6 +1,6 @@
 """Collect local Dev-only Android PSS / battery samples and Perfetto frame intervals.
 
-See docs/android-performance.md for the measurement protocol. No reset, app launch,
+See docs/ANDROID.md#性能复测 for the measurement protocol. No reset, app launch,
 VPN action, screen gesture, device setting change or upload is performed.
 """
 import argparse

@@ -4,7 +4,7 @@ Android 使用 [Compose 组件](android/app/src/main/java/app/clashlite/ui)，Wi
 
 ## Android 架构与设计要求
 
-[Android 功能清单](docs/android-compose.md)以[桌面业务功能](docs/android-desktop-parity.md)为基准，按操作、存储和网络结果验收。手机端按可用宽度、系统能力和触摸操作排版。参见[验收记录](docs/android-compose-qa.md)和[架构边界](docs/ARCHITECTURE.md#android-与桌面端的复用边界)。
+[Android 功能清单](docs/ANDROID.md#功能验收)以[桌面业务功能](docs/ANDROID.md#桌面功能对照)为基准，按操作、存储和网络结果验收。手机端按可用宽度、系统能力和触摸操作排版。参见[验收记录](docs/ANDROID.md#验收记录)和[架构边界](docs/ARCHITECTURE.md#android-与桌面端的复用边界)。
 
 | 层次 | 复用 | Android 适配 |
 | --- | --- | --- |

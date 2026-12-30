@@ -23,7 +23,7 @@ adb -s $serial shell am instrument -w -r -e scenario normal app.clashlite.qa.mig
 
 手机脚本从 `android/tests` 目录用 Python 执行。仅在获准的独立 Dev 和两个合成测试包上，使用 `route_fixture.py` 的回环服务和本次测试专用的同端口 ADB reverse 映射（19280–19284）。先核对测试设备、已加载的合成订阅、VPN 所有者和实际接管 UID。系统不能提供足够信息时停止，不放宽范围。脚本不会安装应用或开启 VPN。结束时关闭测试连接和服务，只移除本次创建的映射。
 
-`--foreground` 单独核对前台首包。未传 `--tun` 的智能规则脚本只测混合端口。桌面进程规则、混合端口、手机探针和真机界面分开记录，见[验收表](../../docs/android-compose-qa.md)。
+`--foreground` 单独核对前台首包。未传 `--tun` 的智能规则脚本只测混合端口。桌面进程规则、混合端口、手机探针和真机界面分开记录，见[验收矩阵](../../docs/ANDROID.md#验收矩阵)。
 
 ## 真机编辑器回归
 
