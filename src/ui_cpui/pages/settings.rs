@@ -13,16 +13,13 @@ use crate::ui_cpui::{CpuiApp, toast::ToastLevel};
 use crate::ui_shared::{ids, tokens};
 use clashlite::preferences::{Change, Page, ShortcutAction, ShortcutKey, UiBackend};
 use clashlite::service::{Message, Phase};
-use cpui::{Bitmap, Color, FileDialog, Rect, Sizing, Style, Ui};
+use cpui::{Color, FileDialog, Gradient, Rect, Sizing, Style, Ui};
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 thread_local! {
     static CONFIG_PENDING: RefCell<
         Option<async_channel::Receiver<Result<String, String>>>,
     > = const { RefCell::new(None) };
-    static SCENE_CACHE: RefCell<HashMap<(String, u32, u32), Bitmap>> =
-        RefCell::new(HashMap::new());
 }
 
 const THEME_LIGHT_SVG: &str = include_str!("../../../assets/settings/theme-light.svg");
@@ -31,6 +28,9 @@ const THEME_SYSTEM_SVG: &str = include_str!("../../../assets/settings/theme-syst
 const ABOUT_SCENE_LIGHT: &str = include_str!("../../../assets/settings/about-scene-light.svg");
 const ABOUT_SCENE_DARK: &str = include_str!("../../../assets/settings/about-scene-dark.svg");
 const LOGO: &str = include_str!("../../../icons/icon.svg");
+const ICON_UPDATE_REFRESH: &str = include_str!("../../../assets/ui/refresh.svg");
+const ICON_UPDATE_CHECK: &str = include_str!("../../../assets/ui/check.svg");
+const ICON_UPDATE_DOWNLOAD: &str = include_str!("../../../assets/ui/download.svg");
 
 const ICON_APPEARANCE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>"#;
 const ICON_STARTUP: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>"#;
@@ -261,7 +261,7 @@ fn content_width(ui: &Ui<'_>, app: &CpuiApp) -> f32 {
     } else {
         tokens::SIDEBAR_WIDTH
     };
-    (window_w - sidebar - 32.0).clamp(200.0, tokens::SETTINGS_MAX_W)
+    (window_w - sidebar - 40.0).clamp(200.0, tokens::SETTINGS_MAX_W)
 }
 
 /// NSH `b4_row` (`src/ui/pages/settings.rs`): cardless setting row, 44px
@@ -291,7 +291,8 @@ pub(super) fn setting_row(
             if let Some(sub) = subtitle.filter(|s| !s.is_empty()) {
                 ui.text(sub.to_owned())
                     .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
+                    .text_color(pal.muted)
+                    .tabular_nums(true);
             }
         });
         control(ui);
@@ -332,7 +333,8 @@ pub(super) fn setting_toggle(
             if let Some(sub) = detail.filter(|s| !s.is_empty()) {
                 ui.text(sub.to_owned())
                     .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
+                    .text_color(pal.muted)
+                    .tabular_nums(true);
             }
         });
         changed = c::toggle(ui, pal, label, on, enabled);
@@ -512,7 +514,8 @@ fn modal(
                 if let Some(meta) = meta {
                     ui.text(meta.to_owned())
                         .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
+                        .text_color(pal.muted)
+                        .tabular_nums(true);
                 }
             });
         content(ui);
@@ -553,37 +556,6 @@ fn copy_text(ui: &mut Ui<'_>, app: &mut CpuiApp, text: &str) {
     app.notify(ToastLevel::Info, clashlite::i18n::t().common.copy);
 }
 
-/// Wide banner image rasterized at its display aspect (the square icon
-/// cache would squash the about scene's preserveAspectRatio="none" art).
-fn scene_image(ui: &mut Ui<'_>, _app: &mut CpuiApp, key: &str, svg: &str, w: f32, h: f32) {
-    let pw = (w * 2.0) as u32;
-    let ph = (h * 2.0) as u32;
-    let cache_key = (key.to_owned(), pw, ph);
-    let cached = SCENE_CACHE.with(|c| c.borrow().get(&cache_key).cloned());
-    let bitmap = match cached {
-        Some(bitmap) => Some(bitmap),
-        None => crate::ui_shared::raster::rasterize_svg(key, svg, pw, ph, None)
-            .and_then(|raster| Bitmap::from_rgba(raster.width, raster.height, raster.bytes.clone()))
-            .inspect(|bitmap| {
-                SCENE_CACHE.with(|c| {
-                    c.borrow_mut().insert(cache_key, bitmap.clone());
-                });
-            }),
-    };
-    if let Some(bitmap) = bitmap {
-        ui.container(
-            Style::column()
-                .w(w)
-                .h(h)
-                .rounded(tokens::CONTROL_RADIUS)
-                .overflow_hidden(),
-        )
-        .children(|ui| {
-            ui.image(&bitmap).size(w, h).alt(key.to_owned());
-        });
-    }
-}
-
 // --- entry point ------------------------------------------------------------
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
@@ -600,91 +572,124 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.settings.tab_advanced,
         strings.settings.tab_about,
     ];
-    // Single-row header (NSH): title + centered tabs + search icon/field.
-    ui.row()
-        .w(Sizing::FILL)
-        .gap(12.0)
-        .items_center()
-        .pt(4.0)
-        .pb(12.0)
-        .children(|ui| {
-            c::page_title(ui, pal, strings.pages.settings);
-            let searching =
-                flag(app, "settings:search_open") || !app.drafts.settings_search.is_empty();
-            if !searching {
-                ui.container(Style::row().fill().justify_center())
-                    .children(|ui| {
-                        c::segmented_bar(
-                            ui,
-                            pal,
-                            strings.pages.settings,
-                            &mut app.settings_tab,
-                            &tab_items,
-                        );
-                    });
-            }
-            // Search: collapsed to an icon button until opened (NSH), the
-            // field stays while it has text or was explicitly opened.
-            let search_open = flag(app, "settings:search_open");
-            if search_open || !app.drafts.settings_search.is_empty() {
-                ui.container(Style::row().fill()).children(|ui| {
-                    c::search_field(
-                        ui,
-                        pal,
-                        &mut app.drafts.settings_search,
-                        strings.shell.search_settings,
-                    );
-                });
-                if app.drafts.settings_search.is_empty()
-                    && c::icon_button(ui, pal, "✕", strings.common.close, true, false)
-                {
-                    set_flag(app, "settings:search_open", false);
-                }
-            } else if c::circle_icon_button(
-                ui,
-                pal,
-                &mut app.assets,
-                "settings-search",
-                include_str!("../../../assets/ui/search.svg"),
-                strings.shell.search_settings,
-                true,
-            ) {
-                // NSH `settings-search-open`: opens the header search field.
-                set_flag(app, "settings:search_open", true);
-            }
-        });
-    update_banner(ui, app, pal);
-
-    // Bounded scroll viewport (the shell column sizes to content, so a fill
-    // height would grow past the window); below the fixed header/tabs.
-    let (_, window_h) = ui.window_size();
-    let viewport_h = (window_h - 170.0).max(200.0);
-    ui.scroll().w(Sizing::FILL).h(viewport_h).children(|ui| {
+    // Single-row header (NSH): title + centered tabs + search icon/field,
+    // centered inside the same 750px column as the body and DNS footer.
+    ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .px(20.0)
+            .pt(16.0)
+            .pb(8.0)
+            .justify_center(),
+    )
+    .children(|ui| {
         ui.container(
-            // Sections own their mt16/pt16 rhythm (see `section_inner`), so
-            // the tab body itself packs at gap 0 like NSH `tab_page`.
             Style::column()
                 .w(Sizing::FILL)
                 .max_w(tokens::SETTINGS_MAX_W)
-                .gap(0.0)
-                .p(4.0),
+                .gap(12.0),
         )
         .children(|ui| {
-            if !query.is_empty() {
-                search_results(ui, app, pal, &query.to_lowercase());
-            } else {
-                match app.settings_tab {
-                    0 => tab_general(ui, app, pal, width),
-                    1 => tab_network(ui, app, pal, width),
-                    2 => tab_security(ui, app, pal, width),
-                    3 => tab_data(ui, app, pal, width),
-                    // NSH advanced tab: only probe settings, generated
-                    // config and reset. Feature editors open as overlays
-                    // from their entry rows on other tabs/pages.
-                    4 => tab_advanced_extra(ui, app, pal, width),
-                    _ => tab_about(ui, app, pal, width),
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .children(|ui| {
+                    c::page_title(ui, pal, strings.pages.settings);
+                    let searching =
+                        flag(app, "settings:search_open") || !app.drafts.settings_search.is_empty();
+                    if !searching {
+                        ui.container(Style::row().fill().justify_center())
+                            .children(|ui| {
+                                c::segmented_bar(
+                                    ui,
+                                    pal,
+                                    strings.pages.settings,
+                                    &mut app.settings_tab,
+                                    &tab_items,
+                                );
+                            });
+                    }
+                    // Search: collapsed to an icon button until opened (NSH), the
+                    // field stays while it has text or was explicitly opened.
+                    let search_open = flag(app, "settings:search_open");
+                    if search_open || !app.drafts.settings_search.is_empty() {
+                        ui.container(Style::row().fill()).children(|ui| {
+                            c::search_field(
+                                ui,
+                                pal,
+                                &mut app.drafts.settings_search,
+                                strings.shell.search_settings,
+                            );
+                        });
+                        if app.drafts.settings_search.is_empty()
+                            && c::icon_button(ui, pal, "✕", strings.common.close, true, false)
+                        {
+                            set_flag(app, "settings:search_open", false);
+                        }
+                    } else if c::circle_icon_button(
+                        ui,
+                        pal,
+                        &mut app.assets,
+                        "settings-search",
+                        include_str!("../../../assets/ui/search.svg"),
+                        strings.shell.search_settings,
+                        true,
+                    ) {
+                        // NSH `settings-search-open`: opens the header search field.
+                        set_flag(app, "settings:search_open", true);
+                    }
+                });
+        });
+    });
+
+    // Bounded scroll viewport (the shell column sizes to content, so a fill
+    // height would grow past the window); below the fixed header/tabs.
+    // Title bar (40) + header (pt16 + 32 + pb8) sit above the viewport; the
+    // fixed DNS footer bar takes its height when the security tab is shown.
+    let (_, window_h) = ui.window_size();
+    let footer_h = if app.settings_tab == 2 && query.is_empty() {
+        57.0
+    } else {
+        0.0
+    };
+    let viewport_h = (window_h - 96.0 - footer_h).max(200.0);
+    ui.scroll().w(Sizing::FILL).h(viewport_h).children(|ui| {
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .px(20.0)
+                .pt(4.0)
+                .pb(20.0)
+                .justify_center(),
+        )
+        .children(|ui| {
+            ui.container(
+                // Sections own their mt16/pt16 rhythm (see `section_inner`), so
+                // the tab body itself packs at gap 0 like NSH `tab_page`.
+                Style::column()
+                    .w(Sizing::FILL)
+                    .max_w(tokens::SETTINGS_MAX_W)
+                    .gap(0.0),
+            )
+            .children(|ui| {
+                update_banner(ui, app, pal);
+                if !query.is_empty() {
+                    search_results(ui, app, pal, &query.to_lowercase());
+                } else {
+                    match app.settings_tab {
+                        0 => tab_general(ui, app, pal, width),
+                        1 => tab_network(ui, app, pal, width),
+                        2 => tab_security(ui, app, pal, width),
+                        3 => tab_data(ui, app, pal, width),
+                        // NSH advanced tab: only probe settings, generated
+                        // config and reset. Feature editors open as overlays
+                        // from their entry rows on other tabs/pages.
+                        4 => tab_advanced_extra(ui, app, pal, width),
+                        _ => tab_about(ui, app, pal, width),
+                    }
                 }
-            }
+            });
         });
     });
 
@@ -695,31 +700,37 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         // body, with the 22% left column as a spacer on wide pages.
         // NSH `settings-dns-footer-bar`: py 12 (3) bottom breathing room so
         // the flush/save row never sits flush against the window edge.
-        ui.container(Style::row().w(Sizing::FILL).px(4.0).pt(4.0).pb(12.0))
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .px(20.0)
+                .py(12.0)
+                .justify_center(),
+        )
+        .children(|ui| {
+            ui.container(
+                Style::column()
+                    .w(Sizing::FILL)
+                    .max_w(tokens::SETTINGS_MAX_W),
+            )
             .children(|ui| {
-                ui.container(
-                    Style::column()
+                if width < 520.0 {
+                    dns_footer(ui, app, pal);
+                } else {
+                    let left_w = (width * 0.22).clamp(118.0, 180.0);
+                    ui.row()
                         .w(Sizing::FILL)
-                        .max_w(tokens::SETTINGS_MAX_W),
-                )
-                .children(|ui| {
-                    if width < 520.0 {
-                        dns_footer(ui, app, pal);
-                    } else {
-                        let left_w = (width * 0.22).clamp(118.0, 180.0);
-                        ui.row()
-                            .w(Sizing::FILL)
-                            .gap(16.0)
-                            .items_start()
-                            .children(|ui| {
-                                ui.container(Style::column().w(left_w)).children(|_| {});
-                                ui.container(Style::column().fill()).children(|ui| {
-                                    dns_footer(ui, app, pal);
-                                });
+                        .gap(16.0)
+                        .items_start()
+                        .children(|ui| {
+                            ui.container(Style::column().w(left_w)).children(|_| {});
+                            ui.container(Style::column().fill()).children(|ui| {
+                                dns_footer(ui, app, pal);
                             });
-                    }
-                });
+                        });
+                }
             });
+        });
     }
 }
 
@@ -745,11 +756,16 @@ fn update_banner(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             .rounded(tokens::CARD_RADIUS)
             .bg(pal.selected_fill)
             .border(1.0, pal.selected_edge)
-            .p(16.0),
+            .p(16.0)
+            .mb(12.0),
     )
     .children(|ui| {
         ui.column().fill().gap(2.0).children(|ui| {
-            c::section_label(ui, pal, &line);
+            ui.text(line.clone())
+                .text_size(tokens::TEXT_BODY)
+                .font_semibold()
+                .text_color(pal.ink)
+                .tabular_nums(true);
             subtle(ui, pal, u.title);
         });
         if c::primary_action(ui, action_label, true) {
@@ -2002,7 +2018,8 @@ fn bypass_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                         bypass_entry_count(&app.drafts.bypass_text)
                     ))
                     .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
+                    .text_color(pal.muted)
+                    .tabular_nums(true);
                 });
             subtle(ui, pal, n.bypass_tun_hint);
             c::multiline_field(
@@ -2252,7 +2269,8 @@ fn lan_row(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         ui.row().gap(6.0).items_center().children(|ui| {
             ui.text(addr.clone())
                 .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.ink);
+                .text_color(pal.ink)
+                .tabular_nums(true);
             copy_button(ui, app, pal, &addr);
         });
     }
@@ -2411,7 +2429,8 @@ fn dns_field_header(ui: &mut Ui<'_>, pal: &Palette, label: &str, right: String) 
             c::row_label(ui, pal, label);
             ui.text(right)
                 .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
+                .text_color(pal.muted)
+                .tabular_nums(true);
         });
 }
 
@@ -2561,7 +2580,15 @@ fn dns_footer(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .gap(8.0)
         .items_center()
         .children(|ui| {
-            if c::action(ui, &format!("↻  {}", d.flush), running && !saving) {
+            if c::icon_action(
+                ui,
+                pal,
+                &mut app.assets,
+                "settings-dns-flush",
+                ICON_REFRESH,
+                d.flush,
+                running && !saving,
+            ) {
                 clashlite::session::send(Message::FlushDns);
             }
             ui.container(Style::row().fill()).children(|_| {});
@@ -2720,7 +2747,7 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 )
                 .children(|ui| {
                     ui.text("+".to_owned())
-                        .text_size(14.0)
+                        .text_size(tokens::TEXT_TITLE)
                         .text_color(pal.muted);
                     ui.text(d.policy_add.to_owned())
                         .text_size(tokens::TEXT_SMALL)
@@ -3162,6 +3189,7 @@ fn geo_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                         ui.text(status.clone())
                             .text_size(tokens::TEXT_SMALL)
                             .text_color(pal.muted)
+                            .tabular_nums(true)
                             .truncate();
                     });
             });
@@ -3319,7 +3347,7 @@ fn tab_about(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
     about_info_sections(ui, app, pal, width);
 }
 
-fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
+fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, _width: f32) {
     let strings = clashlite::i18n::t();
     let u = &strings.update;
     let a = &strings.settings.about;
@@ -3332,96 +3360,230 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
     } else {
         format!("{}  ·  {}", clashlite::DISPLAY_VERSION, a.tagline)
     };
-    let scene = if app.status.prefs.dark == Some(true) {
+    let dark = pal.dark;
+    let scene_svg = if dark {
         ABOUT_SCENE_DARK
     } else {
         ABOUT_SCENE_LIGHT
     };
-    let state = app.status.update.clone();
-    let visual = check_button_visual(&state, flag(app, "settings:about_up_to_date"));
-    let (label, enabled) = match visual {
-        CheckVisual::Idle => (u.check, true),
-        CheckVisual::Checking => (u.checking, false),
-        CheckVisual::UpToDate => (u.up_to_date, false),
-        CheckVisual::Available => (u.found, true),
-        CheckVisual::Downloading => (u.progress, true),
-        CheckVisual::Verifying => (u.verifying, false),
-        CheckVisual::Ready => (u.downloaded, true),
-        CheckVisual::Error => (u.retry, true),
-    };
-
-    // NSH `about_hero`: pt 6 / pb 18, text column flexes (min 240) beside a
-    // flex-1 scene (min 240, h 150). Capping the illustration at 360px
-    // keeps the version + tagline on one line at 1100px window width.
-    if width < 560.0 {
-        ui.column()
-            .w(Sizing::FILL)
-            .gap(16.0)
-            .pt(6.0)
-            .pb(18.0)
-            .children(|ui| {
-                about_hero_text(ui, app, pal, &version_line, label, enabled, visual);
-                scene_image(ui, app, "about-scene", scene, 320.0, 150.0);
-            });
+    let scene_key = if dark {
+        "about-scene-hero-dark"
     } else {
+        "about-scene-hero-light"
+    };
+    // NSH `0f2385e`: in dev builds the check button stays visible but
+    // disabled at DISABLED_OPACITY instead of tracking updater state.
+    let dev_build = !clashlite::IS_RELEASE && !app.preview;
+    let state = app.status.update.clone();
+    let visual = if dev_build {
+        CheckVisual::Idle
+    } else {
+        check_button_visual(&state, flag(app, "settings:about_up_to_date"))
+    };
+    let tone = |night: u32, day: u32| Color::hex(if dark { night } else { day });
+    let (bg, hover_bg, border_c, fg, label, icon_key, icon_svg): (
+        Color,
+        Color,
+        Color,
+        Color,
+        &str,
+        &str,
+        &str,
+    ) = match visual {
+        CheckVisual::Idle => (
+            pal.primary_fill,
+            tone(0x3096ff, 0x1e84f0),
+            tone(0x284e78, 0x1677e6),
+            pal.on_primary,
+            u.check,
+            "about-check-refresh",
+            ICON_UPDATE_REFRESH,
+        ),
+        CheckVisual::Checking => (
+            tone(0x1c334d, 0xe8f3ff),
+            tone(0x1c334d, 0xe8f3ff),
+            pal.accent.alpha(64.0 / 255.0),
+            tone(0x7ebfff, 0x146cd6),
+            u.checking,
+            "about-check-refresh",
+            ICON_UPDATE_REFRESH,
+        ),
+        CheckVisual::UpToDate => (
+            tone(0x17372e, 0xe6f7f1),
+            tone(0x17372e, 0xe6f7f1),
+            pal.mint.alpha(64.0 / 255.0),
+            tone(0x58dab2, 0x0e8363),
+            u.up_to_date,
+            "about-check-check",
+            ICON_UPDATE_CHECK,
+        ),
+        CheckVisual::Available => (
+            pal.primary_fill,
+            tone(0x3096ff, 0x1e84f0),
+            tone(0x284e78, 0x1677e6),
+            pal.on_primary,
+            u.found,
+            "about-check-download",
+            ICON_UPDATE_DOWNLOAD,
+        ),
+        CheckVisual::Downloading => (
+            tone(0x1c334d, 0xe8f3ff),
+            tone(0x233f5e, 0xd8ebff),
+            pal.accent.alpha(64.0 / 255.0),
+            tone(0x7ebfff, 0x146cd6),
+            u.progress,
+            "about-check-refresh",
+            ICON_UPDATE_REFRESH,
+        ),
+        CheckVisual::Verifying => (
+            tone(0x1c334d, 0xe8f3ff),
+            tone(0x1c334d, 0xe8f3ff),
+            pal.accent.alpha(64.0 / 255.0),
+            tone(0x7ebfff, 0x146cd6),
+            u.verifying,
+            "about-check-refresh",
+            ICON_UPDATE_REFRESH,
+        ),
+        CheckVisual::Ready => (
+            tone(0x17372e, 0xe6f7f1),
+            tone(0x1d4338, 0xd6efe5),
+            pal.mint.alpha(64.0 / 255.0),
+            tone(0x58dab2, 0x0e8363),
+            u.downloaded,
+            "about-check-check",
+            ICON_UPDATE_CHECK,
+        ),
+        CheckVisual::Error => (
+            tone(0x45282b, 0xfdebec),
+            tone(0x543034, 0xfadadd),
+            pal.danger.alpha(64.0 / 255.0),
+            tone(0xffada5, 0xc83741),
+            u.retry,
+            "about-check-refresh",
+            ICON_UPDATE_REFRESH,
+        ),
+    };
+    let clickable = !dev_build
+        && matches!(
+            visual,
+            CheckVisual::Idle
+                | CheckVisual::Error
+                | CheckVisual::Available
+                | CheckVisual::Downloading
+                | CheckVisual::Ready
+        );
+    let icon_bitmap = app.assets.bitmap(icon_key, icon_svg, 30, Some(fg));
+    // 460x130 display box rasterized at 2x; the card clips it to its height.
+    let scene_bitmap = app.assets.bitmap_rect(scene_key, scene_svg, 920, 260, None);
+
+    ui.container(
+        Style::column()
+            .w(Sizing::FILL)
+            .mb(6.0)
+            .rounded(tokens::CARD_RADIUS)
+            .bg(pal.surface)
+            .border(1.0, pal.edge.alpha(140.0 / 255.0))
+            .overflow_hidden(),
+    )
+    .children(|ui| {
+        if let Some(bitmap) = &scene_bitmap {
+            ui.container(
+                Style::default()
+                    .absolute()
+                    .right(0.0)
+                    .top(0.0)
+                    .bottom(0.0)
+                    .w(460.0)
+                    .overflow_hidden(),
+            )
+            .children(|ui| {
+                ui.image(bitmap)
+                    .size(460.0, Sizing::FILL)
+                    .alt("about-scene".to_owned());
+            });
+        }
+        // Seamless left fade: solid surface through 36%, then to transparent.
+        ui.container(
+            Style::default().absolute().inset(0.0).bg_gradient(
+                Gradient::linear(90.0, pal.surface, pal.surface.alpha(0.0))
+                    .via(pal.surface)
+                    .via_at(0.36),
+            ),
+        )
+        .children(|_| {});
         ui.row()
             .w(Sizing::FILL)
+            .px(24.0)
+            .py(22.0)
             .gap(20.0)
             .items_center()
-            .pt(6.0)
-            .pb(18.0)
             .children(|ui| {
-                ui.container(Style::column().fill().gap(8.0))
-                    .children(|ui| {
-                        about_hero_text(ui, app, pal, &version_line, label, enabled, visual);
+                c::svg_icon(ui, &mut app.assets, "app-logo-about", LOGO, 56, None);
+                ui.column().gap(2.0).children(|ui| {
+                    ui.text("Clash Lite".to_owned())
+                        .text_size(tokens::TEXT_PAGE)
+                        .font_bold()
+                        .text_color(pal.ink);
+                    ui.text(version_line.clone())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted)
+                        .tabular_nums(true)
+                        .truncate();
+                    ui.container(Style::column().pt(10.0)).children(|ui| {
+                        let mut btn_style = Style::row()
+                            .h(tokens::BTN_H)
+                            .px(14.0)
+                            .gap(6.0)
+                            .items_center()
+                            .justify_center()
+                            .rounded(tokens::CONTROL_RADIUS)
+                            .bg(bg)
+                            .border(1.0, border_c);
+                        if dev_build {
+                            btn_style = btn_style.opacity(tokens::DISABLED_OPACITY);
+                        }
+                        let btn_container = ui.container(btn_style);
+                        let btn_container = if clickable {
+                            btn_container
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(|s| s.opacity(tokens::PRESSED_OPACITY))
+                        } else {
+                            btn_container
+                        };
+                        let mut clicked = false;
+                        btn_container.children(|ui| {
+                            if let Some(bitmap) = &icon_bitmap {
+                                ui.image(bitmap).size(15.0, 15.0).alt(label.to_owned());
+                            }
+                            ui.text(label.to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .font_semibold()
+                                .text_color(fg);
+                            clicked = c::overlay_click(ui, label, clickable);
+                        });
+                        if clicked {
+                            match visual {
+                                CheckVisual::Idle | CheckVisual::Error => {
+                                    set_store(app, "settings:about_up_to_date", "");
+                                    clashlite::session::send(Message::Update(
+                                        clashlite::updater::Action::Check,
+                                    ));
+                                }
+                                CheckVisual::Available
+                                | CheckVisual::Downloading
+                                | CheckVisual::Ready => {
+                                    clashlite::session::send(Message::Update(
+                                        clashlite::updater::Action::Details,
+                                    ));
+                                    app.drafts.open_dialog("update");
+                                }
+                                _ => {}
+                            }
+                        }
                     });
-                scene_image(
-                    ui,
-                    app,
-                    "about-scene",
-                    scene,
-                    (width * 0.48).clamp(240.0, 360.0),
-                    150.0,
-                );
+                });
             });
-    }
-}
-
-fn about_hero_text(
-    ui: &mut Ui<'_>,
-    app: &mut CpuiApp,
-    pal: &Palette,
-    version_line: &str,
-    label: &str,
-    enabled: bool,
-    visual: CheckVisual,
-) {
-    ui.row().gap(14.0).items_center().children(|ui| {
-        c::svg_icon(ui, &mut app.assets, "app-logo-about", LOGO, 64, None);
-        ui.text("Clash Lite".to_owned())
-            .text_size(22.0)
-            .text_color(pal.ink)
-            .font_bold();
     });
-    ui.text(version_line.to_owned())
-        .text_size(tokens::TEXT_SMALL)
-        .text_color(pal.muted)
-        .truncate();
-    if c::primary_action(ui, &format!("↻ {label}"), enabled) {
-        match visual {
-            CheckVisual::Idle | CheckVisual::Error => {
-                set_store(app, "settings:about_up_to_date", "");
-                clashlite::session::send(Message::Update(clashlite::updater::Action::Check));
-                // The static frontend has no timed hold; a later Current
-                // state simply returns the button to Idle on its own.
-            }
-            CheckVisual::Available | CheckVisual::Downloading | CheckVisual::Ready => {
-                clashlite::session::send(Message::Update(clashlite::updater::Action::Details));
-                app.drafts.open_dialog("update");
-            }
-            _ => {}
-        }
-    }
 }
 
 fn about_info_sections(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
@@ -3483,8 +3645,8 @@ fn about_info_sections(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width:
                             ui.container(
                                 Style::row()
                                     .h(32.0)
-                                    .px(10.0)
-                                    .gap(5.0)
+                                    .px(12.0)
+                                    .gap(6.0)
                                     .items_center()
                                     .justify_center()
                                     .rounded(tokens::CONTROL_RADIUS),
@@ -3493,7 +3655,7 @@ fn about_info_sections(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width:
                         )
                         .children(|ui| {
                             ui.text(format!("{label} ↗"))
-                                .text_size(13.0)
+                                .text_size(tokens::TEXT_BODY)
                                 .font_medium()
                                 .text_color(pal.muted);
                             clicked = c::overlay_click(ui, label, true);
