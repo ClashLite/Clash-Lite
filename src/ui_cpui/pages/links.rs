@@ -401,7 +401,12 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .gap(8.0)
         .items_center()
         .children(|ui| {
-            ui.container(Style::row().w(Sizing::Grow(1.0)))
+            let sidebar_w = if app.sidebar_collapsed || win_w < tokens::NARROW_WINDOW {
+                tokens::SIDEBAR_COLLAPSED_WIDTH
+            } else {
+                tokens::SIDEBAR_WIDTH
+            };
+            ui.container(Style::row().w((win_w - sidebar_w - 380.0).max(180.0)))
                 .children(|ui| {
                     c::search_field(ui, pal, &mut app.drafts.links_search, l.search);
                 });
