@@ -70,10 +70,146 @@ pub(super) struct SidebarAnim {
     owner: Owner,
 }
 
+fn set_cached_width(sig: Signal<f32>, next: f32) {
+    let prev = sig.get_untracked();
+    let endpoint = next == SIDEBAR_COLLAPSED_WIDTH || next == SIDEBAR_WIDTH;
+    if (endpoint && prev != next) || (!endpoint && (next - prev).abs() >= 0.5) {
+        sig.set(next);
+    }
+}
+
 fn set_cached_f32(sig: Signal<f32>, next: f32) {
     let prev = sig.get_untracked();
     if (next - prev).abs() >= 0.005 || (next == 0. && prev != 0.) || (next == 1. && prev != 1.) {
         sig.set(next);
+    }
+}
+
+/// Per-page projections of the service snapshot. The global `rev` bumped for
+/// every shell change used to rebuild the mounted page body even when the
+/// change touched none of its inputs (DNS edits while on Home, library
+/// refreshes while on Test, ...). The shell instead bumps a page-local
+/// revision only when that page's projection changes; a fresh mount always
+/// reads the current snapshot itself, so pages not on screen need no bump.
+/// Fields mirror exactly what each page body reads from `session::status()`
+/// at build time (plus `groups_rev` where it reads `session::groups()`).
+#[derive(Clone, PartialEq)]
+struct HomePageSnapshot {
+    phase: Phase,
+    network: clashlite::network::Mode,
+    proxy_owner: Option<clashlite::network::ProxyOwner>,
+    proxy_authorizing: bool,
+    tun_authorizing: bool,
+    recovery: bool,
+    error: Option<String>,
+    network_error: Option<String>,
+    available: bool,
+    yaml_empty: bool,
+    mode: clashlite::proxy::ProxyMode,
+    endpoint: String,
+    http_port: Option<u16>,
+    proxy_started_at: u64,
+    delay_node: Option<String>,
+    delay_group: Option<String>,
+    bandwidth_running: bool,
+    restart_exhausted: bool,
+    dashboard: clashlite::preferences::Dashboard,
+    mixed_port: Option<std::num::NonZeroU16>,
+    groups_rev: u64,
+    library: clashlite::service::Library,
+}
+
+impl HomePageSnapshot {
+    fn from_status(status: &clashlite::service::Status, groups_rev: u64) -> Self {
+        Self {
+            phase: status.phase,
+            network: status.network,
+            proxy_owner: status.system_proxy.as_ref().map(|p| p.owner),
+            proxy_authorizing: status.proxy_authorizing,
+            tun_authorizing: status.tun_authorizing,
+            recovery: status.recovery,
+            error: status.error.clone(),
+            network_error: status.network_error.clone(),
+            available: status.available,
+            yaml_empty: status.yaml.is_empty(),
+            mode: status.mode,
+            endpoint: status.endpoint.clone(),
+            http_port: status.http_port,
+            proxy_started_at: status.proxy_started_at,
+            delay_node: status.delay_node.clone(),
+            delay_group: status.delay_group.clone(),
+            bandwidth_running: status.bandwidth.running,
+            restart_exhausted: status.restart_exhausted,
+            dashboard: status.prefs.dashboard,
+            mixed_port: status.prefs.mixed_port,
+            groups_rev,
+            library: (*status.library).clone(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct FilesPageSnapshot {
+    phase: Phase,
+    library: clashlite::service::Library,
+}
+
+impl FilesPageSnapshot {
+    fn from_status(status: &clashlite::service::Status) -> Self {
+        Self {
+            phase: status.phase,
+            library: (*status.library).clone(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct RulesPageSnapshot {
+    phase: Phase,
+    groups_rev: u64,
+    library: clashlite::service::Library,
+}
+
+impl RulesPageSnapshot {
+    fn from_status(status: &clashlite::service::Status, groups_rev: u64) -> Self {
+        Self {
+            phase: status.phase,
+            groups_rev,
+            library: (*status.library).clone(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct TestPageSnapshot {
+    phase: Phase,
+    recovery: bool,
+    network: clashlite::network::Mode,
+    http_port: Option<u16>,
+    testing: bool,
+    bandwidth: clashlite::bandwidth::Report,
+    version: String,
+    error: Option<String>,
+    network_error: Option<String>,
+    system_proxy: Option<clashlite::network::SystemProxy>,
+    repair: Option<clashlite::service::RepairReport>,
+}
+
+impl TestPageSnapshot {
+    fn from_status(status: &clashlite::service::Status) -> Self {
+        Self {
+            phase: status.phase,
+            recovery: status.recovery,
+            network: status.network,
+            http_port: status.http_port,
+            testing: status.testing(),
+            bandwidth: (*status.bandwidth).clone(),
+            version: status.version.clone(),
+            error: status.error.clone(),
+            network_error: status.network_error.clone(),
+            system_proxy: status.system_proxy.clone(),
+            repair: status.repair.clone(),
+        }
     }
 }
 
@@ -100,8 +236,18 @@ impl SidebarAnim {
         }
     }
 
+    // NSH e89cf5ff `animated_value`/`bind_opacity` cannot drive this
+    // animation natively: `AnimationProp` (nsh-core animation/ops.rs) covers
+    // opacity/colors/transform/sticky/canvas/component slots only -- there is
+    // no width/height/left/top binding, and the rail width, the status
+    // stack's layout closures (sidebar_status), and the OS window resize
+    // (`set_bounds`) all need Rust-side values per frame. Reversing from the
+    // current width (generation-guarded loop) is also exactly what the
+    // manual loop provides. So the loop stays, but sub-0.5DIP width updates
+    // no longer publish: endpoints always publish exactly, and the derived
+    // opacities already cache at 0.005 via `set_cached_f32`.
     fn set_rail_width(self, width: f32) {
-        self.rail_width.set(width);
+        set_cached_width(self.rail_width, width);
         let next_op = ((width - 86.) / 56.).clamp(0., 1.);
         set_cached_f32(self.label_opacity, next_op);
         let p = super::sidebar_status::expand_progress(width);
@@ -205,6 +351,7 @@ impl SidebarAnim {
 fn header_actions(
     current: Page,
     rev: Signal<u64>,
+    files_rev: Signal<u64>,
     section: Signal<Option<features::Tab>>,
     inputs: Inputs,
 ) -> AnyElement {
@@ -237,7 +384,7 @@ fn header_actions(
                 .child(text(t().shell.edit_cards).font_weight(FontWeight::MEDIUM))
                 .into_element()
         }
-        Page::Files => pages::library::header_controls(inputs, rev, section).into_element(),
+        Page::Files => pages::library::header_controls(inputs, files_rev, section).into_element(),
         Page::Links => pages::links::header_controls(inputs, rev).into_element(),
         _ => view().into_element(),
     }
@@ -247,6 +394,7 @@ fn full_page_header(
     sections: [Signal<Option<features::Tab>>; 2],
     page: Signal<Page>,
     rev: Signal<u64>,
+    files_rev: Signal<u64>,
     inputs: Inputs,
 ) -> impl IntoElement {
     dynamic(move || {
@@ -310,7 +458,15 @@ fn full_page_header(
                 matches!(current, Page::Home | Page::Proxy | Page::Links)
                     || (matches!(current, Page::Files | Page::Settings)
                         && active_section.get().is_none()),
-                |v| v.child(header_actions(current, rev, active_section, inputs)),
+                |v| {
+                    v.child(header_actions(
+                        current,
+                        rev,
+                        files_rev,
+                        active_section,
+                        inputs,
+                    ))
+                },
             );
         let header = row.into_element();
         view()
@@ -331,6 +487,108 @@ pub(super) fn shell(
     inputs: Inputs,
 ) -> impl IntoElement {
     let links_running = pages::links::running(rev);
+    let home_rev = signal(0u64);
+    let files_rev = signal(0u64);
+    let rules_rev = signal(0u64);
+    let test_rev = signal(0u64);
+    let last_home = stored(HomePageSnapshot::from_status(
+        &session::status(),
+        session::groups_rev(),
+    ));
+    let last_files = stored(FilesPageSnapshot::from_status(&session::status()));
+    let last_rules = stored(RulesPageSnapshot::from_status(
+        &session::status(),
+        session::groups_rev(),
+    ));
+    let last_test = stored(TestPageSnapshot::from_status(&session::status()));
+    // Re-seed the active page's baseline projection whenever navigation switches
+    // pages: the fresh page mount already read the latest snapshot, so the first
+    // unrelated `rev` bump after navigating must not compare against a stale one.
+    effect(move || {
+        let current = page.get();
+        let status = session::status();
+        let groups_rev = session::groups_rev();
+        match current {
+            Page::Home => {
+                last_home.replace(HomePageSnapshot::from_status(&status, groups_rev));
+            }
+            Page::Files => {
+                last_files.replace(FilesPageSnapshot::from_status(&status));
+            }
+            Page::Rules => {
+                last_rules.replace(RulesPageSnapshot::from_status(&status, groups_rev));
+            }
+            Page::Test => {
+                last_test.replace(TestPageSnapshot::from_status(&status));
+            }
+            _ => {}
+        }
+    });
+    effect(move || {
+        let _ = rev.get();
+        let status = session::status();
+        let groups_rev = session::groups_rev();
+        let current = page.get_untracked();
+        match current {
+            Page::Home => {
+                let next = HomePageSnapshot::from_status(&status, groups_rev);
+                let changed = last_home.with(|prev| {
+                    if *prev != next {
+                        *prev = next;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    home_rev.set(home_rev.get_untracked().wrapping_add(1));
+                }
+            }
+            Page::Files => {
+                let next = FilesPageSnapshot::from_status(&status);
+                let changed = last_files.with(|prev| {
+                    if *prev != next {
+                        *prev = next;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    files_rev.set(files_rev.get_untracked().wrapping_add(1));
+                }
+            }
+            Page::Rules => {
+                let next = RulesPageSnapshot::from_status(&status, groups_rev);
+                let changed = last_rules.with(|prev| {
+                    if *prev != next {
+                        *prev = next;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    rules_rev.set(rules_rev.get_untracked().wrapping_add(1));
+                }
+            }
+            Page::Test => {
+                let next = TestPageSnapshot::from_status(&status);
+                let changed = last_test.with(|prev| {
+                    if *prev != next {
+                        *prev = next;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    test_rev.set(test_rev.get_untracked().wrapping_add(1));
+                }
+            }
+            _ => {}
+        }
+    });
     let _ = &open;
     effect(move || {
         let _ = inputs.home_tick.get();
@@ -502,6 +760,14 @@ pub(super) fn shell(
                         let _ = inputs.proxy_rev.get();
                     } else if current == Page::Links {
                         links_running.get();
+                    } else if current == Page::Home {
+                        let _ = home_rev.get();
+                    } else if current == Page::Files {
+                        let _ = files_rev.get();
+                    } else if current == Page::Rules {
+                        let _ = rules_rev.get();
+                    } else if current == Page::Test {
+                        let _ = test_rev.get();
                     } else if (current != Page::Settings || sections[1].get().is_some())
                         && current != Page::Logs
                     {
@@ -581,7 +847,7 @@ pub(super) fn shell(
             .border_l_1()
             .border_color(edge())
             .rounded_tl(px(14.))
-            .child(full_page_header(sections, page, rev, inputs))
+            .child(full_page_header(sections, page, rev, files_rev, inputs))
             .child(view().flex_1().child(make_body_frame()));
         // Keep the background independent of traffic samples. Replacing a
         // window-sized leaf forces Direct2D to invalidate the entire window.
@@ -1185,7 +1451,190 @@ mod tests {
         anim.set_rail_width(86.);
         assert_eq!(anim.label_opacity.get_untracked(), 0.);
 
+        // Sub-pixel rail widths must not each wake rail-width subscribers:
+        // a 0.25 DIP sweep over the 110 DIP range is 441 calls but should
+        // publish at most ~220 distinct widths (0.5 DIP cache, endpoints exact).
+        let mut published = 0usize;
+        let mut prev = f32::NEG_INFINITY;
+        let mut step = 0;
+        while step <= 440 {
+            anim.set_rail_width(66. + step as f32 * 0.25);
+            let now = anim.rail_width.get_untracked();
+            if now != prev {
+                published += 1;
+                prev = now;
+            }
+            step += 1;
+        }
+        assert_eq!(anim.rail_width.get_untracked(), SIDEBAR_WIDTH);
+        assert!(
+            published <= 221,
+            "rail_width published {published} distinct values for 441 sweep calls (want <=221)"
+        );
+        eprintln!("sidebar rail_width sweep: 441 calls -> {published} published values");
+
         text("sidebar-anim-ok")
+    }
+
+    #[component]
+    fn PageRevProbe() -> impl IntoElement {
+        let mut inputs = Inputs::new();
+        let page_s = signal(Page::Home);
+        inputs.page = page_s;
+        let page = page_s;
+        let rev = signal(0u64);
+        let collapsed = signal(false);
+        let open = signal(true);
+        let bump = move || rev.set(rev.get_untracked().wrapping_add(1));
+        let bump_real = move || {
+            let mut state = session::status().as_ref().clone();
+            match page.get_untracked() {
+                Page::Test => {
+                    state.phase = Phase::Running;
+                    state.network = clashlite::network::Mode::Tun;
+                    state.http_port = if state.http_port.is_some() {
+                        None
+                    } else {
+                        Some(7890)
+                    };
+                }
+                Page::Files => {
+                    state.library.cards.push(clashlite::subscriptions::Card {
+                        draft: None,
+                        missing_targets: vec![],
+                        id: 991,
+                        name: "revprobe-card".into(),
+                        origin: "revprobe.yaml".into(),
+                        local: None,
+                        active: false,
+                        updated: 0,
+                        remote: false,
+                        nodes: None,
+                        usage: None,
+                        routes: Default::default(),
+                        interval: None,
+                        via: Default::default(),
+                        user_agent: None,
+                        timeout_secs: None,
+                    });
+                }
+                Page::Rules => {
+                    state.library.cards.push(clashlite::subscriptions::Card {
+                        draft: None,
+                        missing_targets: vec!["revprobe-missing".into()],
+                        id: 992,
+                        name: "revprobe-rules".into(),
+                        origin: "revprobe-rules.yaml".into(),
+                        local: None,
+                        active: true,
+                        updated: 0,
+                        remote: false,
+                        nodes: None,
+                        usage: None,
+                        routes: Default::default(),
+                        interval: None,
+                        via: Default::default(),
+                        user_agent: None,
+                        timeout_secs: None,
+                    });
+                }
+                _ => {
+                    state.phase = Phase::Idle;
+                    state.library.busy = !state.library.busy;
+                }
+            }
+            session::note_status(state);
+            bump();
+        };
+        let mut col = view()
+            .flex_1()
+            .child(shell(open, page, rev, collapsed, inputs))
+            .child(
+                button()
+                    .test_id("bump-rev")
+                    .on_press(bump)
+                    .child(text("bump-rev")),
+            )
+            .child(
+                button()
+                    .test_id("real-rev")
+                    .on_press(bump_real)
+                    .child(text("real-rev")),
+            );
+        for (id, target) in [
+            ("home", Page::Home),
+            ("files", Page::Files),
+            ("rules", Page::Rules),
+            ("test", Page::Test),
+        ] {
+            col = col.child(
+                button()
+                    .test_id(&format!("goto-{id}"))
+                    .on_press(move || page.set(target))
+                    .child(text(format!("goto-{id}"))),
+            );
+        }
+        col
+    }
+
+    #[test]
+    fn narrowed_page_revs_ignore_unrelated_rev_but_follow_real_changes() {
+        let _session = crate::ui::tests::preview_session();
+        let original = session::status();
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PageRevProbe>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(1450.), px(840.)))
+            .unwrap();
+        let mut unrelated_mounts = 0u64;
+        let mut real_mounts = 0u64;
+        for (page_id, target, real_text) in [
+            ("home-scroll", "goto-home", t().phase.processing.to_string()),
+            ("files-scroll", "goto-files", "revprobe-card".to_string()),
+            (
+                "rules-scroll",
+                "goto-rules",
+                format!("{} revprobe-missing", t().subscription.missing_targets),
+            ),
+            (
+                "test-scroll",
+                "goto-test",
+                t().probes.route_proxy.to_string(),
+            ),
+        ] {
+            app.press(&format!("id:{target}")).unwrap();
+            app.wait_for(&format!("id:{page_id}")).unwrap();
+            let before = app.work_counts().unwrap();
+            for _ in 0..3 {
+                app.press("id:bump-rev").unwrap();
+                app.wait_for(&format!("id:{page_id}")).unwrap();
+            }
+            let after_unrelated = app.work_counts().unwrap();
+            let page_unrelated = after_unrelated.mount_items - before.mount_items;
+            unrelated_mounts += page_unrelated;
+            app.press("id:real-rev").unwrap();
+            app.wait_for(&real_text).unwrap();
+            let after_real = app.work_counts().unwrap();
+            let page_real = after_real.mount_items - after_unrelated.mount_items;
+            real_mounts += page_real;
+            assert!(
+                page_real > 0,
+                "real change on {page_id} mounted {page_real} items (want >0)"
+            );
+            eprintln!(
+                "page {page_id}: unrelated_3bumps mount_items={page_unrelated} layouts={} real mount_items={page_real} layouts={}",
+                after_unrelated.layouts - before.layouts,
+                after_real.layouts - after_unrelated.layouts,
+            );
+        }
+        session::note_status(original.as_ref().clone());
+        eprintln!("total unrelated mount_items={unrelated_mounts} real mount_items={real_mounts}");
+        assert_eq!(
+            unrelated_mounts, 0,
+            "unrelated rev bumps mounted {unrelated_mounts} items on narrowed pages (want 0)"
+        );
     }
 
     #[test]

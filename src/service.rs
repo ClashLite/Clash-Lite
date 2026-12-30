@@ -22,7 +22,7 @@ mod status;
 mod store;
 use repair::RepairOps;
 pub use repair::{RepairBlock, RepairPlan, RepairReport};
-pub use status::{Action, GeoRequest, GeoState, Message, Phase, Status};
+pub use status::{Action, GeoRequest, GeoState, Library, Message, Phase, Status};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
