@@ -8,7 +8,7 @@
 
 #[cfg(target_os = "macos")]
 use clashlite::{
-    DEV_DIR, cli, delay_cache, features, mac_agent_tray, mac_lite, network, platform, service,
+    cli, delay_cache, features, mac_agent_tray, mac_lite, network, platform, portable, service,
     session,
 };
 
@@ -29,18 +29,17 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let dir = std::env::var_os("CLASH_LITE_DATA_DIR")
-        .map(PathBuf::from)
-        .or(opts.data_dir)
-        .unwrap_or_else(|| {
-            dirs::data_local_dir()
-                .expect("local data")
-                .join(if opts.dev_host {
-                    DEV_DIR
-                } else {
-                    "app.clashlite.desktop/core"
-                })
-        });
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+    let local_data = dirs::data_local_dir().expect("local data");
+    let dir = portable::resolve_data_dir(
+        std::env::var_os("CLASH_LITE_DATA_DIR").map(PathBuf::from),
+        opts.data_dir,
+        opts.dev_host,
+        exe_dir.as_deref(),
+        &local_data,
+    );
     if opts.proxy_guard {
         network::guard_main(&dir);
         return;

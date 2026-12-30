@@ -53,7 +53,6 @@ fn main() {
         dev,
         exe_dir.as_deref(),
         &local_data,
-        cfg!(windows),
     );
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if opts.proxy_guard {

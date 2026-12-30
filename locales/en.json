@@ -739,14 +739,7 @@
       "keywords": "kill switch protection encrypted doh dot keyring keychain subscription link"
     },
     "folders": {
-      "title": "Data & storage",
-      "portable": "Store data in app folder",
-      "portable_hint": "Keep profiles and settings in the data folder next to the executable for portable use. Current: {path}",
-      "portable_readonly": "Application folder is not writable; portable storage cannot be enabled.",
-      "portable_enable_confirm": "Current settings and profiles will be copied to the data folder next to the executable and Clash Lite will restart.",
-      "portable_disable_confirm": "Data will be copied back to the user profile folder and Clash Lite will restart. The previous data folder will be kept as a backup.",
-      "portable_apply": "Migrate & restart",
-      "portable_failed": "Failed to switch data directory. Existing data was not modified."
+      "title": "Data & storage"
     },
     "dns": {
       "custom": "Custom DNS",
