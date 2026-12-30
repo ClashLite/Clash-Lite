@@ -22,7 +22,7 @@ thread_local! {
         Option<async_channel::Receiver<Result<String, String>>>,
     > = const { RefCell::new(None) };
     static SCENE_CACHE: RefCell<HashMap<(String, u32, u32), Bitmap>> =
-        const { RefCell::new(HashMap::new()) };
+        RefCell::new(HashMap::new());
 }
 
 const THEME_LIGHT_SVG: &str = include_str!("../../../assets/settings/theme-light.svg");
