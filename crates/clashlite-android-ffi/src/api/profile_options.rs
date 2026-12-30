@@ -167,9 +167,10 @@ pub(super) fn handle(s: &Status, version: u64, id: &str, command: Command) -> Re
             Ok(json!({"rows":rows}))
         }
         _ if s.library.busy => Err("busy"),
-        write => Ok(send(Message::Subscription(operation(
-            c, pos, count, version, write,
-        )?))),
+        write => Ok(send(Message::MobileCatalog(
+            version,
+            operation(c, pos, count, version, write)?,
+        ))),
     }
 }
 

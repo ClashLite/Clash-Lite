@@ -26,12 +26,12 @@ import java.text.DateFormat
 import java.util.Date
 
 private data class ProfileRow(
-    val id: String, val name: String, val active: Boolean, val remote: Boolean,
+    val revision: Long, val id: String, val name: String, val active: Boolean, val remote: Boolean,
     val count: Int?, val updated: Long, val quota: ProfileQuota?, val interval: Int, val outcome: String, val enhanced: Boolean, val missing: Int
 ) {
     companion object {
-        fun read(row: JSONObject): ProfileRow {
-            return ProfileRow(row.text("id"), row.text("name"), row.optBoolean("active"),
+        fun read(row: JSONObject, revision: Long): ProfileRow {
+            return ProfileRow(revision, row.text("id"), row.text("name"), row.optBoolean("active"),
                 row.optBoolean("remote"), if (row.isNull("nodes")) null else row.getInt("nodes"),
                 row.optLong("updated"), ProfileQuota.read(row), row.optInt("interval"), row.text("outcome"), row.optBoolean("enhanced"), row.optInt("missing"))
         }
@@ -42,14 +42,14 @@ private data class ProfileRow(
 internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, clearShare: () -> Unit) {
     val state = client.state
     val context = LocalContext.current
-    var rows by remember { mutableStateOf<List<ProfileRow>>(emptyList()) }
+    var rows by remember(client.generation) { mutableStateOf<List<ProfileRow>>(emptyList()) }
     var requested by remember { mutableIntStateOf(1) }
-    val batch = remember { BatchSelection() }
+    val batch = remember(client.generation) { BatchSelection() }
     var global by remember { mutableStateOf(false) }
-    var removed by remember { mutableStateOf("") }
+    var removed by remember(client.generation) { mutableStateOf<RemovedProfile?>(null) }
     var dialog by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<ProfileRow?>(null) }
+    var editing by remember(client.generation) { mutableStateOf<ProfileRow?>(null) }
     var document by remember { mutableStateOf<Pick?>(null) }
     var confirmation by remember { mutableStateOf<Pick?>(null) }
     var initial by remember { mutableStateOf("") }
@@ -87,31 +87,36 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         try { client.importDocument(context, target)?.let { draft(it) } }
         finally { document = null; importing = false }
     }
-    LaunchedEffect(client.ready, state.results, state.id, state.count, state.busy, requested) {
+    LaunchedEffect(client.ready, client.generation, state.results, state.id, state.count, state.busy,
+        state.removalTicket, requested) {
         if (!client.ready) return@LaunchedEffect
         val next = mutableListOf<ProfileRow>()
         for (i in 0 until requested) {
             val result = client.request("profiles", "offset" to next.size) ?: return@LaunchedEffect
+            // A refresh or an undo may finish between pages. Never combine rows
+            // or removal actions from two different catalog snapshots.
+            if (result.optLong("revision", -1) != state.results ||
+                result.optLong("removal_ticket") != state.removalTicket) return@LaunchedEffect
             if (i == 0) {
-                batch.read(result, state.busy)
-                removed = result.text("removed")
+                if (batch.read(result, state.busy)) client.problem(context.getString(R.string.profile_stale))
+                removed = RemovedProfile(result.text("removed"), state.removalTicket)
             }
             val chunk = result.array("rows").objects()
-            next.addAll(chunk.map(ProfileRow::read))
+            next.addAll(chunk.map { ProfileRow.read(it, state.results) })
             if (chunk.isEmpty() || next.size >= result.optInt("count")) break
         }
         rows = next.distinctBy { it.id }
         batch.ids = batch.ids.filter { id -> rows.any { it.id == id } }
     }
 
-    val busy = state.busy || importing
+    val busy = state.busy || importing || (rows.isNotEmpty() && rows.first().revision != state.results)
     PageHeader(Page.Profiles) {
         if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         if (batch.choosing) IconTool(R.drawable.ic_cancel_01, tr(R.string.cancel)) { batch.reset() }
         else if (!busy) {
             IconTool(R.drawable.ic_code, tr(R.string.enhance_global)) { global = true }
             if (state.count > 1) IconTool(R.drawable.ic_list, tr(R.string.mobile_batch)) { batch.choosing = true }
-            if (batch.remote > 1) IconTool(R.drawable.ic_refresh, tr(R.string.update_all)) { client.send("update_all") }
+            if (batch.remote > 1) IconTool(R.drawable.ic_refresh, tr(R.string.update_all)) { client.send("update_all", "revision" to batch.revision) }
         }
     }
     val canUpdate = batch.ids.isNotEmpty() && batch.ids.all { id -> rows.any { it.id == id && it.remote } }
@@ -129,13 +134,15 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         }
         IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
     }
-    if (removed.isNotBlank() && !batch.choosing) UndoRemoval(client, removed, busy) { removed = "" }
+    removed?.takeIf { !batch.choosing && client.ready && it.matches(state.removalTicket) }?.let {
+        UndoRemoval(client, it, busy)
+    }
     if (rows.isEmpty()) {
         EmptyHint(tr(if (busy || state.count > 0) R.string.mobile_loading else R.string.mobile_no_profile),
             Modifier.fillMaxSize().padding(bottom = bottom))
     } else Feed(bottom) {
         if (batch.failed > 0 && !busy && !batch.choosing) item("retry") {
-            LiteTool({ client.send("retry_failed") }, Modifier.fillMaxWidth(), tone = Tone.Accent) {
+            LiteTool({ client.send("retry_failed", "revision" to batch.revision) }, Modifier.fillMaxWidth(), tone = Tone.Accent) {
                 Text(tr(R.string.mobile_batch_retry, batch.failed))
             }
         }
@@ -269,11 +276,24 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
     var name by remember { mutableStateOf(row.name) }
     var reveal by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
+    if (row.revision != client.state.results && panel == null && !enhance && !nodeCopy) {
+        val stale = tr(R.string.profile_stale)
+        LaunchedEffect(row.revision) {
+            client.problem(stale)
+            close()
+        }
+        return
+    }
+    StartedEffect(row.id) {
+        { reveal = false; link = "" }
+    }
     LaunchedEffect(reveal, client.ready) {
         link = ""
         if (reveal && client.ready) {
             val result = client.request("reveal_link", "id" to row.id)
-            if (result != null) link = result.text("link") else reveal = false
+            if (reveal && result != null && client.state.results == row.revision) {
+                link = result.text("link")
+            } else reveal = false
         } else reveal = false
     }
     fun show(target: ProfilePanel) {
@@ -282,15 +302,15 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
         panel = target
     }
     fun run(op: String, vararg fields: Pair<String, String>) {
-        client.send(op, "id" to row.id, *fields, onAccepted = close)
+        client.send(op, "id" to row.id, "revision" to row.revision, *fields, onAccepted = close)
     }
     when {
         panel != null -> ProfileEditor(client, row.id, row.name, requireNotNull(panel), close)
         enhance -> EnhanceSheet(client, row.id, row.name, close)
         nodeCopy -> NodeEditor(client, DraftSource(row.id, row.name), close)
-        history -> ProfileHistory(client, row.id, row.name, close)
-        copy -> CopyProfile(client, row.id, row.name, null, close)
-        interval -> EditInterval(client, row.id, row.interval, close)
+        history -> ProfileHistory(client, row.id, row.name, row.revision, close)
+        copy -> CopyProfile(client, row.id, row.name, null, row.revision, close)
+        interval -> EditInterval(client, row.id, row.interval, row.revision, close)
         remove -> LiteDialog(tr(R.string.confirm_delete), close) {
             Text(row.name, fontWeight = FontWeight.SemiBold)
             Caption(tr(when {
@@ -300,7 +320,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             }))
             DialogFooter {
                 LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({ run("remove") }, tone = Tone.Danger) { Text(tr(R.string.remove)) }
+                LiteAction({ run("remove") }, enabled = client.ready && !client.state.busy, tone = Tone.Danger) { Text(tr(R.string.remove)) }
             }
         }
         rename -> LiteDialog(tr(R.string.rename_profile), close) {
@@ -308,7 +328,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             DialogFooter {
                 LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
                 LiteAction({ run("rename", "name" to name.trim()) },
-                    enabled = name.isNotBlank() && name.trim() != row.name) { Text(tr(R.string.save)) }
+                    enabled = client.ready && !client.state.busy && name.isNotBlank() && name.trim() != row.name) { Text(tr(R.string.save)) }
             }
         }
         else -> LiteSheet(row.name, close, secure = reveal) {

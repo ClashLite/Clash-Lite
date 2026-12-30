@@ -1809,6 +1809,7 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(names(&s), [("two".to_owned(), true)]);
     assert_eq!(s.library.removed.as_deref(), Some("one"));
+    let original_ticket = s.library.removal_ticket.unwrap();
     // The cache outlives the removal while it can be undone.
     assert!(kept.is_file());
 
@@ -1838,8 +1839,10 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     .unwrap();
     assert!(until(&vrx).is_err());
 
-    svc.send(Message::Subscription(Operation::UndoRemove))
-        .unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        s.library.removal_ticket.unwrap(),
+    )))
+    .unwrap();
     let (s, result) = settled(&rx);
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -1850,8 +1853,10 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     assert_eq!(s.yaml, "one");
 
     // Nothing is left to put back.
-    svc.send(Message::Subscription(Operation::UndoRemove))
-        .unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        original_ticket,
+    )))
+    .unwrap();
     let (s, result) = settled(&rx);
     assert_eq!(result.unwrap_err(), t().subscription.nothing_to_undo);
     assert_eq!(names(&s).len(), 2);
@@ -1863,9 +1868,37 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     assert!(result.is_ok());
     assert_eq!(s.library.removed.as_deref(), Some("one"));
     assert!(kept.is_file());
-    svc.send(Message::DismissRemoval).unwrap();
+    let again = s.library.removal_ticket.unwrap();
+    assert_ne!(original_ticket, again);
+    svc.send(Message::DismissRemoval(original_ticket)).unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        original_ticket,
+    )))
+    .unwrap();
+    let (s, result) = settled(&rx);
+    assert_eq!(result.unwrap_err(), t().subscription.nothing_to_undo);
+    assert_eq!(s.library.removal_ticket, Some(again));
+    assert!(kept.is_file());
+
+    // A directory in place of the saved catalog deterministically refuses
+    // the atomic replace, even on hosts that ignore read-only file attributes.
+    let path = dir.path().join("files.json");
+    let previous = dir.path().join("saved.json");
+    std::fs::rename(&path, &previous).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    svc.send(Message::DismissRemoval(again)).unwrap();
+    let failed = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(failed.save_failed);
+    assert_eq!(failed.library.removal_ticket, Some(again));
+    assert_eq!(failed.library.removed.as_deref(), Some("one"));
+    assert!(kept.is_file());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&previous, &path).unwrap();
+    svc.send(Message::DismissRemoval(again)).unwrap();
     let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(s.library.removed.is_none());
+    assert!(s.library.removal_ticket.is_none());
+    assert!(!s.save_failed);
     assert!(!kept.exists());
     svc.send(Message::Quit).unwrap();
     wait.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1945,8 +1978,10 @@ fn an_undo_that_cannot_read_the_card_back_deletes_nothing() {
     // Something outside the app spoiled the cache while the strip was showing.
     std::fs::write(&kept, [0xff, 0xfe, 0xfd]).unwrap();
 
-    svc.send(Message::Subscription(Operation::UndoRemove))
-        .unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        s.library.removal_ticket.unwrap(),
+    )))
+    .unwrap();
     let (s, result) = settled(&rx);
     assert_eq!(result.unwrap_err(), t().subscription.utf8);
     assert_eq!(enabled(&s), ["two"]);
@@ -1955,9 +1990,12 @@ fn an_undo_that_cannot_read_the_card_back_deletes_nothing() {
     assert!(versions.join("kept.yaml").is_file());
 
     // Closing the strip is the one deliberate end, and it still cleans up.
-    svc.send(Message::DismissRemoval).unwrap();
+    svc.send(Message::DismissRemoval(s.library.removal_ticket.unwrap()))
+        .unwrap();
     let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(s.library.removed.is_none());
+    assert!(s.library.removal_ticket.is_none());
+    assert!(!s.save_failed);
     assert!(!kept.exists());
     assert!(!versions.exists());
     svc.send(Message::Quit).unwrap();

@@ -18,23 +18,29 @@ import java.util.Date
 
 private data class Version(val id: String, val time: Long, val count: Int?, val kind: String)
 
+internal data class RemovedProfile(val name: String, val ticket: Long) {
+    fun matches(current: Long) = name.isNotBlank() && ticket > 0L && current == ticket
+}
+
 @Composable
-internal fun UndoRemoval(client: ServiceClient, name: String, busy: Boolean, dismiss: () -> Unit) {
+internal fun UndoRemoval(client: ServiceClient, item: RemovedProfile, busy: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(tr(R.string.mobile_removed, name), Modifier.weight(1f), maxLines = 1,
+        Text(tr(R.string.mobile_removed, item.name), Modifier.weight(1f), maxLines = 1,
             overflow = TextOverflow.Ellipsis, color = palette.onSurfaceVariant, fontSize = 14.sp)
-        LiteTool({ client.send("undo_remove", "removed" to name) }, enabled = !busy, tone = Tone.Accent) {
+        LiteTool({ client.send("undo_remove", "ticket" to item.ticket) }, enabled = !busy, tone = Tone.Accent) {
             Text(tr(R.string.undo))
         }
         IconTool(R.drawable.ic_cancel_01, tr(R.string.mobile_undo_dismiss), !busy) {
-            client.send("dismiss_removal", "removed" to name, onAccepted = dismiss)
+            // Keep the action available until the service confirms persistence.
+            client.send("dismiss_removal", "ticket" to item.ticket)
         }
     }
 }
 
 @Composable
-internal fun CopyProfile(client: ServiceClient, id: String, title: String, version: String?, close: () -> Unit) {
+internal fun CopyProfile(client: ServiceClient, id: String, title: String,
+    version: String?, revision: Long, close: () -> Unit) {
     val initial = tr(R.string.mobile_copy_title, title)
     var name by remember { mutableStateOf(initial) }
     var pending by remember { mutableStateOf(false) }
@@ -47,7 +53,8 @@ internal fun CopyProfile(client: ServiceClient, id: String, title: String, versi
             LiteAction({
                 pending = true
                 scope.launch {
-                    if (client.request("copy_profile", "id" to id, "name" to name.trim(), "version" to version) != null)
+                    if (client.request("copy_profile", "id" to id, "name" to name.trim(),
+                            "version" to version, "revision" to revision) != null)
                         close()
                     else pending = false
                 }
@@ -59,7 +66,7 @@ internal fun CopyProfile(client: ServiceClient, id: String, title: String, versi
 }
 
 @Composable
-internal fun ProfileHistory(client: ServiceClient, id: String, title: String, close: () -> Unit) {
+internal fun ProfileHistory(client: ServiceClient, id: String, title: String, revision: Long, close: () -> Unit) {
     val locale = LocalConfiguration.current.locales[0]
     val formatter = remember(locale) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
@@ -74,6 +81,7 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, cl
         if (!client.ready) return@LaunchedEffect
         loading = true
         val response = client.request("profile_history", "id" to id)
+            ?.takeIf { it.optLong("revision", -1) == revision }
         error = response == null
         versions = response?.array("rows")?.objects()?.map {
             Version(it.text("id"), it.optLong("at").takeIf { time -> time > 0 } ?: it.optLong("saved"),
@@ -86,7 +94,7 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, cl
     when {
         preview && version != null -> DocumentSheet(client, id, formatter.format(Date(version.time * 1000)),
             DocumentKind.History(version.id)) { preview = false }
-        copy && version != null -> CopyProfile(client, id, title, version.id, close)
+        copy && version != null -> CopyProfile(client, id, title, version.id, revision, close)
         version != null -> LiteDialog(tr(R.string.restore), { selected = null }) {
             Text(formatter.format(Date(version.time * 1000)), fontWeight = FontWeight.SemiBold)
             LiteTool({ preview = true }, Modifier.fillMaxWidth(), enabled = client.ready && !client.state.busy,
@@ -95,7 +103,8 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, cl
             DialogFooter {
                 LiteTool({ copy = true }, tone = Tone.Secondary) { Text(tr(R.string.mobile_copy_profile)) }
                 LiteAction({
-                    client.send("restore_version", "id" to id, "version" to version.id, onAccepted = close)
+                    client.send("restore_version", "id" to id, "version" to version.id,
+                        "revision" to revision, onAccepted = close)
                 }, enabled = client.ready && !client.state.busy) { Text(tr(R.string.restore)) }
             }
         }

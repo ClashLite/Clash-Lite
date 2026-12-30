@@ -113,7 +113,7 @@ pub enum Operation {
     Remove(u64),
     /// Puts back the card removed last, at its old position and without taking over
     /// a configuration the user enabled in the meantime.
-    UndoRemove,
+    UndoRemove(u64),
     /// Makes a kept earlier version of a card its current content, as a new version.
     RestoreVersion {
         id: u64,
@@ -1191,6 +1191,7 @@ impl Catalog {
                 // Only the latest removal can be undone.
                 self.close_removal();
                 self.removed = Some(Box::new(RemovedCard {
+                    ticket: RemovedCard::next_ticket(),
                     index: i,
                     profile,
                     was_active,
@@ -1263,7 +1264,7 @@ impl Catalog {
                 return Ok(self);
             }
             // Undo goes through `undo_remove`, which alone knows the kept card.
-            UndoRemove => return Err(t().subscription.nothing_to_undo.into()),
+            UndoRemove(_) => return Err(t().subscription.nothing_to_undo.into()),
             Import(s) => (None, s.normalize()?, None),
             RestoreVersion { id, version } => {
                 let i = self.index(id)?;
@@ -2597,6 +2598,21 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
     fn live_library() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
+        // The desktop defaults may offer network takeover. Keep this catalog
+        // regression entirely in a disposable, local-listener-only instance.
+        let mut initial = Files::default();
+        initial.prefs.startup_proxy = false;
+        initial.prefs.startup_tun = false;
+        initial.prefs.startup_running = false;
+        initial.prefs.auto_update_check = false;
+        initial.prefs.auto_restart = false;
+        initial.prefs.allow_lan = false;
+        initial.prefs.geo_days = 0;
+        fs::write(
+            root.join("files.json"),
+            serde_json::to_vec(&initial).unwrap(),
+        )
+        .unwrap();
         let exe = PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
         let file = root.join("local.yaml");
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2778,7 +2794,10 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
         // The card removed before it is kept, with its cache, until it can no longer be
         // undone; coming back it is the enabled configuration again.
         assert_eq!(fs::read_dir(root.join("profiles")).unwrap().count(), 2);
-        let s = op(Operation::UndoRemove, true);
+        let s = op(
+            Operation::UndoRemove(s.library.removal_ticket.unwrap()),
+            true,
+        );
         assert_eq!(
             s.library.result.as_ref().unwrap().as_deref().unwrap(),
             t().service.subscription_undone

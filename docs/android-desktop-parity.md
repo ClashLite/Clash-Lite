@@ -10,15 +10,15 @@
 | --- | --- | --- | --- |
 | [x] | M07、M09 | `Import`、`Paste` | 文件、分享、二维码、链接经确认进入同一订阅服务。大文件从系统选择器流式写入私有目录 |
 | [x] | M07 | `Update`、`UpdateAll`、`UpdateMany` | 手动、批量及只重试失败项。取消走 `Message::CancelUpdates`，定时刷新由服务调度 |
-| [x] | M07 | `Merge`、`Select`、`Remove`、`UndoRemove` | 合并重名节点、订阅切换、删除与撤销。已用两个合成源在本机核对 |
+| [x] | M07 | `Merge`、`Select`、`Remove`、`UndoRemove` | 合并重名节点、订阅切换、删除与撤销。按删除编号核对同名订阅、重复删除和写入失败，服务清理文件前必须先保存 |
 | [x] | M07、M10 | `RestoreVersion`、`SaveVersionAs`、`SaveLocalCopy` | 版本使用实际摘要，远程订阅可复制为本地文件。原始链接默认遮蔽 |
 | [x] | M07 | `SaveLocal`、`SaveDraftAs` | 文档按页读写，使用原文摘要防止覆盖并发修改。复用桌面换行、差异、校验、历史和回退逻辑 |
-| [x] | M07、M10 | `Reorder`、`Patch`、`Edit` | 订阅顺序、补丁、名称与更新参数走 `profile_options`，不在 Kotlin 处理 YAML |
+| [x] | M07、M10 | `Reorder`、`Patch`、`Edit` | 订阅顺序、补丁、名称与更新参数走 `profile_options`。核对[代理更新、实际出口和冷启动](android-compose-qa.md#订阅编辑撤销与冷启动) |
 | [x] | M01、M02 | `Route`、`Site`、`Retarget`、`ConvertSiteToApp` | 应用、网站与原规则选择同一套目标。应用使用包名。仅接管名单在系统 VPN 层独立生效 |
 | [x] | M01、M10、M13 | `Custom`、`Smart`、`RefreshSmart` | 自建分组、链式代理与智能分流走路由服务。按国内、回国、原规则分别核对 |
 | [x] | M11、M13 | `Refresh`、`Mode`、`Select`、`Unpin` | 读取组、模式切换、手选和取消固定。自动选择与负载均衡属于代理组，和全局、规则、直连分开 |
 | [x] | M04、M13 | `Delay`、`NodeDelay`、`CancelDelay`、`ToggleFavorite` | 组测速、单节点测速、取消与收藏。界面分页，结果来自共享服务 |
-| [x] | M07、M13 | `Providers`、`UpdateProvider` | 经 `session::providers`、`session::update_provider` 间接发给内核。手机分别验证节点源和规则集 |
+| [x] | M07、M13 | `Providers`、`UpdateProvider` | 由 `session::provider_view`、`session::begin_provider_update` 发给内核。手机节点源与规则集提示仍待复核 |
 | [x] | M07、M10 | `ReadVersion`、`RenderConfig` | 历史版本与当前配置只读预览。当前订阅在内核停止时也可生成预览 |
 | [x] | M10 | `StageBackup`、`RestoreBundle`、`Feature` | 共享归档、WebDAV 与迁移。文件出入采用系统文档授权，不暴露桌面目录操作 |
 | [x] | M04、M15 | `Bandwidth`、`Connections`、`CloseConnections` | 共享流量测试和连接管理。日志保留来源、级别、暂停帧、查询和导出。诊断另做脱敏 |

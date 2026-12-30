@@ -355,7 +355,7 @@ fn mobile_enhance() {
     select(other);
     round_trip(port, &direct, &b, 93);
     let rev = call(json!({"op":"status"}))["results"].clone();
-    call(json!({"op":"update","id":other}));
+    call(json!({"op":"update","revision":common::revision(),"id":other}));
     serve(&remote, &config("Remote", &a, &b), 19);
     let after = until("remote refresh without creation", |s| {
         s["results"] != rev && s["busy"] == false && s["phase"] == "running"

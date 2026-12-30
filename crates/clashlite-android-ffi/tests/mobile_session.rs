@@ -24,7 +24,7 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
     call(json!({"op":"import","text":config("Proxy",a,b)}));
     let first = until("import A", |s| s["count"] == 1 && s["busy"] == false)["active"].clone();
     assert!(first.is_string());
-    call(json!({"op":"rename","id":first,"name":"qa-plateau"}));
+    call(json!({"op":"rename","revision":common::revision(),"id":first,"name":"qa-plateau"}));
     until("rename", |s| {
         s["profile"] == "qa-plateau" && s["busy"] == false
     });
@@ -48,11 +48,11 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
         before["usage"],
         json!({"download":80,"upload":10,"expire":2090000000_u64,"total":1024})
     );
-    call(json!({"op":"set_interval","id":other,"minutes":120}));
+    call(json!({"op":"set_interval","revision":common::revision(),"id":other,"minutes":120}));
     until("schedule", |s| {
         s["busy"] == false && remote_row()["interval"] == 120
     });
-    call(json!({"op":"update_many","ids":[other]}));
+    call(json!({"op":"update_many","revision":common::revision(),"ids":[other]}));
     serve(&source, "proxies: [\n", 1000);
     until("reject malformed update", |s| {
         s["busy"] == false && remote_row()["outcome"] == "failed"
@@ -61,7 +61,7 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
     assert_eq!(failed["usage"], before["usage"]);
     assert_eq!(failed["quota"], before["quota"]);
     assert_eq!(failed["nodes"], 2);
-    call(json!({"op":"retry_failed"}));
+    call(json!({"op":"retry_failed","revision":common::revision()}));
     serve(&source, &second, 120);
     until("retry", |s| {
         s["busy"] == false && remote_row()["usage"]["download"] == 120

@@ -17,6 +17,8 @@ pub struct Library {
     /// Name of the card removed last while the service can still put it back.
     #[serde(default)]
     pub removed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_ticket: Option<u64>,
 }
 /// Serialized in lowercase, as the earlier string values were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +209,7 @@ impl Status {
                     .profiles
                     .removed_card()
                     .map(|kept| kept.name().to_owned()),
+                removal_ticket: files.profiles.removed_card().map(|kept| kept.ticket),
                 ..Default::default()
             }),
             phase: Phase::Idle,
@@ -264,7 +267,7 @@ pub enum Message {
         tx: async_channel::Sender<Result<String, String>>,
     },
     /// Ends the undo window of the last removal from its strip.
-    DismissRemoval,
+    DismissRemoval(u64),
     #[serde(skip)]
     RenderConfig(async_channel::Sender<Result<String, String>>),
     QuickRepair,
@@ -274,6 +277,12 @@ pub enum Message {
     Connections(u64),
     CloseConnections(Option<String>),
     Subscription(Operation),
+    /// In-process confirmations are bound to the catalog revision visible
+    /// when the mobile panel opened.
+    #[serde(skip)]
+    MobileCatalog(u64, Operation),
+    #[serde(skip)]
+    MobileCancelUpdates(u64),
     /// Stops the running batch refresh after the download in flight.
     CancelUpdates,
     Feature(crate::features::common::FeatureCommand),

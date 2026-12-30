@@ -467,29 +467,34 @@ pub(in crate::ui) fn files_layout(
             ),
         ))
         // The card removed last can be put back until the next change replaces content.
-        .when_some(s.library.removed.clone(), |v, name| {
-            v.child(card(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .test_id("library-removed")
-                    .child(text(f.removed_line(&name)))
-                    .child(subtle(f.removed_hint))
-                    .child(view().flex_1())
-                    .child(
-                        action(f.undo_remove, ready, move || submit(Operation::UndoRemove))
+        .when_some(
+            s.library.removed.clone().zip(s.library.removal_ticket),
+            |v, (name, ticket)| {
+                v.child(card(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .test_id("library-removed")
+                        .child(text(f.removed_line(&name)))
+                        .child(subtle(f.removed_hint))
+                        .child(view().flex_1())
+                        .child(
+                            action(f.undo_remove, ready, move || {
+                                submit(Operation::UndoRemove(ticket))
+                            })
                             .test_id("library-undo-remove"),
-                    )
-                    .child(
-                        action(t().common.close, true, move || {
-                            session::send(Message::DismissRemoval)
-                        })
-                        .test_id("library-removed-dismiss"),
-                    ),
-            ))
-        })
+                        )
+                        .child(
+                            action(t().common.close, ready, move || {
+                                session::send(Message::DismissRemoval(ticket))
+                            })
+                            .test_id("library-removed-dismiss"),
+                        ),
+                ))
+            },
+        )
         // Every item of the last batch stays listed here until the next operation.
         .when_some(
             s.library.updates.as_ref().filter(|_| !s.library.busy),

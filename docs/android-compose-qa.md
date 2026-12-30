@@ -134,6 +134,10 @@
 | [x] | M13 · 重名订阅切换 | `m13-same-red.log`、`m13-probes-green4.log` 至 `green6`、`m13-same-queue1.log` | 先复现旧页面的选择直接改变新订阅的同名节点和回包。修复后命令入口和后台队列均核对订阅。三次复测和单独的过期队列验证通过 |
 | [ ] | M07、M13 · 真机同名来源 | 两个同名来源分别挂在节点和规则入口，使用合成代理和可切换的本地 HTTP 响应 | 操作中只允许对应一行显示加载。503 后分组刷新不报成功，清空规则集应展示 0 和分流风险，恢复有效内容后核对两路真实回包。切订阅后旧结果不能弹出 |
 | [x] | M04、M07、M13 · 节点回归 | Windows x64，`suite-mobile7.log`、`suite-mobile7q.log`、`gate-22.log`、`dev52.log` | 16 组 55 项本机测试通过，加入队列订阅检查后再跑 11 组移动服务均通过。共享库 521、桌面 231、移动接口 90、JVM 129 通过。ARM64 Dev `0e56e521`，Lint 0 错误、19 警告。未装机 |
+| [x] | M07、M09 · 编辑与同名撤销 | `m07-options-red1.log`、`m07-options-red2.log`、`m07-options-rev-red1.log`、`m07-options-reopen1.log` | 复现同名误撤销、旧按钮关闭新撤销和改名后仍能旧确认删除。修复后按编号与列表版本拒绝，核对 11 种旧操作，回包 155–163 及全新服务进程 |
+| [x] | M07 · 撤销存储 | `m07-removal-store1.log`、`m07-desktop-catalog2.log` | 20 项共享服务、存储和回执测试通过，临时目录模拟提交失败，修复后重试通过。桌面真实内核订阅库另测 1 项，含最后一份订阅删除后的停机 |
+| [ ] | M07、M09 · 真机复测 | 两个同名合成订阅、一个本地副本 | 前后台遮蔽、相机和相册、编辑与排序、不同批次取消、锁屏更新和重开。用两个 QA 应用验证选择和回包 |
+| [x] | M07、M09 · 订阅回归 | Windows x64，`suite-mobile8.log`、`suite-mobile8p.log`、`gate-23.log`、`dev54.log` | 17 组 56 项通过，补一项桌面订阅库用例后，订阅组 15 项通过，共 57 项去重用例。库 521、桌面 231、FFI 90、JVM 131 项通过。ARM64 Dev `4d756e66` 编译及协议检查通过，未在手机上验收 |
 | [ ] | M04、M09 · 手机执行 | 核对手机单测不改当前出口、带宽消耗提示、取消与失败重试，图片选择器和系统剪贴板须走人工触发入口。相机权限和镜头由机主在场时另验 | 不访问用户剪贴板或相册，不在无人时开启相机 |
 | [ ] | M10 · 手机执行 | 从订阅标题及订阅菜单打开两个作用域，用合成配置在 Android 子进程预览并生成副本。检查真实文档选择器与回环 WebDAV 恢复 | 不使用个人凭据，不接入生产服务器 |
 | [ ] | M01、M10、M15 · 真机 | 在 Dev 页面修正目标，分别用系统选择器导出诊断和 JSON，取消后重新选择、恢复及重开核对 | 需使用合成订阅，不能仅以构建或 JVM 单测代替 |
@@ -217,7 +221,7 @@ python -B scripts/android_recheck.py --concord .local/p0-core/concord.exe
 | `--suite nodes` | M04、M13 | 分组、链、固定与自动、全局、批量测速、跳过组外节点、下载取消与实际出口 |
 | `--suite recovery` | M16、M19 | 仅结束用例创建的临时 Concord，检查重启、关闭重启、达到重试上限和手动重启 |
 | `--suite migration` | M07、M10、M18、R03 | 旧版历史、重复订阅、失败重试、备份导入及下载续传 |
-| `--suite service` | M07、M10–M16、M19 | 分进程运行 Android JSON 入口，读取真实回包、保存文件和服务快照。使用隔离目录、合成数据与本机回环 |
+| `--suite service` | M04、M07、M09–M16、M19 | 分进程运行 Android JSON 入口，读取真实回包、保存文件和服务快照。使用隔离目录、合成数据与本机回环 |
 
 未指定分组时逐个执行以上清单。脚本核对内核、两份 Geo 摘要及每个指定测试的名称和完成数。缺少用例、只匹配到零项、忽略、失败均返回非零。不会启动 ADB、系统 VPN 或系统代理。Android 的授权、实际包名和机型行为另验，不以 Windows 回环代替。
 
@@ -277,6 +281,10 @@ cargo test --locked -p clashlite-android-ffi --test mobile_providers -- mobile_p
 if ($LASTEXITCODE) { throw "mobile_providers" }
 cargo test --locked -p clashlite-android-ffi --test mobile_probes -- mobile_probes --ignored --exact --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw "mobile_probes" }
+cargo test --locked -p clashlite-android-ffi --test mobile_options -- mobile_options --ignored --exact --test-threads=1 --nocapture
+if ($LASTEXITCODE) { throw "mobile_options" }
+cargo test --locked -p clashlite --lib -- subscriptions::tests::live_library --ignored --exact --test-threads=1
+if ($LASTEXITCODE) { throw "live_library" }
 cargo test --locked -p clashlite --lib -- subscriptions::tests::live_android_import_survives_picked_cache_removal --exact --ignored
 if ($LASTEXITCODE) { throw "picked document" }
 cargo test --locked -p clashlite-android-ffi --test mobile_library -- --ignored --test-threads=1 --nocapture
@@ -299,6 +307,22 @@ if ($LASTEXITCODE) { throw "mobile_library" }
 | 129、130 | 关闭智能分流 | B / B |
 | 131–133 | [分组改名、批量导入、排序、撤销排序](../crates/clashlite-android-ffi/tests/mobile_routing/edits.rs) | A → B，仅 B，A → B。校验首跳只能转发给合成的 B，非法第二跳和错误第三行不保存 |
 | 135、134 | 网站引用阻止删除。解除后删除入口分组，最后移除备用规则 | 删除确认影响 1 条规则和 1 条链。先仅 B，再回到原订阅 A。静态预览与真实出口一致 |
+
+#### 订阅编辑、撤销与冷启动
+
+[订阅编辑](../crates/clashlite-android-ffi/tests/mobile_options.rs)在 Windows 用 Android 命令读写两份本机 HTTP 订阅和一份本地副本。原始链接只在明确请求显示和二维码时读取。列表检查不含地址路径、自定义请求头和补丁。把二维码矩阵加静区后按 5 像素一格还原灰度图，调用共享识别器解回实际合成地址。相册、剪贴板、相机和后台遮蔽需用手机复测。
+
+| 回包标记 | 操作 | 判据 |
+| --- | --- | --- |
+| 155、156 | 保存更新方式、5 秒超时、请求头、包含和排除词、重命名。更新时记录请求头 | 新名称及成员数与实际出口一致。过滤掉全部节点的修改失败，旧名称、请求头和 1,440 分钟间隔仍在 |
+| 157、158、159 | 确认 YAML 覆写、引用不存在的出口、清空覆写 | 切到第二个节点，错误输入不破坏已生效的覆写，清空后回到第一个节点 |
+| 160 | 置顶、上移、下移、重复来源、本地副本 | 活动订阅与出口不变，失效确认、重复链接和本地副本的远程操作被拒绝 |
+| 161、162 | 改为经当前代理更新，使用 120 秒超时，再以返回 HTML 的链接替换 | 代理实际收到 CONNECT 和订阅请求，目标监听器没有直连。HTML 替换失败时保留旧地址、策略和实际出口。停机后指定代理的刷新不退回直连 |
+| 163 | 原服务退出，[新进程](../crates/clashlite-android-ffi/tests/mobile_options/reopen.rs)只加载同一临时目录 | 未重新导入。核对更新设置、收藏、测速配置和选中成员。新进程开启本地监听，原进程向它发包，指定节点双向各校对 512 字节 |
+
+- 一条删除只对应一个撤销编号。两份同名订阅连续删除、恢复同一份后再删，旧编号均不可恢复或关闭新记录。共享服务测试用临时目录阻止落盘，保存失败时保留文件和撤销入口。排除故障后重试成功才清理。
+- 列表版本变化后，旧编辑、删除、间隔、刷新、批量、取消、重试、合并、恢复和复制均被拒绝。直接投递已失效的服务队列操作，确认不修改订阅。
+- [后台与历史](../crates/clashlite-android-ffi/tests/mobile_library.rs)单独跑实际的一分钟定时器、只重试失败项、用量保留、取消、合并、历史另存与还原。手机锁屏、服务被系统终止和系统文档选择器单独记录。
 
 #### 来源更新与节点测速
 

@@ -265,19 +265,21 @@ enum Call {
         id: String,
     },
     RestoreVersion {
+        revision: u64,
         id: String,
         version: String,
     },
     CopyProfile {
+        revision: u64,
         id: String,
         version: Option<String>,
         name: String,
     },
     UndoRemove {
-        removed: String,
+        ticket: u64,
     },
     DismissRemoval {
-        removed: String,
+        ticket: u64,
     },
     RevealLink {
         id: String,
@@ -286,29 +288,41 @@ enum Call {
         id: String,
     },
     Rename {
+        revision: u64,
         id: String,
         name: String,
     },
     Remove {
+        revision: u64,
         id: String,
     },
     Update {
+        revision: u64,
         id: String,
     },
     SetInterval {
+        revision: u64,
         id: String,
         minutes: Option<u32>,
     },
     Merge {
+        revision: u64,
         name: String,
         ids: Vec<String>,
     },
     UpdateMany {
+        revision: u64,
         ids: Vec<String>,
     },
-    RetryFailed {},
-    UpdateAll {},
-    CancelUpdates {},
+    RetryFailed {
+        revision: u64,
+    },
+    UpdateAll {
+        revision: u64,
+    },
+    CancelUpdates {
+        revision: u64,
+    },
     Connect {},
     Stop {},
     Refresh {},
@@ -852,11 +866,31 @@ fn startup_guard(state: Option<LegacyLoad>, call: &Call) -> Result<()> {
 fn dispatch(call: Call) -> Result<Value> {
     let (s, library_version) = session::library_view();
     startup_guard(s.legacy_load, &call)?;
+    let base = match &call {
+        Call::RestoreVersion { revision, .. }
+        | Call::CopyProfile { revision, .. }
+        | Call::Remove { revision, .. }
+        | Call::Rename { revision, .. }
+        | Call::SetInterval { revision, .. }
+        | Call::Merge { revision, .. }
+        | Call::UpdateMany { revision, .. }
+        | Call::Update { revision, .. }
+        | Call::RetryFailed { revision, .. }
+        | Call::UpdateAll { revision, .. }
+        | Call::CancelUpdates { revision, .. } => Some(*revision),
+        _ => None,
+    };
+    if base.is_some_and(|expected| expected != library_version) {
+        return Err("profile");
+    }
     let subscription = |op| {
         if s.library.busy {
             return Err("busy");
         }
-        Ok(send(Message::Subscription(op)))
+        Ok(send(match base {
+            Some(revision) => Message::MobileCatalog(revision, op),
+            None => Message::Subscription(op),
+        }))
     };
     let for_profile = |id, request| Ok(send(Message::ProfileProxy(id, request)));
     let proxy = |op| {
@@ -917,6 +951,7 @@ fn dispatch(call: Call) -> Result<Value> {
             summary["providers_rev"] = session::providers_rev().into();
             summary["rules_rev"] = session::rules_rev().into();
             summary["results"] = library_version.into();
+            summary["removal_ticket"] = s.library.removal_ticket.into();
             summary["last_ok"] =
                 json!(!s.save_failed && s.library.result.as_ref().is_some_and(|r| r.is_ok()));
             put_notice(&mut summary, session::take_toast_event());
@@ -1165,7 +1200,9 @@ fn dispatch(call: Call) -> Result<Value> {
                 super::profiles::row(c, batch)
             });
             page["remote"] = s.library.cards.iter().filter(|c| c.remote).count().into();
+            page["revision"] = library_version.into();
             page["removed"] = json!(s.library.removed);
+            page["removal_ticket"] = s.library.removal_ticket.into();
             page["batch"] = batch.is_some().into();
             page["cancelling"] = s.library.cancelling.into();
             page["refreshing"] = json!(s.library.refreshing.map(|id| id.to_string()));
@@ -1328,14 +1365,18 @@ fn dispatch(call: Call) -> Result<Value> {
         }
         Call::ProfileHistory { id } => {
             let id = card(&s, &id)?.id;
-            Ok(super::profiles::versions(&super::profiles::history(id)?))
+            let mut versions = super::profiles::versions(&super::profiles::history(id)?);
+            versions["revision"] = library_version.into();
+            Ok(versions)
         }
-        Call::RestoreVersion { id, version } => {
+        Call::RestoreVersion { id, version, .. } => {
             let id = card(&s, &id)?.id;
             super::profiles::check_version(&super::profiles::history(id)?, &version)?;
             subscription(Operation::RestoreVersion { id, version })
         }
-        Call::CopyProfile { id, version, name } => {
+        Call::CopyProfile {
+            id, version, name, ..
+        } => {
             let id = card(&s, &id)?.id;
             let name = super::profiles::copy_name(&name)?;
             let op = if let Some(version) = version {
@@ -1346,36 +1387,32 @@ fn dispatch(call: Call) -> Result<Value> {
             };
             subscription(op)
         }
-        Call::UndoRemove { removed } => {
-            if s.library.removed.as_deref() != Some(&removed) {
-                return Err("profile");
-            }
-            subscription(Operation::UndoRemove)
+        Call::UndoRemove { ticket } | Call::DismissRemoval { ticket }
+            if ticket == 0 || s.library.removal_ticket != Some(ticket) =>
+        {
+            Err("profile")
         }
-        Call::DismissRemoval { removed } => {
-            if s.library.busy || s.library.removed.as_deref() != Some(&removed) {
-                return Err("profile");
-            }
-            Ok(send(Message::DismissRemoval))
-        }
+        Call::UndoRemove { ticket } => subscription(Operation::UndoRemove(ticket)),
+        Call::DismissRemoval { .. } if s.library.busy => Err("busy"),
+        Call::DismissRemoval { ticket } => Ok(send(Message::DismissRemoval(ticket))),
         Call::SelectProfile { id } => subscription(Operation::Select(card(&s, &id)?.id)),
-        Call::Remove { id } => subscription(Operation::Remove(card(&s, &id)?.id)),
-        Call::Update { id } => subscription(Operation::Update(card(&s, &id)?.id)),
-        Call::Rename { id, name } => {
+        Call::Remove { id, .. } => subscription(Operation::Remove(card(&s, &id)?.id)),
+        Call::Update { id, .. } => subscription(Operation::Update(card(&s, &id)?.id)),
+        Call::Rename { id, name, .. } => {
             let c = card(&s, &id)?;
             subscription(super::profiles::edit(c, &name, c.interval)?)
         }
-        Call::SetInterval { id, minutes } => {
+        Call::SetInterval { id, minutes, .. } => {
             let c = card(&s, &id)?;
             if !c.remote {
                 return Err("profile");
             }
             subscription(super::profiles::edit(c, &c.name, minutes)?)
         }
-        Call::UpdateMany { ids } => {
+        Call::UpdateMany { ids, .. } => {
             subscription(Operation::UpdateMany(super::profiles::ids(&s, ids, true)?))
         }
-        Call::Merge { name, ids } => {
+        Call::Merge { name, ids, .. } => {
             if ids.len() < 2 {
                 return Err("invalid");
             }
@@ -1384,17 +1421,17 @@ fn dispatch(call: Call) -> Result<Value> {
                 ids: super::profiles::ids(&s, ids, false)?,
             })
         }
-        Call::RetryFailed {} => {
+        Call::RetryFailed { .. } => {
             let batch = s.library.updates.as_ref().ok_or("profile")?;
             let ids = batch.failed.iter().map(|(id, _)| id.to_string()).collect();
             subscription(Operation::UpdateMany(super::profiles::ids(&s, ids, true)?))
         }
-        Call::UpdateAll {} => subscription(Operation::UpdateAll),
-        Call::CancelUpdates {} => {
+        Call::UpdateAll { .. } => subscription(Operation::UpdateAll),
+        Call::CancelUpdates { .. } => {
             if !s.library.busy || s.library.updates.is_none() || s.library.cancelling {
                 return Err("busy");
             }
-            Ok(send(Message::CancelUpdates))
+            Ok(send(Message::MobileCancelUpdates(library_version)))
         }
         Call::Connect {} => {
             if s.network.tun() || !commands::can_toggle(&s, "tun", false) {

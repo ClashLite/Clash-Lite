@@ -25,11 +25,23 @@ internal class BatchSelection {
     var failed by mutableIntStateOf(0)
     var remote by mutableIntStateOf(0)
 
-    fun read(data: JSONObject, busy: Boolean) {
+    var revision by mutableLongStateOf(-1L)
+        private set
+
+    fun moveTo(next: Long): Boolean {
+        val changed = choosing && revision >= 0 && revision != next
+        if (changed) reset()
+        revision = next
+        return changed
+    }
+
+    fun read(data: JSONObject, busy: Boolean): Boolean {
+        val changed = moveTo(data.optLong("revision", -1L))
         updating = busy && data.optBoolean("batch")
         if (!updating || data.optBoolean("cancelling")) cancelling = data.optBoolean("cancelling")
         failed = data.optInt("failed")
         remote = data.optInt("remote")
+        return changed
     }
 
     fun reset() { choosing = false; ids = emptyList(); merging = false }
@@ -45,7 +57,7 @@ internal fun BatchBar(client: ServiceClient, batch: BatchSelection, canUpdate: B
             Text(quantityText(R.plurals.mobile_selection, batch.ids.size), Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             LiteTool({
-                client.send("update_many", "ids" to JSONArray(batch.ids)) { batch.reset() }
+                client.send("update_many", "revision" to batch.revision, "ids" to JSONArray(batch.ids)) { batch.reset() }
             }, enabled = !busy && canUpdate) { Text(tr(R.string.update)) }
             LiteAction({ batch.merging = true }, enabled = !busy && batch.ids.size >= 2) {
                 Text(tr(R.string.mobile_batch_merge))
@@ -55,7 +67,7 @@ internal fun BatchBar(client: ServiceClient, batch: BatchSelection, canUpdate: B
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr(if (batch.cancelling) R.string.mobile_batch_cancel else R.string.mobile_batch_refresh), Modifier.weight(1f))
             LiteTool({
-                client.send("cancel_updates") { batch.cancelling = true }
+                client.send("cancel_updates", "revision" to batch.revision) { batch.cancelling = true }
             }, enabled = !batch.cancelling) { Text(tr(R.string.cancel)) }
         }
     }
@@ -68,7 +80,8 @@ internal fun BatchBar(client: ServiceClient, batch: BatchSelection, canUpdate: B
             DialogFooter {
                 LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
                 LiteAction({
-                    client.send("merge", "ids" to JSONArray(batch.ids), "name" to name.trim()) { batch.reset() }
+                    client.send("merge", "revision" to batch.revision,
+                        "ids" to JSONArray(batch.ids), "name" to name.trim()) { batch.reset() }
                 }, enabled = !busy && name.isNotBlank()) { Text(tr(R.string.mobile_batch_merge)) }
             }
         }
@@ -76,7 +89,7 @@ internal fun BatchBar(client: ServiceClient, batch: BatchSelection, canUpdate: B
 }
 
 @Composable
-internal fun EditInterval(client: ServiceClient, id: String, initial: Int, close: () -> Unit) {
+internal fun EditInterval(client: ServiceClient, id: String, initial: Int, revision: Long, close: () -> Unit) {
     var value by remember { mutableStateOf(initial.takeIf { it > 0 }?.toString().orEmpty()) }
     val minutes = value.toIntOrNull()
     val valid = value.isBlank() || (minutes != null && minutes in 1..10080)
@@ -86,7 +99,8 @@ internal fun EditInterval(client: ServiceClient, id: String, initial: Int, close
             if (valid) palette.onSurfaceVariant else palette.error)
         DialogFooter {
             LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({ client.send("set_interval", "id" to id, "minutes" to minutes, onAccepted = close) },
+            LiteAction({ client.send("set_interval", "id" to id, "minutes" to minutes,
+                "revision" to revision, onAccepted = close) },
                 enabled = valid && !client.state.busy && (minutes ?: 0) != initial) { Text(tr(R.string.save)) }
         }
     }

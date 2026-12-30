@@ -51,11 +51,15 @@ pub(super) enum UndoStart {
 pub(super) fn start_undo(
     pending: &mut Option<mpsc::Receiver<Prepared>>,
     profiles: &Catalog,
+    ticket: u64,
 ) -> UndoStart {
     if pending.is_some() {
         return UndoStart::Busy;
     }
-    let Some(kept) = profiles.removed_card() else {
+    let Some(kept) = profiles
+        .removed_card()
+        .filter(|kept| ticket != 0 && kept.ticket == ticket)
+    else {
         return UndoStart::Empty;
     };
     let reclaim = undo_reclaim(kept.was_active(), profiles.active_id(), kept.fallback());
@@ -218,7 +222,7 @@ mod tests {
     #[test]
     fn busy_undo_is_rejected_before_the_empty_check() {
         let (mut pending, _tx) = busy_pending();
-        let start = start_undo(&mut pending, &Catalog::default());
+        let start = start_undo(&mut pending, &Catalog::default(), 1);
         assert!(matches!(start, UndoStart::Busy));
         assert!(pending.is_some());
     }
@@ -226,7 +230,7 @@ mod tests {
     #[test]
     fn idle_undo_without_a_removed_card_is_empty() {
         let mut pending = None;
-        let start = start_undo(&mut pending, &Catalog::default());
+        let start = start_undo(&mut pending, &Catalog::default(), 1);
         assert!(matches!(start, UndoStart::Empty));
         assert!(pending.is_none());
     }

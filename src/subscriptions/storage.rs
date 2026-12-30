@@ -14,6 +14,10 @@ use crate::i18n::t;
 /// files survive a restart inside the undo window and are discarded on the next load.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RemovedCard {
+    /// A specific undo window, independent of the visible name and of profile
+    /// IDs that survive an undo and a second deletion. Never restored from disk.
+    #[serde(skip)]
+    pub(crate) ticket: u64,
     pub(super) index: usize,
     pub(super) profile: Profile,
     pub(super) was_active: bool,
@@ -22,6 +26,21 @@ pub struct RemovedCard {
 }
 
 impl RemovedCard {
+    pub(super) fn next_ticket() -> u64 {
+        use std::sync::{
+            LazyLock,
+            atomic::{AtomicU64, Ordering},
+        };
+        static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| {
+            let start = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros() as u64;
+            AtomicU64::new(start.max(1))
+        });
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Whether the card was the enabled configuration when it was removed.
     pub(crate) fn was_active(&self) -> bool {
         self.was_active
@@ -250,6 +269,13 @@ impl Catalog {
         for kept in self.superseded.drain(..) {
             kept.discard(dir);
         }
+    }
+
+    /// Only for a candidate snapshot. Remove references without deleting
+    /// files in the live catalog until persistence succeeds.
+    pub(crate) fn omit_removals(&mut self) {
+        self.removed = None;
+        self.superseded.clear();
     }
 
     /// Ends the undo window recorded by an earlier run, which has no strip to show it.

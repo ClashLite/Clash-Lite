@@ -27,6 +27,9 @@ impl LocalService {
         files.prefs.geo_days = 0;
         files.prefs.mixed_port = port.try_into().ok();
         fs::write(data.join("files.json"), serde_json::to_vec(&files).unwrap()).unwrap();
+        Self::open(data)
+    }
+    pub fn open(data: &Path) -> Self {
         let exe = std::env::var_os("CLASHLITE_TEST_EXE").expect("set CLASHLITE_TEST_EXE");
         delay_cache::init(data);
         session::install(data.to_owned(), true, true);
@@ -60,6 +63,12 @@ pub fn call(packet: Value) -> Value {
     let value: Value = serde_json::from_str(&api::exchange(&packet.to_string())).unwrap();
     assert!(value.get("failure").is_none(), "{}: {value}", packet["op"]);
     value
+}
+
+/// Read the catalog generation a fresh list or confirmation is based on.
+#[allow(dead_code)]
+pub fn revision() -> Value {
+    call(json!({"op":"status"}))["results"].clone()
 }
 
 pub fn until(step: &str, mut ready: impl FnMut(&Value) -> bool) -> Value {

@@ -1327,6 +1327,18 @@ fn serve_with_geo(
                 Message::MobileMaintenance(MobileMaintenance::Reset, _)
             );
             let msg = match msg {
+                Message::MobileCatalog(revision, _) | Message::MobileCancelUpdates(revision)
+                    if revision != crate::session::library_results() =>
+                {
+                    view.notice = Some(t().studio.stale.into());
+                    view.notice_success = Some(false);
+                    publish(&view, pending.is_some(), &updater);
+                    view.notice = None;
+                    view.notice_success = None;
+                    continue;
+                }
+                Message::MobileCatalog(_, op) => Message::Subscription(op),
+                Message::MobileCancelUpdates(_) => Message::CancelUpdates,
                 Message::MobileMaintenance(task, revision) => {
                     if pending.is_some()
                         || restoring.is_some()
@@ -1490,6 +1502,8 @@ fn serve_with_geo(
                 Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
                 Message::MobileMaintenance(..)
                 | Message::CheckProfile(_)
+                | Message::MobileCatalog(..)
+                | Message::MobileCancelUpdates(_)
                 | Message::ProfileProxy(..) => {
                     unreachable!("normalized before dispatch")
                 }
@@ -1851,11 +1865,27 @@ fn serve_with_geo(
                     );
                     continue;
                 }
-                Message::DismissRemoval => {
-                    files.profiles.discard_removed(&dir);
-                    // The saved catalog says the same as the strip: nothing to put back.
-                    let _ = persist(&path, &files);
-                    view.library.removed = None;
+                Message::DismissRemoval(ticket) => {
+                    if pending.is_some()
+                        || restoring.is_some()
+                        || ticket == 0
+                        || files
+                            .profiles
+                            .removed_card()
+                            .is_none_or(|kept| kept.ticket != ticket)
+                    {
+                        continue;
+                    }
+                    // A failed write must leave both the undo window and all its
+                    // files recoverable. Only discard the files after the commit.
+                    let mut next = files.clone();
+                    next.profiles.omit_removals();
+                    view.save_failed = persist(&path, &next).is_err();
+                    if !view.save_failed {
+                        files.profiles.discard_removed(&dir);
+                        view.library.removed = None;
+                        view.library.removal_ticket = None;
+                    }
                     publish(&view, false, &updater);
                     continue;
                 }
@@ -2189,8 +2219,8 @@ fn serve_with_geo(
                     publish(&view, pending.is_some(), &updater);
                     continue;
                 }
-                Message::Subscription(Operation::UndoRemove) => {
-                    match catalog::start_undo(&mut pending, &files.profiles) {
+                Message::Subscription(Operation::UndoRemove(ticket)) => {
+                    match catalog::start_undo(&mut pending, &files.profiles, ticket) {
                         catalog::UndoStart::Busy => continue,
                         catalog::UndoStart::Empty => {
                             view.library.result =

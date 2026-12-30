@@ -14,6 +14,31 @@ class ProfileEditorTest {
         assertTrue(ProfileForm("Local", null).valid)
     }
 
+    @Test fun removalBelongsToOneUndoWindowEvenWhenNamesMatch() {
+        val old = RemovedProfile("QA", 1001)
+        val next = RemovedProfile("QA", 1002)
+        assertFalse(old.matches(1002))
+        assertTrue(next.matches(1002))
+        assertFalse(next.matches(0))
+        assertFalse(RemovedProfile("QA", 0).matches(0))
+        assertFalse(RemovedProfile(" ", 1002).matches(1002))
+    }
+
+    @Test fun batchKeepsSelectionOnlyWhileItsCatalogIsCurrent() {
+        val batch = BatchSelection()
+        assertFalse(batch.moveTo(8))
+        batch.choosing = true
+        batch.toggle("1")
+        batch.toggle("2")
+        batch.merging = true
+        assertFalse(batch.moveTo(8))
+        assertTrue(batch.ids.size == 2 && batch.merging)
+        assertTrue(batch.moveTo(9))
+        assertFalse(batch.choosing || batch.merging)
+        assertTrue(batch.ids.isEmpty())
+        assertFalse(batch.moveTo(10))
+    }
+
     @Test fun codesMustBeSquareBoundedAndContainOnlyModules() {
         fun code(n: Int) = List(n) { "#".repeat(n) }
         assertTrue(qrCells(code(21)))

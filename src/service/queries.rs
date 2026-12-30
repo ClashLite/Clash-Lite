@@ -217,8 +217,8 @@ mod tests {
         assert_eq!(cached.rules.as_ref().map_or(0, Vec::len), 1);
 
         assert!(matches!(
-            handle(Message::DismissRemoval, &files, dir.path(), &groups),
-            Some(Message::DismissRemoval)
+            handle(Message::DismissRemoval(1), &files, dir.path(), &groups),
+            Some(Message::DismissRemoval(1))
         ));
     }
 }

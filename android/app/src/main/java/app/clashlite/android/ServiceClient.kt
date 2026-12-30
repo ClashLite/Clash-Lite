@@ -34,7 +34,8 @@ internal data class Overview(
     val sniffer: Boolean = false, val portFallback: Boolean = true, val networkEditable: Boolean = false,
     val secureDns: Boolean = false, val autoRestart: Boolean = false,
     val canRepair: Boolean = false, val canReset: Boolean = false,
-    val legacyRetry: Long = 0L, val legacyHistoryFailed: Boolean = false
+    val legacyRetry: Long = 0L, val legacyHistoryFailed: Boolean = false,
+    val removalTicket: Long = 0L
 ) {
     // Connecting is the initial Rust session, before the first library snapshot.
     val available get() = phase == "idle" || phase == "starting" || phase == "running"
@@ -344,7 +345,8 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             secureDns = obj.optBoolean("secure_dns"), autoRestart = obj.optBoolean("auto_restart"),
             canRepair = obj.optBoolean("can_repair"), canReset = obj.optBoolean("can_reset"),
             networkEditable = obj.optBoolean("network_editable"), legacyRetry = obj.optLong("legacy_retry"),
-            legacyHistoryFailed = obj.optBoolean("legacy_history_failed"))
+            legacyHistoryFailed = obj.optBoolean("legacy_history_failed"),
+            removalTicket = obj.optLong("removal_ticket"))
         if (!state.needsLegacyRetry || state.legacyRetry != previous.legacyRetry) legacyRetrying = false
         statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
             ?.let { notices.value = it }

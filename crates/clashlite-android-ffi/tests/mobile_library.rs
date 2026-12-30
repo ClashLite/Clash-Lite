@@ -68,7 +68,7 @@ fn commit(packet: Value) -> Value {
 
 // A running service with no visible Activity must not rely on UI polling.
 fn hidden_schedule(feed: &TcpListener, id: &Value, doc: &str) {
-    commit(json!({"op":"set_interval","id":id,"minutes":1}));
+    commit(json!({"op":"set_interval","revision":common::revision(),"id":id,"minutes":1}));
     assert_eq!(profiles()["rows"][0]["interval"], 1);
     session::VISIBLE.store(false, Ordering::Release);
     let start = Instant::now();
@@ -99,7 +99,7 @@ fn hidden_schedule(feed: &TcpListener, id: &Value, doc: &str) {
         s["busy"] == false && profiles()["rows"][0]["nodes"] == 3
     });
     session::VISIBLE.store(true, Ordering::Release);
-    commit(json!({"op":"set_interval","id":id,"minutes":null}));
+    commit(json!({"op":"set_interval","revision":common::revision(),"id":id,"minutes":null}));
     assert!(profiles()["rows"][0]["interval"].is_null());
     session::VISIBLE.store(false, Ordering::Release);
     let start = Instant::now();
@@ -127,12 +127,12 @@ fn mobile_library() {
     let id1 = remote(&first, &original, 1);
     let id2 = remote(&second, &original, 2);
     assert_ne!(id1, id2);
-    call(json!({"op":"update_many","ids":[id1,id2]}));
+    call(json!({"op":"update_many","revision":common::revision(),"ids":[id1,id2]}));
     let mut waiting = receive(&first);
     until("in flight", |s| {
         s["busy"] == true && profiles()["batch"] == true
     });
-    call(json!({"op":"cancel_updates"}));
+    call(json!({"op":"cancel_updates","revision":common::revision()}));
     until("cancel acknowledged", |_| profiles()["cancelling"] == true);
     answer(&mut waiting, &changed);
     drop(waiting);
@@ -144,7 +144,7 @@ fn mobile_library() {
     assert_eq!(changes(&id1).as_array().unwrap().len(), 1);
     assert_eq!(changes(&id2), json!([]));
     let version = changes(&id1)[0]["id"].clone();
-    call(json!({"op":"update_all"}));
+    call(json!({"op":"update_all","revision":common::revision()}));
     serve(&first, &changed, 60);
     serve(&second, "proxies: [", 40);
     until("one failed", |s| {
@@ -154,13 +154,15 @@ fn mobile_library() {
     assert_eq!(results["rows"][0]["outcome"], "unchanged");
     assert_eq!(results["rows"][1]["outcome"], "failed");
     assert_eq!(results["rows"][1]["usage"]["download"], 20);
-    call(json!({"op":"retry_failed"}));
+    call(json!({"op":"retry_failed","revision":common::revision()}));
     serve(&second, &original, 70);
     until("retry failed only", |s| {
         s["busy"] == false && profiles()["rows"][1]["usage"]["download"] == 70
     });
     no_request(&first);
-    let merge = commit(json!({"op":"merge","ids":[id1,id2],"name":"QA merged"}));
+    let merge = commit(
+        json!({"op":"merge","revision":common::revision(),"ids":[id1,id2],"name":"QA merged"}),
+    );
     assert_eq!(merge["count"], 3);
     let rows = profiles()["rows"].clone();
     assert_eq!(rows[2]["remote"], false);
@@ -168,14 +170,15 @@ fn mobile_library() {
     assert_eq!(rows[0]["nodes"], 2);
     assert_eq!(rows[1]["nodes"], 2);
     let merged = rows[2]["id"].clone();
-    let copy =
-        commit(json!({"op":"copy_profile","id":id1,"version":version,"name":"QA restored copy"}));
+    let copy = commit(
+        json!({"op":"copy_profile","revision":common::revision(),"id":id1,"version":version,"name":"QA restored copy"}),
+    );
     assert_eq!(copy["count"], 4);
     assert_eq!(profiles()["rows"][3]["remote"], false);
-    commit(json!({"op":"remove","id":merged}));
-    let removed = profiles()["removed"].clone();
-    assert_eq!(removed, "QA merged");
-    commit(json!({"op":"undo_remove","removed":removed}));
+    commit(json!({"op":"remove","revision":common::revision(),"id":merged}));
+    let removed = profiles();
+    assert_eq!(removed["removed"], "QA merged");
+    commit(json!({"op":"undo_remove","ticket":removed["removal_ticket"]}));
     assert_eq!(profiles()["rows"][2]["id"], merged);
     eprintln!("merged 4 nodes, kept sources and recovered order");
     if call(json!({"op":"status"}))["active"] != id1 {
@@ -186,7 +189,9 @@ fn mobile_library() {
         s["phase"] == "running" && s["node"] == "qa-a"
     });
     round_trip(port, &target, &b, 71);
-    commit(json!({"op":"restore_version","id":id1,"version":version}));
+    commit(
+        json!({"op":"restore_version","revision":common::revision(),"id":id1,"version":version}),
+    );
     until("apply older version", |s| {
         s["phase"] == "running" && s["node"] == "qa-a"
     });

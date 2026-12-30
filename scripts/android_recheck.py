@@ -22,6 +22,7 @@ LOCAL = {
         "subscriptions::tests::live_batch_cancel_retry_merge_and_correct_legacy_site",
         "subscriptions::tests::live_editor_transform_patch_reset_and_reorder_keep_the_source",
         "subscriptions::tests::live_history_restore_and_local_copies",
+        "subscriptions::tests::live_library",
         "subscriptions::tests::live_missing_targets_keep_last_good_profile_and_clear_after_refresh",
         "subscriptions::tests::live_provider_headers_and_html_rejection",
         "subscriptions::tests::live_refresh_recovers_after_outage_without_losing_cached_profile",
@@ -81,6 +82,7 @@ SERVICE = {
     "mobile_enhance": "mobile_enhance",
     "mobile_nodes": "mobile_nodes",
     "mobile_library": "mobile_library",
+    "mobile_options": "mobile_options",
 }
 
 
