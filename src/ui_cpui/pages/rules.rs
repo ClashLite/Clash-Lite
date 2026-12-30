@@ -32,6 +32,31 @@ struct RulesState {
     smart_auto: bool,
     smart_apps: bool,
     smart_prefer: bool,
+    // Custom-rule / rule-set forms.
+    custom_kind: usize,
+    custom_value: String,
+    custom_target: String,
+    form_error: String,
+    set_name: String,
+    set_url: String,
+    set_behavior: usize,
+    set_format: usize,
+}
+
+fn save_custom_lists(
+    app: &CpuiApp,
+    card: &Card,
+    rules: Vec<clashlite::routing::Custom>,
+    rule_sets: Vec<clashlite::routing::RuleSet>,
+) {
+    let _ = app;
+    save(Operation::Custom {
+        id: card.id,
+        rules,
+        rule_sets,
+        groups: card.routes.groups.clone(),
+        chains: card.routes.chains.clone(),
+    });
 }
 
 thread_local! {
@@ -58,6 +83,7 @@ fn rule_kind(line: &str) -> String {
         .to_ascii_uppercase()
 }
 
+#[cfg(test)]
 fn rule_target(line: &str) -> String {
     let kind = rule_kind(line);
     let idx = if matches!(kind.as_str(), "MATCH" | "FINAL") {
@@ -90,12 +116,14 @@ fn active_card(app: &CpuiApp) -> Option<Card> {
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let r = &strings.rules;
-    let tab = with_state(|s| s.tab);
-    let tabs = [r.title, strings.custom.rules_title, strings.smart.title];
+    let tabs = [
+        r.title,
+        strings.custom.rules_title,
+        strings.custom.sets_title,
+        strings.smart.title,
+    ];
     ui.heading(strings.pages.rules.to_owned());
-    if c::segmented_bar(ui, pal, r.title, &mut with_state(|s| s.tab), &tabs) {
-        let _ = tab;
-    }
+    if c::segmented_bar(ui, pal, r.title, &mut with_state(|s| s.tab), &tabs) {}
     let tab = with_state(|s| s.tab);
 
     let Some(card) = active_card(app) else {
@@ -132,7 +160,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 
     match tab {
         1 => render_custom_entry(ui, app, pal, &card),
-        2 => render_smart(ui, app, pal, &card),
+        2 => render_sets(ui, app, pal, &card),
+        3 => render_smart(ui, app, pal, &card),
         _ => render_rule_list(ui, app, pal, &card),
     }
     let _ = Phase::Idle;
@@ -143,166 +172,294 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
     let r = &strings.rules;
     let ready = !app.status.library.busy;
 
-    // Header + add button (opens the route editor seeded from the search text).
-    c::section_header(ui, pal, r.title, None, |ui| {
-        if c::primary_action(ui, r.add, ready) {
-            let q = app.drafts.rules_search.trim().to_owned();
+    if app.status.phase == Phase::Running && app.status.mode != clashlite::proxy::ProxyMode::Rule {
+        ui.row().gap(8.0).items_center().children(|ui| {
+            ui.text(r.rule_mode_only.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.warn);
+            if c::action(ui, r.switch_rule_mode, ready) {
+                clashlite::session::send(Message::Proxy(clashlite::proxy::Request::Mode(
+                    clashlite::proxy::ProxyMode::Rule,
+                )));
+            }
+        });
+    }
+
+    // Assigned app/site routes + rule overrides (NSH tab 0 records). The
+    // local-app catalog (unset/running sections) needs a system app scan
+    // CPUI does not perform, so those filters simply match no records.
+    let q = app.drafts.rules_search.trim().to_lowercase();
+    let filter = app.drafts.rules_type.clone();
+    let mut assigned: Vec<(bool, String, String, Option<Rule>)> = Vec::new();
+    for (name, dest) in &card.routes.apps {
+        assigned.push((false, name.clone(), dest.clone(), None));
+    }
+    for (name, dest) in &card.routes.sites {
+        assigned.push((true, name.clone(), dest.clone(), None));
+    }
+    for (rule, dest) in &card.routes.overrides {
+        assigned.push((
+            false,
+            rule.process().unwrap_or_default().to_owned(),
+            dest.clone(),
+            Some(rule.clone()),
+        ));
+    }
+    let assigned: Vec<(bool, String, String, Option<Rule>)> = assigned
+        .into_iter()
+        .filter(|(_site, name, dest, rule)| {
+            matches!(filter.as_str(), "" | "assigned")
+                && (q.is_empty()
+                    || format!(
+                        "{} {name} {dest}",
+                        rule.as_ref().map_or("", |r| r.line.as_str())
+                    )
+                    .to_lowercase()
+                    .contains(&q))
+        })
+        .collect();
+    let missing: Vec<String> = card.missing_targets.clone();
+    let rows = std::rc::Rc::new(assigned);
+
+    // Pick-app file dialog result: fill the editor process name.
+    if let Some(paths) = ui
+        .file_dialog_result("rules-pick-app")
+        .map(<[std::path::PathBuf]>::to_vec)
+        && let Some(path) = paths.into_iter().next()
+    {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !name.is_empty() {
             with_state(|s| {
                 s.editor_open = true;
                 s.editor_manual = true;
-                s.editor_site = is_website(&q);
-                s.editor_process = q;
-                s.editor_target.clear();
+                s.editor_site = false;
+                s.editor_process = name;
                 s.retarget = None;
                 s.notice.clear();
             });
         }
-    });
+    }
 
-    if app.status.phase == Phase::Running && app.status.mode != clashlite::proxy::ProxyMode::Rule {
-        c::card(ui, pal, |ui| {
-            ui.row().gap(8.0).items_center().children(|ui| {
-                ui.text(r.rule_mode_only.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.warn);
-                if c::action(ui, r.switch_rule_mode, ready) {
-                    clashlite::session::send(Message::Proxy(clashlite::proxy::Request::Mode(
-                        clashlite::proxy::ProxyMode::Rule,
-                    )));
+    c::card(ui, pal, |ui| {
+        // Card header: title + add ("+") seeding the editor from the search text.
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .children(|ui| {
+                ui.text(r.title.to_owned())
+                    .text_size(tokens::TEXT_TITLE)
+                    .font_semibold()
+                    .text_color(pal.ink);
+                ui.spacer();
+                let open_editor = |ui: &mut Ui<'_>| {
+                    let q = app.drafts.rules_search.trim().to_owned();
+                    with_state(|s| {
+                        s.editor_open = true;
+                        s.editor_manual = true;
+                        s.editor_site = is_website(&q);
+                        s.editor_process = q;
+                        s.editor_target.clear();
+                        s.retarget = None;
+                        s.notice.clear();
+                    });
+                    let _ = ui;
+                };
+                match app.assets.bitmap(
+                    "plus",
+                    include_str!("../../../assets/ui/plus.svg"),
+                    32,
+                    Some(pal.ink),
+                ) {
+                    Some(bitmap) => {
+                        if ui
+                            .button(r.add.to_owned())
+                            .outline()
+                            .small()
+                            .icon(&bitmap)
+                            .icon_only()
+                            .disabled(!ready)
+                            .aria_label(r.add.to_owned())
+                            .tooltip(r.add.to_owned())
+                            .clicked()
+                        {
+                            open_editor(ui);
+                        }
+                    }
+                    None => {
+                        if c::action(ui, r.add, ready) {
+                            open_editor(ui);
+                        }
+                    }
                 }
             });
-        });
-    }
 
-    // Search + type filter chips (kinds present in the current rule list).
-    let items = clashlite::session::rules().items.clone();
-    let kinds: Vec<String> = {
-        let mut seen: Vec<String> = Vec::new();
-        for rule in &items {
-            let k = rule_kind(&rule.line);
-            if !k.is_empty() && !seen.contains(&k) {
-                seen.push(k);
-            }
-        }
-        seen
-    };
-    let q = app.drafts.rules_search.trim().to_lowercase();
-    let filter = app.drafts.rules_type.clone();
-    let mut filtered: Vec<Rule> = items
-        .iter()
-        .filter(|rule| {
-            (filter.is_empty() || rule_kind(&rule.line) == filter)
-                && (q.is_empty() || rule.line.to_lowercase().contains(&q))
-        })
-        .cloned()
-        .collect();
-    let total = filtered.len();
-    let missing: Vec<String> = card.missing_targets.clone();
-    // Keep a stable reference for rows.
-    let rows = std::rc::Rc::new(std::mem::take(&mut filtered));
-
-    c::toolbar(ui, pal, |ui| {
-        ui.row().gap(8.0).items_center().children(|ui| {
-            c::search_field(ui, pal, &mut app.drafts.rules_search, r.search);
-            if c::filter_chip(ui, pal, strings.common.all, filter.is_empty(), true) {
-                app.drafts.rules_type.clear();
-            }
-            for k in &kinds {
-                if c::filter_chip(ui, pal, k, filter == *k, true) {
-                    app.drafts.rules_type = k.clone();
+        // Toolbar: search, type dropdown, refresh, pick-app.
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .children(|ui| {
+                ui.container(Style::row().w(Sizing::Grow(1.0)))
+                    .children(|ui| {
+                        c::search_field(ui, pal, &mut app.drafts.rules_search, r.search);
+                    });
+                let filter_labels = [
+                    strings.common.all,
+                    r.assigned,
+                    r.unset,
+                    r.running,
+                    r.not_running,
+                ];
+                let filter_keys = ["", "assigned", "unset", "running", "not_running"];
+                let type_opts: Vec<(usize, String)> = filter_labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| (i, (*l).to_owned()))
+                    .collect();
+                let mut type_idx = filter_keys.iter().position(|k| *k == filter).unwrap_or(0);
+                if c::dropdown(ui, pal, r.title, &mut type_idx, &type_opts) {
+                    app.drafts.rules_type =
+                        filter_keys.get(type_idx).copied().unwrap_or("").to_owned();
                 }
-            }
-            if c::compact(ui, strings.common.refresh, ready) {
-                clashlite::session::send(Message::ReadRules);
-            }
-        });
-    });
+                if c::compact(ui, strings.common.refresh, ready) {
+                    clashlite::session::send(Message::ReadRules);
+                }
+                if c::action(ui, r.pick_app, ready) {
+                    ui.show_file_dialog(
+                        "rules-pick-app",
+                        cpui::FileDialog::open_file().title(r.pick_app_title.to_owned()),
+                    );
+                }
+            });
 
-    ui.text(format!("{}: {total}", r.title))
-        .text_size(tokens::TEXT_SMALL)
-        .text_color(pal.muted);
-    if let Some(e) = clashlite::session::error() {
-        ui.text(e)
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.warn);
-    }
+        if let Some(e) = clashlite::session::error() {
+            ui.text(e)
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.warn);
+        }
 
-    if rows.is_empty() {
-        c::card(ui, pal, |ui| {
+        if rows.is_empty() {
             ui.text(strings.common.no_records.to_owned())
                 .text_size(tokens::TEXT_SMALL)
                 .text_color(pal.muted);
-        });
-    } else {
-        let row_rules = rows.clone();
-        let card_id = card.id;
-        let missing_rc = std::rc::Rc::new(missing);
-        ui.list(rows.len())
-            .row_height(44.0)
-            .h(420.0)
-            .show(|ui: &mut Ui<'_>, row: usize| {
-                let Some(rule) = row_rules.get(row) else {
-                    return;
-                };
-                let kind = rule_kind(&rule.line);
-                let cond = rule_condition(&rule.line);
-                let target = rule_target(&rule.line);
-                let is_missing = missing_rc.contains(&target);
-                ui.container(
-                    Style::row()
-                        .w(Sizing::FILL)
-                        .h(44.0)
-                        .px(12.0)
-                        .gap(8.0)
-                        .items_center()
-                        .bg(pal.surface)
-                        .rounded(tokens::CONTROL_RADIUS)
-                        .border(1.0, pal.edge),
-                )
-                .children(|ui| {
-                    c::tag(ui, pal, &kind, pal.muted);
-                    if !cond.is_empty() {
-                        ui.text(cond)
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.ink);
-                    }
-                    ui.text("→".to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                    c::tag(
-                        ui,
-                        pal,
-                        &target,
-                        if is_missing { pal.danger } else { pal.accent },
-                    );
-                    if !rule.scope.is_empty() {
-                        ui.text(rule.scope.clone())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.muted);
-                    }
-                    ui.spacer();
-                    if c::compact(ui, r.retarget, ready) {
-                        with_state(|s| {
-                            s.editor_open = true;
-                            s.retarget = Some(rule.clone());
-                            s.editor_target = target.clone();
-                            s.editor_process.clear();
-                            s.notice.clear();
+        } else {
+            ui.text(r.assigned.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+            let row_rules = rows.clone();
+            let card_id = card.id;
+            let missing_rc = std::rc::Rc::new(missing);
+            let (_, win_h) = ui.window_size();
+            ui.list(rows.len())
+                .row_height(44.0)
+                .h((win_h - 430.0).clamp(200.0, 900.0))
+                .show(|ui: &mut Ui<'_>, row: usize| {
+                    let Some((site, name, dest, rule)) = row_rules.get(row) else {
+                        return;
+                    };
+                    let is_missing = missing_rc.contains(dest);
+                    ui.container(Style::column().w(Sizing::FILL))
+                        .children(|ui| {
+                            ui.container(
+                                Style::row()
+                                    .w(Sizing::FILL)
+                                    .h(44.0)
+                                    .px(12.0)
+                                    .gap(8.0)
+                                    .items_center(),
+                            )
+                            .children(|ui| {
+                                match rule {
+                                    Some(rule) => {
+                                        c::tag(ui, pal, &rule_kind(&rule.line), pal.muted);
+                                        let cond = rule_condition(&rule.line);
+                                        if !cond.is_empty() {
+                                            ui.text(cond)
+                                                .text_size(tokens::TEXT_SMALL)
+                                                .text_color(pal.ink);
+                                        }
+                                    }
+                                    None => {
+                                        c::tag(
+                                            ui,
+                                            pal,
+                                            if *site { r.kind_site } else { r.kind_app },
+                                            pal.muted,
+                                        );
+                                        ui.text(name.clone())
+                                            .text_size(tokens::TEXT_SMALL)
+                                            .text_color(pal.ink);
+                                    }
+                                }
+                                ui.text("→".to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.muted);
+                                c::tag(
+                                    ui,
+                                    pal,
+                                    dest,
+                                    if is_missing { pal.danger } else { pal.accent },
+                                );
+                                ui.spacer();
+                                match rule {
+                                    Some(rule) => {
+                                        if c::compact(ui, r.retarget, ready) {
+                                            with_state(|s| {
+                                                s.editor_open = true;
+                                                s.retarget = Some(rule.clone());
+                                                s.editor_target = dest.clone();
+                                                s.editor_process.clear();
+                                                s.notice.clear();
+                                            });
+                                        }
+                                        if c::compact(ui, strings.common.restore, ready) {
+                                            save(Operation::Retarget {
+                                                id: card_id,
+                                                rule: rule.clone(),
+                                                target: None,
+                                            });
+                                        }
+                                    }
+                                    None => {
+                                        if c::compact(ui, strings.common.edit, ready) {
+                                            with_state(|s| {
+                                                s.editor_open = true;
+                                                s.editor_manual = false;
+                                                s.editor_site = *site;
+                                                s.editor_process = name.clone();
+                                                s.editor_target = dest.clone();
+                                                s.retarget = None;
+                                                s.notice.clear();
+                                            });
+                                        }
+                                        if c::compact(ui, strings.common.remove, ready) {
+                                            save(if *site {
+                                                Operation::Site {
+                                                    id: card_id,
+                                                    host: name.clone(),
+                                                    target: None,
+                                                }
+                                            } else {
+                                                Operation::Route {
+                                                    id: card_id,
+                                                    process: name.clone(),
+                                                    target: None,
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                            c::divider(ui, pal);
                         });
-                        let _ = card_id;
-                    }
-                    if c::compact(ui, strings.common.restore, ready) {
-                        save(Operation::Retarget {
-                            id: card_id,
-                            rule: rule.clone(),
-                            target: None,
-                        });
-                    }
                 });
-            });
-    }
+        }
+    });
 
-    let _ = &rows;
     render_editor(ui, app, pal, card, ready);
 }
 
@@ -534,34 +691,246 @@ fn save_route(app: &mut CpuiApp, id: u64) {
 }
 
 fn render_custom_entry(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Card) {
-    let strings = clashlite::i18n::t();
+    let ct = &clashlite::i18n::t().custom;
     let ready = !app.status.library.busy;
+    let rules = card.routes.custom.clone();
     c::card(ui, pal, |ui| {
-        ui.text(strings.custom.rules_title.to_owned())
+        ui.text(ct.rules_title.to_owned())
             .text_size(tokens::TEXT_TITLE)
             .font_semibold()
             .text_color(pal.ink);
-        ui.text(strings.custom.rules_hint.to_owned())
+        ui.text(ct.rules_hint.to_owned())
             .text_size(tokens::TEXT_SMALL)
             .text_color(pal.muted);
-        // Jump entry into the full custom-rules editor (features page slot).
-        if c::primary_action(ui, strings.custom.rules_title, true) {
-            app.navigate(clashlite::preferences::Page::Proxy);
-            app.notify(ToastLevel::Info, strings.custom.rules_title);
-        }
-        ui.text(strings.rules.editor_title.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        render_assigned(ui, pal, card, ready);
-        if c::action(ui, strings.rules.add, ready) {
-            with_state(|s| {
-                s.editor_open = true;
-                s.retarget = None;
-                s.editor_manual = true;
+        // Add form: kind dropdown + value + target + add.
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .flex_wrap()
+            .children(|ui| {
+                let kinds: Vec<(usize, String)> = clashlite::routing::KINDS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| (i, (*k).to_owned()))
+                    .collect();
+                let mut kind_idx = with_state(|s| s.custom_kind);
+                if c::dropdown(ui, pal, ct.value, &mut kind_idx, &kinds) {
+                    with_state(|s| s.custom_kind = kind_idx);
+                }
+                ui.container(Style::row().fill()).children(|ui| {
+                    with_state(|s| {
+                        let _ = c::field(ui, pal, &mut s.custom_value, ct.value, false);
+                    });
+                });
+                ui.container(Style::row().w(180.0)).children(|ui| {
+                    with_state(|s| {
+                        let _ = c::field(ui, pal, &mut s.custom_target, ct.set_name, false);
+                    });
+                });
+                if c::primary_action(ui, ct.add, ready) {
+                    let (kind_idx, value, target) = with_state(|s| {
+                        (
+                            s.custom_kind,
+                            s.custom_value.trim().to_owned(),
+                            s.custom_target.trim().to_owned(),
+                        )
+                    });
+                    if value.is_empty() || target.is_empty() {
+                        with_state(|s| {
+                            s.form_error = clashlite::i18n::t().rules.missing_fields.to_owned();
+                        });
+                    } else {
+                        let mut next = rules.clone();
+                        next.push(clashlite::routing::Custom {
+                            kind: clashlite::routing::KINDS
+                                [kind_idx.min(clashlite::routing::KINDS.len() - 1)]
+                            .to_owned(),
+                            value,
+                            target,
+                        });
+                        with_state(|s| {
+                            s.custom_value.clear();
+                            s.custom_target.clear();
+                            s.form_error.clear();
+                        });
+                        save_custom_lists(app, card, next, card.routes.rule_sets.clone());
+                    }
+                }
             });
+        let error = with_state(|s| s.form_error.clone());
+        if !error.is_empty() {
+            ui.text(error)
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.danger);
+        }
+        if rules.is_empty() {
+            ui.text(clashlite::i18n::t().common.no_records.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        }
+        for (idx, rule) in rules.iter().enumerate() {
+            c::divider(ui, pal);
+            ui.row()
+                .w(Sizing::FILL)
+                .h(40.0)
+                .px(12.0)
+                .gap(8.0)
+                .items_center()
+                .children(|ui| {
+                    c::tag(ui, pal, &rule.kind, pal.muted);
+                    ui.text(rule.value.clone())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.ink);
+                    ui.text("→".to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                    c::tag(ui, pal, &rule.target, pal.accent);
+                    ui.spacer();
+                    if c::icon_button(
+                        ui,
+                        pal,
+                        "✕",
+                        clashlite::i18n::t().common.remove,
+                        ready,
+                        false,
+                    ) {
+                        let mut next = rules.clone();
+                        if idx < next.len() {
+                            next.remove(idx);
+                        }
+                        save_custom_lists(app, card, next, card.routes.rule_sets.clone());
+                    }
+                });
         }
     });
     render_editor(ui, app, pal, card, ready);
+}
+
+fn render_sets(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Card) {
+    let ct = &clashlite::i18n::t().custom;
+    let ready = !app.status.library.busy;
+    let sets = card.routes.rule_sets.clone();
+    c::card(ui, pal, |ui| {
+        ui.text(ct.sets_title.to_owned())
+            .text_size(tokens::TEXT_TITLE)
+            .font_semibold()
+            .text_color(pal.ink);
+        ui.text(ct.sets_hint.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(pal.muted);
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .flex_wrap()
+            .children(|ui| {
+                ui.container(Style::row().w(140.0)).children(|ui| {
+                    with_state(|s| {
+                        let _ = c::field(ui, pal, &mut s.set_name, ct.set_name, false);
+                    });
+                });
+                ui.container(Style::row().fill()).children(|ui| {
+                    with_state(|s| {
+                        let _ = c::field(ui, pal, &mut s.set_url, ct.set_url, false);
+                    });
+                });
+                let behaviors: Vec<(usize, String)> = clashlite::routing::BEHAVIORS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i, (*b).to_owned()))
+                    .collect();
+                let mut behavior_idx = with_state(|s| s.set_behavior);
+                if c::dropdown(ui, pal, ct.sets_title, &mut behavior_idx, &behaviors) {
+                    with_state(|s| s.set_behavior = behavior_idx);
+                }
+                let formats: Vec<(usize, String)> = clashlite::routing::FORMATS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (i, (*f).to_owned()))
+                    .collect();
+                let mut format_idx = with_state(|s| s.set_format);
+                if c::dropdown(ui, pal, ct.sets_title, &mut format_idx, &formats) {
+                    with_state(|s| s.set_format = format_idx);
+                }
+                if c::primary_action(ui, ct.add, ready) {
+                    let (name, url, behavior, format) = with_state(|s| {
+                        (
+                            s.set_name.trim().to_owned(),
+                            s.set_url.trim().to_owned(),
+                            clashlite::routing::BEHAVIORS[s.set_behavior.min(2)].to_owned(),
+                            clashlite::routing::FORMATS[s.set_format.min(2)].to_owned(),
+                        )
+                    });
+                    if name.is_empty() || url.is_empty() {
+                        with_state(|s| {
+                            s.form_error = clashlite::i18n::t().rules.missing_fields.to_owned();
+                        });
+                    } else {
+                        let mut next = sets.clone();
+                        next.push(clashlite::routing::RuleSet {
+                            name,
+                            url,
+                            behavior,
+                            format,
+                        });
+                        with_state(|s| {
+                            s.set_name.clear();
+                            s.set_url.clear();
+                            s.form_error.clear();
+                        });
+                        save_custom_lists(app, card, card.routes.custom.clone(), next);
+                    }
+                }
+            });
+        let error = with_state(|s| s.form_error.clone());
+        if !error.is_empty() {
+            ui.text(error)
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.danger);
+        }
+        if sets.is_empty() {
+            ui.text(ct.sets_empty.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        }
+        for (idx, set) in sets.iter().enumerate() {
+            c::divider(ui, pal);
+            ui.row()
+                .w(Sizing::FILL)
+                .h(40.0)
+                .px(12.0)
+                .gap(8.0)
+                .items_center()
+                .children(|ui| {
+                    ui.text(set.name.clone())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.ink)
+                        .font_medium();
+                    ui.text(set.url.clone())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.muted);
+                    ui.spacer();
+                    if c::icon_button(
+                        ui,
+                        pal,
+                        "✕",
+                        clashlite::i18n::t().common.remove,
+                        ready,
+                        false,
+                    ) {
+                        let mut next_sets = sets.clone();
+                        let mut next_rules = card.routes.custom.clone();
+                        if idx < next_sets.len() {
+                            let removed = next_sets.remove(idx);
+                            next_rules
+                                .retain(|r| !(r.kind == "RULE-SET" && r.value == removed.name));
+                        }
+                        save_custom_lists(app, card, next_rules, next_sets);
+                    }
+                });
+        }
+    });
 }
 
 fn render_smart(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Card) {
