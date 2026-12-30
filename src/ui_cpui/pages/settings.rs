@@ -13,7 +13,17 @@ use crate::ui_cpui::{CpuiApp, toast::ToastLevel};
 use crate::ui_shared::{ids, tokens};
 use clashlite::preferences::{Change, Page, ShortcutAction, ShortcutKey, UiBackend};
 use clashlite::service::{Message, Phase};
-use cpui::{Color, FileDialog, Rect, Sizing, Style, Ui};
+use cpui::{Bitmap, Color, FileDialog, Rect, Sizing, Style, Ui};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+thread_local! {
+    static CONFIG_PENDING: RefCell<
+        Option<async_channel::Receiver<Result<String, String>>>,
+    > = const { RefCell::new(None) };
+    static SCENE_CACHE: RefCell<HashMap<(String, u32, u32), Bitmap>> =
+        const { RefCell::new(HashMap::new()) };
+}
 
 const THEME_LIGHT_SVG: &str = include_str!("../../../assets/settings/theme-light.svg");
 const THEME_DARK_SVG: &str = include_str!("../../../assets/settings/theme-dark.svg");
@@ -293,12 +303,16 @@ fn section(
         });
     } else {
         let left_w = (width * 0.22).clamp(118.0, 180.0);
-        ui.row().w(Sizing::FILL).gap(16.0).children(|ui| {
-            ui.container(Style::column().w(left_w).gap(8.0))
-                .children(|ui| left(ui, app));
-            ui.container(Style::column().fill().gap(8.0))
-                .children(|ui| right(ui, app));
-        });
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(16.0)
+            .items_start()
+            .children(|ui| {
+                ui.container(Style::column().w(left_w).gap(8.0).justify_start())
+                    .children(|ui| left(ui, app));
+                ui.container(Style::column().fill().gap(8.0))
+                    .children(|ui| right(ui, app));
+            });
     }
 }
 
@@ -409,6 +423,38 @@ fn copy_text(ui: &mut Ui<'_>, app: &mut CpuiApp, text: &str) {
     app.notify(ToastLevel::Info, clashlite::i18n::t().common.copy);
 }
 
+/// Wide banner image rasterized at its display aspect (the square icon
+/// cache would squash the about scene's preserveAspectRatio="none" art).
+fn scene_image(ui: &mut Ui<'_>, _app: &mut CpuiApp, key: &str, svg: &str, w: f32, h: f32) {
+    let pw = (w * 2.0) as u32;
+    let ph = (h * 2.0) as u32;
+    let cache_key = (key.to_owned(), pw, ph);
+    let cached = SCENE_CACHE.with(|c| c.borrow().get(&cache_key).cloned());
+    let bitmap = match cached {
+        Some(bitmap) => Some(bitmap),
+        None => crate::ui_shared::raster::rasterize_svg(key, svg, pw, ph, None)
+            .and_then(|raster| Bitmap::from_rgba(raster.width, raster.height, raster.bytes.clone()))
+            .map(|bitmap| {
+                SCENE_CACHE.with(|c| {
+                    c.borrow_mut().insert(cache_key, bitmap.clone());
+                });
+                bitmap
+            }),
+    };
+    if let Some(bitmap) = bitmap {
+        ui.container(
+            Style::column()
+                .w(w)
+                .h(h)
+                .rounded(tokens::CONTROL_RADIUS)
+                .overflow_hidden(),
+        )
+        .children(|ui| {
+            ui.image(&bitmap).size(w, h).alt(key.to_owned());
+        });
+    }
+}
+
 fn svg_image(ui: &mut Ui<'_>, app: &mut CpuiApp, key: &str, svg: &str, w: f32, h: f32) {
     let size = (w.max(h) * 2.0) as u32;
     if let Some(bitmap) = app.assets.bitmap(key, svg, size.max(1), None) {
@@ -424,9 +470,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let width = content_width(ui, app);
     let query = app.drafts.settings_search.trim().to_owned();
 
-    ui.heading(strings.pages.settings.to_owned());
-    update_banner(ui, app, pal);
-
     let tab_items = [
         strings.settings.tab_general,
         strings.settings.tab_network,
@@ -435,29 +478,67 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.settings.tab_advanced,
         strings.settings.tab_about,
     ];
+    // Single-row header (NSH): title + centered tabs + search icon/field.
     ui.row()
         .w(Sizing::FILL)
-        .gap(8.0)
+        .gap(12.0)
         .items_center()
+        .pt(4.0)
+        .pb(12.0)
         .children(|ui| {
-            ui.container(Style::row().fill()).children(|ui| {
-                c::segmented_bar(
-                    ui,
-                    pal,
-                    strings.settings.tab_general,
-                    &mut app.settings_tab,
-                    &tab_items,
-                );
-            });
-            ui.container(Style::row().w(200.0)).children(|ui| {
-                c::search_field(
-                    ui,
-                    pal,
-                    &mut app.drafts.settings_search,
-                    strings.shell.search_settings,
-                );
-            });
+            ui.heading(strings.pages.settings.to_owned());
+            let searching =
+                flag(app, "settings:search_open") || !app.drafts.settings_search.is_empty();
+            if !searching {
+                ui.container(Style::row().fill().justify_center())
+                    .children(|ui| {
+                        c::segmented_bar(
+                            ui,
+                            pal,
+                            strings.settings.tab_general,
+                            &mut app.settings_tab,
+                            &tab_items,
+                        );
+                    });
+            }
+            // Search: collapsed to an icon button until opened (NSH), the
+            // field stays while it has text or was explicitly opened.
+            let search_open = flag(app, "settings:search_open");
+            if search_open || !app.drafts.settings_search.is_empty() {
+                ui.container(Style::row().fill()).children(|ui| {
+                    c::search_field(
+                        ui,
+                        pal,
+                        &mut app.drafts.settings_search,
+                        strings.shell.search_settings,
+                    );
+                });
+                if app.drafts.settings_search.is_empty() {
+                    if c::icon_button(ui, pal, "✕", strings.shell.search_settings, true, false) {
+                        set_flag(app, "settings:search_open", false);
+                    }
+                }
+            } else if let Some(bitmap) = app.assets.bitmap(
+                "search",
+                include_str!("../../../assets/ui/search.svg"),
+                32,
+                Some(pal.muted),
+            ) {
+                if ui
+                    .button(strings.shell.search_settings.to_owned())
+                    .ghost()
+                    .small()
+                    .icon(&bitmap)
+                    .icon_only()
+                    .aria_label(strings.shell.search_settings.to_owned())
+                    .tooltip(strings.shell.search_settings.to_owned())
+                    .clicked()
+                {
+                    set_flag(app, "settings:search_open", true);
+                }
+            }
         });
+    update_banner(ui, app, pal);
 
     // Bounded scroll viewport (the shell column sizes to content, so a fill
     // height would grow past the window); below the fixed header/tabs.
@@ -480,7 +561,10 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     1 => tab_network(ui, app, pal, width),
                     2 => tab_security(ui, app, pal, width),
                     3 => tab_data(ui, app, pal, width),
-                    4 => super::features::render(ui, app, pal),
+                    4 => {
+                        tab_advanced_extra(ui, app, pal, width);
+                        super::features::render(ui, app, pal);
+                    }
                     _ => tab_about(ui, app, pal, width),
                 }
             }
@@ -793,6 +877,159 @@ fn search_results(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, query: &str
 
 // --- General tab ------------------------------------------------------------
 
+fn tab_advanced_extra(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
+    let strings = clashlite::i18n::t();
+    let at = &strings.settings.advanced;
+    let gt = &strings.groups;
+    // Poll the generated-config reply (sent via RenderConfig).
+    let pending = CONFIG_PENDING.with(|p| p.borrow_mut().take());
+    if let Some(rx) = pending {
+        match rx.try_recv() {
+            Ok(Ok(yaml)) => {
+                set_store(app, "settings:generated_config", yaml);
+                set_flag(app, "settings:config_open", true);
+            }
+            Ok(Err(e)) => app.notify(ToastLevel::Warn, e),
+            Err(async_channel::TryRecvError::Empty) => {
+                CONFIG_PENDING.with(|p| *p.borrow_mut() = Some(rx));
+            }
+            Err(_) => app.notify(ToastLevel::Warn, at.view_config_empty),
+        }
+    }
+    let idle = !app.status.testing();
+    let settled = !app.status.library.busy && app.status.phase != Phase::Starting;
+    section(
+        ui,
+        app,
+        pal,
+        width,
+        true,
+        include_str!("../../../assets/ui/activity.svg"),
+        gt.probe_settings,
+        |ui, app| {
+            c::b4_row(ui, pal, gt.probe_target, Some(at.probe_hint), |ui| {
+                let prefs = app.status.prefs;
+                let mut idx = clashlite::proxy::ProbeTarget::ALL
+                    .iter()
+                    .position(|t| *t == prefs.probe_target)
+                    .unwrap_or(0);
+                let items: Vec<&str> = clashlite::proxy::ProbeTarget::ALL
+                    .iter()
+                    .map(|t| t.label())
+                    .collect();
+                if c::segmented_bar(ui, pal, gt.probe_target, &mut idx, &items) && idle {
+                    let target = clashlite::proxy::ProbeTarget::ALL[idx];
+                    clashlite::session::send(Message::Set(Change::Probe(
+                        target,
+                        prefs.probe_timeout_ms,
+                    )));
+                }
+            });
+            c::b4_row(ui, pal, gt.timeout, None, |ui| {
+                let prefs = app.status.prefs;
+                let mut idx = clashlite::proxy::PROBE_TIMEOUTS
+                    .iter()
+                    .position(|ms| *ms == prefs.probe_timeout_ms)
+                    .unwrap_or(1);
+                let items: Vec<String> = clashlite::proxy::PROBE_TIMEOUTS
+                    .iter()
+                    .map(|ms| format!("{} s", f32::from(*ms) / 1000.0))
+                    .collect();
+                let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+                if c::segmented_bar(ui, pal, gt.timeout, &mut idx, &refs) && idle {
+                    let ms = clashlite::proxy::PROBE_TIMEOUTS[idx];
+                    clashlite::session::send(Message::Set(Change::Probe(prefs.probe_target, ms)));
+                }
+            });
+        },
+    );
+    section(
+        ui,
+        app,
+        pal,
+        width,
+        false,
+        include_str!("../../../assets/ui/code.svg"),
+        at.view_config,
+        |ui, app| {
+            c::b4_row(ui, pal, at.view_config, Some(at.view_config_hint), |ui| {
+                if c::action(ui, at.view_config_action, !app.status.yaml.is_empty()) {
+                    let (tx, rx) = async_channel::bounded(1);
+                    clashlite::session::send(Message::RenderConfig(tx));
+                    CONFIG_PENDING.with(|p| *p.borrow_mut() = Some(rx));
+                }
+            });
+        },
+    );
+    section(
+        ui,
+        app,
+        pal,
+        width,
+        false,
+        ICON_REFRESH,
+        strings.settings.section_reset,
+        |ui, app| {
+            c::b4_row(ui, pal, at.reset, Some(at.reset_hint), |ui| {
+                if c::danger_action(ui, at.reset_action, settled) {
+                    set_flag(app, "settings:reset_confirm", true);
+                }
+            });
+            if flag(app, "settings:reset_confirm") && settled {
+                ui.row().gap(8.0).items_center().children(|ui| {
+                    ui.text(at.reset_confirm.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.warn);
+                    ui.spacer();
+                    if c::action(ui, strings.common.cancel, true) {
+                        set_flag(app, "settings:reset_confirm", false);
+                    }
+                    if c::danger_action(ui, at.reset_action, true) {
+                        set_flag(app, "settings:reset_confirm", false);
+                        app.drafts.port_text.clear();
+                        clashlite::session::send(Message::Set(Change::Reset));
+                        clashlite::session::send(Message::Bypass(Vec::new()));
+                        app.notify(ToastLevel::Success, at.reset_done);
+                    }
+                });
+            }
+        },
+    );
+    if flag(app, "settings:config_open") {
+        let config_text = get_store(app, "settings:generated_config");
+        c::modal_shell(
+            ui,
+            pal,
+            at.view_config_title,
+            |ui| {
+                ui.container(
+                    Style::column()
+                        .w(Sizing::FILL)
+                        .max_h(360.0)
+                        .p(12.0)
+                        .rounded(tokens::CONTROL_RADIUS)
+                        .bg(pal.surface_alt),
+                )
+                .children(|ui| {
+                    ui.text(config_text.clone())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.ink)
+                        .mono();
+                });
+            },
+            |ui| {
+                if c::action(ui, at.view_config_copy, true) {
+                    ui.copy_text(config_text.clone());
+                    app.notify(ToastLevel::Success, at.view_config_copied);
+                }
+                if c::action(ui, strings.common.close, true) {
+                    set_flag(app, "settings:config_open", false);
+                }
+            },
+        );
+    }
+}
+
 fn tab_general(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
     appearance_section(ui, app, pal, width, true);
     startup_section(ui, app, pal, width, false);
@@ -833,31 +1070,74 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
                 (Some(true), basic.dark),
                 (None, basic.system),
             ];
-            ui.row().w(Sizing::FILL).gap(16.0).children(|ui| {
-                for (i, (value, label)) in options.iter().enumerate() {
-                    let selected = current == *value;
-                    let markup = theme_preview_markup(*value, accent_rgb);
-                    let key = format!("theme-preview-{i}-{accent_rgb:06x}");
-                    let bitmap = app.assets.bitmap(&key, &markup, 360, None);
-                    let mut button = ui
-                        .button((*label).to_owned())
-                        .aria_label((*label).to_owned())
-                        .tooltip((*label).to_owned());
-                    button = if selected {
-                        button.primary()
-                    } else {
-                        button.outline()
-                    };
-                    if let Some(bitmap) = &bitmap {
-                        button = button.icon(bitmap);
+            // NSH theme cards: preview image in a ring frame + label below.
+            let avail = (width - 196.0).clamp(240.0, 560.0);
+            let gap = if avail < 360.0 { 10.0 } else { 16.0 };
+            let card_w = ((avail - gap * 2.0) / 3.0 - 8.0).clamp(72.0, 164.0);
+            let card_h = (card_w * 92.0 / 180.0).round();
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(gap)
+                .items_start()
+                .pb(12.0)
+                .children(|ui| {
+                    for (i, (value, label)) in options.iter().enumerate() {
+                        let selected = current == *value;
+                        let markup = theme_preview_markup(*value, accent_rgb);
+                        let key = format!("theme-preview-{i}-{accent_rgb:06x}");
+                        let bitmap = app.assets.bitmap(&key, &markup, 360, None);
+                        let mut clicked = false;
+                        ui.container(Style::column().w(card_w + 8.0).gap(8.0).items_center())
+                            .children(|ui| {
+                                ui.container(
+                                    Style::column()
+                                        .p(2.0)
+                                        .rounded(tokens::SUBCARD_RADIUS)
+                                        .border(
+                                            2.0,
+                                            if selected {
+                                                pal.accent
+                                            } else {
+                                                pal.accent.alpha(0.0)
+                                            },
+                                        ),
+                                )
+                                .children(|ui| {
+                                    ui.container(
+                                        Style::column()
+                                            .w(card_w)
+                                            .h(card_h)
+                                            .rounded(tokens::CONTROL_RADIUS)
+                                            .border(1.0, pal.edge),
+                                    )
+                                    .children(|ui| {
+                                        if let Some(bitmap) = &bitmap {
+                                            ui.image(bitmap)
+                                                .size(card_w, card_h)
+                                                .alt((*label).to_owned());
+                                        }
+                                    });
+                                });
+                                ui.text((*label).to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .font_medium()
+                                    .text_color(if selected { pal.ink } else { pal.muted });
+                                ui.container(Style::default().absolute().inset(0.0))
+                                    .children(|ui| {
+                                        clicked = ui
+                                            .button("")
+                                            .ghost()
+                                            .w(Sizing::FILL)
+                                            .aria_label((*label).to_owned())
+                                            .tooltip((*label).to_owned())
+                                            .clicked();
+                                    });
+                            });
+                        if clicked && app.status.prefs.dark != *value {
+                            clashlite::session::send(Message::Set(Change::Theme(*value)));
+                        }
                     }
-                    if button.w(Sizing::Percent(1.0 / 3.0)).clicked()
-                        && app.status.prefs.dark != *value
-                    {
-                        clashlite::session::send(Message::Set(Change::Theme(*value)));
-                    }
-                }
-            });
+                });
 
             accent_control(ui, app, pal);
 
@@ -929,6 +1209,7 @@ fn accent_control(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let active_rgb = current.unwrap_or(clashlite::preferences::ACCENT_PRESETS[0]);
     c::b4_row(ui, pal, basic.accent, None, |ui| {
         ui.row()
+            .w(Sizing::FILL)
             .gap(8.0)
             .items_center()
             .justify_end()
@@ -940,16 +1221,19 @@ fn accent_control(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     let selected = active_rgb == preset && (current.is_some() || idx == 0);
                     let value = preset;
                     let resp = ui
-                        .canvas(26.0, 26.0)
+                        .canvas(24.0, 24.0)
                         .aria_label(format!("#{preset:06X}"))
-                        .rounded(8.0)
                         .paint(move |p| {
                             let (w, h) = p.size();
                             let fill = Color::hex(preset);
+                            let center = (w / 2.0, h / 2.0);
                             if selected {
-                                p.rounded(Rect::new(0.0, 0.0, w, h), 8.0, fill);
-                                let inner = Color::hex(preset);
-                                p.rounded(Rect::new(2.5, 2.5, w - 5.0, h - 5.0), 6.0, inner);
+                                p.circle(center, 11.25, 1.5, fill);
+                                p.rounded(
+                                    Rect::new(center.0 - 9.5, center.1 - 9.5, 19.0, 19.0),
+                                    9.5,
+                                    fill,
+                                );
                                 let check = if (0x299 * ((preset >> 16) & 0xff)
                                     + 0x587 * ((preset >> 8) & 0xff)
                                     + 0x114 * (preset & 0xff))
@@ -959,10 +1243,14 @@ fn accent_control(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 } else {
                                     Color::hex(0xffffff)
                                 };
-                                p.line((7.0, 13.5), (11.5, 18.0), 2.0, check);
-                                p.line((11.5, 18.0), (19.0, 9.0), 2.0, check);
+                                p.line((8.0, 12.5), (11.0, 15.5), 1.8, check);
+                                p.line((11.0, 15.5), (16.5, 8.5), 1.8, check);
                             } else {
-                                p.rounded(Rect::new(2.5, 2.5, w - 5.0, h - 5.0), 6.0, fill);
+                                p.rounded(
+                                    Rect::new(center.0 - 9.5, center.1 - 9.5, 19.0, 19.0),
+                                    9.5,
+                                    fill,
+                                );
                             }
                         });
                     if resp.clicked() {
@@ -1653,10 +1941,13 @@ fn port_row(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 
     c::b4_row(ui, pal, n.port, None, |ui| {
         ui.row().gap(8.0).items_center().children(|ui| {
-            let items = [n.follow_profile, n.port_custom];
-            let mut mode = usize::from(custom);
-            if c::segmented_bar(ui, pal, n.port, &mut mode, &items) {
-                custom = mode == 1;
+            let items = [
+                (0usize, n.follow_profile.to_owned()),
+                (1usize, n.port_custom.to_owned()),
+            ];
+            let mode = usize::from(custom);
+            if let Some(next) = dropdown_index(ui, pal, n.port, &items, mode) {
+                custom = next == 1;
                 set_flag(app, "settings:port_custom", custom);
                 if custom && app.drafts.port_text.trim().is_empty() {
                     app.drafts.port_text.clone_from(&seed);
@@ -2842,7 +3133,7 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
     if width < 560.0 {
         ui.column().w(Sizing::FILL).gap(16.0).children(|ui| {
             about_hero_text(ui, app, pal, &version_line, label, enabled, visual);
-            svg_image(ui, app, "about-scene", scene, 320.0, 150.0);
+            scene_image(ui, app, "about-scene", scene, 320.0, 150.0);
         });
     } else {
         ui.row()
@@ -2854,7 +3145,14 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
                     .children(|ui| {
                         about_hero_text(ui, app, pal, &version_line, label, enabled, visual);
                     });
-                svg_image(ui, app, "about-scene", scene, 300.0, 150.0);
+                scene_image(
+                    ui,
+                    app,
+                    "about-scene",
+                    scene,
+                    (width - 300.0).max(280.0),
+                    150.0,
+                );
             });
     }
 }

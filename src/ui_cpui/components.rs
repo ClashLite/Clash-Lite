@@ -473,22 +473,28 @@ pub fn b4_nav(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str>) -
 }
 
 pub fn b4_nav_sub(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str>) -> bool {
+    // Stacked nav row (NSH setting_nav): title over subtitle, chevron right.
     let mut clicked = false;
     ui.container(
         Style::row()
             .w(Sizing::FILL)
-            .min_h(36.0)
+            .min_h(44.0)
             .gap(8.0)
             .items_center()
             .justify_between(),
     )
     .children(|ui| {
-        ui.text(label.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        if let Some(meta) = meta {
-            ui.text(meta.to_owned()).text_size(tokens::TEXT_SMALL);
-        }
+        ui.column().gap(2.0).children(|ui| {
+            ui.text(label.to_owned())
+                .text_size(tokens::TEXT_BODY)
+                .font_semibold()
+                .text_color(pal.ink);
+            if let Some(meta) = meta {
+                ui.text(meta.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+            }
+        });
         clicked = ui
             .button("›".to_owned())
             .ghost()
