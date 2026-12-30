@@ -496,6 +496,14 @@ enum Call {
     },
 }
 
+fn import_error(reason: &'static str) -> &'static str {
+    if reason == clashlite::i18n::t().subscription.invalid_share_list {
+        "share_list"
+    } else {
+        "invalid"
+    }
+}
+
 // 相机和系统文档统一生成草稿，只有用户确认后才调用 Import。
 #[cfg(any(target_os = "android", test))]
 pub(super) fn qr_draft(payload: clashlite::qr::Payload) -> Result<String> {
@@ -1463,7 +1471,7 @@ fn dispatch(call: Call) -> Result<Value> {
                 &format!("text:{text}"),
                 &session::data_dir(),
             )
-            .map_err(|_| "invalid")?;
+            .map_err(import_error)?;
             subscription(op)
         }
         Call::RevealLink { id } => {
@@ -1819,7 +1827,7 @@ fn dispatch(call: Call) -> Result<Value> {
                     &format!("file:{}", path.display()),
                     &session::data_dir(),
                 )
-                .map_err(|_| "invalid")
+                .map_err(import_error)
                 .and_then(|op| match op {
                     // A text attachment may contain a URL rather than local configuration.
                     // Show its address before starting any network request.

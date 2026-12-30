@@ -14,7 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # include machine-wide proxy changes, external downloads and manual fixtures.
 LOCAL = {
     "profiles": (
+        "subscriptions::links::tests::imports::live_import_all_fifteen",
+        "subscriptions::links::tests::imports::live_share_feed_keeps_last_good_snapshot",
         "subscriptions::links::tests::live_core_accepts_every_protocol",
+        "subscriptions::tests::live_meta_subscription",
         "subscriptions::tests::live_boundary_subscription",
         "subscriptions::tests::live_combined_profile_imports",
         "subscriptions::tests::live_yaml_import_parity_and_rollback",

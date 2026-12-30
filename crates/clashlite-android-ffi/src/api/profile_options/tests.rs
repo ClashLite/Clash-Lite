@@ -57,11 +57,21 @@ fn editor_keeps_source_and_schedule_until_explicitly_changed() {
         NodeTransform::format_renames(&t.rename),
         "香港=>HK, USA=>US"
     );
-    let mut values = example();
-    values.link = Some("https://qa.invalid/data#local".into());
-    assert!(
-        matches!(edit(&c,values),Ok(Operation::Edit{source:Some(Source::Remote(url)),..}) if url=="https://qa.invalid/data")
-    );
+    for link in [
+        "https://qa.invalid/data#local",
+        "https://qa.invalid/data?q=1#Lab Network",
+    ] {
+        let mut values = example();
+        values.link = Some(link.into());
+        let Ok(Operation::Edit {
+            source: Some(Source::Remote(saved)),
+            ..
+        }) = edit(&c, values)
+        else {
+            panic!("expected a valid remote source");
+        };
+        assert_eq!(saved, link);
+    }
 }
 
 #[test]

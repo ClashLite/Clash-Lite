@@ -15,6 +15,8 @@ use url::Url;
 pub mod document;
 mod enhanced;
 mod fetch;
+mod input;
+pub use input::import_text;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod legacy;
 pub(crate) mod links;
@@ -405,7 +407,13 @@ pub fn shared_operation(input: &str, dir: &Path) -> Result<Operation> {
             let path = keep(&dir.join("pasted"), "shared-", text)?;
             return Ok(Operation::Import(Source::Local(path)));
         }
-        qr::classify(text).map_err(|_| t().subscription.invalid_link)?
+        qr::classify(text).map_err(|error| {
+            if error == t().subscription.invalid_share_list {
+                error
+            } else {
+                t().subscription.invalid_link
+            }
+        })?
     } else {
         return Err(t().subscription.invalid_link);
     };
@@ -470,23 +478,19 @@ impl Source {
                 }
                 Ok(Self::Local(p.canonicalize().map_err(|_| io())?))
             }
-            Self::Remote(s) => {
-                let invalid = t().subscription.invalid_link;
-                let mut u = Url::parse(s.trim()).map_err(|_| invalid)?;
-                if s.len() > 16384
-                    || s.trim().chars().any(char::is_whitespace)
-                    || !matches!(u.scheme(), "http" | "https")
-                    || !u.has_host()
-                    || !u.username().is_empty()
-                    || u.password().is_some()
-                {
-                    return Err(invalid);
-                }
-                u.set_fragment(None);
-                Ok(Self::Remote(u.into()))
-            }
+            Self::Remote(s) => input::normalize_remote(&s).map(Self::Remote),
         }
     }
+
+    fn same_endpoint(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Remote(left), Self::Remote(right)) => {
+                input::endpoint(left) == input::endpoint(right)
+            }
+            _ => self == other,
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Local(p) => {
@@ -495,7 +499,7 @@ impl Source {
                 let name = picked_label(p, &name);
                 name.into()
             }
-            Self::Remote(s) => Url::parse(s)
+            Self::Remote(s) => Url::parse(input::endpoint(s))
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_else(|| t().subscription.remote.into()),
@@ -517,12 +521,14 @@ impl Source {
             Self::Remote(url) if locked(url) => {
                 return Err(t().subscription.locked);
             }
-            Self::Remote(url) => download(url, via, port, user_agent, timeout_secs)?,
+            Self::Remote(url) => {
+                download(input::endpoint(url), via, port, user_agent, timeout_secs)?
+            }
         };
         if looks_like_html(&fetched.body) {
             return Err(t().subscription.html);
         }
-        Ok(match links::convert(&fetched.body) {
+        Ok(match links::convert(&fetched.body)? {
             Some(body) => Fetched { body, ..fetched },
             None => fetched,
         })
@@ -1312,7 +1318,7 @@ impl Catalog {
                 (None, Source::Local(path).normalize()?, Some(name))
             }
             Paste(text) => {
-                let yaml = links::convert(&text).ok_or(t().subscription.invalid_link)?;
+                let yaml = links::convert(&text)?.ok_or(t().subscription.invalid_share_list)?;
                 let path = keep(&dir.join("pasted"), "links-", &yaml)?;
                 (
                     None,
@@ -1399,9 +1405,12 @@ impl Catalog {
         };
         // A refresh or edit of a migrated card may keep its original shared
         // endpoint. Imports and moves to another card's URL remain forbidden.
-        let same_source =
-            id.is_some_and(|id| self.items.iter().any(|p| p.id == id && p.source == source));
-        if !same_source && self.items.iter().any(|p| p.source == source) {
+        let same_source = id.is_some_and(|id| {
+            self.items
+                .iter()
+                .any(|p| p.id == id && p.source.same_endpoint(&source))
+        });
+        if !same_source && self.items.iter().any(|p| p.source.same_endpoint(&source)) {
             return Err(t().subscription.duplicate.into());
         }
         let (original, raw, usage, title) = match &draft {
@@ -2072,7 +2081,13 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
         let src = Source::Remote("HTTPS://EXAMPLE.org:443/feed?token=secret#abc".into())
             .normalize()
             .unwrap();
-        assert!(src == Source::Remote("https://example.org/feed?token=secret".into()));
+        assert!(src.same_endpoint(&Source::Remote(
+            "https://example.org/feed?token=secret".into()
+        )));
+        assert!(
+            matches!(&src,Source::Remote(link) if link=="https://example.org/feed?token=secret#abc" &&
+            input::endpoint(link)=="https://example.org/feed?token=secret")
+        );
         assert_eq!(src.label(), "example.org");
         for url in [
             "file:///x",

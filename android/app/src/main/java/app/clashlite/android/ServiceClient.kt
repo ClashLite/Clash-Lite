@@ -326,6 +326,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             "profile_agent" -> R.string.profile_bad_agent
             "profile_timeout" -> R.string.profile_timeout_error
             "profile_transform" -> R.string.profile_bad_rename
+            "share_list" -> R.string.mobile_invalid_share_list
             "profile_patch" -> R.string.profile_patch_invalid
             "profile_qr" -> R.string.profile_qr_error
             else -> R.string.invalid

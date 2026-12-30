@@ -304,7 +304,8 @@ fn replace_source(id: &Value, port: u16, target: &TcpListener, a: &TcpListener, 
     let mut change = options();
     change["via"] = json!("proxy");
     change["timeout"] = json!(120);
-    change["link"] = json!(format!("{}#not-a-credential", source(&replacement)));
+    let saved = format!("{}#QA Network | Test", source(&replacement));
+    change["link"] = json!(saved);
     let update = |options: &Value| {
         let rev = read(id)["revision"].clone();
         call(save(id, &rev, options));
@@ -317,7 +318,9 @@ fn replace_source(id: &Value, port: u16, target: &TcpListener, a: &TcpListener, 
     });
     assert_eq!(read(id)["timeout"], 120);
     assert_eq!(read(id)["via"], "proxy");
-    reveal_and_scan(id, &source(&replacement));
+    assert!(!list().to_string().contains("QA Network"));
+    assert!(!read(id).to_string().contains("QA Network"));
+    reveal_and_scan(id, &saved);
     untouched(&replacement);
     round_trip(port, target, b, 161);
 
@@ -331,7 +334,7 @@ fn replace_source(id: &Value, port: u16, target: &TcpListener, a: &TcpListener, 
     });
     assert_eq!(read(id)["via"], "proxy");
     assert_eq!(read(id)["name"], NAME);
-    reveal_and_scan(id, &source(&replacement));
+    reveal_and_scan(id, &saved);
     round_trip(port, target, b, 162);
     call(json!({"op":"select","id":id,"group":"Proxy","node":"qa-b"}));
     until("choose for restart", |s| {
@@ -351,7 +354,7 @@ fn replace_source(id: &Value, port: u16, target: &TcpListener, a: &TcpListener, 
         false,
     );
     untouched(&replacement);
-    reveal_and_scan(id, &source(&replacement));
+    reveal_and_scan(id, &saved);
     eprintln!("replacement, rejected HTML, and offline proxy-only refresh checked");
 }
 

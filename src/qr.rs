@@ -203,21 +203,14 @@ pub(crate) fn classify(raw: &str) -> Result<Payload, &'static str> {
     if text.is_empty() {
         return Err(t().files.qr_unsupported);
     }
-    let is_http = ["http://", "https://"].iter().any(|prefix| {
-        text.get(..prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-    });
-    if is_http {
-        let u = url::Url::parse(text).map_err(|_| t().files.qr_unsupported)?;
-        if matches!(u.scheme(), "http" | "https") && u.has_host() {
-            return Ok(Payload::Remote(text.to_owned()));
+    use crate::subscriptions::{self, Operation, Source};
+    match subscriptions::import_text(text).map_err(|_| t().files.qr_unsupported)? {
+        Operation::Import(Source::Remote(url)) => Ok(Payload::Remote(url)),
+        Operation::Paste(links) if subscriptions::links::convert(&links)?.is_some() => {
+            Ok(Payload::Links(links))
         }
-        return Err(t().files.qr_unsupported);
+        _ => Err(t().files.qr_unsupported),
     }
-    if crate::subscriptions::links::convert(text).is_some() {
-        return Ok(Payload::Links(text.to_owned()));
-    }
-    Err(t().files.qr_unsupported)
 }
 
 #[cfg(test)]

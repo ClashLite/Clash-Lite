@@ -1,6 +1,9 @@
 package app.clashlite.ui
 
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import app.clashlite.R
 import app.clashlite.android.Notice
 import app.clashlite.android.NoticeKind
@@ -12,6 +15,17 @@ import org.junit.Test
 class NoticeTest {
     private val idle = Overview(phase = "idle")
     private val live = Overview(phase = "running", connected = true)
+
+    @Test fun dialogSheetAndActivityShareTheSameSafeTop() {
+        val safe = IntRect(0, 140, 1120, 2376)
+        val popup = IntSize(920, 162)
+        for (host in listOf(IntOffset.Zero, IntOffset(0, 689), IntOffset(0, 1250))) {
+            assertEquals(IntOffset(100, 164), host + noticePosition(safe, host, popup, 24))
+        }
+        val split = IntRect(160, 50, 960, 225)
+        assertEquals(IntOffset(210, 63), noticePosition(split, IntOffset.Zero, IntSize(700,162), 24))
+        assertEquals(IntOffset(210, 50), noticePosition(split, IntOffset.Zero, IntSize(700,300), 24))
+    }
 
     @Test fun noticeBadgesAreDistinctOnALegibleFloatingSurface() {
         for (dark in listOf(false, true)) {

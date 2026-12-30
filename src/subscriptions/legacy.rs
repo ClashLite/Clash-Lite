@@ -164,7 +164,9 @@ fn custom_dns(text: &str) -> Result<Option<String>> {
 }
 
 fn convert(old: OldProfile, current: i32, mode: ProxyMode) -> Result<Exported> {
-    let mut config = links::convert(&old.config).unwrap_or(old.config);
+    let mut config = links::convert(&old.config)
+        .map_err(|_| ())?
+        .unwrap_or(old.config);
     let mut doc: Value = serde_yaml::from_str(&config).map_err(|_| ())?;
     doc.apply_merge().map_err(|_| ())?;
     let node = |i: usize| old.entries.get(i).map(|entry| entry.0.clone()).ok_or(());

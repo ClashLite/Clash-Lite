@@ -59,9 +59,15 @@ pub(super) struct Fetched {
 }
 
 pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let text = text.trim();
+    let digits = text.trim_end_matches('=');
+    let padding = text.len() - digits.len();
+    if padding > 2 || (padding != 0 && !text.len().is_multiple_of(4)) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(digits.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0);
-    for c in text.trim().bytes().filter(|c| *c != b'=') {
+    for c in digits.bytes() {
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -77,7 +83,9 @@ pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
             out.push((acc >> bits) as u8);
         }
     }
-    Some(out)
+    // Unpadded feeds are common. A dangling sextet or non-zero unused bits
+    // would silently discard data at the end of a partial response.
+    (bits < 6 && acc & ((1 << bits) - 1) == 0).then_some(out)
 }
 
 fn clean_title(raw: &str) -> Option<String> {
@@ -86,7 +94,7 @@ fn clean_title(raw: &str) -> Option<String> {
         .then(|| title.to_owned())
 }
 
-fn percent_decode(text: &str) -> Option<Vec<u8>> {
+pub(super) fn percent_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -90,10 +90,10 @@ def fixture(root):
         f"type: hysteria2, password: pw, {local}", "hysteria2://pw@" + query)
     add("tuic", f"type: tuic, {tls}, users: {{{UUID}: pw}}",
         f"type: tuic, uuid: {UUID}, password: pw, {local}", f"tuic://{UUID}:pw@" + query)
-    add("http", "type: http", "type: http")
+    add("http", "type: http", "type: http", "http://127.0.0.1:PORT")
     add("socks5", "type: socks", "type: socks5")
     add("anytls", f"type: anytls, {tls}, users: {{alice: pw}}",
-        f"type: anytls, password: pw, {local}")
+        f"type: anytls, password: pw, {local}", "anytls://pw@" + query)
     add("snell", "type: snell, psk: secret, version: 1, udp: false",
         "type: snell, psk: secret, version: 1")
     add("ssr", "type: shadowsocks, cipher: aes-128-cfb, password: secret",

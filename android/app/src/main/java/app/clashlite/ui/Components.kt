@@ -15,7 +15,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.*
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
@@ -215,7 +214,7 @@ fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResourc
     Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false,
         securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
             else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
-        NoticeOverlay(modal = true)
+        NoticeOverlay()
         Surface(Modifier.padding(horizontal = 20.dp, vertical = 16.dp).widthIn(max = 440.dp)
             .fillMaxWidth().semantics { paneTitle = title }, shape = MaterialTheme.shapes.extraLarge,
             color = palette.surface, border = null,
@@ -249,7 +248,7 @@ fun LiteSheet(
             androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = androidx.compose.ui.graphics.RectangleShape) {
-        NoticeOverlay(modal = true)
+        NoticeOverlay()
         Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp)
             .heightIn(max = maxHeight.takeIf { it > 0.dp } ?: Dp.Infinity),
             color = palette.surface, contentColor = palette.onSurface, shape = MaterialTheme.shapes.extraLarge) {
@@ -412,6 +411,31 @@ internal fun ChoiceAnchor(
     }
 }
 
+// 确认和取消按较长的文案等分宽度。大字号换行时，两边共用同一高度。
+@Composable
+internal fun ConfirmActions(
+    confirmLabel: String,
+    onCancel: () -> Unit,
+    enabled: Boolean,
+    tone: Tone = Tone.Primary,
+    onConfirm: () -> Unit
+) {
+    DialogFooter {
+        Row(
+            Modifier.width(IntrinsicSize.Max).height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val button = Modifier.weight(1f).widthIn(min = 80.dp).fillMaxHeight()
+            LiteAction(onCancel, button, tone = Tone.Plain) {
+                Text(stringResource(R.string.cancel), textAlign = TextAlign.Center)
+            }
+            LiteAction(onConfirm, button, enabled = enabled, tone = tone) {
+                Text(confirmLabel, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
 @Composable
 fun DialogFooter(
     divided: Boolean = false,
@@ -462,8 +486,7 @@ internal fun Capsule(notice: Notice, modifier: Modifier) {
                 }
             }
             Text(notice.message, Modifier.weight(1f, fill = false), fontSize = 13.5.sp,
-                lineHeight = 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-                style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
+                lineHeight = 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Start)
         }
     }
 }
@@ -474,7 +497,7 @@ internal fun ToolDialog(title: String,close: () -> Unit, secure: Boolean = false
     Dialog(close,properties = DialogProperties(usePlatformDefaultWidth = false,
         securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
             else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
-        NoticeOverlay(modal = true)
+        NoticeOverlay()
         Surface(Modifier.padding(12.dp).widthIn(max = 800.dp).fillMaxWidth().fillMaxHeight(.94f)
             .semantics { paneTitle = title },shape = panelShape,
             color = palette.surface, border = null,

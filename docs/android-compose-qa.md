@@ -563,7 +563,9 @@ python -B android/tests/verify_smart.py --serial $serial --tun 90 92
 | V08 | M261DB 从小米文件选择器导入本地 YAML 并改名，经系统分享确认回环 URL，核对提交前明文、保存后遮蔽、按需显示、更新及切换。强停 Dev 冷启后订阅和 WebExit 均保持。 | Dev v08，本地 .local/venice/269–270、296–297、312–318、326–329.png，.local/compose/v08/{prefill,reveal}.txt 和回环请求日志 |
 | V09 | M261DB 三种分组均来自订阅，搜索、测速配色和卡片切换通过。修复纯域名订阅解析失败后，两包的 one.test 随 WebExit → AppExit 从 91 变为 90，固定域名与直连仍为 91、92。 | 本地 .local/venice/274–277、309、321–325、356–359.png，v09-{web,app}-confirm.log，.local/domain-{red,green}.log |
 | M05 | Windows 共享核心与真实 Concord 6 项通过。本地和回环 URL 使用同一份 CRLF 模板，分组、节点筛选、规则条目及保存的配置一致。512 KiB、1 MiB、8 MiB 各测前后 1 字节和边界值，重复节点名及错误 YAML 回滚通过。 | 本地 .local/combined-v2.log，live_combined_profile_imports 等 6 项。来源被拒时保留策略，空组显示和重试另见真机矩阵，尚未计入。 |
-| M06 | Windows 共享核心与 Concord 的 38 项输入在 Android 文本、文件入口得到相同解析结果。36 项测速、指定连接链与实际回包通过。OpenVPN 和 EasyTier 无对端，验证了加载和失败不直连，未验证真实组网。 | [协议逐项结果](android-protocols.md)，本地 .local/compose-protocols-both.log。手机系统分享和 VPN 另行验收。 |
+| M06 | Windows 共享核心与 Concord 的 42 项输入在 Android 文本、文件入口得到相同解析结果。40 项测速、指定连接链与实际回包通过。另验 15 组分享与订阅输入、坏节点整份拒绝、重试恢复。OpenVPN 和 EasyTier 无对端，验证了加载和失败不直连，未验证真实组网。 | [协议逐项结果](android-protocols.md)，本地 `pr1-protocols1.log`、`pr1-concord3.log`、`pr1-refresh1.log`、`pr1-mobile1.log`。 |
+| M06、V08 | M261DB 独立 Dev。系统分享 10 组有效本地文本，逐份比对保存的数量、名称和顺序。3 组非法输入与 4 组损坏或混合输入均未新增卡片。两条回环订阅分别保存编码或原始备注，明文与 Base64 更新遇到坏节点时原配置不变，重试后各由 2 个节点恢复为 3 个。新导入的坏订阅未创建卡片。 | `pr1-phone.log`、`import61-restored-cards.png`。使用 ADB 反向映射的本地 HTTP 服务，未接入公网 HTTPS、真实订阅或 VPN。 |
+| V04、V08 | M261DB 上导入和取消点击区域均为 240 × 144 px，顶边均为 1574 px。相同错误输入时提示顶边由 725 px 修正到 164 px，即状态栏下方 8 dp。 | Dev `9e7119dd`，1120 × 2436，480 dpi。按控件边界与窗口坐标核验，未截取受保护的输入框。 |
 | V14 | Dev v09 同一隧道下前台双栈、订阅热切换、断开单个出口和恢复均通过。后台探针首次解析的独立问题保留在验收矩阵。 | 图 364–370、379–384。两包 20 条双栈、12 条故障与恢复请求、6 次 DNS 结果。见 android-compose-qa.md 与本地 v09-confirm-*、v09-dns-* 记录。 |
 | V11 | Dev v09 真机。中文查到两个同名测试应用，按包名分别设置。空名单保存不可用，只选 Alpha 后 Beta 不接管，两包同时接管时应用优先于网站，直连可独立辨认。 | 图 392–407、417–426。v09-site-one-override.log、v09-app-web-priority.log、v09-alpha-bypass.log。核对网络 178、179 和实际 UID 范围。 |
 | V15 | M261DB Dev v09 回收界面后原 VPN 进程和网络不变，6 个回包正确。重进恢复，通知可显示速率、切换节点和停止。 | 图 410–416、499–501。服务、隧道、通知和本次正反向映射清理后均为零，详见真机矩阵。 |

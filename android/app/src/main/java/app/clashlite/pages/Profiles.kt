@@ -161,11 +161,12 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         val close = { confirmation = null }
         LiteDialog(tr(R.string.import_title), close, secure = true) {
             Text(tr(if (pick.image) R.string.mobile_scan_image else R.string.mobile_import_document))
-            DialogFooter {
-                LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({ document = pick; close() }, enabled = client.ready && !busy) {
-                    Text(tr(if (pick.image) R.string.mobile_decode else R.string.mobile_import))
-                }
+            ConfirmActions(
+                tr(if (pick.image) R.string.mobile_decode else R.string.mobile_import),
+                close, enabled = client.ready && !busy
+            ) {
+                document = pick
+                close()
             }
         }
     }
@@ -245,19 +246,17 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
                 is IncomingShare.Error -> client.problem(context.getString(item.message))
             }
         }, enabled = !submitted) { Text(tr(R.string.mobile_paste)) }
-        DialogFooter {
-            LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({
-                submitted = true
-                scope.launch {
-                    if (IncomingShare.text(input) is IncomingShare.Error) {
-                        client.problem(context.getString(R.string.mobile_share_large))
-                        submitted = false
-                    } else if (client.request("import", "text" to input.trim()) != null) close()
-                    else submitted = false
-                }
-            }, enabled = client.ready && input.isNotBlank() && !submitted && !client.state.busy) {
-                Text(tr(R.string.mobile_import))
+        ConfirmActions(
+            tr(R.string.mobile_import), close,
+            enabled = client.ready && input.isNotBlank() && !submitted && !client.state.busy
+        ) {
+            submitted = true
+            scope.launch {
+                if (IncomingShare.text(input) is IncomingShare.Error) {
+                    client.problem(context.getString(R.string.mobile_share_large))
+                    submitted = false
+                } else if (client.request("import", "text" to input.trim()) != null) close()
+                else submitted = false
             }
         }
     }
@@ -313,18 +312,15 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
                 row.active -> R.string.mobile_active_remove
                 else -> R.string.library_remove_inactive
             }))
-            DialogFooter {
-                LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({ run("remove") }, enabled = client.ready && !client.state.busy, tone = Tone.Danger) { Text(tr(R.string.remove)) }
-            }
+            ConfirmActions(tr(R.string.remove), close, enabled = client.ready && !client.state.busy,
+                tone = Tone.Danger) { run("remove") }
         }
         rename -> LiteDialog(tr(R.string.rename_profile), close) {
             LiteField(name, tr(R.string.name)) { name = it }
-            DialogFooter {
-                LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({ run("rename", "name" to name.trim()) },
-                    enabled = client.ready && !client.state.busy && name.isNotBlank() && name.trim() != row.name) { Text(tr(R.string.save)) }
-            }
+            ConfirmActions(
+                tr(R.string.save), close,
+                enabled = client.ready && !client.state.busy && name.isNotBlank() && name.trim() != row.name
+            ) { run("rename", "name" to name.trim()) }
         }
         else -> LiteSheet(row.name, close, secure = reveal) {
             if (row.remote) {

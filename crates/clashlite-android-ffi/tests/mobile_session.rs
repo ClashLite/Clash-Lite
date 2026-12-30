@@ -30,7 +30,10 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
     });
     let source = listener();
     let second = config("Alternate", a, b);
-    let link = format!("http://{}/qa-source", source.local_addr().unwrap());
+    let link = format!(
+        "http://{}/qa-source#QA Network | 备注",
+        source.local_addr().unwrap()
+    );
     call(json!({"op":"import","text":link}));
     serve(&source, &second, 80);
     until("import B", |s| s["count"] == 2 && s["busy"] == false);
@@ -41,6 +44,8 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
     let other = &rows.iter().find(|r| r["id"] != first).unwrap()["id"];
     let before = remote_row();
     assert_eq!(&before["id"], other);
+    assert_eq!(call(json!({"op":"reveal_link","id":other}))["link"], link);
+    assert!(!profiles.to_string().contains("QA Network"));
     assert_eq!(before["quota"]["used"], 90);
     assert_eq!(before["quota"]["remain"], 934);
     assert_eq!(before["quota"]["ratio"], 934.0 / 1024.0);
@@ -77,6 +82,37 @@ fn prepare_profiles(a: &TcpListener, b: &TcpListener) -> (Value, Value) {
         }
     }
     (first, other.clone())
+}
+
+fn mixed_imports_are_atomic() {
+    call(json!({"op":"open","page":"Files"}));
+    let before = call(json!({"op":"profiles","offset":0}));
+    let http = listener();
+    let addr = http.local_addr().unwrap();
+    let links =
+        format!("http://{addr}#Local HTTP\ntrojan://demo@127.0.0.1:443#香港 [01] | A+B%20%2520");
+    for bad in ["unknown://host.invalid:443", "http://127.0.0.1:65536#Bad"] {
+        let packet = json!({"op":"import","text": format!("{links}\n{bad}")});
+        let value: Value = serde_json::from_str(&api::exchange(&packet.to_string())).unwrap();
+        assert_eq!(value["failure"], "share_list");
+        assert!(!value.to_string().contains("demo@"));
+        assert_eq!(
+            call(json!({"op":"profiles","offset":0}))["rows"],
+            before["rows"]
+        );
+    }
+    call(json!({"op":"import","text":links}));
+    until("mixed share import", |s| {
+        s["count"] == 3 && s["busy"] == false
+    });
+    let profiles = call(json!({"op":"profiles","offset":0}));
+    assert_eq!(profiles["rows"][2]["nodes"], 2);
+    assert_eq!(profiles["rows"][2]["remote"], false);
+    http.set_nonblocking(true).unwrap();
+    assert_eq!(
+        http.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 fn verify_reports(day: &Value) {
@@ -241,4 +277,5 @@ fn compose_session() {
     until("stopped", |s| {
         s["phase"] == "idle" && s["port_locked"] == false
     });
+    mixed_imports_are_atomic();
 }

@@ -76,7 +76,9 @@ impl Pending {
             let prior: Previous = serde_json::from_str(&raw).map_err(|_| ())?;
             drop(raw);
             let at = prior.updated / 1000;
-            let text = links::convert(&prior.config).unwrap_or(prior.config);
+            let text = links::convert(&prior.config)
+                .map_err(|_| ())?
+                .unwrap_or(prior.config);
             let text = profile.routes.refresh_selector(text).map_err(|_| ())?;
             if text.trim().is_empty() || text.len() as u64 > MAX || prior.nodes == 0 {
                 return Err(());

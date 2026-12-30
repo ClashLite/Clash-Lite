@@ -354,6 +354,7 @@
     "fetch": "Download failed. Check the subscription link, the network, or whether the subscription has expired.",
     "pick_file": "Choose a YAML or JSON file.",
     "invalid_link": "Enter a valid HTTP or HTTPS subscription link.",
+    "invalid_share_list": "The list contains an invalid or unsupported link. No nodes were imported.",
     "remote": "Remote subscription",
     "locked": "The current user cannot decrypt this subscription. Enter the link again.",
     "html": "The subscription returned a web page instead of a configuration. Check whether the link has expired or requires a login.",

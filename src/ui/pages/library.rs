@@ -239,25 +239,18 @@ pub(in crate::ui) fn files_layout(
             i.notify_field_warn("library-url", f.link_required, true);
             return;
         }
+        let op = match clashlite::subscriptions::import_text(&value) {
+            Ok(op) => op,
+            Err(message) => {
+                url_ref.focus();
+                i.notify_field_warn("library-url", message, true);
+                return;
+            }
+        };
         i.clear_field_warn("library-url");
         e.notice.set(String::new());
-        e.importing
-            .set(Some((value.clone(), session::library_results())));
-        let http = ["http://", "https://"].iter().any(|s| {
-            value
-                .get(..s.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(s))
-        });
-        if http && Source::Remote(value.clone()).validate().is_err() {
-            url_ref.focus();
-            i.notify_field_warn("library-url", t().subscription.invalid_link, true);
-            return;
-        }
-        submit(if http {
-            Operation::Import(Source::Remote(value))
-        } else {
-            Operation::Paste(value)
-        });
+        e.importing.set(Some((value, session::library_results())));
+        submit(op);
     };
     let hover = hover_fill();
     let primary_hover = tone(0x3695f8, 0x1266c7);

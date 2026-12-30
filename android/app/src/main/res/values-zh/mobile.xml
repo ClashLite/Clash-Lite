@@ -728,4 +728,5 @@
     <string name="browser_check_detail">按浏览器的分流规则检测。在保存的页面点开始后才会访问 ipify 和 Google STUN。</string>
     <string name="browser_check_failed">无法保存浏览器检测页。</string>
     <string name="browser_check_saved">已保存检测页，请用浏览器打开 HTML 文件进行检测。</string>
+    <string name="mobile_invalid_share_list">节点列表含无效或不支持的链接，未导入任何节点。</string>
 </resources>

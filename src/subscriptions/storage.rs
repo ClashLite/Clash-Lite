@@ -399,10 +399,10 @@ impl Catalog {
             };
             let duplicate = links == RestoreLinks::Unique
                 && link.as_ref().is_some_and(|s| {
-                    self.items.iter().any(|p| &p.source == s)
-                        || accepted
-                            .iter()
-                            .any(|(_, source, _)| source.as_ref() == Some(s))
+                    self.items.iter().any(|p| p.source.same_endpoint(s))
+                        || accepted.iter().any(|(_, source, _)| {
+                            source.as_ref().is_some_and(|prior| prior.same_endpoint(s))
+                        })
                 });
             if duplicate || e.config.len() as u64 > MAX || looks_like_html(&e.config) {
                 continue;
@@ -640,6 +640,25 @@ mod tests {
             serde_json::to_vec(&catalog.cards()).unwrap(),
             serde_json::to_vec(&before_cards).unwrap()
         );
+    }
+
+    #[test]
+    fn restore_compares_endpoints_without_remarks_but_keeps_different_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = PathBuf::from("/nonexistent");
+        let a = "https://example.invalid/feed?k=1#Lab A";
+        let b = "https://example.invalid/feed?k=1#Lab%20B";
+        let c = "https://example.invalid/feed?k=2#Lab A";
+        let entry = |link| exported("feed", Some(link), "rules: ['MATCH,DIRECT']\n");
+        let catalog = Catalog::default()
+            .restore_with(vec![entry(a), entry(b), entry(c)], dir.path(), &exe, false)
+            .unwrap();
+        let catalog = catalog
+            .restore_with(vec![entry(b)], dir.path(), &exe, false)
+            .unwrap();
+        assert_eq!(catalog.cards().len(), 2);
+        assert_eq!(catalog.link(catalog.cards()[0].id).as_deref(), Some(a));
+        assert_eq!(catalog.link(catalog.cards()[1].id).as_deref(), Some(c));
     }
 
     #[test]
