@@ -32,7 +32,8 @@ internal data class Members(
     val groups: List<Group>, val group: String, val current: String, val exit: String, val selectable: Boolean,
     val rows: List<Server>, val count: Int, val empty: Boolean,
     val fixed: Boolean = false, val countries: List<String> = emptyList(), val editable: Boolean = false,
-    val revision: Long = 0, val fixedTarget: String = ""
+    val revision: Long = 0, val fixedTarget: String = "",
+    val countryCounts: Map<String, Int> = emptyMap()
 ) {
     val kind get() = groups.firstOrNull { it.name == group }?.kind.orEmpty()
     val automatic get() = kind == "URLTest" || kind == "Fallback"

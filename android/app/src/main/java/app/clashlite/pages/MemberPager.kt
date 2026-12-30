@@ -80,9 +80,12 @@ internal suspend fun readMembers(
             Server(row.text("name"), row.text("kind"), row.optInt("delay", -1), row.optBoolean("selected"),
                 row.text("region"), row.optBoolean("udp"), row.optBoolean("favorite"))
         }
+        val countries = page.array("countries").strings()
+        val counts = page.optJSONObject("country_counts")
         return Members(groups, page.text("group"), page.text("current"), page.text("exit"),
             page.optBoolean("selectable"), rows, page.optInt("count"), page.optBoolean("empty"),
-            page.optBoolean("fixed"), page.array("countries").strings(), page.optBoolean("editable"), revision, page.text("fixed_target"))
+            page.optBoolean("fixed"), countries, page.optBoolean("editable"), revision, page.text("fixed_target"),
+            countries.associateWith { counts?.optInt(it) ?: 0 })
     }
     // The network probe picker sometimes looks up a single result at a known offset.
     return if (offset == 0) pager.read(pages, ::fetch) else fetch(offset)

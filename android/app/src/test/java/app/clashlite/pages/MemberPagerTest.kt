@@ -13,7 +13,8 @@ class MemberPagerTest {
         }
         return Members(if (at == 0) listOf(Group(group, "Selector")) else emptyList(), group, "70",
             "70", true, rows, total, total == 0,
-            countries = if (at == 0) listOf("JP") else emptyList(), revision = revision)
+            countries = if (at == 0) listOf("JP") else emptyList(), revision = revision,
+            countryCounts = if (at == 0) mapOf("JP" to total) else emptyMap())
     }
 
     @Test fun eachAdditionalPageCostsOneRequestAndPreservesTheFirstMetadata() = runBlocking {
@@ -26,10 +27,19 @@ class MemberPagerTest {
                 assertEquals(minOf(total, 48 * n), value.rows.size)
                 assertEquals((0 until value.rows.size).map { "QA/1/$it" }, value.rows.map(Server::name))
                 assertEquals(listOf("JP"), value.countries)
+                assertEquals(mapOf("JP" to total), value.countryCounts)
                 assertEquals("QA", value.groups.single().name)
             }
             assertEquals((0 until pages).map { 48 * it }, offsets)
         }
+    }
+
+    @Test fun regionOptionsLabelCountsWithoutChangingTheFilterKey() {
+        val locale = java.util.Locale.ENGLISH
+        assertEquals("Japan · 4", regionOption("JP", 4, locale, "Other"))
+        assertEquals("Other · 1", regionOption("", 1, locale, "Other"))
+        assertEquals("Japan", regionOption("JP", null, locale, "Other"))
+        assertEquals("Other", regionOption("", 0, locale, "Other"))
     }
 
     @Test fun byteBoundedPagesUseTheActualCursorAndFailureKeepsEarlierRows() = runBlocking {

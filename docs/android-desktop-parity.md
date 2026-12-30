@@ -11,6 +11,7 @@
 | M16 | DNS 可选跟随配置、加密、自定义，一次保存 | 三种模式切换只提交一次。离开自定义保留已保存内容，旧版两个开关都开时自定义优先。无效输入、过期保存或写入失败保留旧配置 | [服务回归通过](android-compose-qa.md#网络配置与-dns)，待手机验证 |
 | M16 | DNS 策略和 Fake-IP 过滤 | 主备各 8 项，策略和过滤各 64 项。支持策略逐条和批量编辑、错误定位、查看与恢复内置过滤。跟随模式由订阅和智能规则决定，加密模式展示内核实际预设 | 解析和定位已测，待手机编辑 |
 | M16 | 区分实际监听与配置端口，复制监听地址 | 运行中仅复制实际回环地址，回退时也显示配置值。停机无伪造监听，运行中不能改端口 | 实测混合与 SOCKS 并存，待手机复制 |
+| M13 | 延迟排序、地区统计与搜索 | 使用同一组查询、排序与地区函数。相同延迟按配置原顺序，超时排在未测前。手机继续支持地区别名搜索和首页当前节点置顶 | [120 节点混合排序与地区统计已测](android-compose-qa.md#节点排序与地区筛选)，待手机复核 |
 | M13 | 单列与卡片布局偏好 | 退出重进及冷启保留列数。切换布局不改变当前组、选中节点和出口 | 已写入本地偏好，待手机重开 |
 | M14 | 连接上下行速率、累计量排序、详情及复制 | 先筛选和排序，再分页。详情按连接编号显示来源、目的、规则、链路、时间和传输量。重连不对新连接执行旧操作 | [两条长连接、三页流量和速率排序已测](android-compose-qa.md#分流与连接矩阵)，待手机复制 |
 | M04 | 一键网络诊断与复制报告 | 主动检查内核、监听、VPN、解析、代理访问和近期错误。区分未测、异常和可用。报告脱敏，跳过桌面进程环境变量 | [实测解析成功而访问失败](android-compose-qa.md#网络诊断与浏览器检测)，待手机核对 VPN 状态和复制 |
@@ -57,6 +58,7 @@
 | M07、M13 | `Providers`、`UpdateProvider` | 由 `session::provider_view`、`session::begin_provider_update` 发给内核。手机节点源与规则集提示仍待复核 |
 | M07、M10 | `ReadVersion`、`RenderConfig` | 历史版本与当前配置只读预览。当前订阅在内核停止时也可生成预览 |
 | M10 | `StageBackup`、`RestoreBundle`、`Feature` | 共享归档、WebDAV 与迁移。文件出入采用系统文档授权，不暴露桌面目录操作 |
+| M04 | `diagnose::run`、`webrtc-check.html` | [诊断](../src/diagnose.rs)与报告共用，手机读取自己的 VPN 接口和转发器，通过 Concord 解析和访问测试目标。浏览器检测使用同一份 HTML |
 | M04、M14、M15 | `Bandwidth`、`Connections`、`CloseConnections` | 共享流量测试和连接管理。日志保留来源、级别、暂停帧、查询和导出。诊断另做脱敏 |
 
 ### 设置及平台差异
@@ -67,7 +69,8 @@
 | M10、M18 | `Vault`、`AutoUpdateCheck`、`UpdateChannel`、`UpdateMirror` | 共享持久化，平台处理密钥、下载及安装。Dev 不提供正式安装入口 |
 | M11、M12 | `Dashboard`、`Open`、`Theme`、`Accent`、`Language`、`SettingsCards`、`SettingsOpen` | 移动首页按设计固定，启动页、主题、颜色和语言走 Android 偏好。桌面卡片排列及折叠状态不搬到手机 |
 | M15 | `CoreLog` | 桌面端保留该偏好字段，未发现将它下发给内核的操作。两端的日志级别筛选只影响列表。核对筛选与导出范围 |
-| M16、M17 | `StartupProxy`、`AllowLan`、`FailClosed`、`Bypass` | 桌面系统代理、局域网监听与系统代理故障保护不显示。手机使用 Android VPN、系统设置及开机提醒 |
+| M13 | `NodeListView` | 使用 Android 自有的单列和双列偏好。切换时保持代理组、搜索条件和当前节点 |
+| M16、M17 | `StartupProxy`、`AllowLan`、`FailClosed`、`Bypass`、`EnvType` | 桌面系统代理、局域网监听、终端环境变量与系统代理故障保护不显示。手机使用 Android VPN、系统设置及开机提醒 |
 | M17 | `GlobalShortcuts`、`Shortcut`、`ResetShortcuts`、`SilentStart`、`KeepInDock` | 桌面窗口、托盘和全局热键转为系统磁贴、通知和后台服务，UI 进程可释放 |
 | M16、M19 | `DnsMode`、`SecureDns`、`AutoRestart`、`Reset`、`QuickRepair` | 加密默认上游优先于智能 DNS，自定义优先于两者。快速修复只操作本地内核。Android 重置只还原网络和测速，不重置订阅、计划或密钥。异常重试不重获 VPN。系统回收仍需真机另验 |
 

@@ -722,6 +722,7 @@ fn node_page(
     offset: usize,
     filters: NodeFilters<'_>,
 ) -> Result<Value> {
+    use clashlite::proxy::members;
     let NodeFilters {
         sort,
         hide,
@@ -743,14 +744,13 @@ fn node_page(
         return Ok(json!({"groups":[],"count":0,"rows":[]}));
     };
     let empty = current.members.iter().all(|n| placeholder(snapshot, n));
-    let query = search.trim().to_lowercase();
+    let query = members::lower_query(search.trim());
     let region = (!query.is_empty())
         .then(|| clashlite::regions::query_region(&query))
         .flatten();
-    let delay = |name: &String| snapshot.nodes.get(name).and_then(|node| node.delay);
     let favorite = |name: &str| favorites.is_some_and(|names| names.contains(name));
     // Return the available regions only on the first page, independent of active filters.
-    let mut countries = std::collections::BTreeSet::new();
+    let mut counts = std::collections::HashMap::new();
     let collect = !pinned && offset == 0;
     // A repeated name is the same selector target and would duplicate a Compose key.
     let mut seen = std::collections::HashSet::new();
@@ -758,30 +758,32 @@ fn node_page(
         .members
         .iter()
         .filter(|name| {
-            if placeholder(snapshot, name) || !seen.insert(name.as_str()) {
+            let node = snapshot.nodes.get(*name);
+            if node.is_some_and(clashlite::proxy::Node::is_internal_policy)
+                || !seen.insert(name.as_str())
+            {
                 return false;
             }
-            let kind = snapshot.nodes.get(*name).map(|v| v.kind.as_str());
+            let kind = node.map(|v| v.kind.as_str());
             let code = if collect || country.is_some() || region.is_some() {
                 clashlite::regions::node_region_cow(name, kind)
             } else {
                 None
             };
             if collect && let Some(code) = &code {
-                countries.insert(code.clone());
+                *counts.entry(code.clone()).or_default() += 1;
             }
-            (!hide || delay(name) != Some(0))
+            (!hide || node.and_then(|n| n.delay) != Some(0))
                 && (!favorites_only || favorite(name))
                 && (country.is_none() || code.as_deref() == country)
-                && (query.is_empty()
-                    || name.to_lowercase().contains(&query)
-                    || kind.is_some_and(|s| s.to_lowercase().contains(&query))
+                && (members::matches_query_lowered(name, node, &query)
                     || region.is_some_and(|c| code.as_deref() == Some(c)))
         })
         .collect();
-    if sort {
-        names.sort_by_key(|name| delay(name).filter(|d| *d > 0).unwrap_or(u64::MAX));
-    }
+    members::sort_members(&mut names, &snapshot.nodes, sort);
+    let (_, totals) = members::ranked_regions(counts);
+    let countries = members::ordered_regions(&totals);
+    let counts: std::collections::BTreeMap<_, _> = totals.into_iter().collect();
     // Home displays a bounded page, so pin the selection before slicing.
     if pinned && let Some(pos) = names.iter().position(|name| **name == current.now) {
         names[..=pos].rotate_right(1);
@@ -793,7 +795,7 @@ fn node_page(
         Vec::new()
     };
     let mut result = json!({"group":current.name,"empty":empty,"exit":group_exit(snapshot, current),
-        "fixed":current.fixed,"fixed_target":snapshot.fixed_targets.get(&current.name),"countries":countries,
+        "fixed":current.fixed,"fixed_target":snapshot.fixed_targets.get(&current.name),"countries":countries, "country_counts":counts,
         "current":(!placeholder(snapshot, &current.now)).then_some(&current.now),"selectable":current.selectable() && !empty,
         "group_count":groups.len(), "groups":labels,"count":count});
     let budget = LIMIT.saturating_sub(result.to_string().len() + 256);
@@ -2571,6 +2573,112 @@ mod tests {
             assert!(found.len() > i);
         }
         assert_eq!(found, labels.into_iter().collect());
+    }
+
+    #[test]
+    fn mobile_delay_order_matches_desktop_before_paging_and_pinning() {
+        let mut s = Snapshot::default();
+        let mut group = Group {
+            name: "QA".into(),
+            kind: "Selector".into(),
+            now: "JP 0".into(),
+            ..Default::default()
+        };
+        for i in 0..120 {
+            let name = format!("JP {i}");
+            let delay = [None, Some(0), Some(85), Some(12), Some(85)][i % 5];
+            s.nodes.insert(
+                name.clone(),
+                clashlite::proxy::Node {
+                    kind: "VLESS".into(),
+                    delay,
+                    ..Default::default()
+                },
+            );
+            group.members.push(name);
+        }
+        s.groups.push(group);
+        // Include untested entries before each timeout, equal delays across pages,
+        // and a selected untested server. Home pins only after filtering and sorting.
+        let collect = |hide, pinned| {
+            let mut result = Vec::new();
+            for at in (0..120).step_by(PAGE_SIZE) {
+                let v = nodes(&s, "QA", " vLeSS ", at, true, hide, pinned).unwrap();
+                for row in v["rows"].as_array().unwrap() {
+                    result.push(row["name"].as_str().unwrap()[3..].parse::<usize>().unwrap());
+                }
+            }
+            result
+        };
+        let mut expected = (0..120).collect::<Vec<usize>>();
+        expected.sort_by_key(|&i| [3, 2, 1, 0, 1][i % 5]);
+        assert_eq!(collect(false, false), expected);
+        expected.retain(|i| i % 5 != 1);
+        assert_eq!(collect(true, false), expected);
+        expected.retain(|&i| i != 0);
+        expected.insert(0, 0);
+        assert_eq!(collect(true, true), expected);
+        assert_eq!(
+            nodes(&s, "QA", "", 0, false, false, false).unwrap()["rows"][0]["name"],
+            "JP 0"
+        );
+        assert_eq!(
+            nodes(&s, "QA", "JP 1", 0, true, true, true).unwrap()["rows"][0]["selected"],
+            false
+        );
+    }
+
+    #[test]
+    fn mobile_region_options_follow_the_full_group_and_ignore_internal_or_duplicate_targets() {
+        let mut s = Snapshot::default();
+        let mut g = Group {
+            name: "QA".into(),
+            kind: "Selector".into(),
+            ..Default::default()
+        };
+        for (name, kind) in [
+            ("日本 1", "HTTP"),
+            ("香港 1", "HTTP"),
+            ("香港 1", "HTTP"),
+            ("日本 2", "VLESS"),
+            ("法国 1", "HTTP"),
+            ("法国 2", "HTTP"),
+            ("新加坡 1", "HTTP"),
+            ("AppExit", "HTTP"),
+            ("俄罗斯 1", "HTTP"),
+            ("东京", "Selector"),
+            ("DIRECT", "Direct"),
+            ("JP tmp", "Compatible"),
+        ] {
+            s.nodes.insert(
+                name.into(),
+                clashlite::proxy::Node {
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+            );
+            g.members.push(name.into());
+        }
+        s.groups.push(g);
+        let all = nodes(&s, "QA", "", 0, false, false, false).unwrap();
+        assert_eq!(all["countries"], json!(["HK", "SG", "JP", "FR", "RU", ""]));
+        assert_eq!(
+            all["country_counts"],
+            json!({"HK":1,"JP":2,"SG":1,"FR":2,"RU":1,"":1})
+        );
+        let filtered = nodes(&s, "QA", "vless", 0, true, true, false).unwrap();
+        assert_eq!(filtered["country_counts"], all["country_counts"]);
+        assert_eq!(filtered["countries"], all["countries"]);
+        assert_eq!(filtered["count"], 1);
+        assert_eq!(filtered["rows"][0]["name"], "日本 2");
+        assert_eq!(
+            nodes(&s, "QA", "", 1, false, false, false).unwrap()["country_counts"],
+            json!({})
+        );
+        assert_eq!(
+            nodes(&s, "QA", "", 0, false, false, true).unwrap()["country_counts"],
+            json!({})
+        );
     }
 
     #[test]

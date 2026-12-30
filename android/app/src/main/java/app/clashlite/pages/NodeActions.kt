@@ -29,6 +29,11 @@ internal fun displayRegion(code: String, locale: Locale): String =
     runCatching { Locale.Builder().setRegion(code).build().getDisplayCountry(locale) }
         .getOrNull()?.takeIf(String::isNotBlank) ?: code
 
+internal fun regionOption(code: String, count: Int?, locale: Locale, unknown: String): String {
+    val name = if (code.isEmpty()) unknown else displayRegion(code, locale)
+    return if (count != null && count > 0) "$name · $count" else name
+}
+
 // 异步命令入队时内核还没有改变。等同一分组的回读结果，避免误报操作成功。
 internal data class NodeChange(
     val group: String, val message: Int, val selected: String? = null,
@@ -92,10 +97,10 @@ internal fun NodeFilters(
             SettingDivider()
             // 未知地区在共享内核中是空字符串，全部地区使用 null，不能共用一个选项。
             val other = tr(R.string.node_other_region)
-            val codes = remember(page.countries) { page.countries.sortedBy { it.isBlank() } }
+            val codes = page.countries
             val countries = listOf(null) + codes
-            val names = remember(codes, locale, other) {
-                codes.map { if (it.isBlank()) other else displayRegion(it, locale) }
+            val names = remember(codes, page.countryCounts, locale, other) {
+                codes.map { regionOption(it, page.countryCounts[it], locale, other) }
             }
             SettingSelect(tr(R.string.node_country), listOf(tr(R.string.all)) + names,
                 countries.indexOf(filter.country).coerceAtLeast(0),

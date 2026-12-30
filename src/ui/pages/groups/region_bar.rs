@@ -7,10 +7,7 @@ use crate::ui::regions::{
     Continent, region_continent, region_display_name, region_matches_query, region_short_label,
 };
 
-/// High-frequency shortcut order. Missing regions are skipped and backfilled
-/// from the remaining group regions (preserving node-count stability).
-pub(super) const PREFERRED_REGIONS: &[&str] =
-    &["HK", "SG", "JP", "US", "TW", "KR", "GB", "DE", "CA", "AU"];
+use clashlite::proxy::members::ordered_regions;
 
 const BAR_HEIGHT: f32 = 32.;
 const BTN_HEIGHT: f32 = 28.;
@@ -28,25 +25,6 @@ const POPOVER_MAX_LIST_H: f32 = 360.;
 pub(super) struct ShortcutLayout {
     pub(super) visible: Vec<String>,
     pub(super) show_more: bool,
-}
-
-/// Orders distinct group region codes deterministically: preferred regions
-/// first, then the remaining codes in `group_regions` order (count desc,
-/// code asc, unknown `""` last). Never depends on latency or online state.
-pub(super) fn ordered_regions(regions: &[(String, usize)]) -> Vec<String> {
-    let mut out = Vec::with_capacity(regions.len());
-    let mut seen = HashSet::with_capacity(regions.len());
-    for &pref in PREFERRED_REGIONS {
-        if regions.iter().any(|(c, _)| c == pref) && seen.insert(pref) {
-            out.push(pref.to_owned());
-        }
-    }
-    for (code, _) in regions {
-        if seen.insert(code.as_str()) {
-            out.push(code.clone());
-        }
-    }
-    out
 }
 
 /// Estimates rendered label width in DIPs for `TEXT_SMALL` (12.5pt) so the
