@@ -220,8 +220,8 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
     if (disconnectAll) LiteDialog(tr(R.string.confirm_close), { disconnectAll = false }) {
         Caption(tr(R.string.mobile_close_scope))
         DialogFooter {
-            LiteTool({ disconnectAll = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({
+            DialogAction({ disconnectAll = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({
                 disconnectAll = false
                 client.send("close_all", "profile" to id, "core_generation" to owner.core,
                     "confirmed" to true) { refresh++ }

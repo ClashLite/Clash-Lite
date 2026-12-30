@@ -187,15 +187,15 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
         LiteDialog(op.title, { review = null }, secure = true) {
             Caption(op.note)
             DialogFooter {
-                LiteTool({ review = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({ review = null; submit(op.task, op.revision) }, enabled = !locked) { Text(op.title) }
+                DialogAction({ review = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({ review = null; submit(op.task, op.revision) }, enabled = !locked) { Text(op.title) }
             }
         }
     }
     if (discard) LiteDialog(tr(R.string.overlay_discard), { discard = false }) {
         DialogFooter {
-            LiteTool({ discard = false }, tone = Tone.Plain) { Text(tr(R.string.overlay_keep)) }
-            LiteAction({ begin(null) }, tone = Tone.Danger) { Text(tr(R.string.overlay_discard_yes)) }
+            DialogAction({ discard = false }, tone = Tone.Plain) { Text(tr(R.string.overlay_keep)) }
+            DialogAction({ begin(null) }, tone = Tone.Danger) { Text(tr(R.string.overlay_discard_yes)) }
         }
     }
 }

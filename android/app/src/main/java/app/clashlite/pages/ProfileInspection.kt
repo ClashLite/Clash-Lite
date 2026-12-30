@@ -51,7 +51,7 @@ internal fun ProfileInspection(client: ServiceClient, id: String, name: String, 
         loading = false
     }
     if (!client.ready || epoch != client.generation || revision != client.state.results) return
-    LiteDialog(tr(panel.title), close, secure = true) {
+    FormSheet(tr(panel.title), close, secure = true) {
         Caption(name)
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         else if (qr) {

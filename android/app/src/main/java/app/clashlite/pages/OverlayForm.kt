@@ -45,9 +45,9 @@ internal fun OverlayForm(
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OverlayFields(client, section, data, draft, locked, ::change)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LiteAction(cancel, Modifier.weight(1f), enabled = !locked, tone = Tone.Secondary) { Text(tr(R.string.cancel)) }
-            LiteAction(save, Modifier.weight(1f), enabled = !locked && draft.canSubmit(section)) { Text(tr(R.string.save)) }
+        DialogFooter(fullWidth = true) {
+            DialogAction(cancel, enabled = !locked, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction(save, enabled = !locked && draft.canSubmit(section)) { Text(tr(R.string.save)) }
         }
         if (draft.index != null && !locked) {
             SheetAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true, click = delete)

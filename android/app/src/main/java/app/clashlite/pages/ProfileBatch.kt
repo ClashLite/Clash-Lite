@@ -74,32 +74,34 @@ internal fun BatchBar(client: ServiceClient, batch: BatchSelection, canUpdate: B
     if (batch.merging) {
         val close = { batch.merging = false }
         var name by remember { mutableStateOf("") }
-        LiteDialog(tr(R.string.merge), close) {
-            LiteField(name, tr(R.string.name)) { name = it }
+        FormSheet(tr(R.string.merge), close) {
+            LiteField(name, tr(R.string.name), icon = R.drawable.ic_pencil) { name = it }
             Caption(tr(R.string.mobile_batch_detail))
             DialogFooter {
-                LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     client.send("merge", "revision" to batch.revision,
                         "ids" to JSONArray(batch.ids), "name" to name.trim()) { batch.reset() }
-                }, enabled = !busy && name.isNotBlank()) { Text(tr(R.string.mobile_batch_merge)) }
+                }, enabled = !busy && validProfileName(name)) { Text(tr(R.string.mobile_batch_merge)) }
             }
         }
     }
 }
 
 @Composable
-internal fun EditInterval(client: ServiceClient, id: String, initial: Int, revision: Long, close: () -> Unit) {
+internal fun EditInterval(
+    client: ServiceClient, id: String, initial: Int, revision: Long, cancel: () -> Unit, close: () -> Unit
+) {
     var value by remember { mutableStateOf(initial.takeIf { it > 0 }?.toString().orEmpty()) }
     val minutes = value.toIntOrNull()
     val valid = value.isBlank() || (minutes != null && minutes in 1..10080)
-    LiteDialog(tr(R.string.mobile_interval), close) {
-        LiteField(value, tr(R.string.interval), error = !valid, keyboard = KeyboardType.Number) { value = it }
+    FormSheet(tr(R.string.mobile_interval), close) {
+        LiteField(value, tr(R.string.interval), error = !valid, icon = R.drawable.ic_clock, keyboard = KeyboardType.Number) { value = it }
         Caption(tr(if (valid) R.string.mobile_interval_range else R.string.mobile_interval_invalid),
             if (valid) palette.onSurfaceVariant else palette.error)
         DialogFooter {
-            LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({ client.send("set_interval", "id" to id, "minutes" to minutes,
+            DialogAction(cancel, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({ client.send("set_interval", "id" to id, "minutes" to minutes,
                 "revision" to revision, onAccepted = close) },
                 enabled = valid && !client.state.busy && (minutes ?: 0) != initial) { Text(tr(R.string.save)) }
         }

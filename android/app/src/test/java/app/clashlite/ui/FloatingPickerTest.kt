@@ -1,11 +1,38 @@
 package app.clashlite.ui
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FloatingPickerTest {
+    @Test fun selectStacksOnlyWhenTheTitleAndValueCompeteForSpace() {
+        assertFalse(stackedSelect(328, 103, 119))
+        assertFalse(stackedSelect(284, 165, 110))
+        assertTrue(stackedSelect(284, 165, 162))
+        assertFalse(stackedSelect(284, 90, 211))
+    }
+
+    @Test fun sheetsLeaveContextOnTallScreensAndSpaceForTheHeaderInLandscape() {
+        assertEquals(512f, sheetHeightLimit(800.dp, true).value, .01f)
+        assertEquals(550f, sheetHeightLimit(1340.dp, true).value, .01f)
+        assertEquals(380f, sheetHeightLimit(500.dp, true).value, .01f)
+        assertEquals(302.4f, sheetHeightLimit(360.dp, true).value, .01f)
+        assertEquals(672f, sheetHeightLimit(800.dp, false).value, .01f)
+    }
+
+    @Test fun scrollBarWaitsForOverflowAndFollowsTheBody() {
+        assertEquals(null, scrollWindow(0, 0, 500))
+        assertEquals(null, scrollWindow(0, 200, Int.MAX_VALUE))
+        assertEquals(null, scrollWindow(0, 200, 0))
+        assertEquals(VisibleRows(0f, 200f, 500), scrollWindow(0, 200, 300))
+        val middle = requireNotNull(scrollWindow(150, 200, 300))
+        assertEquals(.5f, middle.progress(true, true), .001f)
+        assertEquals(80f, middle.thumbHeight(200f, 22f), .001f)
+        assertEquals(VisibleRows(300f, 500f, 500), scrollWindow(310, 200, 300))
+    }
+
     @Test fun pullRequiresDownwardTravelOrAFling() {
         assertFalse(dismissByPull(0f, -1800f))
         assertFalse(dismissByPull(4f, 1500f))

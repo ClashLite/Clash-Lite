@@ -142,30 +142,32 @@ internal fun ScopeActions(client: ServiceClient, model: AppScopeState, draft: Ap
             else StatusTag(if (draft.mode == CaptureMode.All) tr(R.string.mobile_vpn_all)
                 else quantityText(R.plurals.mobile_selection, draft.packages.size))
         }
-        LiteTool({ model.draft = null }, enabled = !model.saving, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-        LiteAction({
-            if (client.state.scopeLocked) {
-                client.say(context.getString(R.string.mobile_scope_hint))
-            } else if (!model.saving) {
-                model.saving = true
-                scope.launch {
-                    try {
-                        val revision = client.writeScope(draft, model.revision, model.repair)
-                        if (revision != null) {
-                            model.repair = false
-                            model.revision = revision
-                            model.saved = draft
-                            model.draft = null
-                            client.success(saved)
-                        } else {
-                            // Re-read the committed scope. Never show a partial write as persisted.
-                            model.reload++
-                        }
-                    } finally { model.saving = false }
+        DialogButtons {
+            DialogAction({ model.draft = null }, enabled = !model.saving, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({
+                if (client.state.scopeLocked) {
+                    client.say(context.getString(R.string.mobile_scope_hint))
+                } else if (!model.saving) {
+                    model.saving = true
+                    scope.launch {
+                        try {
+                            val revision = client.writeScope(draft, model.revision, model.repair)
+                            if (revision != null) {
+                                model.repair = false
+                                model.revision = revision
+                                model.saved = draft
+                                model.draft = null
+                                client.success(saved)
+                            } else {
+                                // Re-read the committed scope. Never show a partial write as persisted.
+                                model.reload++
+                            }
+                        } finally { model.saving = false }
+                    }
                 }
-            }
-        }, enabled = draft.valid && draft != model.saved && client.ready && !client.state.scopeLocked &&
-            !model.saving, compact = true) { Text(tr(R.string.save)) }
+            }, enabled = draft.valid && draft != model.saved && client.ready && !client.state.scopeLocked &&
+                !model.saving) { Text(tr(R.string.save)) }
+        }
     }
 }
 

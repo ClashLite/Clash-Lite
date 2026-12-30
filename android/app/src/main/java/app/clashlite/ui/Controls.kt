@@ -113,6 +113,30 @@ fun LiteTool(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolea
 }
 
 @Composable
+internal fun ModalClose(label: String, close: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val hovered by source.collectIsHoveredAsState()
+    val active = pressed || hovered
+    val c = palette
+    val base = if (c.isDark) c.surfaceContainer else c.surfaceContainerLow
+    val fill by animateColorAsState(when {
+        pressed -> c.strongTint
+        hovered -> c.primaryContainer
+        else -> base
+    }, tween(100), label = "closeBackground")
+    val ink by animateColorAsState(if (active) c.onPrimaryContainer else c.onSurfaceVariant,
+        tween(100), label = "closeIcon")
+    Box(Modifier.size(48.dp)
+        .clickable(source, null, role = Role.Button, onClick = close)
+        .padding(7.dp).feedback(source, CircleShape)
+        .componentSurface(ComponentPart.Button, CircleShape, fill, source, active = active) { background(fill) },
+        contentAlignment = Alignment.Center) {
+        Glyph(R.drawable.ic_cancel_01, label, 18.dp, ink)
+    }
+}
+
+@Composable
 fun IconTool(
     icon: Int, label: String, enabled: Boolean = true, danger: Boolean = false,
     compact: Boolean = false, loading: Boolean = false, onClick: () -> Unit

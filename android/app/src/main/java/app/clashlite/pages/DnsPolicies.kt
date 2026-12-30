@@ -89,8 +89,8 @@ internal fun DnsPolicies(
                 index = null
             }
             DialogFooter {
-                LiteTool({ index = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction({ index = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     val updated = rows.toMutableList()
                     if (editing in updated.indices) updated[editing] = rule.line() else updated.add(rule.line())
                     accept(updated.joinToString("; "), false)
@@ -116,8 +116,8 @@ internal fun DnsPolicies(
             LiteTool({ open(rows.size) }, enabled = rows.size < limit && !busy) { Text(tr(R.string.add)) }
         }
         DialogFooter {
-            LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({ accept(rows.joinToString("; "), true) }, enabled = !busy) {
+            DialogAction(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({ accept(rows.joinToString("; "), true) }, enabled = !busy) {
                 Text(tr(R.string.done))
             }
         }

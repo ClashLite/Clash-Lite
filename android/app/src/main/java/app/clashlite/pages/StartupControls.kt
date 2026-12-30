@@ -133,7 +133,7 @@ internal fun TileControl(client: ServiceClient) {
     if (guide) LiteDialog(title, { guide = false }) {
         Text(tr(R.string.mobile_tile_guide, label))
         DialogFooter {
-            LiteAction({ guide = false }) { Text(tr(R.string.done)) }
+            DialogAction({ guide = false }) { Text(tr(R.string.done)) }
         }
     }
 }

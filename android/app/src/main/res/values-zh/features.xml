@@ -15,6 +15,7 @@
     <string name="remove">删除</string>
     <string name="save">保存</string>
     <string name="cancel">取消</string>
+    <string name="close_panel">关闭</string>
     <string name="add">添加</string>
     <string name="remote">远程链接</string>
     <string name="local_yaml">本地 YAML</string>

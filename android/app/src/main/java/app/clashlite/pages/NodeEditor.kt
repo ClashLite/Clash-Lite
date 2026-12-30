@@ -200,8 +200,8 @@ private fun DraftCopy(editor: DraftWorkspace, source: JSONObject) {
 internal fun DraftFooter(editor: DraftWorkspace, valid: Boolean, label: Int = R.string.editor_preview,
                          submit: () -> Unit) {
     DialogFooter {
-        LiteTool(editor::dismiss, tone = Tone.Plain, enabled = !editor.busy) { Text(tr(R.string.cancel)) }
-        LiteAction(submit, enabled = valid && !editor.locked) { Text(tr(label)) }
+        DialogAction(editor::dismiss, tone = Tone.Plain, enabled = !editor.busy) { Text(tr(R.string.cancel)) }
+        DialogAction(submit, enabled = valid && !editor.locked) { Text(tr(label)) }
     }
 }
 
@@ -228,8 +228,8 @@ private fun DraftReview(editor: DraftWorkspace, change: JSONObject) {
         }
         Caption(tr(R.string.editor_isolated))
         DialogFooter {
-            LiteTool(dismiss, enabled = !editor.busy, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({ editor.review(true) }, enabled = !editor.locked) { Text(tr(R.string.save)) }
+            DialogAction(dismiss, enabled = !editor.busy, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({ editor.review(true) }, enabled = !editor.locked) { Text(tr(R.string.save)) }
         }
     }
 }

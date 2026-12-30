@@ -62,8 +62,8 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
                 val reload = editor.pane == DocumentPane.Reload
                 Text(tr(if (reload) R.string.document_confirm_reload else R.string.document_confirm_close))
                 DialogFooter {
-                    LiteTool(::back, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                    LiteAction({
+                    DialogAction(::back, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                    DialogAction({
                         if (reload) launch { open(reset = true) } else close()
                     }, enabled = !editor.pending, tone = Tone.Danger) {
                         Text(tr(if (reload) R.string.document_reload else R.string.document_discard))
@@ -74,8 +74,8 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
                 LiteField(editor.copyName, tr(R.string.name)) { editor.copyName = it }
                 Caption(tr(R.string.mobile_copy_note))
                 DialogFooter {
-                    LiteTool(::back, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                    LiteAction({ launch { save(true, close) } }, enabled = save && editor.copyName.isNotBlank()) {
+                    DialogAction(::back, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                    DialogAction({ launch { save(true, close) } }, enabled = save && editor.copyName.isNotBlank()) {
                         Text(tr(R.string.save))
                     }
                 }
@@ -86,7 +86,7 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
                 editor.lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
                 if (editor.count > editor.lines.size) LiteTool({ launch { compare(true) } },
                     Modifier.fillMaxWidth(), enabled) { Text(tr(R.string.mobile_load_more)) }
-                DialogFooter { LiteAction(::back) { Text(tr(R.string.done)) } }
+                DialogFooter { DialogAction(::back) { Text(tr(R.string.done)) } }
             }
             DocumentPane.Edit -> {
                 if (editor.pages == 0) {
@@ -133,16 +133,16 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
                         tone = Tone.Plain) { Text(tr(R.string.mobile_next_page)) }
                 }
                 if (preview) {
-                    DialogFooter { LiteAction(::back, enabled = editor.available) { Text(tr(R.string.done)) } }
+                    DialogFooter { DialogAction(::back, enabled = editor.available) { Text(tr(R.string.done)) } }
                     return@LiteDialog
                 }
                 if (editor.dirty || editor.conflict) LiteTool({ launch { compare() } }, Modifier.fillMaxWidth(),
                     enabled) { Text(tr(R.string.document_compare)) }
                 DialogFooter {
-                    LiteTool({ editor.pane = DocumentPane.Copy }, enabled = save, tone = Tone.Secondary) {
+                    DialogAction({ editor.pane = DocumentPane.Copy }, enabled = save, tone = Tone.Secondary) {
                         Text(tr(R.string.document_save_copy))
                     }
-                    LiteAction({ launch { save(false, close) } },
+                    DialogAction({ launch { save(false, close) } },
                         enabled = save && editor.dirty && !editor.conflict) { Text(tr(R.string.save)) }
                 }
             }

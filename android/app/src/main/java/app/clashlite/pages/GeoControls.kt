@@ -77,8 +77,8 @@ private fun GeoSources(client: ServiceClient, status: String, close: () -> Unit)
         }
         if (client.state.phase == "running") Caption(tr(R.string.geo_restart))
         DialogFooter {
-            LiteTool(back, enabled = !saving, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({
+            DialogAction(back, enabled = !saving, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({
                 val change = JSONObject().put("action", if (reset) "reset" else "update")
                     .put("updated", previous).put("confirmed", true)
                 if (!reset) {

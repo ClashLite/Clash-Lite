@@ -5,6 +5,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -16,11 +17,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-internal enum class ProfilePanel(val title: Int, val read: String) {
+internal enum class ProfilePanel(val title: Int, val read: String) : ProfileDestination {
     Options(R.string.profile_options, "read"), Order(R.string.profile_order, "read"),
     Patch(R.string.profile_patch, "read_patch"), Missing(R.string.profile_missing, "missing"),
     Qr(R.string.profile_qr, "qr"), Document(R.string.document_title, "open"),
     Check(R.string.config_check, "start")
+}
+
+internal fun validProfileName(name: String): Boolean = name.trim().let {
+    it.isNotEmpty() && it.codePointCount(0, it.length) <= 64 && it.none(Char::isISOControl)
 }
 
 internal data class ProfileForm(
@@ -28,7 +33,8 @@ internal data class ProfileForm(
     val link: String = "", val include: String = "", val exclude: String = "", val rename: String = ""
 ) {
     val validTimeout get() = timeout.isBlank() || timeout.trim().toIntOrNull()?.let { it in 5..120 } == true
-    val valid get() = validTimeout && name.isNotBlank() && name.trim().let { it.codePointCount(0, it.length) <= 64 }
+    val validName get() = validProfileName(name)
+    val valid get() = validTimeout && validName
     fun fields() = JSONObject().apply {
         put("name", name.trim())
         if (via != null) {
@@ -52,9 +58,11 @@ private suspend fun ServiceClient.profileOption(id: String, command: JSONObject)
     request("profile_options", "id" to id, "command" to command)
 
 @Composable
-internal fun ProfileEditor(client: ServiceClient, id: String, name: String, panel: ProfilePanel, close: () -> Unit) {
+internal fun ProfileEditor(
+    client: ServiceClient, id: String, name: String, panel: ProfilePanel, cancel: () -> Unit, close: () -> Unit
+) {
     if (panel == ProfilePanel.Check) {
-        LiteDialog(tr(R.string.config_check), close, secure = true) {
+        FormSheet(tr(R.string.config_check), close, secure = true) {
             ConfigCheck(client, id, null, close)
         }
         return
@@ -102,68 +110,96 @@ internal fun ProfileEditor(client: ServiceClient, id: String, name: String, pane
     if (current != null && !saving && !loading && client.ready && revision != client.state.results) {
         return ExpiredEditor(client, close, R.string.profile_stale)
     }
-    LiteDialog(tr(panel.title), close, secure = true) {
+    val enabled = client.ready && !client.state.busy && !saving
+    val initial = remember(current) { current?.takeIf { panel == ProfilePanel.Options }?.let(ProfileForm::read) }
+    var draft by remember(initial) { mutableStateOf(initial) }
+    val options = draft
+    val actions: (@Composable () -> Unit)? = if (options == null) null else {
+        {
+            ConfirmActions(tr(R.string.save), cancel, enabled && options.valid && options != initial) {
+                submit(JSONObject().put("action", "save").put("options", options.fields()))
+            }
+        }
+    }
+    FormSheet(tr(panel.title), close, secure = true, footer = actions) {
         if (loading || saving) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (loading) return@LiteDialog
-        if (current == null) { Caption(tr(R.string.profile_error), palette.error); return@LiteDialog }
-        val enabled = client.ready && !client.state.busy && !saving
-        if (panel != ProfilePanel.Options) Caption(name)
+        if (loading) return@FormSheet
+        if (current == null) { Caption(tr(R.string.profile_error), palette.error); return@FormSheet }
         when (panel) {
-            ProfilePanel.Options -> ProfileFields(current, enabled, close, ::submit)
+            ProfilePanel.Options -> if (options != null) ProfileFields(options, enabled) { draft = it }
             ProfilePanel.Order -> {
                 val index = current.getInt("index")
                 val count = current.getInt("count")
                 fun move(direction: String) = submit(JSONObject().put("action", "move").put("direction", direction))
-                Caption("${index + 1} / $count")
-                if (index > 0) LiteTool({ move("top") }, Modifier.fillMaxWidth(), enabled = enabled) {
-                    Text(tr(R.string.profile_top))
+                SettingRow(name) { ValueTag("${index + 1} / $count") }
+                SettingDivider()
+                Column {
+                    if (index > 0) {
+                        SheetAction(R.drawable.ic_sorting_05, tr(R.string.profile_top), enabled = enabled) { move("top") }
+                        SheetAction(R.drawable.ic_arrow_up_01, tr(R.string.overlay_up), enabled = enabled) { move("up") }
+                    }
+                    if (index + 1 < count) {
+                        SheetAction(R.drawable.ic_arrow_down_01, tr(R.string.overlay_down), enabled = enabled) { move("down") }
+                    }
                 }
-                if (index > 0) LiteTool({ move("up") }, Modifier.fillMaxWidth(), enabled = enabled,
-                    icon = R.drawable.ic_arrow_up_01) { Text(tr(R.string.overlay_up)) }
-                if (index + 1 < count) LiteTool({ move("down") }, Modifier.fillMaxWidth(), enabled = enabled,
-                    icon = R.drawable.ic_arrow_down_01) { Text(tr(R.string.overlay_down)) }
             }
-            ProfilePanel.Patch -> PatchField(current.text("value"), enabled, close, ::submit)
+            ProfilePanel.Patch -> {
+                Caption(name)
+                PatchField(current.text("value"), enabled, cancel, ::submit)
+            }
             else -> Unit
         }
     }
 }
 
 @Composable
-private fun ProfileFields(data: JSONObject, enabled: Boolean, close: () -> Unit, submit: (JSONObject) -> Unit) {
-    val initial = remember(data) { ProfileForm.read(data) }
-    var draft by remember(initial) { mutableStateOf(initial) }
-    LiteField(draft.name, tr(R.string.name)) { draft = draft.copy(name = it) }
-    if (initial.via != null) {
-        LiteField(draft.link, tr(R.string.profile_link_hint), maxLines = 3, keyboard = KeyboardType.Uri) {
-            draft = draft.copy(link = it)
-        }
-        val methods = listOf("auto", "direct", "proxy")
-        SettingSelect(tr(R.string.profile_fetch_via), listOf(tr(R.string.mobile_dns_auto),
-            tr(R.string.direct), tr(R.string.mobile_via_proxy)), methods.indexOf(draft.via), enabled = enabled) {
-            draft = draft.copy(via = methods[it])
-        }
-        LiteField(draft.agent, tr(R.string.profile_request_agent)) { draft = draft.copy(agent = it) }
-        LiteField(draft.timeout, tr(R.string.profile_timeout), error = !draft.validTimeout, keyboard = KeyboardType.Number) {
-            draft = draft.copy(timeout = it)
-        }
-        if (!draft.validTimeout) Caption(tr(R.string.profile_timeout_error), palette.error)
-        SettingDivider()
+internal fun ProfileFields(draft: ProfileForm, enabled: Boolean, change: (ProfileForm) -> Unit) {
+    var filtering by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    LiteSegments(listOf(tr(R.string.pref_general), tr(R.string.profile_filters)),
+        if (filtering) 1 else 0, enabled = enabled, compact = true) {
+        focus.clearFocus()
+        filtering = it == 1
     }
-    LiteField(draft.include, tr(R.string.profile_keep), maxLines = 4) { draft = draft.copy(include = it) }
-    LiteField(draft.exclude, tr(R.string.profile_exclude), maxLines = 4) { draft = draft.copy(exclude = it) }
-    LiteField(draft.rename, tr(R.string.profile_rename_rules), maxLines = 5) { draft = draft.copy(rename = it) }
-    Caption(tr(R.string.profile_filter_note))
-    if (!draft.valid && draft.validTimeout) Caption(tr(R.string.profile_bad_name), palette.error)
-    DialogFooter {
-        LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-        LiteAction({ submit(JSONObject().put("action", "save").put("options", draft.fields())) },
-            enabled = enabled && draft.valid && initial != draft) { Text(tr(R.string.save)) }
+    if (filtering) {
+        LiteField(draft.include, tr(R.string.profile_keep), icon = R.drawable.ic_tick_02, maxLines = 4) {
+            change(draft.copy(include = it))
+        }
+        LiteField(draft.exclude, tr(R.string.profile_exclude), icon = R.drawable.ic_filter, maxLines = 4) {
+            change(draft.copy(exclude = it))
+        }
+        LiteField(draft.rename, tr(R.string.profile_rename_rules), icon = R.drawable.ic_pencil, maxLines = 5) {
+            change(draft.copy(rename = it))
+        }
+        Caption(tr(R.string.profile_filter_note))
+        if (!draft.valid) Caption(tr(R.string.profile_fix_general), palette.error)
+        return
     }
+    LiteField(draft.name, tr(R.string.name), icon = R.drawable.ic_pencil, error = !draft.validName) {
+        change(draft.copy(name = it))
+    }
+    if (!draft.validName) Caption(tr(R.string.profile_bad_name), palette.error)
+    if (draft.via == null) return
+    LiteField(draft.link, tr(R.string.profile_link_hint), icon = R.drawable.ic_link_01,
+        maxLines = 3, keyboard = KeyboardType.Uri) {
+        change(draft.copy(link = it))
+    }
+    val methods = listOf("auto", "direct", "proxy")
+    SettingSelect(tr(R.string.profile_fetch_via), listOf(tr(R.string.mobile_dns_auto),
+        tr(R.string.direct), tr(R.string.mobile_via_proxy)), methods.indexOf(draft.via), enabled = enabled,
+        icon = R.drawable.ic_globe_02) { change(draft.copy(via = methods[it])) }
+    LiteField(draft.agent, tr(R.string.profile_request_agent), icon = R.drawable.ic_code) {
+        change(draft.copy(agent = it))
+    }
+    LiteField(draft.timeout, tr(R.string.profile_timeout), icon = R.drawable.ic_clock,
+        error = !draft.validTimeout, keyboard = KeyboardType.Number) {
+        change(draft.copy(timeout = it))
+    }
+    if (!draft.validTimeout) Caption(tr(R.string.profile_timeout_error), palette.error)
 }
 
 @Composable
-private fun PatchField(original: String, enabled: Boolean, close: () -> Unit, submit: (JSONObject) -> Unit) {
+private fun PatchField(original: String, enabled: Boolean, cancel: () -> Unit, submit: (JSONObject) -> Unit) {
     var value by remember(original) { mutableStateOf(original) }
     var reset by remember { mutableStateOf(false) }
     val clearing = original.isNotBlank() && value.isBlank()
@@ -176,8 +212,8 @@ private fun PatchField(original: String, enabled: Boolean, close: () -> Unit, su
         }
     }
     DialogFooter {
-        LiteTool({ if (reset) reset = false else close() }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-        LiteAction({
+        DialogAction({ if (reset) reset = false else cancel() }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+        DialogAction({
             if (clearing && !reset) reset = true
             else submit(JSONObject().put("action", "patch").put("value", if (reset) "" else value).put("confirmed", true))
         }, enabled = enabled && (reset || value != original && (value.isNotBlank() || clearing))) {

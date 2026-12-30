@@ -163,7 +163,7 @@ internal fun ConfigCheck(client: ServiceClient, id: String, draft: Long?, close:
             }
         }
     }
-    DialogFooter { LiteTool(close) { Text(tr(R.string.done)) } }
+    DialogFooter { DialogAction(close, tone = Tone.Secondary) { Text(tr(R.string.done)) } }
 }
 
 @Composable

@@ -80,8 +80,8 @@ internal fun AppUpdateDialog(client: ServiceClient) {
         LiteDialog(tr(R.string.upgrade_allow), { permission = false }) {
             Text(tr(R.string.upgrade_why))
             DialogFooter {
-                LiteTool({ permission = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction({ permission = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     permission = false
                     val intent = Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         "package:${context.packageName}".toUri())
@@ -112,19 +112,19 @@ internal fun AppUpdateDialog(client: ServiceClient) {
         if (update.status == "available" || update.status == "ready") ReleaseNotes(client, update.version)
         DialogFooter {
             val working = update.status == "downloading"
-            LiteTool(dismiss, enabled = !installing, tone = Tone.Plain) {
+            DialogAction(dismiss, enabled = !installing, tone = Tone.Plain) {
                 Text(tr(if (working) R.string.upgrade_hide else R.string.upgrade_later))
             }
             when (update.status) {
-                "failed" -> LiteAction({ client.updateAction("check") }) { Text(tr(R.string.retry_ip)) }
-                "available" -> LiteAction({ client.updateAction("download", "version" to update.version) }) {
+                "failed" -> DialogAction({ client.updateAction("check") }) { Text(tr(R.string.retry_ip)) }
+                "available" -> DialogAction({ client.updateAction("download", "version" to update.version) }) {
                     Text(tr(R.string.upgrade_fetch))
                 }
-                "downloading" -> LiteTool({
+                "downloading" -> DialogAction({
                     client.updateAction("cancel")
                     client.updateAction("dismiss")
-                }) { Text(tr(R.string.upgrade_cancel)) }
-                "ready" -> LiteAction({
+                }, tone = Tone.Secondary) { Text(tr(R.string.upgrade_cancel)) }
+                "ready" -> DialogAction({
                     if (!runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)) {
                         permission = true
                     } else if (!installing) {

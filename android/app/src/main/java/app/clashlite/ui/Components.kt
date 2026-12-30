@@ -209,8 +209,26 @@ fun Glyph(id: Int, label: String? = null, size: Dp = 22.dp, tint: Color = LocalC
     Icon(painter, label, Modifier.size(size), tint)
 }
 
+// 关闭键与正文分开对齐。视觉圆片距上边和右边各 12 dp，触控区保持 48 dp。
 @Composable
-fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResource(R.string.done), secure: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
+private fun ModalHeader(title: String, close: () -> Unit, dismiss: String,
+                        sheet: Boolean = false, leading: (@Composable () -> Unit)? = null) {
+    Box(Modifier.fillMaxWidth()) {
+        if (sheet) SheetGrip(Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f).padding(top = if (sheet) 8.dp else 0.dp, end = 6.dp)
+                .semantics { heading() }, fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = 0.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            leading?.invoke()
+            ModalClose(dismiss, close)
+        }
+    }
+}
+
+@Composable
+fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResource(R.string.close_panel), secure: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
     Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false,
         securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
             else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
@@ -219,17 +237,22 @@ fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResourc
             .fillMaxWidth().semantics { paneTitle = title }, shape = MaterialTheme.shapes.extraLarge,
             color = palette.surface, border = null,
             shadowElevation = if (palette.isDark) 0.dp else 12.dp, tonalElevation = 0.dp) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)
-                .padding(top = 14.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold,
-                        fontSize = 18.sp, lineHeight = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconTool(R.drawable.ic_cancel_01, dismiss, compact = true, onClick = close)
-                }
-                body()
+            Column(Modifier.padding(bottom = 18.dp)) {
+                ModalHeader(title, close, dismiss)
+                val scroll = rememberScrollState()
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = 20.dp)
+                    .scrollBar(scroll).verticalScroll(scroll).padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), content = body)
             }
         }
     }
+}
+
+internal fun sheetHeightLimit(window: Dp, scrollBody: Boolean): Dp {
+    if (window <= 0.dp) return Dp.Infinity
+    // 长操作列表保留上方页面作为上下文，编辑器给键盘和固定工具栏留出空间。
+    val cap = window * .84f
+    return if (scrollBody) minOf(cap, (window * .64f).coerceIn(380.dp, 550.dp)) else cap
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -237,36 +260,44 @@ fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResourc
 fun LiteSheet(
     title: String, close: () -> Unit, leading: (@Composable () -> Unit)? = null,
     secure: Boolean = false, scrollBody: Boolean = true, footer: (@Composable () -> Unit)? = null,
-    body: @Composable ColumnScope.() -> Unit
+    form: Boolean = false, scrollState: ScrollState? = null, body: @Composable ColumnScope.() -> Unit
 ) {
     val size = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
-    val maxHeight = with(androidx.compose.ui.platform.LocalDensity.current) { size.height.toDp() * .82f }
-    ModalBottomSheet(onDismissRequest = close, containerColor = Color.Transparent,
-        contentColor = palette.onSurface, dragHandle = null, sheetMaxWidth = 460.dp,
+    val density = LocalDensity.current
+    val maxHeight = sheetHeightLimit(with(density) { size.height.toDp() }, scrollBody)
+    val width = if (with(density) { size.width.toDp() } < 600.dp) Dp.Unspecified else 520.dp
+    // 让抽屉本身绘制安全区背景。Material 协调拖动、列表滚动、键盘和系统导航栏。
+    ModalBottomSheet(onDismissRequest = close, containerColor = palette.surface, tonalElevation = 0.dp,
+        contentColor = palette.onSurface, dragHandle = null, sheetMaxWidth = width,
         scrimColor = palette.scrim.copy(if (palette.isDark) .56f else .30f),
         properties = ModalBottomSheetProperties(securePolicy = if (secure)
             androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = androidx.compose.ui.graphics.RectangleShape) {
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)) {
         NoticeOverlay()
-        Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp)
-            .heightIn(max = maxHeight.takeIf { it > 0.dp } ?: Dp.Infinity),
-            color = palette.surface, contentColor = palette.onSurface, shape = MaterialTheme.shapes.extraLarge) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                SheetGrip(Modifier.align(Alignment.CenterHorizontally), opacity = .25f)
-                Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 17.sp,
-                        lineHeight = 22.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    leading?.invoke()
-                    IconTool(R.drawable.ic_cancel_01, stringResource(R.string.done), compact = true, onClick = close)
-                }
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).padding(bottom = 8.dp)) {
+            ModalHeader(title, close, stringResource(R.string.close_panel), sheet = true, leading = leading)
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = 18.dp)) {
                 SettingDivider()
                 val content = Modifier.fillMaxWidth().weight(1f, fill = false)
-                Column(if (scrollBody) content.verticalScroll(rememberScrollState()) else content, content = body)
+                if (scrollBody) {
+                    val scroll = scrollState ?: rememberScrollState()
+                    val gap = if (form) 12.dp else 0.dp
+                    Column(content.scrollBar(scroll).verticalScroll(scroll).padding(top = gap, bottom = gap / 2),
+                        verticalArrangement = Arrangement.spacedBy(gap), content = body)
+                } else Column(content, content = body)
                 footer?.invoke()
             }
         }
     }
+}
+
+@Composable
+internal fun FormSheet(
+    title: String, close: () -> Unit, secure: Boolean = false,
+    footer: (@Composable () -> Unit)? = null, body: @Composable ColumnScope.() -> Unit
+) {
+    LiteSheet(title, close, secure = secure, form = true, footer = footer, body = body)
 }
 
 @Composable
@@ -411,7 +442,6 @@ internal fun ChoiceAnchor(
     }
 }
 
-// 确认和取消按较长的文案等分宽度。大字号换行时，两边共用同一高度。
 @Composable
 internal fun ConfirmActions(
     confirmLabel: String,
@@ -421,38 +451,43 @@ internal fun ConfirmActions(
     onConfirm: () -> Unit
 ) {
     DialogFooter {
-        Row(
-            Modifier.width(IntrinsicSize.Max).height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val button = Modifier.weight(1f).widthIn(min = 80.dp).fillMaxHeight()
-            LiteAction(onCancel, button, tone = Tone.Plain) {
-                Text(stringResource(R.string.cancel), textAlign = TextAlign.Center)
-            }
-            LiteAction(onConfirm, button, enabled = enabled, tone = tone) {
-                Text(confirmLabel, textAlign = TextAlign.Center)
-            }
-        }
+        DialogAction(onCancel, tone = Tone.Plain) { Text(stringResource(R.string.cancel)) }
+        DialogAction(onConfirm, enabled = enabled, tone = tone) { Text(confirmLabel) }
+    }
+}
+
+// 共用较长文案所需的宽度。约束不足时等分整行，大字号换行时两侧同步增高。
+@Composable
+internal fun DialogFooter(
+    divided: Boolean = false,
+    fullWidth: Boolean = false,
+    actions: @Composable RowScope.() -> Unit
+) {
+    if (divided) HorizontalDivider(color = palette.outlineVariant)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        DialogButtons(if (fullWidth) Modifier.fillMaxWidth() else Modifier, actions)
     }
 }
 
 @Composable
-fun DialogFooter(
-    divided: Boolean = false,
-    leading: (@Composable () -> Unit)? = null,
-    actions: @Composable RowScope.() -> Unit
+internal fun DialogButtons(
+    modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit
 ) {
-    if (divided) HorizontalDivider(color = palette.outlineVariant)
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (leading != null) {
-            leading()
-            Spacer(Modifier.weight(1f))
-        }
-        actions()
+    Row(modifier.width(IntrinsicSize.Max).height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically, content = actions)
+}
+
+@Composable
+internal fun RowScope.DialogAction(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tone: Tone = Tone.Primary,
+    content: @Composable RowScope.() -> Unit
+) {
+    ProvideTextStyle(LocalTextStyle.current.copy(textAlign = TextAlign.Center)) {
+        LiteAction(onClick, Modifier.weight(1f).widthIn(min = 80.dp).fillMaxHeight(),
+            enabled = enabled, tone = tone, content = content)
     }
 }
 
@@ -502,12 +537,10 @@ internal fun ToolDialog(title: String,close: () -> Unit, secure: Boolean = false
             .semantics { paneTitle = title },shape = panelShape,
             color = palette.surface, border = null,
             shadowElevation = 0.dp, tonalElevation = 0.dp) {
-            Column(Modifier.padding(horizontal = 16.dp,vertical = 10.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title,Modifier.weight(1f).semantics { heading() },fontSize = 19.sp,fontWeight = FontWeight.SemiBold)
-                    IconTool(R.drawable.ic_cancel_01,stringResource(R.string.done),compact = true, onClick = close)
-                }
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            Column(Modifier.padding(bottom = 10.dp)) {
+                ModalHeader(title, close, stringResource(R.string.close_panel))
+                val scroll = rememberScrollState()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).scrollBar(scroll).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(8.dp),content = content)
             }
         }

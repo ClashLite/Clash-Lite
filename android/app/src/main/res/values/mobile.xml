@@ -507,6 +507,8 @@
     <string name="geo_defaults">Use default sources for both</string>
     <string name="geo_changed">The databases have changed. Reopen this dialog.</string>
     <string name="geo_restart">The core will reload after a successful change. Connections may pause briefly.</string>
+    <string name="profile_filters">Node filters</string>
+    <string name="profile_fix_general">Check the fields in General before saving</string>
     <string name="profile_options">Profile options</string>
     <string name="profile_link_hint">New URL (blank keeps the current URL)</string>
     <string name="profile_fetch_via">Download via</string>

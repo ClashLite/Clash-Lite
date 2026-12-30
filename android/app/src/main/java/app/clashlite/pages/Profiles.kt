@@ -159,7 +159,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
     if (global) EnhanceSheet(client, null, tr(R.string.enhance_global)) { global = false }
     confirmation?.let { pick ->
         val close = { confirmation = null }
-        LiteDialog(tr(R.string.import_title), close, secure = true) {
+        FormSheet(tr(R.string.import_title), close, secure = true) {
             Text(tr(if (pick.image) R.string.mobile_scan_image else R.string.mobile_import_document))
             ConfirmActions(
                 tr(if (pick.image) R.string.mobile_decode else R.string.mobile_import),
@@ -236,7 +236,7 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
     var input by remember(initial) { mutableStateOf(initial) }
     var submitted by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LiteDialog(tr(R.string.import_title), close, secure = true) {
+    FormSheet(tr(R.string.import_title), close, secure = true) {
         LiteField(input, tr(R.string.mobile_input), minLines = 2, maxLines = 5,
             icon = R.drawable.ic_link_01, keyboard = KeyboardType.Uri) { input = it }
         LiteTool({
@@ -262,20 +262,20 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
     }
 }
 
+internal sealed interface ProfileDestination
+
+private enum class ProfileTask : ProfileDestination {
+    Actions, Interval, Rename, Enhance, NodeCopy, History, Copy, Remove
+}
+
 @Composable
 private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> Unit) {
-    var panel by remember(row.id) { mutableStateOf<ProfilePanel?>(null) }
-    var interval by remember { mutableStateOf(false) }
-    var rename by remember { mutableStateOf(false) }
-    var enhance by remember { mutableStateOf(false) }
-    var nodeCopy by remember { mutableStateOf(false) }
-    var history by remember { mutableStateOf(false) }
-    var copy by remember { mutableStateOf(false) }
-    var remove by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf(row.name) }
+    var page by remember(row.id) { mutableStateOf<ProfileDestination>(ProfileTask.Actions) }
+    val scroll = rememberScrollState()
     var reveal by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
-    if (row.revision != client.state.results && panel == null && !enhance && !nodeCopy) {
+    if (row.revision != client.state.results && page !is ProfilePanel &&
+        page != ProfileTask.Enhance && page != ProfileTask.NodeCopy) {
         return ExpiredEditor(client, close, R.string.profile_stale)
     }
     StartedEffect(row.id) {
@@ -290,39 +290,42 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             } else reveal = false
         } else reveal = false
     }
-    fun show(target: ProfilePanel) {
+    fun show(target: ProfileDestination) {
         reveal = false
         link = ""
-        panel = target
+        page = target
     }
     fun run(op: String, vararg fields: Pair<String, String>) {
         client.send(op, "id" to row.id, "revision" to row.revision, *fields, onAccepted = close)
     }
-    when {
-        panel != null -> ProfileEditor(client, row.id, row.name, requireNotNull(panel), close)
-        enhance -> EnhanceSheet(client, row.id, row.name, close)
-        nodeCopy -> NodeEditor(client, DraftSource(row.id, row.name), close)
-        history -> ProfileHistory(client, row.id, row.name, row.revision, close)
-        copy -> CopyProfile(client, row.id, row.name, null, row.revision, close)
-        interval -> EditInterval(client, row.id, row.interval, row.revision, close)
-        remove -> LiteDialog(tr(R.string.confirm_delete), close) {
+    // 取消仅丢弃当前草稿。提交成功或关闭整个抽屉才退出订阅操作。
+    val cancel = { show(ProfileTask.Actions) }
+    when (val destination = page) {
+        is ProfilePanel -> ProfileEditor(client, row.id, row.name, destination, cancel, close)
+        ProfileTask.Enhance -> EnhanceSheet(client, row.id, row.name, close)
+        ProfileTask.NodeCopy -> NodeEditor(client, DraftSource(row.id, row.name), close)
+        ProfileTask.History -> ProfileHistory(client, row.id, row.name, row.revision, close)
+        ProfileTask.Copy -> CopyProfile(client, row.id, row.name, null, row.revision, cancel, close)
+        ProfileTask.Interval -> EditInterval(client, row.id, row.interval, row.revision, cancel, close)
+        ProfileTask.Remove -> FormSheet(tr(R.string.confirm_delete), close) {
             Text(row.name, fontWeight = FontWeight.SemiBold)
             Caption(tr(when {
                 client.state.count <= 1 -> R.string.library_remove_last
                 row.active -> R.string.mobile_active_remove
                 else -> R.string.library_remove_inactive
             }))
-            ConfirmActions(tr(R.string.remove), close, enabled = client.ready && !client.state.busy,
+            ConfirmActions(tr(R.string.remove), cancel, enabled = client.ready && !client.state.busy,
                 tone = Tone.Danger) { run("remove") }
         }
-        rename -> LiteDialog(tr(R.string.rename_profile), close) {
-            LiteField(name, tr(R.string.name)) { name = it }
+        ProfileTask.Rename -> FormSheet(tr(R.string.rename_profile), close) {
+            var name by remember(row.id) { mutableStateOf(row.name) }
+            LiteField(name, tr(R.string.name), icon = R.drawable.ic_pencil) { name = it }
             ConfirmActions(
-                tr(R.string.save), close,
-                enabled = client.ready && !client.state.busy && name.isNotBlank() && name.trim() != row.name
+                tr(R.string.save), cancel,
+                enabled = client.ready && !client.state.busy && validProfileName(name) && name.trim() != row.name
             ) { run("rename", "name" to name.trim()) }
         }
-        else -> LiteSheet(row.name, close, secure = reveal) {
+        ProfileTask.Actions -> LiteSheet(row.name, close, secure = reveal, scrollState = scroll) {
             if (row.remote) {
                 Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -340,7 +343,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
                 SheetAction(R.drawable.ic_refresh, tr(R.string.update)) { run("update") }
                 SheetAction(R.drawable.ic_clock, tr(R.string.mobile_interval),
                     detail = if (row.interval > 0) tr(R.string.mobile_interval_every, row.interval) else tr(R.string.mobile_manual),
-                    drillIn = true) { interval = true }
+                    drillIn = true) { show(ProfileTask.Interval) }
                 SettingDivider()
             }
             if (row.missing > 0) SheetAction(R.drawable.ic_list, tr(R.string.profile_missing),
@@ -350,7 +353,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             }
             if (!row.remote && !row.enhanced) SheetAction(R.drawable.ic_pencil, tr(R.string.document_title),
                 drillIn = true) { show(ProfilePanel.Document) }
-            SheetAction(R.drawable.ic_server_stack_01, tr(R.string.editor_from_profile), drillIn = true) { nodeCopy = true }
+            SheetAction(R.drawable.ic_server_stack_01, tr(R.string.editor_from_profile), drillIn = true) { show(ProfileTask.NodeCopy) }
             SheetAction(R.drawable.ic_shield, tr(R.string.config_check), drillIn = true) {
                 show(ProfilePanel.Check)
             }
@@ -358,12 +361,12 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
             if (client.state.count > 1) SheetAction(R.drawable.ic_list, tr(R.string.profile_order), drillIn = true) {
                 show(ProfilePanel.Order)
             }
-            if (!row.enhanced) SheetAction(R.drawable.ic_code, tr(R.string.enhance_profile), drillIn = true) { enhance = true }
-            SheetAction(R.drawable.ic_backup, tr(R.string.history), drillIn = true) { history = true }
-            SheetAction(R.drawable.ic_copy, tr(R.string.mobile_copy_profile), drillIn = true) { copy = true }
-            SheetAction(R.drawable.ic_pencil, tr(R.string.rename_profile), drillIn = true) { rename = true }
+            if (!row.enhanced) SheetAction(R.drawable.ic_code, tr(R.string.enhance_profile), drillIn = true) { show(ProfileTask.Enhance) }
+            SheetAction(R.drawable.ic_backup, tr(R.string.history), drillIn = true) { show(ProfileTask.History) }
+            SheetAction(R.drawable.ic_copy, tr(R.string.mobile_copy_profile), drillIn = true) { show(ProfileTask.Copy) }
+            SheetAction(R.drawable.ic_pencil, tr(R.string.rename_profile), drillIn = true) { show(ProfileTask.Rename) }
             SettingDivider()
-            SheetAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true) { remove = true }
+            SheetAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true) { show(ProfileTask.Remove) }
         }
     }
 }

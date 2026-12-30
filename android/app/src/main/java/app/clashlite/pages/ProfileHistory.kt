@@ -1,6 +1,7 @@
 package app.clashlite.pages
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -40,17 +41,17 @@ internal fun UndoRemoval(client: ServiceClient, item: RemovedProfile, busy: Bool
 
 @Composable
 internal fun CopyProfile(client: ServiceClient, id: String, title: String,
-    version: String?, revision: Long, close: () -> Unit) {
+    version: String?, revision: Long, cancel: () -> Unit, close: () -> Unit) {
     val initial = tr(R.string.mobile_copy_title, title)
     var name by remember { mutableStateOf(initial) }
     var pending by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LiteDialog(tr(R.string.mobile_copy_profile), close) {
-        LiteField(name, tr(R.string.name)) { name = it }
+    FormSheet(tr(R.string.mobile_copy_profile), close) {
+        LiteField(name, tr(R.string.name), icon = R.drawable.ic_pencil) { name = it }
         Caption(tr(R.string.mobile_copy_note))
         DialogFooter {
-            LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({
+            DialogAction(cancel, enabled = !pending, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({
                 pending = true
                 scope.launch {
                     if (client.request("copy_profile", "id" to id, "name" to name.trim(),
@@ -58,7 +59,7 @@ internal fun CopyProfile(client: ServiceClient, id: String, title: String,
                         close()
                     else pending = false
                 }
-            }, enabled = client.ready && !client.state.busy && !pending && name.isNotBlank()) {
+            }, enabled = client.ready && !client.state.busy && !pending && validProfileName(name)) {
                 Text(tr(R.string.save))
             }
         }
@@ -90,25 +91,26 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, re
         loading = false
     }
 
+    val scroll = rememberScrollState()
     val version = selected
     when {
         preview && version != null -> DocumentSheet(client, id, formatter.format(Date(version.time * 1000)),
             DocumentKind.History(version.id)) { preview = false }
-        copy && version != null -> CopyProfile(client, id, title, version.id, revision, close)
-        version != null -> LiteDialog(tr(R.string.restore), { selected = null }) {
+        copy && version != null -> CopyProfile(client, id, title, version.id, revision, { copy = false }, close)
+        version != null -> FormSheet(tr(R.string.restore), { selected = null }) {
             Text(formatter.format(Date(version.time * 1000)), fontWeight = FontWeight.SemiBold)
             LiteTool({ preview = true }, Modifier.fillMaxWidth(), enabled = client.ready && !client.state.busy,
                 icon = R.drawable.ic_code) { Text(tr(R.string.document_view)) }
             Caption(tr(R.string.restore_hint))
             DialogFooter {
-                LiteTool({ copy = true }, tone = Tone.Secondary) { Text(tr(R.string.mobile_copy_profile)) }
-                LiteAction({
+                DialogAction({ copy = true }, tone = Tone.Secondary) { Text(tr(R.string.mobile_copy_profile)) }
+                DialogAction({
                     client.send("restore_version", "id" to id, "version" to version.id,
                         "revision" to revision, onAccepted = close)
                 }, enabled = client.ready && !client.state.busy) { Text(tr(R.string.restore)) }
             }
         }
-        else -> LiteDialog(tr(R.string.history), close) {
+        else -> LiteSheet(tr(R.string.history), close, scrollState = scroll) {
             when {
                 loading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 error -> Caption(tr(R.string.mobile_history_loading_failed))

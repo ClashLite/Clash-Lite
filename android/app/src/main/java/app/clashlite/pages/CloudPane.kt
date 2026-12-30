@@ -230,8 +230,8 @@ internal fun CloudPane(client: ServiceClient, preview: (JSONObject) -> Unit) {
                 CloudConfirm.Clear -> Caption(tr(R.string.cloud_confirm_remove))
             }
             DialogFooter {
-                LiteTool({ pending = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction({ pending = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     pending = null
                     if (op == CloudConfirm.Upload) action(op.action, "confirmed" to true, "links" to links)
                     else action(op.action, "confirmed" to true)

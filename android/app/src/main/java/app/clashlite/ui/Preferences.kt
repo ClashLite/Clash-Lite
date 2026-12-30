@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -74,9 +75,10 @@ internal fun SettingRow(
 
 @Composable
 internal fun SheetAction(icon: Int, label: String, detail: String? = null,
-    danger: Boolean = false, drillIn: Boolean = false, click: () -> Unit) {
+    danger: Boolean = false, drillIn: Boolean = false, enabled: Boolean = true, click: () -> Unit) {
     val ink = if (danger) palette.error else palette.onSurface
-    Row(Modifier.fillMaxWidth().optionHover().clickable(role = Role.Button, onClick = click)
+    val interaction = if (enabled) Modifier.optionHover() else Modifier.graphicsLayer { alpha = .48f }
+    Row(Modifier.fillMaxWidth().then(interaction).clickable(enabled = enabled, role = Role.Button, onClick = click)
         .heightIn(min = 50.dp).padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph(icon, size = 19.dp, tint = if (danger) ink else palette.onSurfaceVariant)
@@ -96,15 +98,21 @@ internal fun SettingAction(
     }
 }
 
+// 行尾最多占 54%。大字或窄屏时按完整文字测量，避免英文单词从中间断开。
+internal fun stackedSelect(available: Int, title: Int, trigger: Int): Boolean =
+    title > available * .46f && title + trigger > available
+
 @Composable
 internal fun SettingSelect(
     title: String, labels: List<String>, selected: Int, enabled: Boolean = true,
-    detail: String? = null, marks: List<ChoiceMark?>? = null, selectedText: String? = null,
+    detail: String? = null, marks: List<ChoiceMark?>? = null, selectedText: String? = null, icon: Int? = null,
     choose: (Int) -> Unit
 ) {
     var open by remember(enabled) { mutableStateOf(false) }
-    SettingRow(title, detail) {
-        SelectTrigger(selectedText ?: labels.getOrNull(selected) ?: "—", open, enabled = enabled && labels.isNotEmpty(),
+    val label = selectedText ?: labels.getOrNull(selected) ?: "—"
+    val menu: @Composable (Boolean) -> Unit = { stacked ->
+        SelectTrigger(label, open, enabled = enabled && labels.isNotEmpty(), fill = stacked,
+            modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
             mark = marks?.getOrNull(selected)) { open = true }
         LitePopupMenu(open, { open = false }) {
             labels.forEachIndexed { index, label ->
@@ -114,6 +122,32 @@ internal fun SettingSelect(
                 }
             }
         }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val measure = rememberTextMeasurer()
+        val text = LocalTextStyle.current
+        val density = LocalDensity.current
+        val width = constraints.maxWidth
+        val stack = remember(width, title, label, icon, marks, text, density, measure) {
+            val left = measure.measure(title, text.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                softWrap = false).size.width
+            val right = measure.measure(label, text.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                softWrap = false).size.width
+            with(density) {
+                stackedSelect(width, left + (if (icon == null) 10.dp else 39.dp).roundToPx(),
+                    right + (if (marks == null) 44.dp else 66.dp).roundToPx())
+            }
+        }
+        if (stack) {
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (icon != null) Glyph(icon, size = 19.dp, tint = palette.primary)
+                    Text(title, fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                }
+                if (!detail.isNullOrBlank()) Caption(detail)
+                Box(Modifier.fillMaxWidth()) { menu(true) }
+            }
+        } else SettingRow(title, detail, icon) { menu(false) }
     }
 }
 
@@ -135,8 +169,8 @@ internal fun NumericSetting(title: String, value: Int, range: IntRange, enabled:
                 if (input.length <= range.last.toString().length && input.all { it in '0'..'9' }) draft = input
             }
             DialogFooter(divided = true) {
-                LiteTool({ editing = false }) { Text(stringResource(R.string.cancel)) }
-                LiteAction({
+                DialogAction({ editing = false }, tone = Tone.Plain) { Text(stringResource(R.string.cancel)) }
+                DialogAction({
                     if (number != null && number in range) save(number)
                     editing = false
                 }, enabled = valid && number != value) { Text(stringResource(R.string.save)) }

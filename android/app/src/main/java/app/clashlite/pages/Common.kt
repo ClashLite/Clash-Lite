@@ -84,8 +84,8 @@ fun Options(labels: List<String>, selected: Int, onCanvas: Boolean = false, choo
 internal fun ResultPaging(page: ResultWindow, shown: Int, total: Int, set: (ResultWindow) -> Unit) {
     if (page.offset == 0 && total <= shown) return
     DialogFooter {
-        LiteTool({ set(page.previous()) }, enabled = page.offset > 0) { Text(tr(R.string.mobile_prev_page)) }
-        LiteTool({ set(page.next(shown, total)) }, enabled = shown > 0 && page.offset + shown < total) {
+        DialogAction({ set(page.previous()) }, enabled = page.offset > 0, tone = Tone.Secondary) { Text(tr(R.string.mobile_prev_page)) }
+        DialogAction({ set(page.next(shown, total)) }, enabled = shown > 0 && page.offset + shown < total, tone = Tone.Secondary) {
             Text(tr(R.string.mobile_next_page))
         }
     }

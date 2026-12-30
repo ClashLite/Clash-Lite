@@ -241,9 +241,9 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
 @Composable
 private fun ConfirmActions(cancel: String, confirm: String, dismiss: () -> Unit,
                            enabled: Boolean = true, submit: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LiteAction(dismiss, Modifier.weight(1f), tone = Tone.Secondary) { Text(cancel) }
-        LiteAction(submit, Modifier.weight(1f), enabled = enabled, tone = Tone.Danger) { Text(confirm) }
+    DialogFooter(fullWidth = true) {
+        DialogAction(dismiss, tone = Tone.Plain) { Text(cancel) }
+        DialogAction(submit, enabled = enabled, tone = Tone.Danger) { Text(confirm) }
     }
 }
 

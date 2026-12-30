@@ -43,9 +43,10 @@ internal fun ProxyEditActions(
 @Composable
 internal fun ProxyEditFooter(locked: Boolean, canSave: Boolean, cancel: () -> Unit, save: () -> Unit) {
     SettingDivider()
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LiteAction(cancel, Modifier.weight(1f), enabled = !locked, tone = Tone.Secondary) { Text(tr(R.string.cancel)) }
-        LiteAction(save, Modifier.weight(1f), enabled = !locked && canSave) { Text(tr(R.string.save)) }
+    Spacer(Modifier.height(8.dp))
+    DialogFooter(fullWidth = true) {
+        DialogAction(cancel, enabled = !locked, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+        DialogAction(save, enabled = !locked && canSave) { Text(tr(R.string.save)) }
     }
 }
 

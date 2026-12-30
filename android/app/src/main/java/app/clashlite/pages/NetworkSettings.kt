@@ -86,8 +86,8 @@ internal fun Reports(client: ServiceClient, report: () -> Unit, archive: () -> U
     if (confirm) LiteDialog(tr(R.string.mobile_unseal), { confirm = false }) {
         Caption(tr(R.string.mobile_unseal_detail))
         DialogFooter {
-            LiteTool({ confirm = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({
+            DialogAction({ confirm = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({
                 client.send("vault", "enabled" to false) { confirm = false }
             }, tone = Tone.Danger, enabled = !state.busy) { Text(tr(R.string.mobile_disable)) }
         }
@@ -177,8 +177,8 @@ internal fun PortControl(client: ServiceClient) {
             Caption(tr(if (valid) R.string.mobile_port_rule else R.string.mobile_port_range),
                 if (valid) palette.onSurfaceVariant else palette.error)
             DialogFooter {
-                LiteTool({ editing = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction({ editing = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     client.send("port", "value" to port) { editing = false }
                 }, enabled = valid && (port ?: 0) != state.savedPort) { Text(tr(R.string.save)) }
             }
@@ -289,8 +289,8 @@ private fun MaintenanceControls(client: ServiceClient) {
                 if (plan.dns) Caption(tr(R.string.repair_clear_dns), palette.error)
             }
             DialogFooter {
-                LiteTool({ review = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction({ review = null }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     review = null
                     client.send("maintenance", "action" to task.key, "confirm" to plan.revision)
                 }, enabled = enabled(task)) { Text(tr(task.verb)) }

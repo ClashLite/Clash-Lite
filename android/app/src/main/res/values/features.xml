@@ -15,6 +15,7 @@
     <string name="remove">Delete</string>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
+    <string name="close_panel">Close</string>
     <string name="add">Add</string>
     <string name="remote">Remote URL</string>
     <string name="local_yaml">Local YAML</string>

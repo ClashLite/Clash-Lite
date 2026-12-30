@@ -147,8 +147,8 @@ internal fun rememberExit(client: ServiceClient): ExitState {
     if (view.ask) LiteDialog(tr(R.string.mobile_ip_lookup), { view.ask = false }) {
         Text(tr(R.string.ip_source))
         DialogFooter {
-            LiteTool({ view.ask = false; view.refresh++ }) { Text(tr(R.string.mobile_ip_once)) }
-            LiteAction({
+            DialogAction({ view.ask = false; view.refresh++ }, tone = Tone.Secondary) { Text(tr(R.string.mobile_ip_once)) }
+            DialogAction({
                 view.ask = false
                 view.automatic = true
                 prefs.edit { putBoolean("autoIp", true) }

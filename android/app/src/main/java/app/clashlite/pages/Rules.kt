@@ -177,11 +177,10 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
             }
         }
         if (editable && targets.count == 0 && client.state.phase == "idle") StartCore(client)
-        DialogFooter(leading = if (was == null) null else ({
-            LiteTool({ set(null) }, tone = Tone.Danger, enabled = current && !save.pending) { Text(tr(R.string.remove)) }
-        })) {
-            if (app && !supportsAppRoutes) LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            else LiteAction({ set(target) }, enabled = current && editable && value.isNotBlank() && !save.pending && target.isNotBlank()) {
+        DialogFooter {
+            if (was != null) DialogAction({ set(null) }, tone = Tone.Danger, enabled = current && !save.pending) { Text(tr(R.string.remove)) }
+            if (app && !supportsAppRoutes) DialogAction(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            else DialogAction({ set(target) }, enabled = current && editable && value.isNotBlank() && !save.pending && target.isNotBlank()) {
                 Text(tr(R.string.save))
             }
         }
@@ -192,8 +191,8 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
             Caption(tr(R.string.rule_change_note))
             if (item.optBoolean("bypass")) Caption(tr(R.string.mobile_route_bypass), palette.error)
             DialogFooter {
-                LiteTool({ confirm = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction({ confirm = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     confirm = false
                     save.submit("convert_site", "id" to id, "host" to name, "package" to item.text("package"),
                         "expected" to item.text("target"), "bypass" to item.optBoolean("bypass"))
@@ -301,10 +300,10 @@ private fun SmartRules(client: ServiceClient, data: Policies, bottom: Dp) {
                 if (draft != saved) {
                     Spacer(Modifier.height(8.dp))
                     DialogFooter {
-                        LiteTool({ editing = saved }, enabled = !save.pending, tone = Tone.Plain) {
+                        DialogAction({ editing = saved }, enabled = !save.pending, tone = Tone.Plain) {
                             Text(tr(R.string.cancel))
                         }
-                        LiteAction({ save.submit("smart", "id" to id, "settings" to draft?.fields()) },
+                        DialogAction({ save.submit("smart", "id" to id, "settings" to draft?.fields()) },
                             enabled = ready && draft.canApply(exit)) { Text(tr(R.string.apply_rules)) }
                     }
                 }

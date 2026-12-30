@@ -123,8 +123,8 @@ internal fun ExtensionReport(
             attempt == 0 -> {
                 Caption(tr(R.string.enhance_impact_note))
                 DialogFooter {
-                    LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                    LiteAction({ attempt++ }, enabled = !client.state.busy) { Text(tr(R.string.enhance_impact_start)) }
+                    DialogAction(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                    DialogAction({ attempt++ }, enabled = !client.state.busy) { Text(tr(R.string.enhance_impact_start)) }
                 }
             }
             loading -> {

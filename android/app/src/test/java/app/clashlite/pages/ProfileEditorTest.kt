@@ -12,6 +12,9 @@ class ProfileEditorTest {
         for (value in listOf("", " ", "5", "10", "120")) assertTrue(initial.copy(timeout = value).valid)
         for (value in listOf("0", "4", "-2", "121", "abc", "2147483648")) assertFalse(initial.copy(timeout = value).valid)
         assertTrue(ProfileForm("Local", null).valid)
+        assertFalse(initial.copy(name = "QA\nName").validName)
+        assertFalse(initial.copy(name = "QA\u0000Name").validName)
+        assertTrue(initial.copy(name = "  " + "测".repeat(64) + "  ").validName)
     }
 
     @Test fun removalBelongsToOneUndoWindowEvenWhenNamesMatch() {

@@ -261,8 +261,8 @@ private fun ColorCard(accent: Int, close: () -> Unit, apply: (Int) -> Unit) {
             }
         }
         DialogFooter(divided = true) {
-            LiteTool({ apply(0) }) { Text(tr(R.string.restore_defaults)) }
-            LiteAction({ apply(hex.toInt(16) or 0xff000000.toInt()) }, enabled = valid) { Text(tr(R.string.pref_apply)) }
+            DialogAction({ apply(0) }, tone = Tone.Secondary) { Text(tr(R.string.restore_defaults)) }
+            DialogAction({ apply(hex.toInt(16) or 0xff000000.toInt()) }, enabled = valid) { Text(tr(R.string.pref_apply)) }
         }
     }
 }

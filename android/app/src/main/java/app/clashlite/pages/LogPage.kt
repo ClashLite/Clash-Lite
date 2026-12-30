@@ -239,8 +239,8 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
     if (clear) LiteDialog(tr(R.string.log_all_clear), { clear = false }) {
         Caption(tr(R.string.log_all_confirm))
         DialogFooter {
-            LiteTool({ clear = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({
+            DialogAction({ clear = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({
                 client.send("clear_logs", "confirmed" to true) {
                     clear = false; paused = null; refresh++
                     client.success(context.getString(R.string.log_cleared))

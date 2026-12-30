@@ -125,8 +125,8 @@ internal fun rememberArchive(client: ServiceClient): () -> Unit {
             Caption(tr(R.string.archive_merge))
             if (state.portLocked) Caption(tr(R.string.archive_running), palette.error)
             DialogFooter {
-                LiteTool(::cancelPreview, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-                LiteAction({
+                DialogAction(::cancelPreview, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+                DialogAction({
                     restoring = state.results
                     scope.launch {
                         val response = client.request("backup_restore", "confirmed" to true, "token" to info.getLong("token"))

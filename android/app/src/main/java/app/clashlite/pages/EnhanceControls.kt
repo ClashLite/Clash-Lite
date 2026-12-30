@@ -37,8 +37,8 @@ internal fun ExtensionEditor(
     }
     Caption(tr(R.string.enhance_draft))
     DialogFooter {
-        LiteTool(cancel, enabled = enabled, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-        LiteAction(save, enabled = enabled && value.valid) { Text(tr(R.string.save)) }
+        DialogAction(cancel, enabled = enabled, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+        DialogAction(save, enabled = enabled && value.valid) { Text(tr(R.string.save)) }
     }
 }
 

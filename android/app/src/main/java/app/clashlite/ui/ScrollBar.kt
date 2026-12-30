@@ -1,5 +1,6 @@
 package app.clashlite.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -48,6 +49,18 @@ internal class StaggeredWindow(
 
 private fun portion(distance: Int, extent: Int) =
     (distance.toFloat() / extent.coerceAtLeast(1)).coerceIn(0f, 1f)
+
+// 普通滚动区按像素计算。首次测量前 maxValue 为 Int.MAX_VALUE。
+internal fun scrollWindow(position: Int, viewport: Int, maximum: Int): VisibleRows? {
+    if (viewport <= 0 || maximum <= 0 || maximum > Int.MAX_VALUE - viewport) return null
+    val offset = position.coerceIn(0, maximum)
+    return VisibleRows(offset.toFloat(), (offset + viewport).toFloat(), maximum + viewport)
+}
+
+@Composable
+internal fun Modifier.scrollBar(state: ScrollState): Modifier = scrollBar(state) {
+    scrollWindow(state.value, state.viewportSize, state.maxValue)
+}
 
 @Composable
 internal fun Modifier.scrollBar(state: LazyListState): Modifier = scrollBar(state) {

@@ -134,8 +134,8 @@ internal fun BandwidthPanel(client: ServiceClient, tools: NetworkTools) {
         if (data.optBoolean("selectable")) Toggle(tr(R.string.probe_best), auto) { auto = it }
         Caption(tr(if (auto) R.string.probe_bandwidth_alert else R.string.probe_keep))
         DialogFooter {
-            LiteTool({ asking = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({ asking = false; tools.speed(group, key, auto) }, enabled = enabled && !running) {
+            DialogAction({ asking = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({ asking = false; tools.speed(group, key, auto) }, enabled = enabled && !running) {
                 Text(tr(R.string.probe_start))
             }
         }

@@ -170,8 +170,8 @@ internal fun DnsEditor(client: ServiceClient, close: () -> Unit) {
             }
         }
         DialogFooter {
-            LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({ submit(false) }, enabled = ready && edit.canApply(original)) { Text(tr(R.string.save)) }
+            DialogAction(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({ submit(false) }, enabled = ready && edit.canApply(original)) { Text(tr(R.string.save)) }
         }
     }
     if (policies && spec != null) DnsPolicies(client, draft?.policy.orEmpty(), spec.entries,
@@ -182,8 +182,8 @@ internal fun DnsEditor(client: ServiceClient, close: () -> Unit) {
     if (builtIn && spec != null) LiteDialog(tr(R.string.dns_built_in), { builtIn = false }, secure = true) {
         Text(spec.builtIn)
         DialogFooter {
-            LiteTool({ builtIn = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction({
+            DialogAction({ builtIn = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction({
                 draft = draft?.copy(filter = spec.builtIn)
                 builtIn = false
             }) {

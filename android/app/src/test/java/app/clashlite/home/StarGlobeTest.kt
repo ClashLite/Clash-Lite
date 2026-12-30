@@ -2,11 +2,51 @@ package app.clashlite.home
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.runtime.MonotonicFrameClock
 import java.io.File
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class StarGlobeTest {
+    @Test fun unlocatedGlobeTurnsSlowlyWithoutAnIpRequestAndKeepsItsPositionOnLookup() = runBlocking {
+        val start = Offset(12f, 23f)
+        val motion = GlobeMotion(start)
+        suspend fun oneSecond(lookup: Boolean): Float {
+            val clock = object : MonotonicFrameClock {
+                var frame = 0L
+                override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                    if (frame > 1) awaitCancellation()
+                    return onFrame(++frame * 1_000_000_000L)
+                }
+            }
+            val from = motion.angles.value
+            val job = launch(clock, start = CoroutineStart.UNDISPATCHED) {
+                motion.move(start, lookup, measured = false, reducedMotion = false)
+            }
+            try {
+                assertTrue(job.isActive)
+                assertNull(motion.settled)
+                assertEquals(from.y, motion.angles.value.y, .001f)
+                return motion.angles.value.x - from.x
+            } finally {
+                job.cancelAndJoin()
+            }
+        }
+        val idle = oneSecond(lookup = false)
+        assertTrue(idle in 1f..12f)
+        assertEquals(36f, oneSecond(lookup = true), .01f)
+        assertEquals(idle, oneSecond(lookup = false), .01f)
+        motion.move(start, lookup = false, measured = false, reducedMotion = true)
+        assertEquals(start, motion.angles.value)
+        motion.move(start, lookup = false, measured = true, reducedMotion = false)
+        assertEquals(start, motion.settled)
+    }
+
     @Test fun frontFaceAndDateLine() {
         val view = GlobeProjection(0f, 0f)
         assertEquals(0f, view.at(0f, 0f).getDistance(), .001f)

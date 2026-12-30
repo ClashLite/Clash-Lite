@@ -3,6 +3,7 @@ package app.clashlite.pages
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
@@ -94,7 +95,8 @@ private fun GroupSources(editor: DraftWorkspace, title: Int, sources: List<Draft
             minLines = if (item.multiple) 2 else 1, maxLines = if (item.multiple) 6 else 1) {
             replace(item.copy(value = it))
         }
-        DialogFooter {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically) {
             if (item.kind == "hand") {
                 LiteTool({ picker = "nodes" }) { Text(tr(R.string.nodes)) }
                 LiteTool({ picker = "groups" }) { Text(tr(R.string.editor_groups)) }

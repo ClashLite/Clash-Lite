@@ -228,8 +228,8 @@ private fun MigrationConfirm(review: TransferReview, action: String, enabled: Bo
             }
         }
         DialogFooter {
-            LiteTool(cancel, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            LiteAction(submit, enabled = enabled && !blocked) { Text(title) }
+            DialogAction(cancel, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+            DialogAction(submit, enabled = enabled && !blocked) { Text(title) }
         }
     }
 }
