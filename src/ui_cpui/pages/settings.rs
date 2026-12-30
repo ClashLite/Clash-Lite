@@ -136,7 +136,16 @@ fn seed_drafts(app: &mut CpuiApp) {
         return;
     }
     set_store(app, "settings:sig", signature);
-    app.drafts.bypass_text = bypass.join("\n");
+    // Bypass text follows the saved list only while the field is untouched
+    // (mirrors `accent_hex_text` below so an unrelated status signature
+    // change never wipes in-progress edits).
+    let bypass_joined = bypass.join("\n");
+    if app.drafts.bypass_text == get_store(app, "settings:bypass_seeded") {
+        app.drafts.bypass_text.clone_from(&bypass_joined);
+        set_store(app, "settings:bypass_seeded", bypass_joined);
+    } else if app.drafts.bypass_text == bypass_joined {
+        set_store(app, "settings:bypass_seeded", bypass_joined);
+    }
     app.drafts.port_text = prefs
         .mixed_port
         .map(|p| p.get().to_string())
