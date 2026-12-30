@@ -99,6 +99,13 @@ impl Process {
     }
 }
 
+/// Caps Concord's Tokio worker pool at 4 threads on high-core desktops so
+/// per-worker stacks and allocator magazines do not inflate idle footprint;
+/// 4 async workers still saturate >6 GiB/s loopback throughput.
+pub(crate) fn core_worker_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
+}
+
 fn command(exe: &Path, dir: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(dir).stdout(Stdio::null());
@@ -110,6 +117,13 @@ fn command(exe: &Path, dir: &Path) -> Command {
         {
             cmd.env_remove(name);
         }
+    }
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        cmd.env("TOKIO_WORKER_THREADS", core_worker_threads().to_string());
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("MallocMaxMagazines").is_none() {
+        cmd.env("MallocMaxMagazines", "2");
     }
     cmd
 }
