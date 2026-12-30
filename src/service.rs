@@ -1473,6 +1473,28 @@ fn serve_with_geo(
             // untagged second RestoreBundle could associate the recovery with
             // another restore or preference save that was already waiting.
             let msg = match msg {
+                Message::ProfileCloseConnections {
+                    profile,
+                    core_generation,
+                    id,
+                } => {
+                    // The core may have been replaced between the mobile check
+                    // and this turn, even when the active profile did not change.
+                    if core.is_none()
+                        || view.phase != Phase::Running
+                        || core_generation == 0
+                        || view.core_generation != core_generation
+                        || files.profiles.active_id() != Some(profile)
+                    {
+                        view.notice = Some(t().connections.close_failed.into());
+                        view.notice_success = Some(false);
+                        publish(&view, pending.is_some(), &updater);
+                        view.notice = None;
+                        view.notice_success = None;
+                        continue;
+                    }
+                    Message::CloseConnections(id)
+                }
                 Message::ProfileProxy(id, req) => {
                     if files.profiles.active_id() != Some(id) {
                         continue;
@@ -1511,6 +1533,7 @@ fn serve_with_geo(
                 | Message::CheckProfile(_)
                 | Message::MobileCatalog(..)
                 | Message::MobileCancelUpdates(_)
+                | Message::ProfileCloseConnections { .. }
                 | Message::ProfileProxy(..) => {
                     unreachable!("normalized before dispatch")
                 }

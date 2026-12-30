@@ -36,7 +36,7 @@ internal data class Overview(
     val canRepair: Boolean = false, val canReset: Boolean = false,
     val legacyRetry: Long = 0L, val legacyHistoryFailed: Boolean = false,
     val removalTicket: Long = 0L,
-    val editFloor: Long = results, val coreGeneration: Long = 0L
+    val editFloor: Long = results, val coreGeneration: Long = 0L, val groupsReady: Boolean = false
 ) {
     // Only the core can prove that the intervening results belong to other
     // profiles' timers. Missing boundary data keeps the strict revision check.
@@ -56,6 +56,10 @@ internal data class Overview(
         authorizing || busy || testing || bandwidth || phase == "starting" -> 300L
         else -> 1000L
     }
+
+    fun sameGroupSource(previous: Overview) =
+        phase == "running" && id.isNotEmpty() && id == previous.id && coreGeneration > 0L &&
+            coreGeneration == previous.coreGeneration && results == previous.results
 
     fun canResumeGrant(requested: String) =
         available && requested.isNotEmpty() && id == requested && !connected && !busy && !authorizing
@@ -200,6 +204,23 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         return result.takeIf { epoch == generation }
     }
 
+    // The runtime can report a saved edit before the controller has returned its
+    // new members. Wait for the regular status sample before issuing a write once.
+    suspend fun awaitGroups(profile: String): Boolean {
+        val initial = state
+        if (!ready || profile != initial.id) return false
+        if (initial.phase != "running" || initial.groupsReady) return true
+        val binding = generation
+        fun current() = ready && !failure && generation == binding && state.sameGroupSource(initial)
+        val changed = withTimeoutOrNull(5_000) {
+            snapshotFlow { !current() || state.groupsReady }.first { it }
+        }
+        if (!ready || failure || generation != binding) return false
+        if (current() && changed != null && state.groupsReady) return true
+        problem(context.getString(if (changed == null) R.string.mobile_timeout else R.string.overlay_changed))
+        return false
+    }
+
     suspend fun request(op: String, vararg fields: Pair<String, Any?>): JSONObject? {
         val epoch = generation
         val profile = state.id
@@ -287,6 +308,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             "stale", "profile" -> R.string.overlay_changed
             "overlay_used" -> R.string.overlay_used
             "overlay_set" -> R.string.overlay_set_error
+            "connection_stale" -> R.string.mobile_connection_stale
             "log_expired" -> R.string.log_stale
             "enhance_invalid" -> R.string.enhance_bad
             "enhance_worker" -> R.string.enhance_worker
@@ -354,7 +376,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             legacyHistoryFailed = obj.optBoolean("legacy_history_failed"),
             removalTicket = obj.optLong("removal_ticket"),
             editFloor = obj.optLong("edit_floor", obj.optLong("results")),
-            coreGeneration = obj.optLong("core_generation"))
+            coreGeneration = obj.optLong("core_generation"), groupsReady = obj.optBoolean("groups_ready"))
         if (!state.needsLegacyRetry || state.legacyRetry != previous.legacyRetry) legacyRetrying = false
         statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
             ?.let { notices.value = it }

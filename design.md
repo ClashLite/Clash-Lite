@@ -4,12 +4,12 @@
 
 ## Android 架构与设计要求
 
-[Compose 开发与验收表](docs/android-compose.md) 记录分层、首版范围、原计划编号与各项验证结果。下文的 NSH 组件规范用于桌面端和保留的移动对照版。
+[Android 功能清单](docs/android-compose.md)以[桌面业务功能](docs/android-desktop-parity.md)为基准，按操作、存储和网络结果验收。界面沿用 Android 设计。[首版与后续测试记录](docs/android-compose-qa.md)按编号保留。下文 NSH 组件规范适用于桌面端。
 
 | 层次 | 复用 | Android 适配 |
 | --- | --- | --- |
 | 核心 | 主仓库 Rust 服务与业务 crate，关闭默认 UI 特性 | 通过独立动态库绑定目录、网络权限和系统回调 |
-| 桌面端 | Windows、macOS、Linux 继续使用 NSH | 新界面独立运行后，逐步移除桌面 UI 的移动分支 |
+| 前台 | `android/app` 使用 Kotlin、单 Activity、Compose 和 Material 3 | UI 进程通过 Binder 发送命令、按需读取分页快照。解绑停止采样，重绑后重新读取，旧确认不能操作新连接 |
 | 后台 | 复用 Concord 调度、分流、测速、配置与日志 | `:vpn` 进程管理 VpnService、TUN、通知与磁贴，应用名单和包名出口规则分开验证 |
 | 亮色 | 以 Zen Porcelain 为准。画布 `#F5F7FA`、白色卡片、瓷蓝 `#1689FA`、标题 `#0F172A`，22 dp 卡片圆角，20 dp 页面边距 | 深色沿用 Clash Lite 现有色板。保留用户选色，输入框统一复用当前 LiteField |
 | 组件外观 | 只在 `LiteTheme` 注入可选的 `ComponentStyle`。主题按控件类型和状态提供装饰或通用图标，未指定的部分继续用当前实现。明暗和强调色独立生效 | 主题只负责绘制。尺寸、位置、输入与密码、交互、弹出层定位、无障碍和系统窗口仍由原控件负责。不得逐页判断主题。暂不提供切换入口或引入玻璃渲染依赖 |

@@ -131,14 +131,23 @@ impl Matrix {
         domain(self.port, GLOBAL, &self.origin, global, marker + 1);
     }
 
-    fn flows(&self) {
-        let (mut direct, _server) = domain(self.port, CN, &self.origin, None, 125);
+    fn flows(&self, previous_core: u64) {
+        let (mut direct, mut server) = domain(self.port, CN, &self.origin, None, 125);
         let (mut proxy, mut peer) = domain(self.port, GLOBAL, &self.origin, Some(&self.a), 126);
         call(json!({"op":"open","page":"Links"}));
         let query = |route: usize, host: &str| {
             call(json!({"op":"connections","route":route,"search":host,"offset":0}))
         };
         until("both streams", |_| query(0, "dev-matrix.")["count"] == 2);
+        let current = call(json!({"op":"status"}));
+        assert_eq!(current["active"], self.id);
+        assert_ne!(current["core_generation"], previous_core);
+        assert_ne!(previous_core, 0);
+        // The old UI only confirmed the profile. It must never close the replacement core.
+        reject(
+            json!({"op":"close_all","profile":self.id,"confirmed":true}),
+            "invalid",
+        );
         let list = query(1, &GLOBAL.to_uppercase());
         assert_eq!(list["count"], 1);
         let proxied = &list["rows"][0];
@@ -149,16 +158,56 @@ impl Matrix {
         assert_eq!(query(2, GLOBAL)["count"], 0);
         assert_eq!(query(1, CN)["count"], 0);
         let id = &local["rows"][0]["id"];
-        let edit = json!({"op":"rule_for_connection","profile":self.id,"id":id});
+        assert_eq!(local["active"], self.id);
+        assert_eq!(local["core_generation"], current["core_generation"]);
+        assert_eq!(list["core_generation"], local["core_generation"]);
+        let core = local["core_generation"].as_u64().unwrap();
+        let profile = self.id.parse::<u64>().unwrap();
+        let edit =
+            json!({"op":"rule_for_connection","profile":self.id,"core_generation":core,"id":id});
+        let close =
+            json!({"op":"close_connection","profile":self.id,"core_generation":core,"id":id});
+        let all =
+            json!({"op":"close_all","profile":self.id,"core_generation":core,"confirmed":true});
+        for request in [&edit, &close, &all] {
+            let mut stale = request.clone();
+            stale["core_generation"] = previous_core.into();
+            reject(stale, "connection_stale");
+            let mut other = request.clone();
+            other["profile"] = profile.wrapping_add(1).to_string().into();
+            reject(other, "connection_stale");
+        }
+
+        // Simulate commands already queued when the core or profile changed.
+        use clashlite::service::Message;
+        for (owner, generation) in [(profile, previous_core), (profile.wrapping_add(1), core)] {
+            for target in [None, Some(id.as_str().unwrap().to_owned())] {
+                session::send(Message::ProfileCloseConnections {
+                    profile: owner,
+                    core_generation: generation,
+                    id: target,
+                });
+            }
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        session::send(Message::ReadLink(profile, tx));
+        until("stale disconnects drained", |_| rx.try_recv().is_ok());
+        direct.write_all(&[120; 16]).unwrap();
+        let mut echo = [0; 16];
+        server.read_exact(&mut echo).unwrap();
+        assert_eq!(echo, [120; 16]);
+        server.write_all(&[121; 16]).unwrap();
+        direct.read_exact(&mut echo).unwrap();
+        assert_eq!(echo, [121; 16]);
+        assert_eq!(query(0, "dev-matrix.")["count"], 2);
+        eprintln!("old confirmations kept both replacement streams alive");
         let action = read_policy(edit.clone());
         assert_eq!(action["site"], CN);
         assert_eq!(action["version"], common::revision());
         assert!(action["app"].is_null());
-        reject(
-            json!({"op":"close_all","profile":self.id,"confirmed":false}),
-            "invalid",
-        );
-        let close = json!({"op":"close_connection","id":id});
+        let mut unconfirmed = all.clone();
+        unconfirmed["confirmed"] = false.into();
+        reject(unconfirmed, "invalid");
         call(close.clone());
         until("only one left", |_| {
             query(0, "dev-matrix.")["count"] == 1 && query(0, CN)["count"] == 0
@@ -185,7 +234,7 @@ impl Matrix {
         peer.write_all(&[128; 32]).unwrap();
         proxy.read_exact(&mut proof).unwrap();
         assert_eq!(proof, [128; 32]);
-        call(json!({"op":"close_all","profile":self.id,"confirmed":true}));
+        call(all);
         until("all streams closed", |_| {
             query(0, "dev-matrix.")["count"] == 0
         });
@@ -244,6 +293,14 @@ fn mobile_routing() {
     until("offline profile rules", |_| {
         m.profile("", false)["count"] == 4
     });
+    assert_eq!(call(json!({"op":"status"}))["groups_ready"], false);
+    reject(
+        json!({"op":"overlay","id":m.id,"command":{
+            "action":"candidates","version":common::revision(),"scope":"hop",
+            "search":"","exclude":"","offset":0
+        }}),
+        "offline",
+    );
     m.check_apps();
     let missing = json!({"op":"refresh_smart","id":m.id,"version":common::revision()});
     reject(missing, "stale");
@@ -253,7 +310,7 @@ fn mobile_routing() {
     );
     call(json!({"op":"refresh"}));
     until("running", |s| {
-        s["phase"] == "running" && s["node"] == "qa-a"
+        s["phase"] == "running" && s["groups_ready"] == true && s["node"] == "qa-a"
     });
     // The second and following hops must be TCP proxies, never virtual policies.
     let hops = call(json!({"op":"overlay","id":m.id,"command":{
@@ -283,9 +340,12 @@ fn mobile_routing() {
     m.retarget(None);
     m.preset(Some("mainland"), false);
     m.pair(114, Some(&m.b), Some(&m.b));
+    let previous_core = call(json!({"op":"status"}))["core_generation"]
+        .as_u64()
+        .unwrap();
     m.preset(Some("mainland"), true);
     m.pair(116, None, Some(&m.a));
-    m.flows();
+    m.flows(previous_core);
     m.preset(Some("overseas"), true);
     m.pair(118, Some(&m.a), None);
     m.site(CN, Some("qa-b"));

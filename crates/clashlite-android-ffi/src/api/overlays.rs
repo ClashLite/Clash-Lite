@@ -4,7 +4,7 @@ use super::{Result, card, projected_page, send};
 use clashlite::{
     proxy::Snapshot,
     routing::{self, MatchSource, Routes, editor},
-    service::{Message, Status},
+    service::{Message, Phase, Status},
     session,
 };
 use serde::Deserialize;
@@ -64,6 +64,13 @@ pub(super) enum Command {
     },
 }
 
+fn missing_groups(status: &Status) -> &'static str {
+    match status.phase {
+        Phase::Running | Phase::Starting => "busy",
+        _ => "offline",
+    }
+}
+
 pub(super) fn handle(status: &Status, id: &str, version: u64, command: Command) -> Result<Value> {
     let profile = card(status, id)?;
     if !profile.active {
@@ -110,7 +117,7 @@ pub(super) fn handle(status: &Status, id: &str, version: u64, command: Command) 
             offset,
         } => {
             check(version)?;
-            let snapshot = session::groups().ok_or("offline")?;
+            let snapshot = session::groups().ok_or_else(|| missing_groups(status))?;
             Ok(candidates(
                 routes, &snapshot, scope, &exclude, &search, offset,
             ))
@@ -129,6 +136,7 @@ pub(super) fn handle(status: &Status, id: &str, version: u64, command: Command) 
             let snapshot = session::groups();
             let op = match edit::prepare(profile, change, snapshot.as_deref()) {
                 Ok(op) => op,
+                Err(edit::Issue::Code("offline")) => return Err(missing_groups(status)),
                 Err(edit::Issue::Code(c)) => return Err(c),
                 Err(edit::Issue::Line(n)) => return Ok(json!({"line":n})),
                 Err(edit::Issue::Message(message)) => return Ok(json!({"issue":message})),

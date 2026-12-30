@@ -39,6 +39,15 @@ internal fun copySensitiveText(context: Context, client: ServiceClient, text: St
     else client.problem(context.getString(R.string.log_copy_failed))
 }
 
+/** The same profile can restart in the same second. A new service can also reuse core IDs. */
+internal data class ConnectionSession(val binding: Long, val profile: String, val core: Long) {
+    fun owns(id: String, generation: Long) = profile.isNotEmpty() && core > 0L &&
+        profile == id && core == generation
+}
+
+internal fun Overview.connectionSession(binding: Long) =
+    ConnectionSession(binding, id, if (phase == "running") coreGeneration else 0L)
+
 @Composable
 internal fun Diagnostics(client: ServiceClient, bottom: Dp, tool: Tool) {
     if (tool == Tool.Test) {
@@ -49,30 +58,37 @@ internal fun Diagnostics(client: ServiceClient, bottom: Dp, tool: Tool) {
         LogPage(client, bottom)
         return
     }
-    val id = client.state.id
-    var paused by rememberSaveable { mutableStateOf(false) }
+    val owner = client.state.connectionSession(client.generation)
+    key(owner, client.ready) {
+        Connections(client, bottom, owner)
+    }
+}
+
+@Composable
+private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSession) {
+    val id = owner.profile
+    var paused by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     val labels = listOf(R.string.mobile_route_all, R.string.mobile_via_proxy, R.string.mobile_via_direct)
     var pages by remember(query, filter) { mutableIntStateOf(1) }
-    var rows by remember(id, filter, query) { mutableStateOf<List<TimelineRow>>(emptyList()) }
-    var count by remember(id, filter, query) { mutableIntStateOf(0) }
+    var rows by remember(filter, query) { mutableStateOf<List<TimelineRow>>(emptyList()) }
+    var count by remember(filter, query) { mutableIntStateOf(0) }
     var processing by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    var disconnectAll by remember(id) { mutableStateOf(false) }
-    var convert by remember(id) { mutableStateOf<JSONObject?>(null) }
+    var disconnectAll by remember { mutableStateOf(false) }
+    var convert by remember { mutableStateOf<JSONObject?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(client.generation, client.ready, id, query, filter, pages, paused, refresh) {
-        if (!client.ready) return@LaunchedEffect
+    LaunchedEffect(query, filter, pages, paused, refresh) {
+        if (!client.ready || id.isEmpty() || owner.core <= 0L) return@LaunchedEffect
         if (paused && rows.isNotEmpty()) {
             processing = false
             return@LaunchedEffect
         }
         processing = true
         if (query.isNotBlank()) delay(160)
-        val epoch = client.generation
-        while (isActive && client.ready && client.generation == epoch) {
+        while (isActive && client.ready && client.generation == owner.binding) {
             val next = mutableListOf<TimelineRow>()
             var unavailable = false
             for (page in 0 until pages) {
@@ -80,6 +96,15 @@ internal fun Diagnostics(client: ServiceClient, bottom: Dp, tool: Tool) {
                 if (result == null || result.text("error").isNotEmpty()) {
                     unavailable = true
                     break
+                }
+                // A page from the new core can arrive before the next status sample.
+                if (!owner.owns(result.text("active"), result.optLong("core_generation"))) {
+                    disconnectAll = false
+                    convert = null
+                    rows = emptyList()
+                    count = 0
+                    processing = false
+                    return@LaunchedEffect
                 }
                 count = result.optInt("count")
                 val batch = result.array("rows").objects()
@@ -136,9 +161,15 @@ internal fun Diagnostics(client: ServiceClient, bottom: Dp, tool: Tool) {
                 Caption(row.extra)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LiteTool({
-                        scope.launch { convert = client.request("rule_for_connection", "profile" to id, "id" to row.key) }
+                        scope.launch {
+                            convert = client.request("rule_for_connection", "profile" to id,
+                                "core_generation" to owner.core, "id" to row.key)
+                        }
                     }, Modifier.weight(1f), enabled = !paused && id.isNotEmpty()) { Text(tr(R.string.mobile_make_rule)) }
-                    LiteTool({ client.send("close_connection", "id" to row.key) { refresh++ } },
+                    LiteTool({
+                        client.send("close_connection", "profile" to id,
+                            "core_generation" to owner.core, "id" to row.key) { refresh++ }
+                    },
                         Modifier.weight(1f), enabled = !paused && row.key.isNotEmpty(),
                         tone = Tone.Danger) { Text(tr(R.string.mobile_end_connection)) }
                 }
@@ -153,7 +184,9 @@ internal fun Diagnostics(client: ServiceClient, bottom: Dp, tool: Tool) {
         DialogFooter {
             LiteTool({ disconnectAll = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
             LiteAction({
-                client.send("close_all", "profile" to id, "confirmed" to true) { disconnectAll = false; refresh++ }
+                disconnectAll = false
+                client.send("close_all", "profile" to id, "core_generation" to owner.core,
+                    "confirmed" to true) { refresh++ }
             }, enabled = rows.isNotEmpty() && !failed && !paused, tone = Tone.Danger) { Text(tr(R.string.close_all)) }
         }
     }

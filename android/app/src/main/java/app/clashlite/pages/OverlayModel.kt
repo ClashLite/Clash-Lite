@@ -18,6 +18,9 @@ internal enum class OverlaySection(val code: String, val label: Int) {
 
 internal data class OverlayStart(val section: OverlaySection, val seed: String? = null, val editGroup: String? = null)
 
+internal fun needsGroupSnapshot(action: String, edit: String?) =
+    action == "candidates" || (action == "apply" && (edit == "group" || edit == "chain"))
+
 internal suspend fun ServiceClient.overlay(id: String, action: String, vararg fields: Pair<String, Any?>): JSONObject? {
     val command = JSONObject().put("action", action)
     val snapshot = state
@@ -25,6 +28,8 @@ internal suspend fun ServiceClient.overlay(id: String, action: String, vararg fi
         val keep = key == "version" && value is Long && id == snapshot.id && snapshot.acceptsRouteDraft(value)
         command.put(key, if (keep) snapshot.results else value)
     }
+    val edit = command.optJSONObject("change")?.text("edit")
+    if (needsGroupSnapshot(action, edit) && !awaitGroups(id)) return null
     return request("overlay", "id" to id, "command" to command)
 }
 

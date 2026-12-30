@@ -558,21 +558,26 @@ pub fn note_status(mut status: Status) {
     let mut state = state().lock().expect("session");
     use crate::preferences::Page;
     let changed = runtime_changed(&state.status, &status);
-    if changed || state.status.phase != status.phase {
+    let reset = changed || state.status.phase != status.phase;
+    // A new controller cannot inherit live IDs or a paused connection list.
+    // Its generation alone doesn't invalidate the current group catalog.
+    if reset || state.status.core_generation != status.core_generation {
         PAUSED.store(false, Ordering::Relaxed);
-        state.groups = None;
-        state.providers = None;
-        state.providers_requested = false;
-        state.provider_progress = ProviderProgress::default();
         state.flows = Arc::default();
         FLOWS_DIRTY.store(true, Ordering::Release);
         state.last = None;
         state.quiet = 0;
         state.flow_error = None;
+        bump(&CH_FLOWS);
+    }
+    if reset {
+        state.groups = None;
+        state.providers = None;
+        state.providers_requested = false;
+        state.provider_progress = ProviderProgress::default();
         state.error = None;
         bump(&CH_GROUPS);
         bump(&CH_PROVIDERS);
-        bump(&CH_FLOWS);
         if changed {
             state.rules = Arc::default();
             state.route_targets = Arc::default();
@@ -1619,6 +1624,19 @@ fn mobile_background_discards_late_page_replies_until_resume() {
     assert_eq!(flows().0.len(), 1200);
     assert_eq!(rules().items.len(), 1200);
     assert!(providers().is_some());
+
+    // Same profile, phase and wall clock. A replacement core owns none of
+    // the previous controller's live connection IDs, even on a paused UI.
+    let prior = connection_view();
+    let mut next = status().as_ref().clone();
+    next.core_generation += 1;
+    PAUSED.store(true, Ordering::Relaxed);
+    note_status(next);
+    let now = connection_view();
+    assert_eq!(now.core_generation, prior.core_generation + 1);
+    assert!(now.rows.is_empty());
+    assert!(!PAUSED.load(Ordering::Relaxed));
+    assert_eq!(prior.rows.len(), 1200);
 }
 
 #[test]
@@ -1967,6 +1985,29 @@ pub fn groups_view() -> (Option<Arc<Snapshot>>, u64) {
 
 pub fn groups() -> Option<Arc<Snapshot>> {
     state().lock().expect("session").groups.clone()
+}
+
+/// Read the connection rows and the runtime that produced them under one lock.
+pub struct ConnectionView {
+    pub profile: Option<u64>,
+    pub core_generation: u64,
+    pub rows: Arc<Vec<Arc<Flow>>>,
+    pub error: Option<String>,
+}
+
+pub fn connection_view() -> ConnectionView {
+    let state = state().lock().expect("session");
+    let s = &state.status;
+    ConnectionView {
+        profile: s.library.cards.iter().find(|c| c.active).map(|c| c.id),
+        core_generation: if s.phase == Phase::Running {
+            s.core_generation
+        } else {
+            0
+        },
+        rows: Arc::clone(&state.flows),
+        error: state.flow_error.clone(),
+    }
 }
 
 pub fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {

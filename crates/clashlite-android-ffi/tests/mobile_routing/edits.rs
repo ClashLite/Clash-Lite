@@ -33,7 +33,18 @@ impl Matrix {
             .take()
     }
 
+    // Mirror the mobile editor. Only wait on the published read state,
+    // never retry an edit, even if its reply was lost.
+    fn await_groups(&self) {
+        let ready = until("group snapshot ready", |s| s["groups_ready"] == true);
+        assert_eq!(ready["active"], self.id);
+        assert_eq!(ready["phase"], "running");
+    }
+
     fn edit(&self, change: Value) -> Value {
+        if change["edit"] == "group" || change["edit"] == "chain" {
+            self.await_groups();
+        }
         self.packet(json!({"action":"apply","version":self.version(),"change":change}))
     }
 
@@ -48,6 +59,7 @@ impl Matrix {
     }
 
     fn candidates(&self, scope: &str, exclude: &str) -> Vec<String> {
+        self.await_groups();
         let v=call(self.packet(json!({"action":"candidates","version":self.version(),"scope":scope,"exclude":exclude,"search":"","offset":0})));
         serde_json::from_value(v["rows"].clone()).unwrap()
     }

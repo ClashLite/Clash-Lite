@@ -177,13 +177,17 @@ enum Call {
     },
     CloseAll {
         profile: String,
+        core_generation: u64,
         confirmed: bool,
     },
     RuleForConnection {
         profile: String,
+        core_generation: u64,
         id: String,
     },
     CloseConnection {
+        profile: String,
+        core_generation: u64,
         id: String,
     },
     Dns {},
@@ -488,6 +492,25 @@ pub(super) fn card<'a>(status: &'a Status, id: &str) -> Result<&'a Card> {
         .ok_or("profile")
 }
 
+fn checked_connections<'a>(
+    status: &'a Status,
+    profile: &str,
+    core_generation: u64,
+) -> Result<(&'a Card, session::ConnectionView)> {
+    let card = card(status, profile).map_err(|_| "connection_stale")?;
+    let view = session::connection_view();
+    if core_generation == 0
+        || !card.active
+        || status.phase != Phase::Running
+        || status.core_generation != core_generation
+        || view.profile != Some(card.id)
+        || view.core_generation != core_generation
+    {
+        return Err("connection_stale");
+    }
+    Ok((card, view))
+}
+
 fn vault_enabled(status: &Status) -> bool {
     #[cfg(unix)]
     return status.prefs.vault.is_some();
@@ -602,7 +625,7 @@ fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
     let region = node
         .as_deref()
         .and_then(|name| clashlite::regions::node_region(name, kind));
-    json!({
+    let mut summary = json!({
         "phase":s.phase, "connected":s.network.tun(), "authorizing":s.tun_authorizing,
         "can_stop_core":can_stop_local_core(s), "can_start_core":commands::can_start(s),
         "busy":s.library.busy, "mode":s.mode, "rate":s.rate,
@@ -619,7 +642,9 @@ fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
         "secure_dns":s.prefs.secure_dns, "auto_restart":s.prefs.auto_restart,
         "can_repair":MobileMaintenance::Repair.allowed(s), "can_reset":MobileMaintenance::Reset.allowed(s),
         "geo_days":s.prefs.geo_days, "probe":s.prefs.probe_target, "timeout":s.prefs.probe_timeout_ms,
-    })
+    });
+    summary["groups_ready"] = (s.phase == Phase::Running && groups.is_some()).into();
+    summary
 }
 
 fn can_unpin(snapshot: &clashlite::proxy::Snapshot, group: &str) -> bool {
@@ -1142,9 +1167,9 @@ fn dispatch(call: Call) -> Result<Value> {
             if route > 2 {
                 return Err("invalid");
             }
-            let (flows, error) = session::flows();
+            let view = session::connection_view();
             let query = search.trim().to_lowercase();
-            let matches = flows.iter().filter(|f| {
+            let matches = view.rows.iter().filter(|f| {
                 matches_route(f, route) && (query.is_empty() || matches_flow(f, &query))
             });
             let mut page = projected_page(matches, offset, |f| {
@@ -1152,16 +1177,21 @@ fn dispatch(call: Call) -> Result<Value> {
                 "chain":f.chain, "rule":f.rule, "down":f.down, "up":f.up,
                 "down_rate":f.download_rate,"up_rate":f.upload_rate})
             });
-            page["error"] = error.into();
+            page["error"] = view.error.into();
+            page["active"] = view.profile.map(|id| id.to_string()).into();
+            page["core_generation"] = view.core_generation.into();
             Ok(page)
         }
-        Call::RuleForConnection { profile, id } => {
-            let c = card(&s, &profile)?;
-            if !c.active || id.is_empty() {
+        Call::RuleForConnection {
+            profile,
+            core_generation,
+            id,
+        } => {
+            let (c, view) = checked_connections(&s, &profile, core_generation)?;
+            if id.is_empty() {
                 return Err("invalid");
             }
-            let (flows, _) = session::flows();
-            let flow = flows.iter().find(|f| f.id == id).ok_or("invalid")?;
+            let flow = view.rows.iter().find(|f| f.id == id).ok_or("invalid")?;
             let domain = clashlite::routing::domain(clashlite::connections::host_only(&flow.host));
             // Look up the owner only for an explicit edit. A shared UID is ambiguous.
             #[cfg(target_os = "android")]
@@ -1184,25 +1214,36 @@ fn dispatch(call: Call) -> Result<Value> {
                 Ok(choices)
             })
         }
-        Call::CloseConnection { id } => {
-            if s.phase != Phase::Running
-                || id.is_empty()
-                || !session::flows().0.iter().any(|f| f.id == id)
-            {
+        Call::CloseConnection {
+            profile,
+            core_generation,
+            id,
+        } => {
+            let (c, view) = checked_connections(&s, &profile, core_generation)?;
+            if id.is_empty() || !view.rows.iter().any(|f| f.id == id) {
                 return Err("invalid");
             }
-            session::send(Message::CloseConnections(Some(id)));
+            session::send(Message::ProfileCloseConnections {
+                profile: c.id,
+                core_generation,
+                id: Some(id),
+            });
             Ok(send(Message::Connections(0)))
         }
-        Call::CloseAll { profile, confirmed } => {
-            if !confirmed
-                || s.phase != Phase::Running
-                || !card(&s, &profile)?.active
-                || session::flows().0.is_empty()
-            {
+        Call::CloseAll {
+            profile,
+            core_generation,
+            confirmed,
+        } => {
+            let (c, view) = checked_connections(&s, &profile, core_generation)?;
+            if !confirmed || view.rows.is_empty() {
                 return Err("invalid");
             }
-            session::send(Message::CloseConnections(None));
+            session::send(Message::ProfileCloseConnections {
+                profile: c.id,
+                core_generation,
+                id: None,
+            });
             Ok(send(Message::Connections(0)))
         }
         Call::Dns {} => Ok(network_settings::form(&s)),
@@ -2177,6 +2218,19 @@ mod tests {
             assert!(serde_json::from_str::<Call>(raw).is_err());
         }
         assert!(serde_json::from_str::<Call>(r#"{"op":"port","value":null}"#).is_ok());
+    }
+
+    #[test]
+    fn a_loaded_snapshot_is_ready_even_without_a_visible_selector() {
+        let mut s = Status {
+            phase: Phase::Running,
+            ..Default::default()
+        };
+        let empty = clashlite::proxy::Snapshot::default();
+        assert_eq!(overview(&s, None)["groups_ready"], false);
+        assert_eq!(overview(&s, Some(&empty))["groups_ready"], true);
+        s.phase = Phase::Idle;
+        assert_eq!(overview(&s, Some(&empty))["groups_ready"], false);
     }
 
     #[test]

@@ -285,6 +285,13 @@ pub enum Message {
     MobileMaintenance(MobileMaintenance, u64),
     Connections(u64),
     CloseConnections(Option<String>),
+    /// A mobile confirmation is only valid for the core that supplied the rows.
+    #[serde(skip)]
+    ProfileCloseConnections {
+        profile: u64,
+        core_generation: u64,
+        id: Option<String>,
+    },
     Subscription(Operation),
     /// In-process confirmations are bound to the catalog revision visible
     /// when the mobile panel opened.

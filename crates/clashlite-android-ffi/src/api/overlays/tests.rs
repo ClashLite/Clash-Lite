@@ -2,6 +2,19 @@ use super::*;
 use clashlite::subscriptions::{Card, Operation};
 use edit::{Issue, prepare};
 
+#[test]
+fn an_edit_waiting_for_a_live_node_list_is_not_offline() {
+    let mut status = Status {
+        phase: Phase::Running,
+        ..Default::default()
+    };
+    assert_eq!(missing_groups(&status), "busy");
+    status.phase = Phase::Starting;
+    assert_eq!(missing_groups(&status), "busy");
+    status.phase = Phase::Idle;
+    assert_eq!(missing_groups(&status), "offline");
+}
+
 fn card_with_overlays() -> Card {
     serde_json::from_value(json!({"id":22,"active":true,"remote":true,"name":"QA","origin":"hidden","updated":10,"routes":{
         ":groups":[{"name":"Picker","kind":"select","members":["A","B"]}],
