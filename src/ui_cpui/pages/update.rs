@@ -294,7 +294,7 @@ pub(crate) fn render_controls(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette)
 fn note_icon(module: &str) -> &'static str {
     match module {
         "代理组" | "代理" | "节点" | "Proxies" | "Proxy groups" => "◎", // l10n: data
-        "订阅" | "订阅扩展" | "自定义分组" => "⧉", // l10n: data
+        "订阅" | "订阅扩展" | "自定义分组" => "⧉",                      // l10n: data
         "Subscriptions" | "Subscription extensions" => "⧉",
         "规则" | "分流" | "路由" | "Rules" => "➤", // l10n: data
         "连接" | "网络" | "链式代理" | "Connections" | "Network" => "⑂", // l10n: data
