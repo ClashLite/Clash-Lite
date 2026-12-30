@@ -362,7 +362,10 @@ pub(in crate::ui) fn home(page: Signal<Page>, inputs: Inputs) -> impl IntoElemen
                 .flex_row()
                 .gap_2()
                 .items_center()
-                .child(status_dot(hero_color, 8.).when(busy_dot(&s), |d| d.animate_pulse()))
+                .child(
+                    status_dot(hero_color, 8.)
+                        .when(busy_dot(&s) && !reduce_motion(), |d| d.animate_pulse()),
+                )
                 .child(
                     text(phase)
                         .text_size(px(TEXT_SMALL))

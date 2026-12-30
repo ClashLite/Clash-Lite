@@ -147,7 +147,8 @@ fn raster(data: &[u8], tint: Option<u32>) -> Option<ImageSrc> {
 
 pub(super) fn raster_pixels(data: &[u8], tint: Option<u32>) -> Option<image::RgbaImage> {
     const SIZE: u32 = 48;
-    let tree = usvg::Tree::from_data(data, &usvg::Options::default()).ok()?;
+    let tree =
+        usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let mut pixmap = Pixmap::new(SIZE, SIZE)?;
     let scale = SIZE as f32 / tree.size().width();
     resvg::render(

@@ -329,6 +329,28 @@ pub(crate) fn run() -> Result<(), String> {
     session::bind_commands(std::sync::mpsc::channel().0);
     let populated = !state.yaml.is_empty();
     session::note_status(state);
+    if populated && options.page == Page::Logs {
+        use clashlite::logs::{Entry, Level};
+        let count = if options.fixture == "large" { 1000 } else { 32 };
+        let suffix = if options.fixture == "long-text" {
+            " via International Transit".repeat(8)
+        } else {
+            String::new()
+        };
+        session::note_core_logs(
+            (0..count)
+                .map(|n| Entry {
+                    time: 1_700_000_000 + n,
+                    level: match n % 8 {
+                        0 => Level::Error,
+                        4 => Level::Warning,
+                        _ => Level::Info,
+                    },
+                    text: format!("[TCP] demo-{}.example.test:443 → Tokyo{suffix}", n / 2),
+                })
+                .collect(),
+        );
+    }
     if populated {
         let path = dir.path().join("demo.yaml");
         let mut snapshot = proxy::read_profile(&path, false)?;

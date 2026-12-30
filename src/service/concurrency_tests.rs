@@ -608,6 +608,7 @@ fn fixture(pre: &State) -> Fixture {
             rx,
             cancel: cancel.clone(),
             snapshot: Some(delay_snapshot()),
+            probed: std::collections::HashSet::new(),
         });
         fix.delay_cancel = Some(cancel);
         fix.delay_tx = slot.alive.then_some(tx);
@@ -639,6 +640,7 @@ fn cross_check(pre: &State, action: Action, post: &State, delivery: Delivery) {
                         rx,
                         cancel,
                         snapshot: Some(delay_snapshot()),
+                        probed: std::collections::HashSet::new(),
                     });
                     let queued = fix.tasks.delay.as_ref().unwrap();
                     assert_eq!(queued.epoch, stamp);

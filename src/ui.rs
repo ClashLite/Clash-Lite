@@ -118,6 +118,7 @@ struct Inputs {
     home_tick: Signal<u64>,
     live_rate: Signal<Option<clashlite::core::Rate>>,
     flow_rev: Signal<u64>,
+    links_tick: Signal<u64>,
     flow_detail: Signal<Option<std::sync::Arc<clashlite::connections::Flow>>>,
     link_rate: Signal<Option<clashlite::core::Rate>>,
     links: Filter,
@@ -135,9 +136,9 @@ struct Inputs {
     /// Multi-select level bitmask for Core logs (`DEBUG=1, INFO=2, WARN=4, ERROR=8`).
     /// Defaults to `INFO | WARN | ERROR` so `DEBUG` stays off until requested.
     log_core_levels: Signal<u8>,
-    log_snapshot: Signal<Option<pages::logs::Snapshot>>,
+    log_snapshot: Signal<Option<session::LogSnapshot>>,
     log_ascending: Signal<bool>,
-    log_expanded: Signal<Option<(u64, String, String)>>,
+    log_expanded: Signal<Option<u64>>,
     proxy_search_open: Signal<bool>,
     proxy_search_focus: Signal<u64>,
     selected_group: Signal<String>,
@@ -239,10 +240,6 @@ struct Inputs {
     vault_off: Signal<bool>,
     confirm_fail_open: Signal<bool>,
     confirm_reset: Signal<bool>,
-    #[cfg(windows)]
-    confirm_portable: Signal<Option<bool>>,
-    #[cfg(windows)]
-    portable_busy: Signal<bool>,
     confirm_repair: Signal<bool>,
     generated_config: Signal<Option<String>>,
     #[cfg(windows)]
@@ -430,8 +427,6 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
-            #[cfg(windows)]
-            inputs.confirm_portable.set(None);
         }
         if !visible || page.get() != Page::Proxy {
             inputs.node_detail.set(None);
@@ -497,6 +492,7 @@ pub fn App() -> impl IntoElement {
         let mut last_card_ids: Option<Vec<u64>> = None;
         let mut last_restart_exhausted = false;
         let mut last_batch_failed = false;
+        let mut links_last_saturated = false;
         loop {
             if wake.recv().await.is_err() {
                 break;
@@ -540,13 +536,29 @@ pub fn App() -> impl IntoElement {
                     .flow_rev
                     .set(inputs.flow_rev.get_untracked().wrapping_add(1));
             }
+            let sample = session::take_home_sample();
             if session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
                 && page_task.get_untracked() == Page::Links
                 && !session::PAUSED.load(std::sync::atomic::Ordering::Relaxed)
             {
-                inputs.link_rate.set(session::rate());
+                // Consecutive equal rates can still move a peak out of the chart,
+                // so publish until the visible window is saturated all-zero;
+                // after that one flat publish, identical ticks skip both signals.
+                // Non-sample wakes keep the previous unconditional `link_rate`.
+                let publish_links = !sample
+                    || links_tick_should_publish(
+                        &session::home_traffic().samples,
+                        &mut links_last_saturated,
+                    );
+                if publish_links {
+                    inputs.link_rate.set(session::rate());
+                    if sample {
+                        inputs
+                            .links_tick
+                            .set(inputs.links_tick.get_untracked().wrapping_add(1));
+                    }
+                }
             }
-            let sample = session::take_home_sample();
             if !session::take_shell_change() {
                 if sample && open_task.get_untracked() {
                     // `Signal<Option<Rate>>` checks equality, so repeated idle
@@ -1194,6 +1206,34 @@ fn run_task(owner: Owner, task: impl Future<Output = ()> + 'static) {
 fn should_show_in_dock(window_open: bool, keep_in_dock: bool) -> bool {
     window_open || keep_in_dock
 }
+/// Visible Links sparkline samples; mirrors `pages::links::SAMPLE_WINDOW`.
+const LINKS_SPARKLINE_WINDOW: usize = 45;
+
+/// Whether the newest [`LINKS_SPARKLINE_WINDOW`] samples are all `(0, 0)`.
+/// Bounded: at most the window length is inspected.
+fn links_window_saturated(samples: &std::collections::VecDeque<(u64, u64)>) -> bool {
+    samples.len() >= LINKS_SPARKLINE_WINDOW
+        && samples
+            .iter()
+            .rev()
+            .take(LINKS_SPARKLINE_WINDOW)
+            .all(|&(down, up)| down == 0 && up == 0)
+}
+
+/// Decides whether a Links traffic sample must publish `link_rate`/`links_tick`.
+/// The first saturated all-zero window still publishes once, so a peak leaving
+/// the tail is redrawn flat; only later identical all-zero ticks are skipped.
+fn links_tick_should_publish(
+    samples: &std::collections::VecDeque<(u64, u64)>,
+    last_published_saturated: &mut bool,
+) -> bool {
+    let saturated = links_window_saturated(samples);
+    let publish = !saturated || !*last_published_saturated;
+    if publish {
+        *last_published_saturated = saturated;
+    }
+    publish
+}
 impl Inputs {
     fn notify(self, msg: &str) {
         self.notify_typed(toast::ToastLevel::Info, msg);
@@ -1515,6 +1555,7 @@ impl Inputs {
             home_tick: signal(0),
             live_rate: signal(session::rate()),
             flow_rev: signal(0),
+            links_tick: signal(0),
             flow_detail: signal(None),
             link_rate: signal(session::rate()),
             links: Filter::new(),
@@ -1612,10 +1653,6 @@ impl Inputs {
             vault_off: signal(false),
             confirm_fail_open: signal(false),
             confirm_reset: signal(false),
-            #[cfg(windows)]
-            confirm_portable: signal(None),
-            #[cfg(windows)]
-            portable_busy: signal(false),
             confirm_repair: signal(false),
             generated_config: signal(None),
             #[cfg(windows)]
@@ -2133,3 +2170,71 @@ fn mark_login_launch() -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod links_tick_tests {
+    use super::{LINKS_SPARKLINE_WINDOW, links_tick_should_publish, links_window_saturated};
+    use std::collections::VecDeque;
+
+    fn zeros(n: usize) -> VecDeque<(u64, u64)> {
+        (0..n).map(|_| (0, 0)).collect()
+    }
+
+    #[test]
+    fn links_tick_idle_zero_suppression_sequence() {
+        let mut samples: VecDeque<(u64, u64)> = VecDeque::new();
+        let mut saturated = false;
+        // Empty window publishes (nothing saturated yet).
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(!saturated);
+        // First zero and the filling zeros each publish.
+        samples.push_back((0, 0));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        for _ in 1..LINKS_SPARKLINE_WINDOW - 1 {
+            samples.push_back((0, 0));
+            assert!(links_tick_should_publish(&samples, &mut saturated));
+            assert!(!saturated);
+        }
+        samples.push_back((0, 0));
+        // First saturated window publishes once to flush any peak out.
+        assert!(links_window_saturated(&samples));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(saturated);
+        // Repeated saturated all-zero ticks are skipped.
+        samples.push_back((0, 0));
+        assert!(!links_tick_should_publish(&samples, &mut saturated));
+        samples.push_back((0, 0));
+        assert!(!links_tick_should_publish(&samples, &mut saturated));
+        // A non-zero sample wakes publishing and clears the saturated flag.
+        samples.push_back((128, 64));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(!saturated);
+        // While the non-zero sample is in the tail, zeros publish again;
+        // the 45th zero after it flushes once, then suppression resumes.
+        for _ in 0..LINKS_SPARKLINE_WINDOW - 1 {
+            samples.push_back((0, 0));
+            assert!(links_tick_should_publish(&samples, &mut saturated));
+            assert!(!saturated);
+        }
+        samples.push_back((0, 0));
+        assert!(links_window_saturated(&samples));
+        assert!(links_tick_should_publish(&samples, &mut saturated));
+        assert!(saturated);
+        samples.push_back((0, 0));
+        assert!(!links_tick_should_publish(&samples, &mut saturated));
+    }
+
+    #[test]
+    fn links_window_saturated_checks_only_the_tail() {
+        // Filling all-zero window is not saturated until it reaches the width.
+        assert!(!links_window_saturated(&zeros(LINKS_SPARKLINE_WINDOW - 1)));
+        // A non-zero older than the window does not block saturation.
+        let mut older_peak = VecDeque::from([(9, 9)]);
+        older_peak.extend(zeros(LINKS_SPARKLINE_WINDOW));
+        assert!(links_window_saturated(&older_peak));
+        // A non-zero inside the tail (either direction) blocks it.
+        let mut tail_peak = zeros(LINKS_SPARKLINE_WINDOW);
+        tail_peak.push_back((0, 1));
+        assert!(!links_window_saturated(&tail_peak));
+    }
+}

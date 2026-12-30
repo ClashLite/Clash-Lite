@@ -19,7 +19,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.1-fix"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 
@@ -47,7 +47,7 @@ image = { version="0.25", default-features=false, features=["png","ico","jpeg","
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 qrcode = { version = "0.15", default-features = false, optional = true }
 rqrr = { version = "0.11", default-features = false, optional = true }
-resvg = { version="0.48", default-features=false, optional = true }
+resvg = { version="0.51", default-features=false, optional = true }
 cpui = { version = "0.4.3", features = ["png", "word-break"], optional = true }
 cpui-desktop = { version = "0.4.3", optional = true }
 semver = "1"

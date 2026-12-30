@@ -226,17 +226,20 @@ def windows_exe(stage, stem, out_dir, *, version=None, arch_name=ARCH_NAME):
         / "Inno Setup 6/ISCC.exe"
     )
     app_arch = {"x64": "x64compatible", "arm64": "arm64"}[arch_name]
-    run(
-        compiler,
-        "/Qp",
-        f"/DAppVersion={version}",
-        f"/DFileVersion={file_version(version)}",
-        f"/DAppArch={app_arch}",
-        f"/DPayload={stage}",
-        f"/O{out_dir}",
-        f"/F{stem}-setup",
-        ROOT / "scripts/windows.iss",
-    )
+    with tempfile.TemporaryDirectory(dir=Path(stage).parent) as tmp:
+        install_payload = Path(tmp) / "payload"
+        shutil.copytree(stage, install_payload, ignore=shutil.ignore_patterns("data"))
+        run(
+            compiler,
+            "/Qp",
+            f"/DAppVersion={version}",
+            f"/DFileVersion={file_version(version)}",
+            f"/DAppArch={app_arch}",
+            f"/DPayload={install_payload}",
+            f"/O{out_dir}",
+            f"/F{stem}-setup",
+            ROOT / "scripts/windows.iss",
+        )
     return verify_artifact(out_dir / f"{stem}-setup.exe")
 
 
@@ -549,7 +552,7 @@ def prepare_linux_tree(stage, root):
     root = Path(root)
     payload = root / "opt/clashlite"
     payload.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(stage, payload)
+    shutil.copytree(stage, payload, ignore=shutil.ignore_patterns("data"))
 
     for entry in payload.rglob("*"):
         if entry.is_dir():
@@ -815,6 +818,7 @@ def linux_tarball(stage, stem, out_dir, *, min_size=1024 * 1024, **_kwargs):
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
         bundle = Path(tmp) / stem
         shutil.copytree(stage, bundle)
+        (bundle / "data").mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "icons/icon-512.png", bundle / "icon.png")
         (bundle / "install-desktop.sh").write_text(TARBALL_INSTALL_DESKTOP, encoding="utf-8")
         (bundle / "uninstall-desktop.sh").write_text(TARBALL_UNINSTALL_DESKTOP, encoding="utf-8")
@@ -900,6 +904,8 @@ def stage_linux_appdir(stage, appdir):
     bindir = appdir / "usr/bin"
     bindir.mkdir(parents=True)
     for entry in stage.iterdir():
+        if entry.name == "data":
+            continue
         dest = bindir / entry.name
         if entry.is_dir():
             shutil.copytree(entry, dest)

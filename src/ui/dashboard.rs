@@ -134,20 +134,24 @@ fn traffic(i: Inputs) -> View {
     let window = i.traffic_window;
     let initial = session::home_traffic();
     let totals = signal(Totals::of(&initial.traffic));
-    let chart_drawing = signal_with(
-        None::<nsh_core::canvas::Drawing>,
-        nsh_core::element::reactive::SignalEquals::Never,
-    );
-    let last_chart_key = std::rc::Rc::new(std::cell::RefCell::new(
-        None::<(bool, u32, usize, usize, bool)>,
-    ));
-    let last_chart_key_eff = last_chart_key.clone();
     effect(move || {
+        let _ = i.home_tick.get();
+        totals.set(Totals::of(&session::home_traffic().traffic));
+    });
+    // Fixed canvas updated in place: the memo repaints only when the drawing
+    // actually changes, and idle frames return the cached drawing so later
+    // idle ticks skip recomputation and repainting completely.
+    let last_chart = std::rc::Rc::new(std::cell::RefCell::new(
+        None::<(
+            (bool, u32, u32, u32, usize, usize, bool),
+            nsh_core::canvas::Drawing,
+        )>,
+    ));
+    let chart_drawing = nsh_core::element::computed(move || {
         let _ = i.home_tick.get();
         let is_dark = dark();
         let secs = window.get();
         let s = session::home_traffic();
-        totals.set(Totals::of(&s.traffic));
         let visible = secs.max(1) + 1;
         let visible_len = s.samples.len().min(visible);
         let all_zero = s
@@ -157,45 +161,41 @@ fn traffic(i: Inputs) -> View {
             .take(visible)
             .all(|&(d, u)| d == 0 && u == 0);
         let accent_rgb = accent_hex();
-        let cur_key = (is_dark, accent_rgb, secs, visible_len, all_zero);
-        {
-            let mut prev = last_chart_key_eff.borrow_mut();
-            // Without samples the chart is only its grid and baseline, and once
-            // the visible window is full of idle zero samples it is flat. Both
-            // stay pixel-identical under the same theme and accent, so later
-            // idle ticks skip redrawing to keep idle CPU and GPU churn at 0.
-            let idle = visible_len == 0 || (all_zero && visible_len == visible);
-            if idle && *prev == Some(cur_key) {
-                return;
-            }
-            *prev = Some(cur_key);
-        }
-        chart_drawing.set(Some(traffic_drawing(
-            &s.samples,
-            secs,
-            edge_hex(),
+        let edge_rgb = edge_hex();
+        let mint_rgb = mint_hex();
+        let key = (
+            is_dark,
             accent_rgb,
-            mint_hex(),
-        )));
+            edge_rgb,
+            mint_rgb,
+            secs,
+            visible_len,
+            all_zero,
+        );
+        // Without samples the chart is only its grid and baseline, and once
+        // the visible window is full of idle zero samples it is flat. Both
+        // stay pixel-identical under the same theme and colors, so later idle
+        // ticks skip redrawing to keep idle CPU and GPU churn at 0.
+        let idle = visible_len == 0 || (all_zero && visible_len == visible);
+        if idle
+            && let Some((prev_key, drawing)) = &*last_chart.borrow()
+            && *prev_key == key
+        {
+            return drawing.clone();
+        }
+        let drawing = traffic_drawing(&s.samples, secs, edge_rgb, accent_rgb, mint_rgb);
+        *last_chart.borrow_mut() = Some((key, drawing.clone()));
+        drawing
     });
     let chart = view()
         .test_id("home-traffic-chart")
         .w_full()
         .h(px(CHART_HEIGHT))
-        .child(dynamic(move || match chart_drawing.get() {
-            // Before the first tick the chart already sits in place, grid only.
-            None => canvas(traffic_drawing(
-                &Default::default(),
-                window.get_untracked(),
-                edge_hex(),
-                accent_hex(),
-                mint_hex(),
-            ))
-            .w_full()
-            .h_full()
-            .into_element(),
-            Some(drawing) => canvas(drawing).w_full().h_full().into_element(),
-        }));
+        .child(
+            canvas(move || chart_drawing.with(|drawing| drawing.clone()))
+                .w_full()
+                .h_full(),
+        );
     let d = &t().dashboard;
     let axis = |label: String| text(label).text_size(px(TEXT_CAPTION)).text_color(muted());
     let plot = view()
@@ -1249,8 +1249,155 @@ pub(super) fn layout(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::exit_node;
+    use super::*;
+
+    /// `session::install` sets a process-wide wake sender. Nextest runs each
+    /// test in its own process; under a shared `cargo test` process another
+    /// test module may have installed first, so a repeat install panics on
+    /// the already-set `OnceLock` and is caught here.
+    pub(crate) fn install_preview_session() {
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session::install(dir.path().to_owned(), true, true);
+            }));
+            std::mem::forget(dir);
+        });
+    }
+
+    // Counts canvas Creates/Removes and per-id draws for the traffic chart.
+    fn chart_canvas_counts(
+        items: &[nsh_core::MountItem],
+    ) -> (usize, usize, Vec<(nsh_core::NodeId, usize)>) {
+        let mut canvas_ids: Vec<nsh_core::NodeId> = Vec::new();
+        let mut creates = 0usize;
+        let mut draws: Vec<(nsh_core::NodeId, usize)> = Vec::new();
+        for item in items {
+            match item {
+                nsh_core::MountItem::Create {
+                    id,
+                    kind: nsh_core::ViewKind::Canvas,
+                } => {
+                    creates += 1;
+                    if !canvas_ids.contains(id) {
+                        canvas_ids.push(*id);
+                    }
+                }
+                nsh_core::MountItem::Canvas { id, .. } => {
+                    if !canvas_ids.contains(id) {
+                        canvas_ids.push(*id);
+                    }
+                    match draws.iter_mut().find(|(seen, _)| seen == id) {
+                        Some((_, count)) => *count += 1,
+                        None => draws.push((*id, 1)),
+                    }
+                }
+                _ => {}
+            }
+        }
+        let removed = items
+            .iter()
+            .filter(|item| {
+                matches!(item, nsh_core::MountItem::Remove { id } | nsh_core::MountItem::Delete { id } if canvas_ids.contains(id))
+            })
+            .count();
+        (creates, removed, draws)
+    }
+
+    #[test]
+    fn traffic_canvas_updates_in_place_and_skips_idle_redraws() {
+        #[component]
+        fn ChartPreview() -> impl IntoElement {
+            let i = Inputs::new();
+            let push = move |zero: bool| {
+                let mut s = (*session::status()).clone();
+                let samples = std::sync::Arc::make_mut(&mut s.samples);
+                let &(last_down, _) = samples.back().unwrap_or(&(50_000, 30_000));
+                samples.pop_front();
+                samples.push_back(if zero {
+                    (0, 0)
+                } else {
+                    (last_down + 7_919, 30_000)
+                });
+                session::note_status(s);
+                i.home_tick.set(i.home_tick.get_untracked().wrapping_add(1));
+            };
+            view()
+                .flex_1()
+                .child(
+                    button()
+                        .on_press(move || push(false))
+                        .child(text("chart tick")),
+                )
+                .child(
+                    button()
+                        .on_press(move || push(true))
+                        .child(text("chart zero tick")),
+                )
+                .child(traffic(i))
+        }
+        let _session = crate::ui::tests::preview_session();
+        install_preview_session();
+        let old = session::status();
+        let seeded: std::collections::VecDeque<(u64, u64)> =
+            (0..61u64).map(|k| (50_000 + k * 373, 30_000)).collect();
+        session::note_status(clashlite::service::Status {
+            phase: Phase::Running,
+            samples: std::sync::Arc::new(seeded),
+            ..Default::default()
+        });
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ChartPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:home-traffic-chart").unwrap();
+        app.settle();
+        let observed_items = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = observed_items.clone();
+        app.observe(move |_, batch| {
+            sink.lock().unwrap().extend(batch.items.iter().cloned());
+        });
+        for _ in 0..3 {
+            app.press("chart tick").unwrap();
+            app.settle();
+        }
+        let (creates, removed, draws) = chart_canvas_counts(&observed_items.lock().unwrap());
+        let total_draws: usize = draws.iter().map(|(_, n)| n).sum();
+        eprintln!(
+            "CHART_ACTIVE creates={creates} removed={removed} ids={} draws={total_draws}",
+            draws.len()
+        );
+        assert_eq!(creates, 0, "chart canvas was recreated on active ticks");
+        assert_eq!(removed, 0, "chart canvas was removed on active ticks");
+        assert_eq!(draws.len(), 1, "active ticks redrew more than one canvas");
+        assert!(total_draws >= 3, "active ticks did not redraw the chart");
+
+        // Flush the visible window with zero samples, then idle ticks must
+        // not redraw at all.
+        for _ in 0..65 {
+            app.press("chart zero tick").unwrap();
+        }
+        app.settle();
+        let idle_base = chart_canvas_counts(&observed_items.lock().unwrap());
+        for _ in 0..3 {
+            app.press("chart zero tick").unwrap();
+            app.settle();
+        }
+        let (creates, removed, draws) = chart_canvas_counts(&observed_items.lock().unwrap());
+        let idle_draws: usize = draws.iter().map(|(_, n)| n).sum();
+        let base_draws: usize = idle_base.2.iter().map(|(_, n)| n).sum();
+        eprintln!(
+            "CHART_IDLE creates={creates} removed={removed} draws={idle_draws} base={base_draws}"
+        );
+        assert_eq!(creates, 0);
+        assert_eq!(removed, 0);
+        assert_eq!(idle_draws, base_draws, "idle ticks redrew the chart");
+        session::note_status((*old).clone());
+    }
 
     #[test]
     fn mask_ip_hides_last_two_segments() {

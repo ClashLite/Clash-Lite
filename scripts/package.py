@@ -442,6 +442,7 @@ def verify_archive(
             required = {
                 f"clashlite{exe}",
                 f"concord{exe}",
+                "data/",
                 MISANS,
                 *(name for name, _ in geo),
             }
@@ -524,6 +525,7 @@ def package(output_dir=None, skip_build=False):
                 z.write(ROOT / rel, dest_name)
         for name, text in notice_texts(bundled_core_sha=core_signed_sha).items():
             z.writestr(name, text)
+        z.writestr("data/", "")
     verify_archive(output)
     print(output)
     return output

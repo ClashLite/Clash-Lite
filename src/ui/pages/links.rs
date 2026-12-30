@@ -28,10 +28,220 @@ fn metric(flow: &Flow, index: usize) -> u64 {
         _ => 0,
     }
 }
+#[cfg(test)]
 fn matches_flow(flow: &Flow, q: &str) -> bool {
     [&flow.process, &flow.host, &flow.ip, &flow.chain, &flow.rule]
         .iter()
         .any(|v| v.to_lowercase().contains(q))
+}
+/// The five fields `matches_flow` searches, lowercased once and cached per flow.
+fn search_fields(flow: &Flow) -> [String; 5] {
+    [
+        flow.process.to_lowercase(),
+        flow.host.to_lowercase(),
+        flow.ip.to_lowercase(),
+        flow.chain.to_lowercase(),
+        flow.rule.to_lowercase(),
+    ]
+}
+fn matches_search_fields(fields: &[String; 5], q: &str) -> bool {
+    fields.iter().any(|v| v.contains(q))
+}
+fn flow_ptr(flow: &std::sync::Arc<Flow>) -> usize {
+    std::sync::Arc::as_ptr(flow) as usize
+}
+/// Positional identity of one pre-sort member: its connection id, or the
+/// `Arc` address for the id-less flows used in tests and partial payloads.
+#[derive(PartialEq, Eq)]
+enum MemberKey {
+    Id(String),
+    Ptr(usize),
+}
+impl MemberKey {
+    fn of(flow: &std::sync::Arc<Flow>) -> Self {
+        if flow.id.is_empty() {
+            Self::Ptr(flow_ptr(flow))
+        } else {
+            Self::Id(flow.id.clone())
+        }
+    }
+    fn matches(&self, flow: &std::sync::Arc<Flow>) -> bool {
+        match self {
+            Self::Id(id) => id == &flow.id,
+            Self::Ptr(ptr) => *ptr == flow_ptr(flow),
+        }
+    }
+}
+/// Per-effect filter/sort state for one fixed query/route/order.
+///
+/// The search cache holds one slot per snapshot position, storing the
+/// `Arc` address it was computed for plus that flow's lowercased fields.
+/// A slot is reused only when the flow now at that position is the same
+/// allocation; a mismatch recomputes and replaces it, and the slots are
+/// truncated to the current snapshot. Holding the last snapshot `Arc`
+/// keeps the previous allocations alive until they are replaced, so a
+/// freed flow's address cannot be mistaken for a new flow. When membership
+/// and every sort key are unchanged positionally, the previous stable-sort
+/// permutation (then the same reversal for descending) is exact, so
+/// re-sorting is skipped without changing tie order; identical `Arc`s
+/// reuse the previous result.
+#[derive(Default)]
+struct LinkViewCache {
+    search_slots: Vec<(usize, [String; 5])>,
+    snapshot: Option<std::sync::Arc<Vec<std::sync::Arc<Flow>>>>,
+    params: Option<(String, usize, usize, bool)>,
+    members: Vec<MemberKey>,
+    sort_keys: Vec<u64>,
+    permutation: Vec<usize>,
+    presort_ptrs: Vec<usize>,
+    snapshot_ptrs: Vec<usize>,
+    result: Option<std::sync::Arc<Vec<std::sync::Arc<Flow>>>>,
+}
+impl LinkViewCache {
+    fn filtered_view(
+        &mut self,
+        snapshot: &std::sync::Arc<Vec<std::sync::Arc<Flow>>>,
+        q: &str,
+        route: usize,
+        order: usize,
+        desc: bool,
+    ) -> std::sync::Arc<Vec<std::sync::Arc<Flow>>> {
+        let params = (q.to_owned(), route, order, desc);
+        if self.params.as_ref() != Some(&params) {
+            self.members.clear();
+            self.sort_keys.clear();
+            self.permutation.clear();
+            self.presort_ptrs.clear();
+            self.result = None;
+        } else if let Some(result) = &self.result {
+            let same_snapshot = self
+                .snapshot
+                .as_ref()
+                .is_some_and(|prev| std::sync::Arc::ptr_eq(prev, snapshot));
+            let same_flows = self.snapshot_ptrs.len() == snapshot.len()
+                && self
+                    .snapshot_ptrs
+                    .iter()
+                    .zip(snapshot.iter())
+                    .all(|(ptr, flow)| *ptr == flow_ptr(flow));
+            if same_snapshot || same_flows {
+                let result = result.clone();
+                self.snapshot = Some(snapshot.clone());
+                return result;
+            }
+        }
+        let searching = !q.is_empty();
+        if !searching {
+            // This tick replaces the held snapshot below; drop slots whose
+            // allocations that snapshot was keeping alive.
+            self.search_slots.clear();
+        }
+        let mut filtered: Vec<std::sync::Arc<Flow>> = Vec::with_capacity(snapshot.len());
+        for (idx, flow) in snapshot.iter().enumerate() {
+            if searching {
+                let ptr = flow_ptr(flow);
+                let fields = match self.search_slots.get_mut(idx) {
+                    Some(slot) if slot.0 == ptr => &slot.1,
+                    Some(slot) => {
+                        *slot = (ptr, search_fields(flow));
+                        &slot.1
+                    }
+                    None => {
+                        self.search_slots.push((ptr, search_fields(flow)));
+                        &self.search_slots[idx].1
+                    }
+                };
+                if !matches_search_fields(fields, q) {
+                    continue;
+                }
+            }
+            if route != 0 && !matches_route(flow, route) {
+                continue;
+            }
+            filtered.push(flow.clone());
+        }
+        if searching {
+            self.search_slots.truncate(snapshot.len());
+        }
+        let same_ptrs = self.result.is_some()
+            && self.presort_ptrs.len() == filtered.len()
+            && self
+                .presort_ptrs
+                .iter()
+                .zip(&filtered)
+                .all(|(ptr, flow)| *ptr == flow_ptr(flow));
+        if same_ptrs {
+            let result = self.result.clone().expect("checked above");
+            self.snapshot_ptrs = snapshot.iter().map(flow_ptr).collect();
+            self.snapshot = Some(snapshot.clone());
+            self.params = Some(params);
+            return result;
+        }
+        if order != 0
+            && self.result.is_some()
+            && self.members.len() == filtered.len()
+            && self.sort_keys.len() == filtered.len()
+            && self
+                .members
+                .iter()
+                .zip(&filtered)
+                .all(|(member, flow)| member.matches(flow))
+            && self
+                .sort_keys
+                .iter()
+                .zip(&filtered)
+                .all(|(key, flow)| *key == metric(flow, order))
+        {
+            // The stable permutation depends only on the key sequence, so
+            // replaying it on the current `Arc`s is the fresh sort's output.
+            let result = std::sync::Arc::new(
+                self.permutation
+                    .iter()
+                    .map(|&i| filtered[i].clone())
+                    .collect::<Vec<_>>(),
+            );
+            self.presort_ptrs = filtered.iter().map(flow_ptr).collect();
+            self.snapshot_ptrs = snapshot.iter().map(flow_ptr).collect();
+            self.snapshot = Some(snapshot.clone());
+            self.params = Some(params);
+            self.result = Some(result.clone());
+            return result;
+        }
+        let sort_keys: Vec<u64> = if order != 0 {
+            filtered.iter().map(|flow| metric(flow, order)).collect()
+        } else {
+            Vec::new()
+        };
+        let permutation: Vec<usize> = if order != 0 {
+            let mut indices: Vec<usize> = (0..filtered.len()).collect();
+            indices.sort_by_key(|&i| sort_keys[i]);
+            if desc {
+                indices.reverse();
+            }
+            indices
+        } else {
+            Vec::new()
+        };
+        self.members = if order != 0 {
+            filtered.iter().map(MemberKey::of).collect()
+        } else {
+            Vec::new()
+        };
+        self.presort_ptrs = filtered.iter().map(flow_ptr).collect();
+        let result_vec: Vec<std::sync::Arc<Flow>> = if order != 0 {
+            permutation.iter().map(|&i| filtered[i].clone()).collect()
+        } else {
+            filtered
+        };
+        let result = std::sync::Arc::new(result_vec);
+        self.sort_keys = sort_keys;
+        self.permutation = permutation;
+        self.snapshot_ptrs = snapshot.iter().map(flow_ptr).collect();
+        self.snapshot = Some(snapshot.clone());
+        self.params = Some(params);
+        self.result = Some(result.clone());
+        result
+    }
 }
 /// The chain's last hop is the exit the core actually used (`PROXY → Group → Node`).
 fn exit_node(chain: &str) -> &str {
@@ -183,11 +393,18 @@ pub(in crate::ui) fn live_status(i: Inputs) -> impl IntoElement {
     })
 }
 
+pub(in crate::ui) fn running(rev: Signal<u64>) -> nsh_core::element::Memo<bool> {
+    nsh_core::element::computed(move || {
+        rev.get();
+        session::status().phase == Phase::Running
+    })
+}
+
 pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
+    let active = running(rev);
     dynamic(move || {
-        let _ = rev.get();
         let _ = i.locale_rev.get();
-        let running = session::status().phase == Phase::Running;
+        let running = active.get();
         let l = &t().links;
         let current = i.links_paused.get();
         let pause_btn = compact(
@@ -238,31 +455,38 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let _ = f.query.get();
         scroll_ref.scroll_to_index(0, Percentage(0.), px(0.), false);
     });
-    let traffic = dynamic(move || {
+    let traffic = {
         let l = &t().links;
         let chart_w = if extreme { 76. } else { 128. };
         let big = if extreme { 20. } else { 24. };
-        let samples = if paused.get() {
-            frozen
-                .get()
-                .unwrap_or_else(|| session::home_traffic().samples)
-        } else {
-            session::home_traffic().samples
-        };
-        let rate = i.link_rate.get();
+        let samples = nsh_core::element::computed(move || {
+            if paused.get() {
+                frozen
+                    .get()
+                    .unwrap_or_else(|| session::home_traffic().samples)
+            } else {
+                i.links_tick.get();
+                session::home_traffic().samples
+            }
+        });
         let panel = |label: &'static str,
-                     value: Option<u64>,
+                     rate: fn(clashlite::core::Rate) -> u64,
                      color_hex: u32,
                      pick: fn((u64, u64)) -> u64| {
-            let values: Vec<u64> = if running {
-                samples
-                    .range(samples.len().saturating_sub(SAMPLE_WINDOW)..)
-                    .map(|s| pick(*s))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let (num, unit) = split_rate(value);
+            // Only redraw the direction whose visible sample window changed.
+            let values = nsh_core::element::computed(move || {
+                if !running {
+                    return Vec::new();
+                }
+                samples.with(|history| {
+                    history
+                        .range(history.len().saturating_sub(SAMPLE_WINDOW)..)
+                        .map(|s| pick(*s))
+                        .collect::<Vec<_>>()
+                })
+            });
+            let metric =
+                nsh_core::element::computed(move || split_rate(i.link_rate.get().map(rate)));
             view()
                 .flex_row()
                 .flex_1()
@@ -278,7 +502,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                 .text_size(px(TEXT_SMALL))
                                 .text_color(muted()),
                         )
-                        .child(
+                        .child(dynamic(move || {
+                            let (num, unit) = metric.get();
                             view()
                                 .flex_row()
                                 .items_end()
@@ -299,12 +524,12 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(muted()),
                                     )
-                                }),
-                        ),
+                                })
+                        })),
                 )
                 .child(view().flex_1().min_w(px(0.)))
                 .child(
-                    canvas(sparkline_drawing(&values, color_hex))
+                    canvas(move || values.with(|v| sparkline_drawing(v, color_hex)))
                         .w(px(chart_w))
                         .h(px(44.)),
                 )
@@ -313,15 +538,10 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap(px(if extreme { 12. } else { 24. }))
-            .child(panel(
-                l.down_speed,
-                rate.map(|r| r.down),
-                accent_hex(),
-                |s| s.0,
-            ))
+            .child(panel(l.down_speed, |r| r.down, accent_hex(), |s| s.0))
             .child(view().w(px(1.)).h(px(48.)).bg(edge()))
-            .child(panel(l.up_speed, rate.map(|r| r.up), mint_hex(), |s| s.1))
-    });
+            .child(panel(l.up_speed, |r| r.up, mint_hex(), |s| s.1))
+    };
     let tools = view()
         .flex_row()
         .items_center()
@@ -394,6 +614,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 nsh_core::element::reactive::SignalEquals::Never,
             );
             let filter = q.clone();
+            let view_cache = std::cell::RefCell::new(LinkViewCache::default());
             effect(move || {
                 let _ = i.flow_rev.get();
                 let q = &filter;
@@ -403,21 +624,9 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     // Share the session snapshot directly without cloning every Arc<Flow>.
                     snapshot
                 } else {
-                    let mut filtered: Vec<_> = snapshot
-                        .iter()
-                        .filter(|flow| {
-                            (q.is_empty() || matches_flow(flow, q))
-                                && (route == 0 || matches_route(flow, route))
-                        })
-                        .cloned()
-                        .collect();
-                    if order != 0 {
-                        filtered.sort_by_key(|v| metric(v, order));
-                        if desc {
-                            filtered.reverse();
-                        }
-                    }
-                    std::sync::Arc::new(filtered)
+                    view_cache
+                        .borrow_mut()
+                        .filtered_view(&snapshot, q, route, order, desc)
                 };
                 let same = data.with_untracked(|(old_flows, old_err, old_total)| {
                     *old_total == total
@@ -544,8 +753,13 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let count = move || data.with(|d| d.0.len());
             if running {
                 let rows = nsh_core::element::list(count, move |at| {
+                    // A recycled cell must follow its new position, but changes
+                    // to another connection should not replace its controls.
+                    let current = nsh_core::element::computed(move || {
+                        data.with(|d| d.0.get(at.index()).cloned())
+                    });
                     dynamic(move || {
-                        let Some(flow) = data.with(|d| d.0.get(at.index()).cloned()) else {
+                        let Some(flow) = current.get() else {
                             return view();
                         };
                         let open_detail = {
@@ -707,6 +921,14 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                         )
                     })
                 })
+                .key_at(move |idx| {
+                    data.with(|d| {
+                        d.0.get(idx)
+                            .filter(|f| !f.id.is_empty())
+                            .map(|f| f.id.clone())
+                            .ok_or(idx)
+                    })
+                })
                 .element_ref(&table_ref)
                 .scrollbar(true)
                 .w_full()
@@ -852,4 +1074,339 @@ fn sparkline_handles_empty_flat_and_live_samples() {
             matches!(path.last(),Some(PathOp::LineTo(Num::Const(120.),Num::Const(y))) if *y==end_y)
         );
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn arc_flow(
+    id: &str,
+    host: &str,
+    process: &str,
+    ip: &str,
+    chain: &str,
+    rule: &str,
+    down: u64,
+    up: u64,
+    download_rate: Option<u64>,
+    upload_rate: Option<u64>,
+) -> std::sync::Arc<Flow> {
+    std::sync::Arc::new(Flow {
+        id: id.into(),
+        host: host.into(),
+        process: process.into(),
+        ip: ip.into(),
+        chain: chain.into(),
+        rule: rule.into(),
+        down,
+        up,
+        download_rate,
+        upload_rate,
+        ..Default::default()
+    })
+}
+#[cfg(test)]
+fn baseline_ids(
+    snapshot: &[std::sync::Arc<Flow>],
+    q: &str,
+    route: usize,
+    order: usize,
+    desc: bool,
+) -> Vec<String> {
+    let mut filtered: Vec<_> = snapshot
+        .iter()
+        .filter(|flow| {
+            (q.is_empty() || matches_flow(flow, q)) && (route == 0 || matches_route(flow, route))
+        })
+        .cloned()
+        .collect();
+    if order != 0 {
+        filtered.sort_by_key(|v| metric(v, order));
+        if desc {
+            filtered.reverse();
+        }
+    }
+    filtered.iter().map(|f| f.id.clone()).collect()
+}
+#[cfg(test)]
+fn cached_ids(
+    cache: &mut LinkViewCache,
+    snapshot: &std::sync::Arc<Vec<std::sync::Arc<Flow>>>,
+    q: &str,
+    route: usize,
+    order: usize,
+    desc: bool,
+) -> Vec<String> {
+    cache
+        .filtered_view(snapshot, q, route, order, desc)
+        .iter()
+        .map(|f| f.id.clone())
+        .collect()
+}
+#[cfg(test)]
+fn parity_fixture() -> Vec<std::sync::Arc<Flow>> {
+    vec![
+        arc_flow(
+            "a",
+            "Example.ORG:443",
+            "Browser.EXE",
+            "192.0.2.10",
+            "PROXY → Group → SG01-Mieru",
+            "DomainSuffix,example.org",
+            300,
+            30,
+            Some(10),
+            Some(1),
+        ),
+        arc_flow(
+            "b",
+            "api.telegram.org",
+            "浏览器进程.exe",
+            "192.0.2.20",
+            "PROXY → Group → SG01-Mieru",
+            "Domain,telegram.org",
+            100,
+            90,
+            Some(10),
+            Some(3),
+        ),
+        arc_flow(
+            "c",
+            "media.example.net",
+            "Player.exe",
+            "198.51.100.5",
+            "DIRECT",
+            "GeoIP,cn",
+            200,
+            20,
+            Some(5),
+            Some(2),
+        ),
+        arc_flow(
+            "d",
+            "EXAMPLE.org",
+            "浏览器.exe",
+            "203.0.113.9",
+            "PROXY → Group → direct",
+            "",
+            200,
+            20,
+            Some(5),
+            Some(2),
+        ),
+    ]
+}
+#[test]
+fn cached_view_matches_baseline_filter_route_and_sort() {
+    let snapshot = std::sync::Arc::new(parity_fixture());
+    for q in [
+        "",
+        "example",
+        "browser",
+        "浏览器",
+        "192.0.2",
+        "sg01",
+        "domainsuffix",
+        "missing",
+        "telegram",
+    ] {
+        for route in [0, 1, 2] {
+            for (order, desc) in [
+                (0, true),
+                (1, true),
+                (1, false),
+                (3, true),
+                (3, false),
+                (4, true),
+            ] {
+                let expected = baseline_ids(&snapshot, q, route, order, desc);
+                let mut cache = LinkViewCache::default();
+                assert_eq!(
+                    cached_ids(&mut cache, &snapshot, q, route, order, desc),
+                    expected
+                );
+                // Warm-cache tick over a fresh snapshot holding the same Arcs.
+                let again = std::sync::Arc::new((*snapshot).clone());
+                assert_eq!(
+                    cached_ids(&mut cache, &again, q, route, order, desc),
+                    expected
+                );
+            }
+        }
+    }
+}
+#[test]
+fn cached_sort_preserves_tie_breaks_and_reverse_order() {
+    let snapshot = std::sync::Arc::new(parity_fixture());
+    let mut cache = LinkViewCache::default();
+    // Download-rate ties (a=b=10, c=d=5): ascending keeps snapshot order,
+    // descending reverses the whole sorted list, ties included.
+    assert_eq!(
+        cached_ids(&mut cache, &snapshot, "", 0, 3, false),
+        ["c", "d", "a", "b"]
+    );
+    assert_eq!(
+        cached_ids(&mut cache, &snapshot, "", 0, 3, true),
+        ["b", "a", "d", "c"]
+    );
+    // Total-download ties (c=d=200) follow the same rule.
+    assert_eq!(
+        cached_ids(&mut cache, &snapshot, "", 0, 1, false),
+        ["b", "c", "d", "a"]
+    );
+    assert_eq!(
+        cached_ids(&mut cache, &snapshot, "", 0, 1, true),
+        ["a", "d", "c", "b"]
+    );
+    // Default order is the snapshot order.
+    assert_eq!(
+        cached_ids(&mut cache, &snapshot, "", 0, 0, true),
+        ["a", "b", "c", "d"]
+    );
+}
+#[test]
+fn cached_view_prunes_disappeared_flows() {
+    let a = arc_flow(
+        "a",
+        "alpha.example.org",
+        "Alpha.exe",
+        "192.0.2.1",
+        "DIRECT",
+        "",
+        1,
+        1,
+        Some(1),
+        Some(1),
+    );
+    let b = arc_flow(
+        "b",
+        "beta.example.org",
+        "Beta.exe",
+        "192.0.2.2",
+        "DIRECT",
+        "",
+        2,
+        2,
+        Some(2),
+        Some(2),
+    );
+    let mut cache = LinkViewCache::default();
+    let snap1 = std::sync::Arc::new(vec![a.clone(), b.clone()]);
+    assert_eq!(cached_ids(&mut cache, &snap1, "alpha", 0, 0, true), ["a"]);
+    assert_eq!(cache.search_slots.len(), 2);
+    // `a` disappears; its slot is replaced by `b` at position 0.
+    let snap2 = std::sync::Arc::new(vec![b.clone()]);
+    assert_eq!(
+        cached_ids(&mut cache, &snap2, "alpha", 0, 0, true),
+        Vec::<String>::new()
+    );
+    assert_eq!(cache.search_slots.len(), 1);
+    assert_eq!(cache.search_slots[0].0, flow_ptr(&b));
+    // Reordering recomputes mismatched slots but keeps results exact.
+    let snap3 = std::sync::Arc::new(vec![b.clone(), a.clone()]);
+    assert_eq!(cached_ids(&mut cache, &snap3, "beta", 0, 0, true), ["b"]);
+    assert_eq!(cache.search_slots.len(), 2);
+}
+#[test]
+fn cached_view_reuses_unchanged_result_and_resorts_on_rate_change() {
+    let x = arc_flow(
+        "x",
+        "x.example.org",
+        "X.exe",
+        "192.0.2.1",
+        "DIRECT",
+        "",
+        1,
+        1,
+        Some(10),
+        Some(1),
+    );
+    let y = arc_flow(
+        "y",
+        "y.example.org",
+        "Y.exe",
+        "192.0.2.2",
+        "DIRECT",
+        "",
+        1,
+        1,
+        Some(20),
+        Some(1),
+    );
+    let mut cache = LinkViewCache::default();
+    let snap1 = std::sync::Arc::new(vec![x.clone(), y.clone()]);
+    let r1 = cache.filtered_view(&snap1, "example", 0, 3, true);
+    assert_eq!(
+        r1.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+        ["y", "x"]
+    );
+    // Fresh snapshot Arc, same flow allocations: identical result Arc.
+    let snap1b = std::sync::Arc::new(vec![x.clone(), y.clone()]);
+    let r1b = cache.filtered_view(&snap1b, "example", 0, 3, true);
+    assert!(std::sync::Arc::ptr_eq(&r1, &r1b));
+    // New allocations, same ids: rate change re-sorts and shows fresh data.
+    let x2 = arc_flow(
+        "x",
+        "x.example.org",
+        "X2.exe",
+        "192.0.2.1",
+        "DIRECT",
+        "",
+        1,
+        1,
+        Some(30),
+        Some(1),
+    );
+    let y2 = arc_flow(
+        "y",
+        "y.example.org",
+        "Y2.exe",
+        "192.0.2.2",
+        "DIRECT",
+        "",
+        1,
+        1,
+        Some(20),
+        Some(1),
+    );
+    let snap2 = std::sync::Arc::new(vec![x2.clone(), y2.clone()]);
+    let r2 = cache.filtered_view(&snap2, "example", 0, 3, true);
+    assert_eq!(
+        r2.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+        ["x", "y"]
+    );
+    assert_eq!(r2[0].process, "X2.exe");
+    // Same ids and rates in fresh allocations: permutation is reused, but
+    // the rows still carry the new allocations, not stale ones.
+    let x3 = arc_flow(
+        "x",
+        "x.example.org",
+        "X3.exe",
+        "192.0.2.1",
+        "DIRECT",
+        "",
+        1,
+        1,
+        Some(30),
+        Some(1),
+    );
+    let y3 = arc_flow(
+        "y",
+        "y.example.org",
+        "Y3.exe",
+        "192.0.2.2",
+        "DIRECT",
+        "",
+        1,
+        1,
+        Some(20),
+        Some(1),
+    );
+    let snap3 = std::sync::Arc::new(vec![x3, y3]);
+    let r3 = cache.filtered_view(&snap3, "example", 0, 3, true);
+    assert_eq!(
+        r3.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+        ["x", "y"]
+    );
+    assert_eq!(r3[0].process, "X3.exe");
+    assert!(!std::sync::Arc::ptr_eq(&r2, &r3));
 }
