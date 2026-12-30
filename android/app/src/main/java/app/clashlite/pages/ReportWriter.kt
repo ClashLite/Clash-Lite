@@ -13,7 +13,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class ReportFilter(val query: LogQuery, val frame: Long)
+internal data class ReportFilter(val query: LogQuery, val frame: Long, val source: Boolean = false) {
+    val fileName get() = when {
+        !source -> "ClashLite-filtered.txt"
+        query.core -> "ClashLite-core.txt"
+        else -> "ClashLite-app.txt"
+    }
+
+    suspend fun prepare(client: ServiceClient) = if (source) {
+        client.request("log_source", "core" to query.core, "ascending" to query.ascending, "frame" to frame)
+    } else client.request("log_report", "query" to query.json(), "frame" to frame)
+}
 
 @Composable
 internal fun rememberExport(client: ServiceClient): () -> Unit {
@@ -61,13 +71,13 @@ internal fun rememberReportWriter(client: ServiceClient): (ReportFilter?) -> Uni
             scope.launch {
                 try {
                     val reply = if (filter == null) client.request("diagnostic")
-                    else client.request("log_report", "query" to filter.query.json(), "frame" to filter.frame)
+                    else filter.prepare(client)
                     if (reply != null) {
                         val text = reply.text("text")
                         if (text.isBlank()) failure()
                         else {
                             pending = text
-                            picker.launch(if (filter == null) "ClashLite-diagnostic.txt" else "ClashLite-filtered.txt")
+                            picker.launch(filter?.fileName ?: "ClashLite-diagnostic.txt")
                         }
                     } else if (!client.ready) failure()
                 } catch (e: CancellationException) {

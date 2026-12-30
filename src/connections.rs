@@ -1,6 +1,7 @@
 use crate::proxy::Controller;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 pub type Response = (u64, Result<Vec<Flow>, String>);
 
@@ -27,6 +28,44 @@ pub struct Flow {
     pub download_rate: Option<u64>,
     #[serde(skip)]
     pub upload_rate: Option<u64>,
+}
+
+pub fn metric(flow: &Flow, index: usize) -> u64 {
+    match index {
+        1 => flow.down,
+        2 => flow.up,
+        3 => flow.download_rate.unwrap_or_default(),
+        4 => flow.upload_rate.unwrap_or_default(),
+        _ => 0,
+    }
+}
+
+/// The desktop table and mobile pages sort the complete filtered snapshot.
+/// Keep the original order and allocation when no transformation is needed.
+pub fn select_flows(
+    snapshot: Arc<Vec<Arc<Flow>>>,
+    query: &str,
+    route: usize,
+    order: usize,
+    descending: bool,
+) -> Arc<Vec<Arc<Flow>>> {
+    if query.is_empty() && route == 0 && order == 0 {
+        return snapshot;
+    }
+    let mut rows: Vec<_> = snapshot
+        .iter()
+        .filter(|flow| {
+            matches_route(flow, route) && (query.is_empty() || matches_flow(flow, query))
+        })
+        .cloned()
+        .collect();
+    if order != 0 {
+        rows.sort_by_key(|v| metric(v, order));
+        if descending {
+            rows.reverse();
+        }
+    }
+    Arc::new(rows)
 }
 
 /// Search the same five fields on desktop and mobile. The caller normalizes the query.

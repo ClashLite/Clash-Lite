@@ -693,4 +693,27 @@
     <string name="enhance_recover_note">将旧扩展库移到应用私有目录备份，再创建空扩展库。订阅和已有副本会保留。</string>
     <string name="enhance_recovered">扩展库已重建</string>
     <string name="overlay_delete_count">涉及 %1$d 条规则、%2$d 个分组和 %3$d 条代理链</string>
+    <string name="log_export_app">导出全部应用日志</string>
+    <string name="log_export_core">导出全部内核日志</string>
+    <string name="log_source_scope">导出当前来源保留的全部记录，忽略筛选并脱敏。</string>
+    <string name="connections_sort">连接排序</string>
+    <string name="connections_default">默认顺序</string>
+    <string name="connections_rx">下载流量</string>
+    <string name="connections_tx">上传流量</string>
+    <string name="connections_rx_rate">下载速率</string>
+    <string name="connections_tx_rate">上传速率</string>
+    <string name="connections_ascending">从低到高</string>
+    <string name="connections_descending">从高到低</string>
+    <string name="connection_heading">连接详情</string>
+    <string name="connection_host">目标地址</string>
+    <string name="connection_ip">目标 IP</string>
+    <string name="connection_network">网络协议</string>
+    <string name="connection_process">应用进程</string>
+    <string name="connection_path">进程路径</string>
+    <string name="connection_source">来源地址</string>
+    <string name="connection_inbound">入站</string>
+    <string name="connection_rule">命中规则</string>
+    <string name="connection_chain">代理链路</string>
+    <string name="connection_start">开始时间</string>
+    <string name="connection_truncated">过长字段已截短，不能复制截短值。</string>
 </resources>

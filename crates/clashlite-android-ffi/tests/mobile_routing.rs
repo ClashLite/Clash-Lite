@@ -169,7 +169,9 @@ impl Matrix {
             json!({"op":"close_connection","profile":self.id,"core_generation":core,"id":id});
         let all =
             json!({"op":"close_all","profile":self.id,"core_generation":core,"confirmed":true});
-        for request in [&edit, &close, &all] {
+        let freeze = json!({"op":"pause_connections","profile":self.id,"core_generation":core,"paused":true});
+        let resume = json!({"op":"pause_connections","profile":self.id,"core_generation":core,"paused":false});
+        for request in [&edit, &close, &all, &freeze] {
             let mut stale = request.clone();
             stale["core_generation"] = previous_core.into();
             reject(stale, "connection_stale");
@@ -177,6 +179,15 @@ impl Matrix {
             other["profile"] = profile.wrapping_add(1).to_string().into();
             reject(other, "connection_stale");
         }
+
+        assert_eq!(call(freeze.clone())["paused"], true);
+        assert!(session::PAUSED.load(Ordering::Relaxed));
+        let frozen = query(2, CN);
+        let held = &frozen["rows"][0];
+        for key in ["host", "network", "source", "start", "rule", "chain"] {
+            assert!(held[key].as_str().is_some_and(|v| !v.is_empty()), "{key}");
+        }
+        let before = held["down"].as_u64().unwrap();
 
         // Simulate commands already queued when the core or profile changed.
         use clashlite::service::Message;
@@ -201,6 +212,28 @@ impl Matrix {
         assert_eq!(echo, [121; 16]);
         assert_eq!(query(0, "dev-matrix.")["count"], 2);
         eprintln!("old confirmations kept both replacement streams alive");
+        // A late controller reply during pause must not replace the filtered rows.
+        session::note_flows((0, Ok(Vec::new())));
+        let ordered = |order: usize, descending: bool| {
+            call(json!({
+            "op":"connections","search":"DEV-MATRIX.","order":order,"descending":descending,"offset":0}))
+        };
+        for order in 1..=4 {
+            let high = ordered(order, true);
+            let low = ordered(order, false);
+            assert_eq!(high["count"], 2);
+            assert_eq!(high["rows"][0]["id"], low["rows"][1]["id"]);
+            assert_eq!(high["rows"][1]["id"], low["rows"][0]["id"]);
+        }
+        assert_eq!(query(2, CN)["rows"], frozen["rows"]);
+        assert_eq!(call(resume.clone())["paused"], false);
+        assert!(!session::PAUSED.load(Ordering::Relaxed));
+        until("resumed direct bytes", |_| {
+            query(2, CN)["rows"][0]["down"]
+                .as_u64()
+                .is_some_and(|v| v > before)
+        });
+        eprintln!("four orders and two directions read frozen data, resume observed new bytes");
         let action = read_policy(edit.clone());
         assert_eq!(action["site"], CN);
         assert_eq!(action["version"], common::revision());
@@ -239,7 +272,10 @@ impl Matrix {
             query(0, "dev-matrix.")["count"] == 0
         });
         assert!(closed(proxy.read(&mut [0; 1])));
+        call(freeze.clone());
         call(json!({"op":"open","page":"Rules"}));
+        assert!(!session::PAUSED.load(Ordering::Relaxed));
+        reject(freeze, "connection_stale");
     }
 }
 

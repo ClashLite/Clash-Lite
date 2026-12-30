@@ -702,4 +702,27 @@
     <string name="enhance_recover_note">The damaged library will be backed up in private app storage. A new, empty extension library will be created. Existing profiles and copies are kept.</string>
     <string name="enhance_recovered">Extension library rebuilt</string>
     <string name="overlay_delete_count">Rules %1$d · Groups %2$d · Chains %3$d</string>
+    <string name="log_export_app">Export all app logs</string>
+    <string name="log_export_core">Export all core logs</string>
+    <string name="log_source_scope">All retained entries from this source, redacted and unfiltered.</string>
+    <string name="connections_sort">Sort connections</string>
+    <string name="connections_default">Default order</string>
+    <string name="connections_rx">Downloaded</string>
+    <string name="connections_tx">Uploaded</string>
+    <string name="connections_rx_rate">Download speed</string>
+    <string name="connections_tx_rate">Upload speed</string>
+    <string name="connections_ascending">Ascending</string>
+    <string name="connections_descending">Descending</string>
+    <string name="connection_heading">Connection details</string>
+    <string name="connection_host">Destination</string>
+    <string name="connection_ip">Destination IP</string>
+    <string name="connection_network">Network</string>
+    <string name="connection_process">Process</string>
+    <string name="connection_path">Process path</string>
+    <string name="connection_source">Source</string>
+    <string name="connection_inbound">Inbound</string>
+    <string name="connection_rule">Matched rule</string>
+    <string name="connection_chain">Route</string>
+    <string name="connection_start">Started</string>
+    <string name="connection_truncated">Long fields have been shortened and cannot be copied.</string>
 </resources>

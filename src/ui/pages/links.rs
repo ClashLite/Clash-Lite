@@ -1,7 +1,7 @@
 use super::*;
-use clashlite::connections::{
-    Flow, display_host, exit_node, host_only, is_direct, matches_flow, matches_route,
-};
+use clashlite::connections::{Flow, display_host, exit_node, host_only, is_direct, select_flows};
+#[cfg(test)]
+use clashlite::connections::{matches_flow, matches_route, metric};
 
 mod detail;
 
@@ -19,15 +19,6 @@ fn speed_weight(value: Option<u64>) -> FontWeight {
     match value {
         Some(n) if n > 0 => FontWeight::MEDIUM,
         _ => FontWeight::NORMAL,
-    }
-}
-fn metric(flow: &Flow, index: usize) -> u64 {
-    match index {
-        1 => flow.down,
-        2 => flow.up,
-        3 => flow.download_rate.unwrap_or_default(),
-        4 => flow.upload_rate.unwrap_or_default(),
-        _ => 0,
     }
 }
 /// A compact area sparkline drawn directly as canvas vector operations.
@@ -348,26 +339,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 let q = &filter;
                 let (snapshot, error) = session::flows();
                 let total = snapshot.len();
-                let flows = if q.is_empty() && route == 0 && order == 0 {
-                    // Share the session snapshot directly without cloning every Arc<Flow>.
-                    snapshot
-                } else {
-                    let mut filtered: Vec<_> = snapshot
-                        .iter()
-                        .filter(|flow| {
-                            (q.is_empty() || matches_flow(flow, q))
-                                && (route == 0 || matches_route(flow, route))
-                        })
-                        .cloned()
-                        .collect();
-                    if order != 0 {
-                        filtered.sort_by_key(|v| metric(v, order));
-                        if desc {
-                            filtered.reverse();
-                        }
-                    }
-                    std::sync::Arc::new(filtered)
-                };
+                let flows = select_flows(snapshot, q, route, order, desc);
                 let same = data.with_untracked(|(old_flows, old_err, old_total)| {
                     *old_total == total
                         && *old_err == error

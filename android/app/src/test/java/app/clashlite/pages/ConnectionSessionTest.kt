@@ -35,6 +35,19 @@ class ConnectionSessionTest {
         assertFalse(current.copy(phase = "idle").sameGroupSource(current))
     }
 
+    @Test fun choosingAFlowMetricStartsWithLargestThenTogglesAndCanBeReset() {
+        for (index in 1..4) {
+            val first = FlowOrder().choose(index)
+            assertEquals(FlowOrder(index, true), first)
+            assertEquals(FlowOrder(index, false), first.choose(index))
+            assertEquals(first, first.choose(index).choose(index))
+            assertEquals(FlowOrder(), first.choose(0))
+        }
+        assertEquals("—", flowSpeed(null))
+        assertNotEquals(flowSpeed(null), flowSpeed(0))
+        assertTrue(flowSpeed(128L).endsWith("/s"))
+    }
+
     @Test fun mismatchedOrIncompletePagesCannotSupplyConnectionActions() {
         assertFalse(shown.owns("43", 9))
         assertFalse(shown.owns("42", 10))

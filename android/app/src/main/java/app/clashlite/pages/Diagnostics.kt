@@ -19,13 +19,10 @@ import app.clashlite.ui.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-import app.clashlite.home.bytesLabel
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.PersistableBundle
-
-private data class TimelineRow(val key: String, val title: String, val detail: String, val extra: String = "")
 
 internal fun copySensitiveText(context: Context, client: ServiceClient, text: String) {
     val copied = runCatching {
@@ -71,28 +68,51 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
     var query by remember { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     val labels = listOf(R.string.mobile_route_all, R.string.mobile_via_proxy, R.string.mobile_via_direct)
-    var pages by remember(query, filter) { mutableIntStateOf(1) }
-    var rows by remember(filter, query) { mutableStateOf<List<TimelineRow>>(emptyList()) }
-    var count by remember(filter, query) { mutableIntStateOf(0) }
+    var order by remember { mutableStateOf(FlowOrder()) }
+    var detail by remember { mutableStateOf<ConnectionRow?>(null) }
+    var toggling by remember { mutableStateOf(false) }
+    var pages by remember(query, filter, order) { mutableIntStateOf(1) }
+    var rows by remember(filter, query, order) { mutableStateOf<List<ConnectionRow>>(emptyList()) }
+    var count by remember(filter, query, order) { mutableIntStateOf(0) }
+    var total by remember(filter, query, order) { mutableIntStateOf(0) }
     var processing by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var disconnectAll by remember { mutableStateOf(false) }
     var convert by remember { mutableStateOf<JSONObject?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(query, filter, pages, paused, refresh) {
+    fun pause(value: Boolean) {
+        if (toggling || !client.ready) return
+        toggling = true
+        scope.launch {
+            try {
+                val result = client.request("pause_connections", "profile" to id,
+                    "core_generation" to owner.core, "paused" to value)
+                if (result != null) {
+                    paused = result.optBoolean("paused")
+                    refresh++
+                }
+            } finally { toggling = false }
+        }
+    }
+    val hold = detail != null || disconnectAll || convert != null
+    LaunchedEffect(query, filter, order, pages, paused, refresh, hold) {
         if (!client.ready || id.isEmpty() || owner.core <= 0L) return@LaunchedEffect
-        if (paused && rows.isNotEmpty()) {
+        if (hold && rows.isNotEmpty()) {
             processing = false
             return@LaunchedEffect
         }
         processing = true
         if (query.isNotBlank()) delay(160)
         while (isActive && client.ready && client.generation == owner.binding) {
-            val next = mutableListOf<TimelineRow>()
+            val next = mutableListOf<ConnectionRow>()
+            var frame: Long? = null
+            var matches = 0
+            var all = 0
             var unavailable = false
             for (page in 0 until pages) {
-                val result = client.request("connections", "route" to filter, "search" to query, "offset" to next.size)
+                val result = client.request("connections", "route" to filter, "search" to query,
+                    "order" to order.metric, "descending" to order.descending, "offset" to next.size, "frame" to frame)
                 if (result == null || result.text("error").isNotEmpty()) {
                     unavailable = true
                     break
@@ -101,26 +121,35 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
                 if (!owner.owns(result.text("active"), result.optLong("core_generation"))) {
                     disconnectAll = false
                     convert = null
+                    detail = null
                     rows = emptyList()
                     count = 0
                     processing = false
                     return@LaunchedEffect
                 }
-                count = result.optInt("count")
-                val batch = result.array("rows").objects()
-                for (obj in batch) {
-                    next += TimelineRow(
-                        obj.text("id"), obj.text("host").ifEmpty { obj.text("network") },
-                        listOf("process", "rule", "chain").map { obj.text(it) }.filter(String::isNotEmpty).joinToString("  ·  "),
-                        "↓ " + bytesLabel(obj.optLong("down")) + "   ↑ " + bytesLabel(obj.optLong("up"))
-                    )
+                val serial = result.optLong("frame")
+                if (serial == 0L || frame != null && frame != serial) {
+                    unavailable = true
+                    break
                 }
-                if (batch.isEmpty() || next.size >= count) break
+                frame = serial
+                matches = result.optInt("count")
+                all = result.optInt("total")
+                val offset = next.size
+                val batch = withContext(Dispatchers.Default) {
+                    result.array("rows").objects().mapIndexed { i, obj -> ConnectionRow.read(obj, offset + i) }
+                }
+                next.addAll(batch)
+                if (batch.isEmpty() || next.size >= matches) break
             }
             failed = unavailable
-            if (!unavailable) rows = next.distinctBy(TimelineRow::key)
+            if (!unavailable) {
+                rows = next.distinctBy(ConnectionRow::key)
+                count = matches
+                total = all
+            }
             processing = false
-            if (paused) break
+            if (paused || hold || unavailable) break
             delay(1200)
         }
     }
@@ -129,14 +158,17 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
             LiteField(query, tr(R.string.search), search = true, onCanvas = true) { query = it }
         }
         Spacer(Modifier.width(8.dp))
-        LiteTool({ paused = !paused }) { Text(tr(if (paused) R.string.mobile_resume else R.string.mobile_pause)) }
+        FlowOrdering(order) { order = it }
+        LiteTool({ pause(!paused) }, enabled = client.ready && owner.core > 0L && !toggling) {
+            Text(tr(if (paused) R.string.mobile_resume else R.string.mobile_pause))
+        }
     }
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.weight(1f)) {
             ChoiceMenu("", labels.map { tr(it) }, filter) { filter = it }
         }
-        Caption(count.toString())
+        Caption(if (total == count) count.toString() else "$count / $total")
         if (rows.isNotEmpty()) {
             LiteTool({ disconnectAll = true }, enabled = !failed && !paused, tone = Tone.Danger) {
                 Text(tr(R.string.close_all))
@@ -145,7 +177,7 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
     }
     if (failed) EmptyHint(tr(R.string.mobile_connection_error),
         Modifier.fillMaxSize().padding(bottom = bottom)) {
-        LiteTool({ paused = false; refresh++ }) { Text(tr(R.string.mobile_retry)) }
+        LiteTool({ if (paused) pause(false) else refresh++ }) { Text(tr(R.string.mobile_retry)) }
     }
     else if (rows.isEmpty()) EmptyHint(tr(when {
         processing -> R.string.mobile_loading
@@ -153,32 +185,38 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
         else -> R.string.mobile_no_connections
     }), Modifier.fillMaxSize().padding(bottom = bottom))
     else Feed(bottom) {
-        items(rows, key = TimelineRow::key) { row ->
+        items(rows, key = ConnectionRow::key) { row ->
             Panel(contentPadding = PaddingValues(14.dp), contentSpacing = CardContentGap) {
-                Text(row.title, fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp, color = palette.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (row.detail.isNotBlank()) Caption(row.detail)
-                Caption(row.extra)
+                Column(Modifier.fillMaxWidth().clickable(onClickLabel = tr(R.string.connection_heading)) {
+                    detail = row
+                }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(row.title, fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp, color = palette.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (row.info.isNotBlank()) Caption(row.info)
+                    Caption(row.traffic)
+                    Caption(row.speeds)
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LiteTool({
                         scope.launch {
                             convert = client.request("rule_for_connection", "profile" to id,
-                                "core_generation" to owner.core, "id" to row.key)
+                                "core_generation" to owner.core, "id" to row.id)
                         }
-                    }, Modifier.weight(1f), enabled = !paused && id.isNotEmpty()) { Text(tr(R.string.mobile_make_rule)) }
+                    }, Modifier.weight(1f), enabled = !paused && row.id.isNotEmpty()) { Text(tr(R.string.mobile_make_rule)) }
                     LiteTool({
                         client.send("close_connection", "profile" to id,
-                            "core_generation" to owner.core, "id" to row.key) { refresh++ }
+                            "core_generation" to owner.core, "id" to row.id) { refresh++ }
                     },
-                        Modifier.weight(1f), enabled = !paused && row.key.isNotEmpty(),
+                        Modifier.weight(1f), enabled = !paused && row.id.isNotEmpty(),
                         tone = Tone.Danger) { Text(tr(R.string.mobile_end_connection)) }
                 }
             }
         }
-        if (count > rows.size && !paused) item {
+        if (count > rows.size) item {
             LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
         }
     }
+    detail?.let { row -> ConnectionDetails(client, row) { detail = null } }
     if (disconnectAll) LiteDialog(tr(R.string.confirm_close), { disconnectAll = false }) {
         Caption(tr(R.string.mobile_close_scope))
         DialogFooter {

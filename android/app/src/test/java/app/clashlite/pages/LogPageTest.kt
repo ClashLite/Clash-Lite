@@ -4,6 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LogPageTest {
+    @Test fun reportNamesDistinguishSourceAndFilteredExports() {
+        val filters = LogQuery(false, 8, "not a filename", ascending = true, collapse = true)
+        assertEquals("ClashLite-app.txt", ReportFilter(filters, 4L, source = true).fileName)
+        assertEquals("ClashLite-core.txt", ReportFilter(filters.copy(core = true), 4L, source = true).fileName)
+        assertEquals("ClashLite-filtered.txt", ReportFilter(filters, 4L).fileName)
+    }
+
     @Test fun singleApplicationLevelAndAllRemainIndependentOfCore() {
         assertEquals(4, selectLogLevel(LogAll, 4, false))
         assertEquals(8, selectLogLevel(4, 8, false))

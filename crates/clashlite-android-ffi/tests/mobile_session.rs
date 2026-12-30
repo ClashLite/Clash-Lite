@@ -89,6 +89,7 @@ fn verify_reports(day: &Value) {
             .is_some_and(|v| v.iter().all(|n| n.as_u64().is_some_and(|n| n > 0)))
     });
     call(json!({"op":"open","page":"Logs"}));
+    let mut source_requests = Vec::new();
     for core in [true, false] {
         let query = json!({"core":core,"mask":15,"search":"","ascending":true,"collapse":false});
         let logs = call(json!({"op":"logs","query":query,"offset":0}));
@@ -98,7 +99,19 @@ fn verify_reports(day: &Value) {
         assert!(!copy["text"].as_str().unwrap().is_empty());
         let report = call(json!({"op":"log_report","query":query,"frame":frame}));
         assert_eq!(report["count"], logs["total"]);
-        for item in [report, call(json!({"op":"diagnostic"}))] {
+        let empty_query =
+            json!({"core":core,"mask":0,"search":"not-found","ascending":false,"collapse":true});
+        let filtered = call(json!({"op":"logs","query":empty_query,"frame":frame,"offset":0}));
+        assert_eq!(filtered["total"], 0);
+        let command = json!({"op":"log_source","core":core,"ascending":true,"frame":frame});
+        let source = call(command.clone());
+        assert_eq!(source["count"], logs["levels"][0]);
+        let eligible = source["text"].as_str().unwrap();
+        let expected = if core { " core " } else { " app " };
+        let rejected = if core { " app " } else { " core " };
+        assert!(eligible.contains(expected) && !eligible.contains(rejected));
+        source_requests.push(command);
+        for item in [source, report, call(json!({"op":"diagnostic"}))] {
             let text = item["text"].as_str().unwrap();
             assert!(text.contains("service_tun=false\n"));
             assert!(text.contains("retry_limit=false\n"));
@@ -108,7 +121,13 @@ fn verify_reports(day: &Value) {
         }
     }
     call(json!({"op":"clear_logs","confirmed":true}));
-    eprintln!("both log sources verified");
+    for packet in source_requests {
+        let expired: Value = serde_json::from_str(&api::exchange(&packet.to_string())).unwrap();
+        assert_eq!(expired["failure"], "log_expired");
+    }
+    eprintln!(
+        "app and core exports independent of empty filters, redacted and invalidated on clear"
+    );
 }
 
 #[test]

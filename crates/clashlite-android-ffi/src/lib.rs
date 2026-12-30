@@ -302,6 +302,7 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeUiState(
     session::set_mobile_visibility(visible != 0);
     if visible == 0 {
         api::timeline::release();
+        api::links::release();
         api::archives::release();
         api::config_check::release();
         api::node_editor::release();

@@ -23,6 +23,7 @@ pub(crate) mod config_check;
 pub(crate) mod document;
 pub(crate) mod enhance;
 mod geodata;
+pub(crate) mod links;
 #[cfg(any(target_os = "android", test))]
 mod migration;
 mod network_settings;
@@ -74,6 +75,11 @@ enum Call {
     },
     LogReport {
         query: timeline::Query,
+        frame: u64,
+    },
+    LogSource {
+        core: bool,
+        ascending: bool,
         frame: u64,
     },
     LogLine {
@@ -169,11 +175,11 @@ enum Call {
         target: clashlite::proxy::ProbeTarget,
         timeout: u16,
     },
-    Connections {
-        search: String,
-        #[serde(default)]
-        route: usize,
-        offset: usize,
+    Connections(links::Query),
+    PauseConnections {
+        profile: String,
+        core_generation: u64,
+        paused: bool,
     },
     CloseAll {
         profile: String,
@@ -1023,6 +1029,11 @@ fn dispatch(call: Call) -> Result<Value> {
             offset,
         } => timeline::page(query, frame, offset),
         Call::LogReport { query, frame } => timeline::report(&s, query, frame),
+        Call::LogSource {
+            core,
+            ascending,
+            frame,
+        } => timeline::source(&s, core, ascending, frame),
         Call::LogLine {
             query,
             frame,
@@ -1165,29 +1176,20 @@ fn dispatch(call: Call) -> Result<Value> {
                 .map(|e| (e.time, e.level.badge(), e.text.as_str(), true));
             Ok(json!({"text":clashlite::logs::diagnostic(&s, entries.chain(core))}))
         }
-        Call::Connections {
-            search,
-            route,
-            offset,
+        Call::Connections(query) => links::page(query),
+        Call::PauseConnections {
+            profile,
+            core_generation,
+            paused,
         } => {
-            use clashlite::connections::{matches_flow, matches_route};
-            if route > 2 {
-                return Err("invalid");
+            let profile = profile.parse().map_err(|_| "connection_stale")?;
+            if !session::pause_mobile_connections(profile, core_generation, paused) {
+                return Err("connection_stale");
             }
-            let view = session::connection_view();
-            let query = search.trim().to_lowercase();
-            let matches = view.rows.iter().filter(|f| {
-                matches_route(f, route) && (query.is_empty() || matches_flow(f, &query))
-            });
-            let mut page = projected_page(matches, offset, |f| {
-                json!({"id": f.id, "host":f.host, "network":f.network, "process":f.process,
-                "chain":f.chain, "rule":f.rule, "down":f.down, "up":f.up,
-                "down_rate":f.download_rate,"up_rate":f.upload_rate})
-            });
-            page["error"] = view.error.into();
-            page["active"] = view.profile.map(|id| id.to_string()).into();
-            page["core_generation"] = view.core_generation.into();
-            Ok(page)
+            if !paused {
+                session::send(Message::Connections(0));
+            }
+            Ok(json!({"paused":paused}))
         }
         Call::RuleForConnection {
             profile,
@@ -1400,6 +1402,10 @@ fn dispatch(call: Call) -> Result<Value> {
                 timeline::release();
             }
             session::set_page(page);
+            if page != Page::Links {
+                links::release();
+                session::leave_mobile_connections();
+            }
             if page == Page::Rules && s.library.cards.iter().any(|p| p.active) {
                 // Rules are read from the current subscription, even before VPN startup.
                 session::send(Message::ReadRules);

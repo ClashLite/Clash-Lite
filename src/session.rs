@@ -1123,6 +1123,7 @@ fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
 pub fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
     if MOBILE_SUSPENDED.load(Ordering::Acquire)
+        || (cfg!(target_os = "android") && s.page != crate::preferences::Page::Links)
         || s.status.phase != Phase::Running
         || PAUSED.load(Ordering::Relaxed)
     {
@@ -1985,6 +1986,42 @@ pub fn groups_view() -> (Option<Arc<Snapshot>>, u64) {
 
 pub fn groups() -> Option<Arc<Snapshot>> {
     state().lock().expect("session").groups.clone()
+}
+
+/// Stop the same sampler as the desktop pause button. A delayed command from
+/// the old screen must never freeze another profile or a replacement core.
+pub fn pause_mobile_connections(profile: u64, generation: u64, paused: bool) -> bool {
+    let mut s = state().lock().expect("session");
+    if generation == 0
+        || s.page != crate::preferences::Page::Links
+        || MOBILE_SUSPENDED.load(Ordering::Acquire)
+        || s.status.phase != Phase::Running
+        || s.status.core_generation != generation
+        || !s
+            .status
+            .library
+            .cards
+            .iter()
+            .any(|c| c.active && c.id == profile)
+    {
+        return false;
+    }
+    PAUSED.store(paused, Ordering::Relaxed);
+    if !paused {
+        // The time spent paused must not dilute the first live rate.
+        s.last = None;
+        s.quiet = 0;
+    }
+    true
+}
+
+pub fn leave_mobile_connections() {
+    let mut s = state().lock().expect("session");
+    PAUSED.store(false, Ordering::Relaxed);
+    s.flows = Arc::default();
+    s.flow_error = None;
+    s.last = None;
+    s.quiet = 0;
 }
 
 /// Read the connection rows and the runtime that produced them under one lock.

@@ -211,6 +211,14 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
     if (showActions) LiteSheet(tr(R.string.log_options), { showActions = false }) {
         Toggle(tr(R.string.log_merge_repeats), collapse) { collapse = it }
         SettingDivider()
+        if (snapshot != null && (snapshot.levels.firstOrNull() ?: 0) > 0) {
+            SettingRow(tr(if (core) R.string.log_export_core else R.string.log_export_app),
+                tr(R.string.log_source_scope),
+                open = { write(ReportFilter(query, snapshot.frame, source = true)); showActions = false }) {
+                Glyph(R.drawable.ic_arrow_right_01, size = 16.dp, tint = palette.onSurfaceVariant)
+            }
+            SettingDivider()
+        }
         if (snapshot != null && snapshot.total > 0) {
             SettingRow(tr(R.string.log_filtered), quantityText(R.plurals.log_filtered_note, snapshot.total),
                 open = { write(ReportFilter(query, snapshot.frame)); showActions = false }) {

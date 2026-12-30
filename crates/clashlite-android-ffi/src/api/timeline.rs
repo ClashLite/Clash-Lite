@@ -138,6 +138,25 @@ pub(super) fn report(status: &Status, query: Query, frame: u64) -> Result<Value>
     let (_, data) = snapshot(Some(frame))?;
     query.report(status, &data)
 }
+// A source export uses all entries in the selected buffer, even when the
+// screen currently shows no matches. Do not forward the search text or mask.
+fn source_report(status: &Status, data: &Snapshot, core: bool, ascending: bool) -> Value {
+    let rows = data
+        .rows(core, ascending)
+        .map(|(time, level, message)| (time, level, message, core));
+    let count = if core {
+        data.core.len()
+    } else {
+        data.events.len()
+    };
+    json!({"text":logs::diagnostic(status,rows),"count":count})
+}
+
+pub(super) fn source(status: &Status, core: bool, ascending: bool, frame: u64) -> Result<Value> {
+    let (_, data) = snapshot(Some(frame))?;
+    Ok(source_report(status, &data, core, ascending))
+}
+
 pub(super) fn line(query: Query, frame: u64, index: usize) -> Result<Value> {
     let (_, data) = snapshot(Some(frame))?;
     let rows = query.rows(&data)?;
@@ -228,6 +247,20 @@ mod tests {
             assert!(!text.contains(s));
         }
         assert!(!text.contains("INFO"));
+        Arc::make_mut(&mut data.events).push_back((50, "INFO".into(), secret.into()));
+        let app = source_report(&Status::default(), &data, false, false);
+        let core = source_report(&Status::default(), &data, true, true);
+        assert_eq!(app["count"], 1);
+        assert_eq!(core["count"], 5);
+        let app_text = app["text"].as_str().unwrap();
+        let core_text = core["text"].as_str().unwrap();
+        assert!(app_text.contains("50 app INFO other") && !app_text.contains(" core "));
+        assert!(core_text.contains("0 core DEBUG other\n1 core INFO other"));
+        assert!(core_text.contains("2 core WARN other\n3 core WARN other\n4 core ERROR other"));
+        assert!(!core_text.contains(" app "));
+        for part in secret.split_whitespace() {
+            assert!(!app_text.contains(part) && !core_text.contains(part));
+        }
         q.collapse = false;
         assert_eq!(q.page(3, &data, 0).unwrap()["count"], 3);
         q.mask = 16;
@@ -256,5 +289,8 @@ mod tests {
         let report = q.report(&Status::default(), &data).unwrap();
         assert!(report.to_string().len() < crate::api::LIMIT);
         assert_eq!(report["count"], 1000);
+        let all = source_report(&Status::default(), &data, true, false);
+        assert_eq!(all["count"], 1000);
+        assert!(all.to_string().len() < crate::api::LIMIT);
     }
 }
