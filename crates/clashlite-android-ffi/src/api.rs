@@ -380,12 +380,15 @@ enum Call {
     #[cfg(target_os = "android")]
     ConvertSite {
         id: String,
+        version: u64,
         host: String,
         package: String,
         expected: String,
+        bypass: bool,
     },
     RefreshSmart {
         id: String,
+        version: u64,
     },
     Enhance {
         profile: Option<String>,
@@ -409,12 +412,14 @@ enum Call {
     },
     Route {
         id: String,
+        version: u64,
         app: bool,
         value: String,
         target: Option<String>,
     },
     Smart {
         id: String,
+        version: u64,
         settings: Option<smart::Settings>,
     },
     #[cfg(target_os = "android")]
@@ -866,6 +871,20 @@ fn startup_guard(state: Option<LegacyLoad>, call: &Call) -> Result<()> {
 fn dispatch(call: Call) -> Result<Value> {
     let (s, library_version) = session::library_view();
     startup_guard(s.legacy_load, &call)?;
+    // A rule editor may outlive the visible subscription. Guard both this
+    // lookup and the service queue, just like bulk subscription edits.
+    let policy = match &call {
+        Call::Route { version, .. }
+        | Call::Smart { version, .. }
+        | Call::RefreshSmart { version, .. }
+        | Call::Retarget { version, .. } => Some(*version),
+        #[cfg(target_os = "android")]
+        Call::ConvertSite { version, .. } => Some(*version),
+        _ => None,
+    };
+    if policy.is_some_and(|version| version != library_version) {
+        return Err("stale");
+    }
     let base = match &call {
         Call::RestoreVersion { revision, .. }
         | Call::CopyProfile { revision, .. }
@@ -878,7 +897,7 @@ fn dispatch(call: Call) -> Result<Value> {
         | Call::RetryFailed { revision, .. }
         | Call::UpdateAll { revision, .. }
         | Call::CancelUpdates { revision, .. } => Some(*revision),
-        _ => None,
+        _ => policy,
     };
     if base.is_some_and(|expected| expected != library_version) {
         return Err("profile");
@@ -1143,6 +1162,7 @@ fn dispatch(call: Call) -> Result<Value> {
             }
             policies::read(library_version, |view| {
                 let mut choices = target_page(&c.routes, &view.targets, "", 0);
+                choices["version"] = library_version.into();
                 choices["site_target"] = json!(domain.as_ref().and_then(|d| c.routes.sites.get(d)));
                 choices["app_target"] = json!(app.as_ref().and_then(|a| c.routes.apps.get(a)));
                 choices["site"] = domain.into();
@@ -1523,6 +1543,7 @@ fn dispatch(call: Call) -> Result<Value> {
             let routes = &policies::active(&s, &id)?.routes;
             policies::read(library_version, |view| {
                 let mut page = target_page(routes, &view.targets, "", 0);
+                page["version"] = library_version.into();
                 page["smart"] = json!(routes.smart.as_ref().map(|a| &a.settings));
                 page["checked"] = json!(routes.smart.as_ref().map(|a| a.checked));
                 Ok(page)
@@ -1553,13 +1574,13 @@ fn dispatch(call: Call) -> Result<Value> {
         Call::Retarget {
             id,
             slot,
-            version,
             revision,
             target,
+            ..
         } => {
             let profile = policies::active(&s, &id)?;
             let (rules, current) = session::rules_view();
-            if library_version != version || current != revision {
+            if current != revision {
                 return Err("stale");
             }
             subscription(policies::retarget(profile, &rules.items, slot, target)?)
@@ -1575,10 +1596,15 @@ fn dispatch(call: Call) -> Result<Value> {
             host,
             package,
             expected,
+            bypass,
+            ..
         } => {
             let profile = policies::active(&s, &id)?;
             let suggestion = catalog::correction(&profile.routes, &host)?;
-            if suggestion["package"] != package || suggestion["target"] != expected {
+            if suggestion["package"] != package
+                || suggestion["target"] != expected
+                || suggestion["bypass"] != bypass
+            {
                 return Err("stale");
             }
             subscription(Operation::ConvertSiteToApp {
@@ -1588,7 +1614,7 @@ fn dispatch(call: Call) -> Result<Value> {
                 expected_target: expected,
             })
         }
-        Call::RefreshSmart { id } => {
+        Call::RefreshSmart { id, .. } => {
             let profile = policies::active(&s, &id)?;
             if profile.routes.smart.is_none() {
                 return Err("stale");
@@ -1607,17 +1633,20 @@ fn dispatch(call: Call) -> Result<Value> {
             offset,
             search,
         } => {
-            let routes = &card(&s, &id)?.routes;
+            let routes = &policies::active(&s, &id)?.routes;
             let rules = if app { &routes.apps } else { &routes.sites };
-            Ok(override_page(rules, &search, offset))
+            let mut page = override_page(rules, &search, offset);
+            page["version"] = library_version.into();
+            Ok(page)
         }
         Call::Route {
             id,
             app,
             value,
             target,
+            ..
         } => {
-            let id = card(&s, &id)?.id;
+            let id = policies::active(&s, &id)?.id;
             if app {
                 #[cfg(target_os = "android")]
                 if target.is_some() {
@@ -1641,8 +1670,8 @@ fn dispatch(call: Call) -> Result<Value> {
                 })
             }
         }
-        Call::Smart { id, settings } => subscription(Operation::Smart {
-            id: card(&s, &id)?.id,
+        Call::Smart { id, settings, .. } => subscription(Operation::Smart {
+            id: policies::active(&s, &id)?.id,
             settings,
         }),
         #[cfg(target_os = "android")]
@@ -1738,12 +1767,46 @@ fn dispatch(call: Call) -> Result<Value> {
 pub(crate) mod catalog {
     use super::*;
     use clashlite::platform::android::{self, InstalledApp};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    static APPS: Mutex<Option<Vec<InstalledApp>>> = Mutex::new(None);
+    struct Cache {
+        revision: u64,
+        rows: Option<Arc<[InstalledApp]>>,
+    }
+    static APPS: Mutex<Cache> = Mutex::new(Cache {
+        revision: 1,
+        rows: None,
+    });
 
     pub fn clear() {
-        *APPS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
+        cache.revision = cache.revision.wrapping_add(1);
+        cache.rows = None;
+    }
+
+    fn directory(refresh: bool) -> Result<(u64, Arc<[InstalledApp]>)> {
+        if refresh {
+            clear();
+        }
+        let revision = {
+            let cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(rows) = &cache.rows {
+                return Ok((cache.revision, rows.clone()));
+            }
+            cache.revision
+        };
+        // Never hold a lock across PackageManager IPC. A scan which ends
+        // after UI teardown must not repopulate the released catalog.
+        let mut items = android::list_installed_apps();
+        items.sort_by_cached_key(|item| (item.label.to_lowercase(), item.package.clone()));
+        let mut cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.revision != revision {
+            return Err("stale");
+        }
+        Ok((
+            revision,
+            cache.rows.get_or_insert_with(|| items.into()).clone(),
+        ))
     }
 
     /// Look up only the explicitly opened website. Never convert by display name,
@@ -1752,54 +1815,22 @@ pub(crate) mod catalog {
         if !routes.sites.contains_key(host) {
             return Err("stale");
         }
-        let cached = APPS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|apps| {
-                apps.iter()
-                    .filter(|app| app.package.eq_ignore_ascii_case(host))
-                    .map(|app| app.package.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let exact = if cached.is_empty() {
-            vec![host.to_owned()]
-        } else {
-            cached
-        };
-        let Some(candidate) = routes.site_correction(host, exact.iter().map(String::as_str)) else {
+        let cache = APPS.lock().unwrap_or_else(|e| e.into_inner()).rows.clone();
+        let config = android::read_vpn_settings(android::data_dir().ok_or("storage")?)?;
+        let Some((app, target, bypass)) = config.site_suggestion(
+            routes,
+            host,
+            cache.as_deref().unwrap_or_default(),
+            android::lookup_installed_app,
+        ) else {
             return Ok(json!({}));
         };
-        let Some((app, android::PackageIdentity::Unique)) =
-            android::lookup_installed_app(&candidate.package)
-        else {
-            return Ok(json!({}));
-        };
-        let bypass = match warning(&app.package)? {
-            None => false,
-            Some(clashlite::routing::AppWarning::Bypass) => true,
-            _ => return Ok(json!({})),
-        };
-        Ok(
-            json!({"package":app.package,"label":app.label,"target":candidate.target,"bypass":bypass}),
-        )
+        Ok(json!({"package":app.package,"label":app.label,"target":target,"bypass":bypass}))
     }
 
     pub(super) fn warning(package: &str) -> Result<Option<clashlite::routing::AppWarning>> {
-        use android::PackageIdentity;
-        let config = android::load_vpn_settings(android::data_dir().ok_or("storage")?);
-        let shared = match android::package_identity(package) {
-            Some(PackageIdentity::Unique) => Some(false),
-            Some(PackageIdentity::Shared) => Some(true),
-            _ => None,
-        };
-        Ok(clashlite::routing::app_warning(
-            shared,
-            config.per_app_enable,
-            config.per_app_whitelist,
-            config.per_app_packages.iter().any(|name| name == package),
-        ))
+        let config = android::read_vpn_settings(android::data_dir().ok_or("storage")?)?;
+        Ok(config.assignment_warning(package, android::package_identity(package)))
     }
 
     pub(super) fn page(
@@ -1809,19 +1840,13 @@ pub(crate) mod catalog {
         offset: usize,
         selected: Option<Vec<String>>,
     ) -> Result<Value> {
-        let config = android::load_vpn_settings(android::data_dir().ok_or("storage")?);
-        // PackageManager can block on a newly installed app. Never hold this lock over its IPC.
-        let cache = if refresh {
-            None
-        } else {
-            APPS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        // Keep the directory available for explicit repair of an invalid scope.
+        let config = match android::read_vpn_settings(android::data_dir().ok_or("storage")?) {
+            Ok(config) => config,
+            Err("scope_invalid") => android::blocked_vpn_settings(),
+            Err(error) => return Err(error),
         };
-        let apps = cache.unwrap_or_else(|| {
-            let mut items = android::list_installed_apps();
-            items.sort_by_cached_key(|item| item.label.to_lowercase());
-            *APPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(items.clone());
-            items
-        });
+        let (revision, apps) = directory(refresh)?;
         if let Some(selected) = selected {
             if selected.len() > PAGE_SIZE || offset != 0 {
                 return Err("invalid");
@@ -1831,12 +1856,18 @@ pub(crate) mod catalog {
             }).into_iter().map(|(row,missing)| json!({
                 "package":row.package, "label":row.label, "missing":missing, "shared_uid":row.shared_uid
             })).collect::<Vec<_>>();
-            return Ok(json!({"count":rows.len(),"rows":rows}));
+            return Ok(json!({"count":rows.len(),"rows":rows,"revision":revision}));
         }
-        let items = config.matching_apps(apps, search, system, |name| {
+        let items = config.app_rows(&apps, search, system, |name| {
             android::lookup_installed_app(name).map(|p| p.0)
         });
-        Ok(projected_page(items.iter(), offset, |row| json!(row)))
+        let mut response = projected_page(items.into_iter(), offset, |(row, missing)| {
+            let mut value = json!(row);
+            value["missing"] = missing.into();
+            value
+        });
+        response["revision"] = revision.into();
+        Ok(response)
     }
 }
 

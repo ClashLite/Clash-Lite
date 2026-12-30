@@ -14,7 +14,7 @@
 | [x] | M07、M10 | `RestoreVersion`、`SaveVersionAs`、`SaveLocalCopy` | 版本使用实际摘要，远程订阅可复制为本地文件。原始链接默认遮蔽 |
 | [x] | M07 | `SaveLocal`、`SaveDraftAs` | 文档按页读写，使用原文摘要防止覆盖并发修改。复用桌面换行、差异、校验、历史和回退逻辑 |
 | [x] | M07、M10 | `Reorder`、`Patch`、`Edit` | 订阅顺序、补丁、名称与更新参数走 `profile_options`。核对[代理更新、实际出口和冷启动](android-compose-qa.md#订阅编辑撤销与冷启动) |
-| [x] | M01、M02 | `Route`、`Site`、`Retarget`、`ConvertSiteToApp` | 应用、网站与原规则选择同一套目标。应用使用包名。仅接管名单在系统 VPN 层独立生效 |
+| [x] | M01、M02 | `Route`、`Site`、`Retarget`、`ConvertSiteToApp` | 应用、网站、连接和原规则选择同一套目标，按订阅与版本提交。[同名隔离、失效保护和精确包名查询](android-compose-qa.md#应用目录与规则变更)在共享服务和目录层验证。接管名单在系统 VPN 层独立生效 |
 | [x] | M01、M10、M13 | `Custom`、`Smart`、`RefreshSmart` | 自建分组、链式代理与智能分流走路由服务。按国内、回国、原规则分别核对 |
 | [x] | M11、M13 | `Refresh`、`Mode`、`Select`、`Unpin` | 读取组、模式切换、手选和取消固定。自动选择与负载均衡属于代理组，和全局、规则、直连分开 |
 | [x] | M04、M13 | `Delay`、`NodeDelay`、`CancelDelay`、`ToggleFavorite` | 组测速、单节点测速、取消与收藏。界面分页，结果来自共享服务 |

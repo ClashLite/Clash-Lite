@@ -13,7 +13,7 @@ import app.clashlite.ui.*
 import kotlinx.coroutines.delay
 
 internal data class Targets(val rows: List<String>, val count: Int)
-internal data class Overrides(val rows: Map<String, String>, val count: Int)
+internal data class Overrides(val rows: Map<String, String>, val count: Int, val version: Long)
 
 @Composable
 internal fun rememberOverrides(client: ServiceClient, apps: Boolean, query: String, pages: Int): Overrides? {
@@ -30,6 +30,7 @@ internal fun rememberOverrides(client: ServiceClient, apps: Boolean, query: Stri
         do {
             val batch = client.request("overrides", "id" to state.id, "app" to apps, "search" to query,
                 "offset" to offset) ?: return@LaunchedEffect
+            if (batch.getLong("version") != state.results) return@LaunchedEffect
             val entries = batch.array("rows")
             for (i in 0 until entries.length()) {
                 val entry = entries.getJSONArray(i)
@@ -39,7 +40,7 @@ internal fun rememberOverrides(client: ServiceClient, apps: Boolean, query: Stri
             offset += entries.length()
             page++
         } while (entries.length() > 0 && offset < count && (apps || page < pages))
-        current = Overrides(rows, count)
+        current = Overrides(rows, count, state.results)
     }
     return current
 }

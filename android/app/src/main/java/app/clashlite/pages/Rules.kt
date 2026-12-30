@@ -26,14 +26,14 @@ private data class SmartPreset(
         .put("dns", dns).put("auto", auto).put("apps", apps).put("prefer", prefer)
 }
 
-private data class Policies(val targets: Targets, val smart: SmartPreset?, val checked: Long) {
+private data class Policies(val targets: Targets, val smart: SmartPreset?, val checked: Long, val version: Long) {
     companion object {
         fun parse(json: JSONObject): Policies {
             val smart = json.optJSONObject("smart")?.run {
                 SmartPreset(text("preset"), text("target"), optBoolean("dns"),
                     optBoolean("auto"), optBoolean("apps"), optBoolean("prefer"))
             }
-            return Policies(Targets(json.array("rows").strings(), json.getInt("count")), smart, json.optLong("checked"))
+            return Policies(Targets(json.array("rows").strings(), json.getInt("count")), smart, json.optLong("checked"), json.getLong("version"))
         }
     }
 }
@@ -121,7 +121,7 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         }
     }
     edit?.let { name ->
-        RouteEditor(client, name, app, policies.targets, matches[name], state.id) { edit = null }
+        RouteEditor(client, name, app, policies.targets, matches[name], state.id, overrides.version) { edit = null }
     }
 }
 
@@ -135,7 +135,11 @@ internal fun targetLabel(target: String?) = when (target) {
 
 @Composable
 internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targets: Targets, was: String?,
-                        id: String, close: () -> Unit) {
+                        id: String, version: Long, close: () -> Unit) {
+    // The editor and its confirmation refer to the original row, even if
+    // another operation replaces the list while the dialog is open.
+    val opened = remember(id, app, name) { version }
+    val current = opened == client.state.results
     var value by remember { mutableStateOf(name) }
     var target by remember { mutableStateOf(was ?: "DIRECT") }
     var editable by remember(app, name) { mutableStateOf(!app) }
@@ -144,7 +148,7 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
     var confirm by remember { mutableStateOf(false) }
     val save = rememberRouteSave(client, close)
     LaunchedEffect(client.ready, app, name, was, client.state.results) {
-        if (!client.ready) return@LaunchedEffect
+        if (!client.ready || !current) return@LaunchedEffect
         if (!app) {
             if (supportsAppRoutes && name.isNotBlank() && was != null) {
                 suggestion = client.request("site_correction", "id" to id, "host" to name)
@@ -159,11 +163,12 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
         warning = status.text("warning")
     }
     fun set(next: String?) {
-        save.submit("route", "id" to id, "app" to app, "value" to value.trim(), "target" to next)
+        save.submit("route", "id" to id, "version" to opened, "app" to app, "value" to value.trim(), "target" to next)
     }
     LiteDialog(tr(if (app) R.string.apps else R.string.sites), close, secure = true) {
         if (name.isEmpty()) LiteField(value, tr(R.string.domain), keyboard = KeyboardType.Uri) { value = it }
         else Text(name, fontWeight = FontWeight.Medium)
+        if (!current && !save.pending) Caption(tr(R.string.overlay_changed), palette.error)
         if (app && !supportsAppRoutes) Caption(tr(R.string.mobile_owner_unavailable))
         if (warning.isNotBlank()) Caption(
             if (editable) tr(R.string.mobile_route_bypass) else warning + " · " + tr(R.string.mobile_owner_required),
@@ -171,22 +176,22 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
         )
         if (editable) RouteChoice(client, targets, true, target) { target = it }
         suggestion?.let { item ->
-            if (target == was) {
+            if (current && target == was) {
                 SettingDivider()
                 SettingAction(item.text("label"), tr(R.string.rule_change_site), enabled = !save.pending) { confirm = true }
             }
         }
         if (editable && targets.count == 0 && client.state.phase == "idle") StartCore(client)
         DialogFooter(leading = if (was == null) null else ({
-            LiteTool({ set(null) }, tone = Tone.Danger, enabled = !save.pending) { Text(tr(R.string.remove)) }
+            LiteTool({ set(null) }, tone = Tone.Danger, enabled = current && !save.pending) { Text(tr(R.string.remove)) }
         })) {
             if (app && !supportsAppRoutes) LiteTool(close, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            else LiteAction({ set(target) }, enabled = editable && value.isNotBlank() && !save.pending && target.isNotBlank()) {
+            else LiteAction({ set(target) }, enabled = current && editable && value.isNotBlank() && !save.pending && target.isNotBlank()) {
                 Text(tr(R.string.save))
             }
         }
     }
-    if (confirm) suggestion?.let { item ->
+    if (confirm && current) suggestion?.let { item ->
         LiteDialog(tr(R.string.rule_convert_title), { confirm = false }, secure = true) {
             Text(item.text("package") + " → " + targetLabel(was))
             Caption(tr(R.string.rule_change_note))
@@ -195,8 +200,8 @@ internal fun RouteEditor(client: ServiceClient, name: String, app: Boolean, targ
                 LiteTool({ confirm = false }, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
                 LiteAction({
                     confirm = false
-                    save.submit("convert_site", "id" to id, "host" to name, "package" to item.text("package"),
-                        "expected" to item.text("target"))
+                    save.submit("convert_site", "id" to id, "version" to opened, "host" to name, "package" to item.text("package"),
+                        "expected" to item.text("target"), "bypass" to item.optBoolean("bypass"))
                 }, enabled = !save.pending) { Text(tr(R.string.rule_change_site)) }
             }
         }
@@ -259,14 +264,14 @@ private fun SmartRules(client: ServiceClient, data: Policies, bottom: Dp) {
                         SettingDivider()
                         SettingRow(tr(R.string.rule_refresh), stamp) {
                             IconTool(R.drawable.ic_refresh, tr(R.string.rule_refresh), enabled = !client.state.busy) {
-                                client.send("refresh_smart", "id" to id)
+                                client.send("refresh_smart", "id" to id, "version" to data.version)
                             }
                         }
                     }
                 }
                 if (draft != smart) {
                     Spacer(Modifier.height(8.dp))
-                    LiteAction({ client.send("smart", "id" to id, "settings" to draft?.fields()) },
+                    LiteAction({ client.send("smart", "id" to id, "version" to data.version, "settings" to draft?.fields()) },
                         Modifier.fillMaxWidth(), valid && !client.state.busy) {
                         Text(tr(R.string.apply_rules))
                     }

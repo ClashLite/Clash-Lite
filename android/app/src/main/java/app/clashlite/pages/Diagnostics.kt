@@ -177,6 +177,6 @@ private fun ConvertRule(client: ServiceClient, id: String, data: JSONObject, clo
     } else {
         val current = data.text(if (isApp) "app_target" else "site_target").ifEmpty { null }
         RouteEditor(client, if (isApp) app else site, isApp,
-            Targets(data.array("rows").strings(), data.getInt("count")), current, id, close)
+            Targets(data.array("rows").strings(), data.getInt("count")), current, id, data.getLong("version"), close)
     }
 }

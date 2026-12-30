@@ -145,7 +145,7 @@ internal fun ProfileRulesSheet(client: ServiceClient, targets: Targets, close: (
     }
     selected?.let { rule ->
         if (rule.process.isNotEmpty()) RouteEditor(client, rule.process, true, targets,
-            rule.assigned.takeIf { it.isNotEmpty() }, state.id) { selected = null }
+            rule.assigned.takeIf { it.isNotEmpty() }, state.id, rule.version) { selected = null }
         else SourceRuleEditor(client, targets, rule) { selected = null }
     }
 }

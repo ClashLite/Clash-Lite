@@ -1,5 +1,7 @@
 //! Exercise the commands used by Rules, Connections and the rule tester
 //! against the same service. Only synthetic HTTP peers and loopback DNS.
+#[path = "mobile_routing/apps.rs"]
+mod apps;
 mod common;
 #[path = "mobile_routing/edits.rs"]
 mod edits;
@@ -72,7 +74,7 @@ impl Matrix {
     fn preset(&self, preset: Option<&str>, prefer: bool) {
         let value = preset.map(|name| json!({"preset":name,"target":"qa-a","dns":false,"auto":false,"prefer":prefer,"apps":false}));
         let settings = json!(value);
-        call(json!({"op":"smart","id":self.id,"settings":settings}));
+        call(json!({"op":"smart","id":self.id,"version":common::revision(),"settings":settings}));
         until("smart saved", |s| {
             s["phase"] == "running" && s["busy"] == false && self.options()["smart"] == settings
         });
@@ -101,7 +103,9 @@ impl Matrix {
     }
 
     fn site(&self, host: &str, target: Option<&str>) {
-        call(json!({"op":"route","id":self.id,"app":false,"value":host,"target":target}));
+        call(
+            json!({"op":"route","id":self.id,"version":common::revision(),"app":false,"value":host,"target":target}),
+        );
         until("site saved", |s| {
             if s["phase"] != "running" || s["busy"] != false {
                 return false;
@@ -148,6 +152,7 @@ impl Matrix {
         let edit = json!({"op":"rule_for_connection","profile":self.id,"id":id});
         let action = read_policy(edit.clone());
         assert_eq!(action["site"], CN);
+        assert_eq!(action["version"], common::revision());
         assert!(action["app"].is_null());
         reject(
             json!({"op":"close_all","profile":self.id,"confirmed":false}),
@@ -239,10 +244,11 @@ fn mobile_routing() {
     until("offline profile rules", |_| {
         m.profile("", false)["count"] == 4
     });
-    let missing = json!({"op":"refresh_smart","id":m.id});
+    m.check_apps();
+    let missing = json!({"op":"refresh_smart","id":m.id,"version":common::revision()});
     reject(missing, "stale");
     reject(
-        json!({"op":"route","id":m.id,"app":false,"value":"! @","target":"qa-a"}),
+        json!({"op":"route","id":m.id,"version":common::revision(),"app":false,"value":"! @","target":"qa-a"}),
         "invalid_domain",
     );
     call(json!({"op":"refresh"}));
@@ -276,4 +282,5 @@ fn mobile_routing() {
     call(json!({"op":"stop_core"}));
     until("idle", |s| s["phase"] == "idle");
     assert!(m.options()["smart"].is_null());
+    m.check_inactive();
 }

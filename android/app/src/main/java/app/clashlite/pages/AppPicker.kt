@@ -22,8 +22,6 @@ import org.json.JSONArray
 // VpnService lists are available on all supported releases. Owner lookup is separate.
 internal val supportsAppRoutes: Boolean get() = android.os.Build.VERSION.SDK_INT >= 29
 
-internal data class AndroidApp(val id: String, val label: String, val shared: Boolean = false, val missing: Boolean = false)
-
 @Composable
 internal fun ApplicationRules(
     client: ServiceClient, bottom: Dp, targets: Map<String, String>, scope: AppScopeState, edit: (String) -> Unit
@@ -48,7 +46,7 @@ internal fun ApplicationRules(
             val canEdit = supportsAppRoutes || target != null
             AppRow(app, icons, { edit(app.id) }, enabled = canEdit) {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    val inactive = target == null || bypassed
+                    val inactive = target == null || bypassed || app.missing || app.shared || scope.repair
                     val label = if (bypassed && target == null) tr(R.string.mobile_scope_bypass) else targetLabel(target)
                     if (!supportsAppRoutes && target == null) {
                         if (bypassed) ValueTag(label, TagTone.Muted)
@@ -82,41 +80,39 @@ internal fun AppPicker(
     var system by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     val icons = rememberAppIcons(refresh)
-    var pages by remember(search, system, refresh, activeOnly) { mutableIntStateOf(1) }
-    var total by remember { mutableIntStateOf(0) }
-    var loaded by remember { mutableStateOf(false) }
-    var rows by remember { mutableStateOf<List<AndroidApp>>(emptyList()) }
-    var fetched by remember { mutableIntStateOf(-1) }
-    val canSearch = client.ready
-    val scroll = rememberLazyListState()
-    LaunchedEffect(search, system, activeOnly) { scroll.scrollToItem(0) }
-    LaunchedEffect(canSearch, search, system, refresh, pages, activeOnly, if (activeOnly) selected else null) {
-        if (!canSearch) return@LaunchedEffect
-        if (search.isNotBlank()) delay(160)
-        val result = mutableListOf<AndroidApp>()
-        val assigned = if (activeOnly) selected.sorted().chunked(48) else emptyList()
-        var count = 0
-        for (i in 0 until if (activeOnly) assigned.size else pages) {
-            val batch = client.request("apps", "offset" to if (activeOnly) 0 else result.size,
-                "search" to search.trim(), "selected" to if (activeOnly) JSONArray(assigned[i]) else null,
-                "refresh" to (i == 0 && fetched != refresh), "system" to system) ?: return@LaunchedEffect
-            fetched = refresh
-            val entries = batch.array("rows").objects()
-            for (entry in entries) result.add(AndroidApp(entry.text("package"), entry.text("label"),
-                entry.optBoolean("shared_uid"), entry.optBoolean("missing")))
-            if (!activeOnly) {
-                count = batch.optInt("count")
-                if (entries.isEmpty() || result.size >= count) break
-            } else {
-                count = result.size + if (i < assigned.lastIndex) 1 else 0
-                if (result.size >= pages * 48) break
-            }
-        }
-        rows = result.distinctBy { it.id }
-        total = count
-        loaded = true
+    val selection = if (activeOnly) selected else null
+    val pager = remember(client.ready, client.generation, search, system, refresh, editing, selection) {
+        AppPager(selection)
     }
-    val filtered = rows
+    var pages by remember(pager) { mutableIntStateOf(1) }
+    var listing by remember(pager) { mutableStateOf<AppList?>(null) }
+    var loading by remember(pager) { mutableStateOf(false) }
+    var failed by remember(pager) { mutableStateOf(false) }
+    var retry by remember(pager) { mutableIntStateOf(0) }
+    var fetched by remember(client.generation) { mutableIntStateOf(-1) }
+    val scroll = rememberLazyListState()
+    LaunchedEffect(search, system, activeOnly, refresh) { scroll.scrollToItem(0) }
+    LaunchedEffect(pager, pages, retry) {
+        if (!client.ready) return@LaunchedEffect
+        loading = true
+        failed = false
+        if (pages == 1 && search.isNotBlank()) delay(160)
+        val result = pager.read(pages) { offset, names ->
+            val batch = client.request("apps", "offset" to offset, "search" to search.trim(),
+                "selected" to names?.let { JSONArray(it) }, "refresh" to (fetched != refresh),
+                "system" to system) ?: return@read null
+            fetched = refresh
+            val rows = batch.array("rows").objects().map { entry ->
+                AndroidApp(entry.text("package"), entry.text("label"),
+                    entry.optBoolean("shared_uid"), entry.optBoolean("missing"))
+            }
+            AppBatch(rows, batch.getInt("count"), batch.getLong("revision"))
+        }
+        failed = result == null
+        if (result != null) listing = result
+        loading = false
+    }
+    val filtered = listing?.rows.orEmpty()
 
     if (draft?.suggestPlayServices == true && !(search == PLAY_SERVICES && system && !chosenOnly)) {
         LiteTool({
@@ -139,14 +135,18 @@ internal fun AppPicker(
     Spacer(Modifier.height(4.dp))
     LiteField(search, tr(R.string.mobile_appsearch), search = true, onCanvas = true) { search = it }
     Spacer(Modifier.height(10.dp))
-    if (filtered.isEmpty()) {
-        EmptyHint(tr(if (loaded) R.string.mobile_none else R.string.mobile_loading),
+    if (failed && filtered.isEmpty()) {
+        LiteTool({ retry++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_retry)) }
+    } else if (filtered.isEmpty()) {
+        EmptyHint(tr(if (listing != null) R.string.mobile_none else R.string.mobile_loading),
             Modifier.fillMaxSize().padding(bottom = bottom))
     } else LazyColumn(state = scroll, contentPadding = PaddingValues(bottom = bottom),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(filtered, key = AndroidApp::id) { app -> item(app, icons) }
-        if (total > rows.size) item("load-more") {
-            LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+        if (listing?.more == true) item("load-more") {
+            LiteTool({ if (failed) retry++ else pages++ }, Modifier.fillMaxWidth(), enabled = !loading) {
+                Text(tr(if (failed) R.string.mobile_retry else R.string.mobile_load_more))
+            }
         }
     }
 }

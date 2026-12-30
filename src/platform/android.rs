@@ -5,6 +5,8 @@
 //! `GlobalRef` to `app.clashlite.android.AndroidBridge` via the application
 //! `ClassLoader` so background Rust threads never hit `FindClass` failures.
 
+mod apps;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -158,45 +160,18 @@ impl AndroidVpnSettings {
         Ok(())
     }
 
-    /// Search only the current profile. Preserve selected, uninstalled packages
-    /// so users can still remove them after refreshing the catalog.
+    /// Legacy selector shares the same lookup and placeholder handling.
     pub fn matching_apps(
         &self,
-        mut list: Vec<InstalledApp>,
+        list: Vec<InstalledApp>,
         search: &str,
         include_system: bool,
         exact: impl FnOnce(&str) -> Option<InstalledApp>,
     ) -> Vec<InstalledApp> {
-        let name = search.trim();
-        let query = name.to_lowercase();
-        for package in &self.per_app_packages {
-            if !list.iter().any(|app| app.package == *package) {
-                list.push(InstalledApp {
-                    package: package.clone(),
-                    label: package.clone(),
-                    system: false,
-                    shared_uid: false,
-                });
-            }
-        }
-        list.retain(|app| {
-            (include_system
-                || !app.system
-                || self.per_app_packages.contains(&app.package)
-                || app.package == name)
-                && (query.is_empty()
-                    || app.label.to_lowercase().contains(&query)
-                    || app.package.to_lowercase().contains(&query))
-        });
-        if let Some(index) = list.iter().position(|app| app.package == name) {
-            list[..=index].rotate_right(1);
-        } else if !name.is_empty()
-            && let Some(app) = exact(name)
-            && app.package == name
-        {
-            list.insert(0, app);
-        }
-        list
+        self.app_rows(&list, search, include_system, exact)
+            .into_iter()
+            .map(|(row, _)| row.into_owned())
+            .collect()
     }
 
     /// Clamps MTU into Android VPN safe bounds (`1280..=9000`).
@@ -506,12 +481,7 @@ pub fn selected_apps(
                 .cloned()
                 .or_else(|| exact(package).filter(|p| p.package == *package));
             let missing = app.is_none();
-            let row = app.unwrap_or_else(|| InstalledApp {
-                package: package.clone(),
-                label: package.clone(),
-                system: false,
-                shared_uid: false,
-            });
+            let row = app.unwrap_or_else(|| InstalledApp::unavailable(package));
             (needle.is_empty()
                 || package.to_lowercase().contains(&needle)
                 || row.label.to_lowercase().contains(&needle))
@@ -557,10 +527,7 @@ fn parse_exact_app(package: &str, json: &str) -> Option<(InstalledApp, PackageId
         return None;
     }
     app.shared_uid = owner == PackageIdentity::Shared;
-    if app.label.trim().is_empty() {
-        app.label.clone_from(&app.package);
-    }
-    Some((app, owner))
+    Some((app.clean_label(), owner))
 }
 
 #[test]
@@ -661,7 +628,11 @@ impl VpnConfig {
 
 /// Parses the JSON array returned by `AndroidBridge.listInstalledApps`.
 pub fn parse_installed_apps(json: &str) -> Vec<InstalledApp> {
-    serde_json::from_str(json).unwrap_or_default()
+    serde_json::from_str::<Vec<InstalledApp>>(json)
+        .unwrap_or_default()
+        .into_iter()
+        .map(InstalledApp::clean_label)
+        .collect()
 }
 
 /// Returns `true` only once per process, replacing desktop file-lock single
