@@ -1082,38 +1082,63 @@ fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
     });
     let dot = pal.muted.alpha(0.55);
     let accent = pal.accent;
-    ui.column().gap(2.0).items_center().children(|ui| {
-        ui.canvas(168.0, 84.0).paint(move |p| {
-            let (w, h) = p.size();
-            if w <= 0.0 || h <= 0.0 {
-                return;
-            }
-            let step_x = w / WORLD_W as f32;
-            let step_y = h / WORLD_H as f32;
-            for (row, line) in WORLD_MASK.iter().enumerate() {
-                for (col, ch) in line.chars().enumerate() {
-                    if ch != '#' {
-                        continue;
-                    }
-                    let cx = (col as f32 + 0.5) * step_x;
-                    let cy = (row as f32 + 0.5) * step_y;
-                    let r = step_x.min(step_y) * 0.32;
-                    p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, dot);
+    // Region name sits right of the pin (NSH), not under the map.
+    let label = pin_code.and_then(region_label);
+    let pin_xy = pin.map(|(lon, lat)| ((lon + 180.0) / 360.0 * 168.0, (80.0 - lat) / 140.0 * 84.0));
+    ui.container(Style::default().w(168.0).h(84.0))
+        .children(|ui| {
+            ui.canvas(168.0, 84.0).paint(move |p| {
+                let (w, h) = p.size();
+                if w <= 0.0 || h <= 0.0 {
+                    return;
                 }
-            }
-            if let Some((lon, lat)) = pin {
-                let x = (lon + 180.0) / 360.0 * w;
-                let y = (80.0 - lat) / 140.0 * h;
-                p.rounded(
-                    Rect::new(x - 5.0, y - 5.0, 10.0, 10.0),
-                    5.0,
-                    accent.alpha(0.28),
-                );
-                p.rounded(Rect::new(x - 2.6, y - 2.6, 5.2, 5.2), 2.6, accent);
+                let step_x = w / WORLD_W as f32;
+                let step_y = h / WORLD_H as f32;
+                for (row, line) in WORLD_MASK.iter().enumerate() {
+                    for (col, ch) in line.chars().enumerate() {
+                        if ch != '#' {
+                            continue;
+                        }
+                        let cx = (col as f32 + 0.5) * step_x;
+                        let cy = (row as f32 + 0.5) * step_y;
+                        let r = step_x.min(step_y) * 0.32;
+                        p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, dot);
+                    }
+                }
+                if let Some((lon, lat)) = pin {
+                    let x = (lon + 180.0) / 360.0 * w;
+                    let y = (80.0 - lat) / 140.0 * h;
+                    // Halo rings around the core dot (NSH map pin).
+                    p.rounded(
+                        Rect::new(x - 8.0, y - 8.0, 16.0, 16.0),
+                        8.0,
+                        accent.alpha(0.16),
+                    );
+                    p.rounded(
+                        Rect::new(x - 5.0, y - 5.0, 10.0, 10.0),
+                        5.0,
+                        accent.alpha(0.28),
+                    );
+                    p.rounded(Rect::new(x - 2.6, y - 2.6, 5.2, 5.2), 2.6, accent);
+                }
+            });
+            if let (Some(name), Some((px, py))) = (label, pin_xy) {
+                // Clamp so the label stays inside the map at the right edge.
+                let est_w = name.chars().count() as f32 * 12.0 + 4.0;
+                let lx = (px + 10.0).min((168.0 - est_w).max(0.0));
+                ui.container(
+                    Style::default()
+                        .absolute()
+                        .left(lx)
+                        .top((py - 7.0).max(0.0)),
+                )
+                .children(|ui| {
+                    ui.text(name.to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                });
             }
         });
-        }
-    });
 }
 
 fn mode_bar(ui: &mut Ui<'_>, pal: &Palette, s: &Status, running: bool) {
@@ -1714,16 +1739,28 @@ fn traffic_chart(ui: &mut Ui<'_>, pal: &Palette, samples: &[(u64, u64)], secs: u
             let mut fill = Path::new();
             let mut stroke = Path::new();
             fill.move_to(points[0].0, points[0].1);
-            for &(x, y) in &points[1..] {
-                fill.line_to(x, y);
+            stroke.move_to(points[0].0, points[0].1);
+            for i in 1..points.len() {
+                let p1 = points[i - 1];
+                let p2 = points[i];
+                let p0 = points.get(i.wrapping_sub(2)).copied().unwrap_or(p1);
+                let p3 = points.get(i + 1).copied().unwrap_or(p2);
+                let c1 = (
+                    p1.0 + (p2.0 - p0.0) / 6.0,
+                    clamp_y(p1.1 + (p2.1 - p0.1) / 6.0),
+                );
+                let c2 = (
+                    p2.0 - (p3.0 - p1.0) / 6.0,
+                    clamp_y(p2.1 - (p3.1 - p1.1) / 6.0),
+                );
+                fill.cubic_to(c1.0, c1.1, c2.0, c2.1, p2.0, p2.1);
+                stroke.cubic_to(c1.0, c1.1, c2.0, c2.1, p2.0, p2.1);
             }
             fill.line_to(right, h);
             fill.line_to(left, h);
             fill.close();
             p.fill_path(&fill, FillRule::NonZero, color.alpha(fill_alpha));
-            for pair in points.windows(2) {
-                p.line(pair[0], pair[1], 2.0, color);
-            }
+            p.stroke_path(&stroke, StrokeStyle::new(2.0).cap(LineCap::Round), color);
             let newest = points[0];
             p.rounded(
                 Rect::new(newest.0 - 5.0, newest.1 - 5.0, 10.0, 10.0),

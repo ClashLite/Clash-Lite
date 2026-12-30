@@ -425,45 +425,61 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             .gap(8.0)
             .items_center()
             .children(|ui| {
-                // Link field with clipboard paste icon button.
-                if let Some(bitmap) = app.assets.bitmap(
-                    "link",
-                    include_str!("../../../assets/ui/link.svg"),
-                    32,
-                    Some(pal.muted),
-                ) {
-                    ui.image(&bitmap)
-                        .size(16.0, 16.0)
-                        .alt(f.paste_link.to_owned());
-                }
-                let _ = c::masked_field(ui, pal, &mut app.drafts.subscription_url, f.paste_link);
-                if let Some(bitmap) = app.assets.bitmap(
-                    "clipboard",
-                    include_str!("../../../assets/ui/clipboard.svg"),
-                    32,
-                    Some(pal.muted),
-                ) && ui
-                    .button(f.paste.to_owned())
-                    .ghost()
-                    .small()
-                    .icon(&bitmap)
-                    .icon_only()
-                    .disabled(!ready)
-                    .aria_label(f.paste.to_owned())
-                    .tooltip(f.paste.to_owned())
-                    .clicked()
-                {
-                    if let Some(text) = ui.clipboard_text() {
-                        let trimmed = text.trim().to_owned();
-                        if trimmed.is_empty() {
-                            app.notify(ToastLevel::Warn, f.clipboard_empty);
-                        } else {
-                            app.drafts.subscription_url = trimmed;
+                // NSH link input: link glyph left inside, paste icon right
+                // inside the field; only Download and the split "+" button
+                // sit outside.
+                ui.container(Style::row().fill().gap(8.0).items_center())
+                    .children(|ui| {
+                        if let Some(bitmap) = app.assets.bitmap(
+                            "link",
+                            include_str!("../../../assets/ui/link.svg"),
+                            32,
+                            Some(pal.muted),
+                        ) {
+                            ui.image(&bitmap)
+                                .size(15.0, 15.0)
+                                .alt(f.paste_link.to_owned());
                         }
-                    } else {
-                        app.notify(ToastLevel::Warn, f.clipboard_empty);
-                    }
-                }
+                        let _ = c::masked_field(
+                            ui,
+                            pal,
+                            &mut app.drafts.subscription_url,
+                            f.paste_link,
+                        );
+                        if let Some(bitmap) = app.assets.bitmap(
+                            "clipboard",
+                            include_str!("../../../assets/ui/clipboard.svg"),
+                            32,
+                            Some(pal.muted),
+                        ) {
+                            let mut paste_clicked = false;
+                            ui.container(Style::default().absolute().right(4.0).top(4.0))
+                                .children(|ui| {
+                                    paste_clicked = ui
+                                        .button(f.paste.to_owned())
+                                        .ghost()
+                                        .small()
+                                        .icon(&bitmap)
+                                        .icon_only()
+                                        .disabled(!ready)
+                                        .aria_label(f.paste.to_owned())
+                                        .tooltip(f.paste.to_owned())
+                                        .clicked();
+                                });
+                            if paste_clicked {
+                                if let Some(text) = ui.clipboard_text() {
+                                    let trimmed = text.trim().to_owned();
+                                    if trimmed.is_empty() {
+                                        app.notify(ToastLevel::Warn, f.clipboard_empty);
+                                    } else {
+                                        app.drafts.subscription_url = trimmed;
+                                    }
+                                } else {
+                                    app.notify(ToastLevel::Warn, f.clipboard_empty);
+                                }
+                            }
+                        }
+                    });
                 // Import (primary download icon).
                 match app.assets.bitmap(
                     "download",
@@ -491,44 +507,64 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         }
                     }
                 }
-                // Split "+" : blank config + chevron menu (local file / QR).
-                let plus_resp = match app.assets.bitmap(
-                    "plus",
-                    include_str!("../../../assets/ui/plus.svg"),
-                    32,
-                    Some(pal.ink),
-                ) {
-                    Some(bitmap) => ui
-                        .button("＋")
-                        .outline()
-                        .icon(&bitmap)
-                        .icon_only()
-                        .disabled(!ready)
-                        .aria_label("＋".to_owned())
-                        .tooltip("＋")
-                        .response(),
-                    None => ui.button("＋").outline().disabled(!ready).response(),
-                };
-                if plus_resp.clicked() {
-                    open_blank();
-                    app.drafts.open_dialog("library-editor");
-                }
-                let chev_resp = match app.assets.bitmap(
-                    "chevron-down",
-                    include_str!("../../../assets/ui/chevron-down.svg"),
-                    32,
-                    Some(pal.muted),
-                ) {
-                    Some(bitmap) => ui
-                        .button("⌄")
-                        .outline()
-                        .icon(&bitmap)
-                        .icon_only()
-                        .disabled(!ready)
-                        .tooltip(f.local_file.to_owned())
-                        .response(),
-                    None => ui.button("⌄").outline().disabled(!ready).response(),
-                };
+                // One split "+" button (NSH): blank config on "+", menu
+                // (local file / QR) on the chevron, joined in one frame
+                // so exactly two buttons sit outside the link field.
+                let mut chev_resp = None;
+                ui.container(
+                    Style::row()
+                        .gap(0.0)
+                        .rounded(tokens::CONTROL_RADIUS)
+                        .border(1.0, pal.edge)
+                        .bg(pal.control),
+                )
+                .children(|ui| {
+                    let plus_clicked = match app.assets.bitmap(
+                        "plus",
+                        include_str!("../../../assets/ui/plus.svg"),
+                        32,
+                        Some(pal.ink),
+                    ) {
+                        Some(bitmap) => ui
+                            .button("＋")
+                            .ghost()
+                            .icon(&bitmap)
+                            .icon_only()
+                            .disabled(!ready)
+                            .aria_label(f.new_menu.to_owned())
+                            .tooltip(f.new_menu.to_owned())
+                            .clicked(),
+                        None => ui
+                            .button("＋")
+                            .ghost()
+                            .disabled(!ready)
+                            .aria_label(f.new_menu.to_owned())
+                            .clicked(),
+                    };
+                    if plus_clicked {
+                        open_blank();
+                        app.drafts.open_dialog("library-editor");
+                    }
+                    chev_resp = Some(
+                        match app.assets.bitmap(
+                            "chevron-down",
+                            include_str!("../../../assets/ui/chevron-down.svg"),
+                            32,
+                            Some(pal.muted),
+                        ) {
+                            Some(bitmap) => ui
+                                .button("⌄")
+                                .ghost()
+                                .icon(&bitmap)
+                                .icon_only()
+                                .disabled(!ready)
+                                .tooltip(f.local_file.to_owned())
+                                .response(),
+                            None => ui.button("⌄").ghost().disabled(!ready).response(),
+                        },
+                    );
+                });
+                let chev_resp = chev_resp.expect("split chevron always built");
                 ui.dropdown_menu(&chev_resp).children(|ui| {
                     if ui.menu_item(f.local_file).disabled(!ready).clicked() {
                         ui.show_file_dialog(
@@ -1654,6 +1690,21 @@ mod tests {
             h.find(Role::MenuItem, clashlite::i18n::t().files.qr_clipboard)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn extensions_entry_opens_overlay_without_leaving_library() {
+        let mut h = harness_with_card();
+        h.click(Role::Button, clashlite::i18n::t().studio.enhance_global);
+        assert!(h.app.drafts.dialog_open("feature-enhance"));
+        assert_eq!(h.app.page, clashlite::preferences::Page::Files);
+        // The overlay renders the enhance editor (新建扩展 action).
+        let new_extension = clashlite::i18n::feature_tr(
+            clashlite::i18n::feature_locales::ENHANCE,
+            "enhance.v4.new_extension",
+        )
+        .unwrap_or("");
+        assert!(h.find(Role::Button, new_extension).is_some());
     }
 
     #[test]

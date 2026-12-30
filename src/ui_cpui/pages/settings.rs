@@ -1537,7 +1537,9 @@ fn startup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32
                 };
                 set_store(app, "settings:login_state", initial);
             }
-            let login_known = !get_store(app, "settings:login_state").is_empty();
+            // NSH disables this while its launch-at-login query is pending
+            // (Signal::None), which is permanent in preview rendering.
+            let login_known = !app.preview && !get_store(app, "settings:login_state").is_empty();
             let mut login_on = get_store(app, "settings:login_state") == "1";
             if c::b4_toggle(ui, pal, sys.login, None, &mut login_on, login_known) {
                 if set_login(login_on) {
@@ -2935,7 +2937,16 @@ fn geo_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                 .cloned()
                 .collect();
             c::b4_row(ui, pal, "GeoSite & GeoIP", Some(g.hint), |ui| {
-                subtle(ui, pal, &status);
+                // Top-right single line, never wrapped/truncated (NSH):
+                // reserve the full text width so the hint column cannot
+                // squeeze it into an ellipsis.
+                ui.container(Style::row().w(92.0).items_center().justify_end())
+                    .children(|ui| {
+                        ui.text(status.clone())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted)
+                            .truncate();
+                    });
             });
             c::b4_row(ui, pal, g.schedule, None, |ui| {
                 let days = [0u8, 1, 7, 30];
