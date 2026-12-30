@@ -263,7 +263,7 @@ fn sleeping_cat_svg(is_dark: bool) -> String {
 // NSH hero map, drawn as dots on a CPUI canvas.
 const WORLD_W: usize = 96;
 const WORLD_H: usize = 48;
-const WORLD_MASK: [&str; WORLD_H] = [
+pub(crate) const WORLD_MASK: [&str; WORLD_H] = [
     "................................................................................................",
     "..................................########......................................................",
     "....................####........###########.....................................................",
@@ -581,15 +581,18 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     // Header row: page title + card-editor toggle (NSH has no start/stop here).
     ui.container(Style::row().w(Sizing::FILL).items_center().gap(8.0))
         .children(|ui| {
-            ui.heading(strings.pages.home.to_owned());
+            c::page_title(ui, pal, strings.pages.home);
             ui.spacer();
             let editor_open = with_home(|state| state.editor_open);
-            if ui
-                .button(strings.shell.edit_cards.to_owned())
-                .ghost()
-                .aria_label(strings.shell.edit_cards.to_owned())
-                .clicked()
-            {
+            if c::ghost_icon_action(
+                ui,
+                pal,
+                &mut app.assets,
+                "sliders-horizontal",
+                include_str!("../../../assets/ui/sliders-horizontal.svg"),
+                strings.shell.edit_cards,
+                true,
+            ) {
                 with_home(|state| {
                     state.editor_open = !state.editor_open;
                     state.dashboard_draft = if state.editor_open {
@@ -720,33 +723,63 @@ fn empty_jump_card(
     show_proxy_warn: bool,
 ) {
     let strings = clashlite::i18n::t();
+    // NSH `empty_subscription_jump_card`: 112px tinted hero, whole-card
+    // button to Subscriptions, accent import prompt with arrow, cat right.
     let jump_bg = if pal.dark {
         Color::hex(0x242e3e)
     } else {
         Color::hex(0xedf2f9)
     };
-    c::card_tinted(ui, pal, jump_bg, pal.edge, |ui| {
-        ui.container(Style::row().w(Sizing::FILL).items_center().gap(16.0))
+    let jump_hover = if pal.dark {
+        Color::hex(0x2a364a)
+    } else {
+        Color::hex(0xe4edf8)
+    };
+    let mut clicked = false;
+    c::hover_look(
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .h(112.0)
+                .px(24.0)
+                .rounded(tokens::CARD_RADIUS)
+                .bg(jump_bg)
+                .items_center()
+                .justify_between()
+                .gap(16.0),
+        ),
+        jump_hover,
+        Some(tokens::PRESSED_OPACITY),
+    )
+    .children(|ui| {
+        ui.container(Style::column().fill().gap(12.0))
             .children(|ui| {
-                ui.container(Style::column().fill().gap(12.0))
-                    .children(|ui| {
-                        ui.text(strings.groups.empty_title.to_owned())
-                            .text_size(tokens::TEXT_TITLE)
-                            .font_semibold()
-                            .text_color(pal.ink);
-                        if ui
-                            .button(strings.common.import_subscription.to_owned())
-                            .ghost()
-                            .aria_label(strings.common.import_subscription.to_owned())
-                            .clicked()
-                        {
-                            app.navigate(Page::Files);
-                        }
-                    });
-                let svg = sleeping_cat_svg(pal.dark);
-                c::svg_icon(ui, &mut app.assets, "home-cat", &svg, 160, None);
+                ui.text(strings.groups.empty_title.to_owned())
+                    .text_size(tokens::TEXT_TITLE)
+                    .font_semibold()
+                    .text_color(pal.ink);
+                ui.row().gap(6.0).items_center().children(|ui| {
+                    ui.text(strings.common.import_subscription.to_owned())
+                        .text_size(tokens::TEXT_BODY)
+                        .font_medium()
+                        .text_color(pal.accent);
+                    if let Some(bitmap) = app.assets.bitmap(
+                        "arrow-right",
+                        include_str!("../../../assets/ui/arrow-right.svg"),
+                        30,
+                        Some(pal.accent),
+                    ) {
+                        ui.image(&bitmap).size(15.0, 15.0).alt("›".to_owned());
+                    }
+                });
             });
+        let svg = sleeping_cat_svg(pal.dark);
+        c::svg_icon(ui, &mut app.assets, "home-cat", &svg, 178, None);
+        clicked = c::overlay_click(ui, strings.common.import_subscription, true);
     });
+    if clicked {
+        app.navigate(Page::Files);
+    }
     if show_proxy_warn {
         use clashlite::network::ProxyOwner;
         let (label, endpoint) = match s.system_proxy.as_ref() {
@@ -1037,7 +1070,7 @@ fn hero(
             }
         }
         ui.spacer();
-        mode_bar(ui, pal, s, running);
+        mode_bar(ui, app, pal, s, running);
     });
 
     if s.restart_exhausted {
@@ -1060,18 +1093,49 @@ fn hero(
 fn region_label(code: &str) -> Option<&'static str> {
     // Region names matching the shared region data (data, not UI copy).
     Some(match code {
-        "CN" => "中国",     // l10n: data
-        "HK" => "中国香港", // l10n: data
-        "TW" => "台湾",     // l10n: data
-        "JP" => "日本",     // l10n: data
-        "KR" => "韩国",     // l10n: data
-        "SG" => "新加坡",   // l10n: data
-        "MY" => "马来西亚", // l10n: data
-        "TH" => "泰国",     // l10n: data
-        "US" => "美国",     // l10n: data
-        "GB" => "英国",     // l10n: data
+        "CN" => "中国",       // l10n: data
+        "HK" => "中国香港",   // l10n: data
+        "TW" => "台湾",       // l10n: data
+        "JP" => "日本",       // l10n: data
+        "KR" => "韩国",       // l10n: data
+        "SG" => "新加坡",     // l10n: data
+        "MY" => "马来西亚",   // l10n: data
+        "TH" => "泰国",       // l10n: data
+        "VN" => "越南",       // l10n: data
+        "PH" => "菲律宾",     // l10n: data
+        "ID" => "印度尼西亚", // l10n: data
+        "IN" => "印度",       // l10n: data
+        "AE" => "阿联酋",     // l10n: data
+        "TR" => "土耳其",     // l10n: data
+        "GB" => "英国",       // l10n: data
+        "DE" => "德国",       // l10n: data
+        "FR" => "法国",       // l10n: data
+        "NL" => "荷兰",       // l10n: data
+        "SE" => "瑞典",       // l10n: data
+        "CH" => "瑞士",       // l10n: data
+        "RU" => "俄罗斯",     // l10n: data
+        "US" => "美国",       // l10n: data
+        "CA" => "加拿大",     // l10n: data
+        "AU" => "澳大利亚",   // l10n: data
         _ => return None,
     })
+}
+
+const WORLD_LAT_MAX: f32 = 80.0;
+const WORLD_LAT_MIN: f32 = -60.0;
+/// NSH regional map viewport (`region_map::MAP_W`/`MAP_H`).
+const MAP_W: f32 = 240.0;
+const MAP_H: f32 = 108.0;
+
+fn is_land(lon: f32, lat: f32) -> bool {
+    if !(WORLD_LAT_MIN..=WORLD_LAT_MAX).contains(&lat) {
+        return false;
+    }
+    let wrapped = ((lon + 180.0).rem_euclid(360.0)) / 360.0;
+    let col = ((wrapped * WORLD_W as f32).floor() as usize).min(WORLD_W - 1);
+    let row_f = (WORLD_LAT_MAX - lat) / (WORLD_LAT_MAX - WORLD_LAT_MIN) * WORLD_H as f32;
+    let row = (row_f.floor().max(0.0) as usize).min(WORLD_H - 1);
+    WORLD_MASK[row].as_bytes().get(col) == Some(&b'#')
 }
 
 fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
@@ -1080,11 +1144,89 @@ fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
             .find(|(c, _, _)| c.eq_ignore_ascii_case(code))
             .map(|(_, lon, lat)| (*lon, *lat))
     });
-    let dot = pal.muted.alpha(0.55);
     let accent = pal.accent;
-    // Region name sits right of the pin (NSH), not under the map.
     let label = pin_code.and_then(region_label);
-    let pin_xy = pin.map(|(lon, lat)| ((lon + 180.0) / 360.0 * 168.0, (80.0 - lat) / 140.0 * 84.0));
+    if let Some((lon, lat)) = pin {
+        // NSH `region_map_view`: zoomed regional dot crop (86°×42°) centered
+        // on the hub, fading at the edges, glowing pin, label right of pin.
+        let span_lon = 86.0_f32;
+        let span_lat = 42.0_f32;
+        let lon_min = lon - span_lon * 0.48;
+        let lat_max = (lat + span_lat * 0.60).clamp(WORLD_LAT_MIN + span_lat, WORLD_LAT_MAX);
+        let pin_x = ((lon - lon_min) / span_lon * MAP_W).clamp(24.0, MAP_W - 72.0);
+        let pin_y = ((lat_max - lat) / span_lat * MAP_H).clamp(18.0, MAP_H - 18.0);
+        let ring = if pal.dark {
+            Color::hex(0x1d1f23)
+        } else {
+            Color::hex(0xffffff)
+        };
+        ui.container(Style::default().w(MAP_W).h(MAP_H))
+            .children(|ui| {
+                ui.canvas(MAP_W, MAP_H).paint(move |p| {
+                    let (w, h) = p.size();
+                    if w <= 0.0 || h <= 0.0 {
+                        return;
+                    }
+                    let step = 5.5_f32;
+                    let cols = (w / step).floor() as usize;
+                    let rows = (h / step).floor() as usize;
+                    for r in 0..rows {
+                        let y = (r as f32 + 0.5) * step;
+                        let v = y / h;
+                        let fade_y = (v / 0.14).min(1.0).min(((1.0 - v) / 0.14).min(1.0));
+                        let plat = lat_max - v * span_lat;
+                        for cix in 0..cols {
+                            let x = (cix as f32 + 0.5) * step;
+                            let u = x / w;
+                            let fade_x = ((u - 0.04) / 0.34).clamp(0.0, 1.0)
+                                * (((1.0 - u) / 0.08).clamp(0.0, 1.0));
+                            if fade_x <= 0.04 {
+                                continue;
+                            }
+                            let plon = lon_min + u * span_lon;
+                            if !is_land(plon, plat) {
+                                continue;
+                            }
+                            let alpha = (0.44 * fade_x * fade_y).clamp(0.04, 0.46);
+                            p.rounded(
+                                Rect::new(x - 1.4, y - 1.4, 2.8, 2.8),
+                                1.4,
+                                accent.alpha(alpha),
+                            );
+                        }
+                    }
+                    for (radius, color) in [
+                        (17.0_f32, accent.alpha(0.11)),
+                        (9.5, accent.alpha(0.22)),
+                        (5.2, ring),
+                        (3.6, accent),
+                    ] {
+                        p.rounded(
+                            Rect::new(pin_x - radius, pin_y - radius, radius * 2.0, radius * 2.0),
+                            radius,
+                            color,
+                        );
+                    }
+                });
+                if let Some(name) = label {
+                    ui.container(
+                        Style::default()
+                            .absolute()
+                            .left(pin_x + 12.0)
+                            .top((pin_y - 9.0).max(4.0)),
+                    )
+                    .children(|ui| {
+                        ui.text(name.to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .font_semibold()
+                            .text_color(accent);
+                    });
+                }
+            });
+        return;
+    }
+    // No pin: plain whole-world dot view (NSH `world_view`, 168×84).
+    let dot = pal.muted.alpha(0.55);
     ui.container(Style::default().w(168.0).h(84.0))
         .children(|ui| {
             ui.canvas(168.0, 84.0).paint(move |p| {
@@ -1105,50 +1247,45 @@ fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
                         p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, dot);
                     }
                 }
-                if let Some((lon, lat)) = pin {
-                    let x = (lon + 180.0) / 360.0 * w;
-                    let y = (80.0 - lat) / 140.0 * h;
-                    // Halo rings around the core dot (NSH map pin).
-                    p.rounded(
-                        Rect::new(x - 8.0, y - 8.0, 16.0, 16.0),
-                        8.0,
-                        accent.alpha(0.16),
-                    );
-                    p.rounded(
-                        Rect::new(x - 5.0, y - 5.0, 10.0, 10.0),
-                        5.0,
-                        accent.alpha(0.28),
-                    );
-                    p.rounded(Rect::new(x - 2.6, y - 2.6, 5.2, 5.2), 2.6, accent);
-                }
             });
-            if let (Some(name), Some((px, py))) = (label, pin_xy) {
-                // Clamp so the label stays inside the map at the right edge.
-                let est_w = name.chars().count() as f32 * 12.0 + 4.0;
-                let lx = (px + 10.0).min((168.0 - est_w).max(0.0));
-                ui.container(
-                    Style::default()
-                        .absolute()
-                        .left(lx)
-                        .top((py - 7.0).max(0.0)),
-                )
-                .children(|ui| {
-                    ui.text(name.to_owned())
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.muted);
-                });
-            }
         });
 }
 
-fn mode_bar(ui: &mut Ui<'_>, pal: &Palette, s: &Status, running: bool) {
+fn mode_bar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status, running: bool) {
     use clashlite::proxy::ProxyMode;
     let mut idx = ProxyMode::ALL
         .iter()
         .position(|m| *m == s.mode)
         .unwrap_or(0);
-    let items: Vec<&str> = ProxyMode::ALL.iter().map(|m| m.label()).collect();
-    if c::segmented_bar(ui, pal, clashlite::i18n::t().mode.title, &mut idx, &items) && running {
+    // NSH `mode_bar_wide`: Rule = route glyph, Global = wifi glyph (the
+    // Proxy page glyph), Direct = arrow-right; 36px hero pill, equal stops.
+    let items: [(&str, Option<(&str, &str)>); 3] = [
+        (
+            ProxyMode::Rule.label(),
+            Some(("route", include_str!("../../../assets/ui/route.svg"))),
+        ),
+        (
+            ProxyMode::Global.label(),
+            Some(("wifi", include_str!("../../../assets/ui/wifi.svg"))),
+        ),
+        (
+            ProxyMode::Direct.label(),
+            Some((
+                "arrow-right",
+                include_str!("../../../assets/ui/arrow-right.svg"),
+            )),
+        ),
+    ];
+    if c::segmented_bar_icons(
+        ui,
+        pal,
+        &mut app.assets,
+        clashlite::i18n::t().mode.title,
+        &mut idx,
+        &items,
+        36.0,
+    ) && running
+    {
         clashlite::session::send(Message::Proxy(clashlite::proxy::Request::Mode(
             ProxyMode::ALL[idx],
         )));
@@ -1550,12 +1687,33 @@ fn traffic_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
         .gap(12.0)
         .items_center()
         .children(|ui| {
-            if ui
-                .button(format!("{} ›", d.traffic))
-                .ghost()
-                .aria_label(d.traffic.to_owned())
-                .clicked()
-            {
+            // NSH `title_link`: TEXT_TITLE SemiBold ink + muted chevron.
+            let mut clicked = false;
+            c::hover_fill_look(
+                ui.container(
+                    Style::row()
+                        .items_center()
+                        .gap(4.0)
+                        .h(28.0)
+                        .px(4.0)
+                        .ml(-4.0)
+                        .rounded(tokens::CONTROL_RADIUS),
+                ),
+                pal,
+            )
+            .children(|ui| {
+                c::card_title(ui, pal, d.traffic);
+                if let Some(bitmap) = app.assets.bitmap(
+                    "chevron-right",
+                    include_str!("../../../assets/ui/chevron-right.svg"),
+                    26,
+                    Some(pal.muted),
+                ) {
+                    ui.image(&bitmap).size(13.0, 13.0).alt("›".to_owned());
+                }
+                clicked = c::overlay_click(ui, d.traffic, true);
+            });
+            if clicked {
                 with_home(|state| state.history = true);
             }
             ui.spacer();
@@ -1582,13 +1740,14 @@ fn traffic_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
             .children(|ui| {
                 live_metric(
                     ui,
+                    app,
                     pal,
-                    "↓",
+                    true,
                     d.live_down,
                     rate.map(|r| r.down),
                     pal.primary_fill,
                 );
-                live_metric(ui, pal, "↑", d.live_up, rate.map(|r| r.up), pal.mint);
+                live_metric(ui, app, pal, false, d.live_up, rate.map(|r| r.up), pal.mint);
             });
         // Chart + axis.
         ui.container(Style::column().fill().gap(8.0))
@@ -1615,25 +1774,50 @@ fn traffic_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
         .justify_between()
         .flex_wrap()
         .children(|ui| {
-            period_inline(ui, pal, d.today, known.then_some(summary.today));
-            period_inline(ui, pal, d.month, known.then_some(summary.month));
+            period_inline(ui, app, pal, d.today, known.then_some(summary.today));
+            period_inline(ui, app, pal, d.month, known.then_some(summary.month));
         });
-    let _ = app;
+}
+
+fn metric_arrow(ui: &mut Ui<'_>, app: &mut CpuiApp, down: bool, color: Color) {
+    // NSH live/period arrows: chevron-down (download) / arrow-up (upload)
+    // SVG glyphs at 12px in the series color.
+    let (key, svg) = if down {
+        (
+            "chevron-down",
+            include_str!("../../../assets/ui/chevron-down.svg"),
+        )
+    } else {
+        ("arrow-up", include_str!("../../../assets/ui/arrow-up.svg"))
+    };
+    match app.assets.bitmap(key, svg, 24, Some(color)) {
+        Some(bitmap) => {
+            ui.image(&bitmap).size(12.0, 12.0).alt(if down {
+                "↓".to_owned()
+            } else {
+                "↑".to_owned()
+            });
+        }
+        None => {
+            ui.text(if down { "↓" } else { "↑" }.to_owned())
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(color);
+        }
+    }
 }
 
 fn live_metric(
     ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
     pal: &Palette,
-    arrow: &str,
+    down: bool,
     label: &str,
     value: Option<u64>,
     color: Color,
 ) {
     ui.column().gap(2.0).children(|ui| {
         ui.row().gap(4.0).items_center().children(|ui| {
-            ui.text(arrow.to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(color);
+            metric_arrow(ui, app, down, color);
             ui.text(label.to_owned())
                 .text_size(tokens::TEXT_CAPTION)
                 .font_medium()
@@ -1656,24 +1840,36 @@ fn live_metric(
     });
 }
 
-fn period_metric(ui: &mut Ui<'_>, pal: &Palette, arrow: &str, color: Color, value: Option<u64>) {
+#[allow(clippy::too_many_arguments)]
+fn period_metric(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    down: bool,
+    color: Color,
+    value: Option<u64>,
+) {
     ui.row().gap(4.0).items_center().children(|ui| {
-        ui.text(arrow.to_owned())
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(color);
+        metric_arrow(ui, app, down, color);
         ui.text(value.map_or_else(|| "—".to_owned(), bytes_fmt))
             .text_size(tokens::TEXT_SMALL)
             .text_color(if value.is_some() { pal.ink } else { pal.muted });
     });
 }
 
-fn period_inline(ui: &mut Ui<'_>, pal: &Palette, label: &str, totals: Option<(u64, u64)>) {
+fn period_inline(
+    ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
+    pal: &Palette,
+    label: &str,
+    totals: Option<(u64, u64)>,
+) {
     ui.row().gap(12.0).items_center().children(|ui| {
         ui.text(format!("{label} ›"))
             .text_size(tokens::TEXT_CAPTION)
             .text_color(pal.muted);
-        period_metric(ui, pal, "↓", pal.primary_fill, totals.map(|t| t.0));
-        period_metric(ui, pal, "↑", pal.mint, totals.map(|t| t.1));
+        period_metric(ui, app, pal, true, pal.primary_fill, totals.map(|t| t.0));
+        period_metric(ui, app, pal, false, pal.mint, totals.map(|t| t.1));
     });
 }
 
@@ -1937,10 +2133,7 @@ fn ip_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
         with_home(|state| (state.ip_result.clone(), state.ip_busy, state.ip_masked));
     let has_ip = matches!(result, Some(Ok(_)));
     ui.row().gap(8.0).items_center().children(|ui| {
-        ui.text(strings.dashboard.ip.to_owned())
-            .text_size(tokens::TEXT_TITLE)
-            .font_semibold()
-            .text_color(pal.ink);
+        c::card_title(ui, pal, strings.dashboard.ip);
         if route == Some(Route::Local) {
             ui.text(it.local.to_owned())
                 .text_size(tokens::TEXT_SMALL)
@@ -2235,12 +2428,33 @@ fn subscription_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Stat
 
 fn groups_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status, running: bool) {
     let d = &clashlite::i18n::t().dashboard;
-    if ui
-        .button(d.groups.to_owned())
-        .ghost()
-        .aria_label(d.groups.to_owned())
-        .clicked()
-    {
+    // NSH `title_link`: TEXT_TITLE SemiBold ink + muted chevron to Proxy.
+    let mut clicked = false;
+    c::hover_fill_look(
+        ui.container(
+            Style::row()
+                .items_center()
+                .gap(4.0)
+                .h(28.0)
+                .px(4.0)
+                .ml(-4.0)
+                .rounded(tokens::CONTROL_RADIUS),
+        ),
+        pal,
+    )
+    .children(|ui| {
+        c::card_title(ui, pal, d.groups);
+        if let Some(bitmap) = app.assets.bitmap(
+            "chevron-right",
+            include_str!("../../../assets/ui/chevron-right.svg"),
+            26,
+            Some(pal.muted),
+        ) {
+            ui.image(&bitmap).size(13.0, 13.0).alt("›".to_owned());
+        }
+        clicked = c::overlay_click(ui, d.groups, true);
+    });
+    if clicked {
         app.navigate(Page::Proxy);
     }
     let snapshot = if running {

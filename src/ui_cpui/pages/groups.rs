@@ -16,7 +16,7 @@ use crate::ui_shared::tokens;
 use clashlite::preferences::{Change, Page};
 use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
 use clashlite::service::{Message, Phase, Status};
-use cpui::{Color, Response, Sizing, Style, Ui};
+use cpui::{Color, FillRule, Path, Rect, Response, Sizing, StrokeStyle, Style, Ui};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -552,7 +552,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let mode = if running { s.mode } else { snapshot.mode };
 
     if s.yaml.is_empty() {
-        ui.heading(strings.pages.proxy.to_owned());
+        c::page_title(ui, pal, strings.pages.proxy);
         no_subscription(ui, app, pal);
         return;
     }
@@ -575,15 +575,16 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .gap(8.0)
         .items_center()
         .children(|ui| {
-            ui.heading(strings.groups.title.to_owned());
+            c::page_title(ui, pal, strings.groups.title);
             ui.spacer();
+            // NSH `header_tool_button(LINK/LAYERS)` = `chip_action` pills.
             if header_pill(
                 ui,
                 app,
                 pal,
                 &chains_label,
-                "split",
-                include_str!("../../../assets/ui/split.svg"),
+                "link",
+                include_str!("../../../assets/ui/link.svg"),
             ) {
                 app.drafts.open_dialog("custom");
             }
@@ -601,12 +602,33 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 .iter()
                 .position(|m| *m == mode)
                 .unwrap_or(0);
-            let mode_items: Vec<&str> = clashlite::proxy::ProxyMode::ALL
-                .iter()
-                .map(|m| m.label())
-                .collect();
-            if c::segmented_bar(ui, pal, strings.mode.title, &mut mode_idx, &mode_items)
-                && running
+            // NSH `mode_tabs_reactive`: route / earth / arrow-right at 32px.
+            let mode_items: [(&str, Option<(&str, &str)>); 3] = [
+                (
+                    ProxyMode::Rule.label(),
+                    Some(("route", include_str!("../../../assets/ui/route.svg"))),
+                ),
+                (
+                    ProxyMode::Global.label(),
+                    Some(("earth", include_str!("../../../assets/ui/earth.svg"))),
+                ),
+                (
+                    ProxyMode::Direct.label(),
+                    Some((
+                        "arrow-right",
+                        include_str!("../../../assets/ui/arrow-right.svg"),
+                    )),
+                ),
+            ];
+            if c::segmented_bar_icons(
+                ui,
+                pal,
+                &mut app.assets,
+                strings.mode.title,
+                &mut mode_idx,
+                &mode_items,
+                32.0,
+            ) && running
                 && let Some(next) = clashlite::proxy::ProxyMode::ALL.get(mode_idx)
             {
                 clashlite::session::send(Message::Proxy(Request::Mode(*next)));
@@ -739,22 +761,163 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     detail_dialog(ui, app, pal, &s, &snapshot, running);
 }
 
+fn cubic(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    let a = u * u * u;
+    let b = 3.0 * u * u * t;
+    let c = 3.0 * u * t * t;
+    let d = t * t * t;
+    (
+        a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0,
+        a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1,
+    )
+}
+
 fn no_subscription(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
+    // NSH `no_subscription`: centered world dot-map (384×192) with dashed
+    // flight trail + paper plane, title, accent import button with chevron.
+    let (dots, trail, plane_c, fold, light) = if pal.dark {
+        (
+            Color::hex(0x424d5e),
+            Color::hex(0x739ac6),
+            Color::hex(0x499fff),
+            Color::hex(0x2371c6),
+            Color::hex(0xc6e2ff),
+        )
+    } else {
+        (
+            Color::hex(0xc7d2df),
+            Color::hex(0x7d9fc8),
+            Color::hex(0x2286f3),
+            Color::hex(0x084aa9),
+            Color::hex(0x89c3ff),
+        )
+    };
+    let surface = pal.backdrop;
     ui.container(
         Style::column()
             .w(Sizing::FILL)
             .items_center()
             .pt(72.0)
-            .pb(48.0)
-            .gap(12.0),
+            .pb(48.0),
     )
     .children(|ui| {
+        ui.canvas(384.0, 192.0).paint(move |p| {
+            let (w, h) = p.size();
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            for (row, line) in super::home::WORLD_MASK.iter().enumerate() {
+                let y = row as f32 * 4.0 + 2.0;
+                for (col, byte) in line.bytes().enumerate() {
+                    if byte == b'#' {
+                        let x = col as f32 * 4.0 + 2.0;
+                        p.rounded(Rect::new(x - 1.15, y - 1.15, 2.3, 2.3), 1.15, dots);
+                    }
+                }
+            }
+            // Dashed trail (NSH `world_empty_map_svg` path), sampled.
+            let segs = [
+                ((74.0, 104.0), (105.0, 78.0), (169.0, 74.0), (172.0, 106.0)),
+                (
+                    (172.0, 106.0),
+                    (175.0, 137.0),
+                    (122.0, 129.0),
+                    (145.0, 97.0),
+                ),
+                ((145.0, 97.0), (168.0, 65.0), (222.0, 64.0), (237.0, 70.0)),
+            ];
+            let mut prev: Option<(f32, f32)> = None;
+            let mut idx = 0usize;
+            for (p0, p1, p2, p3) in segs {
+                for i in 0..=24 {
+                    let pt = cubic(p0, p1, p2, p3, i as f32 / 24.0);
+                    if let Some(pr) = prev
+                        && idx % 2 == 0
+                    {
+                        p.line(pr, pt, 1.55, trail);
+                    }
+                    prev = Some(pt);
+                    idx += 1;
+                }
+            }
+            p.rounded(Rect::new(70.0, 100.0, 8.0, 8.0), 4.0, trail);
+            p.rounded(Rect::new(72.0, 102.0, 4.0, 4.0), 2.0, trail);
+            // Paper plane (NSH `world_empty_plane_svg` polygons).
+            let polys: [(&[(f32, f32)], Color); 5] = [
+                (
+                    &[
+                        (224.0, 61.0),
+                        (277.0, 43.0),
+                        (256.0, 94.0),
+                        (245.0, 78.0),
+                        (235.0, 85.0),
+                        (236.0, 71.0),
+                    ],
+                    plane_c,
+                ),
+                (
+                    &[(224.0, 61.0), (277.0, 43.0), (256.0, 94.0), (240.0, 74.0)],
+                    plane_c,
+                ),
+                (&[(224.0, 61.0), (277.0, 43.0), (237.0, 71.0)], light),
+                (
+                    &[(237.0, 71.0), (277.0, 43.0), (244.0, 76.0), (235.0, 85.0)],
+                    fold,
+                ),
+                (&[(235.0, 85.0), (244.0, 76.0), (247.0, 80.0)], plane_c),
+            ];
+            for (pts, color) in polys {
+                let mut path = Path::new();
+                if let Some(&(x0, y0)) = pts.first() {
+                    path.move_to(x0, y0);
+                    for &(x, y) in &pts[1..] {
+                        path.line_to(x, y);
+                    }
+                    path.close();
+                }
+                p.fill_path(&path, FillRule::NonZero, color);
+                if pts.len() == 6 {
+                    p.stroke_path(&path, StrokeStyle::new(5.0), surface);
+                }
+            }
+        });
         ui.text(strings.groups.empty_title.to_owned())
             .text_size(tokens::TEXT_TITLE)
             .font_semibold()
             .text_color(pal.ink);
-        if c::primary_action(ui, strings.common.import_subscription, true) {
+        let mut clicked = false;
+        c::hover_look(
+            ui.container(
+                Style::row()
+                    .mt(4.0)
+                    .px(12.0)
+                    .py(8.0)
+                    .gap(4.0)
+                    .rounded(tokens::CONTROL_RADIUS)
+                    .items_center()
+                    .justify_center(),
+            ),
+            pal.accent.alpha(16.0 / 255.0),
+            Some(tokens::PRESSED_OPACITY),
+        )
+        .children(|ui| {
+            ui.text(strings.common.import_subscription.to_owned())
+                .text_size(tokens::TEXT_BODY)
+                .font_medium()
+                .text_color(pal.accent);
+            if let Some(bitmap) = app.assets.bitmap(
+                "chevron-right",
+                include_str!("../../../assets/ui/chevron-right.svg"),
+                30,
+                Some(pal.accent),
+            ) {
+                ui.image(&bitmap).size(15.0, 15.0).alt("›".to_owned());
+            }
+            clicked = c::overlay_click(ui, strings.common.import_subscription, true);
+        });
+        if clicked {
             app.navigate(Page::Files);
         }
     });
@@ -885,7 +1048,9 @@ fn keycap_icon(g: &Group) -> &'static str {
     include_str!("../../../assets/ui/select-cursor.svg")
 }
 
-/// Pill header button with a leading SVG icon (chains / custom groups).
+/// 999px pill header button with a leading SVG icon (NSH `chip_action`:
+/// 28px tall, 12px side padding, `control` fill, 1px `edge` border, 14px
+/// icon, TEXT_SMALL Medium muted label), for chains / custom groups.
 fn header_pill(
     ui: &mut Ui<'_>,
     app: &mut CpuiApp,
@@ -894,15 +1059,33 @@ fn header_pill(
     key: &str,
     svg: &str,
 ) -> bool {
-    match app.assets.bitmap(key, svg, 32, Some(pal.muted)) {
-        Some(bitmap) => ui
-            .button(label.to_owned())
-            .outline()
-            .icon(&bitmap)
-            .aria_label(label.to_owned())
-            .clicked(),
-        None => c::action(ui, label, true),
-    }
+    let bitmap = app.assets.bitmap(key, svg, 28, Some(pal.muted));
+    let mut clicked = false;
+    c::hover_fill_look(
+        ui.container(
+            Style::row()
+                .h(28.0)
+                .px(12.0)
+                .gap(4.0)
+                .rounded(tokens::PILL_RADIUS)
+                .bg(pal.control)
+                .border(1.0, pal.edge)
+                .items_center()
+                .justify_center(),
+        ),
+        pal,
+    )
+    .children(|ui| {
+        if let Some(bitmap) = &bitmap {
+            ui.image(bitmap).size(14.0, 14.0).alt(label.to_owned());
+        }
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .font_medium()
+            .text_color(pal.muted);
+        clicked = c::overlay_click(ui, label, true);
+    });
+    clicked
 }
 
 /// Icon-only SVG button (NSH toolset buttons); `boxed` adds the bordered
@@ -917,9 +1100,14 @@ fn svg_icon_button(
     label: &str,
     enabled: bool,
     selected: bool,
+    accent_idle: bool,
     boxed: bool,
 ) -> bool {
-    let tint = if selected { pal.accent } else { pal.muted };
+    let tint = if selected || accent_idle {
+        pal.accent
+    } else {
+        pal.muted
+    };
     let Some(bitmap) = app.assets.bitmap(key, svg, 32, Some(tint)) else {
         return false;
     };
@@ -1012,6 +1200,18 @@ fn group_keycap(
         c::hover_fill_look(container, pal)
     };
     container.children(|ui| {
+        // NSH keycap top-left micro indicator dash.
+        ui.container(
+            Style::default()
+                .absolute()
+                .left(9.0)
+                .top(7.0)
+                .w(11.0)
+                .h(2.0)
+                .rounded(3.0)
+                .bg(if chosen { pal.accent } else { pal.edge }),
+        )
+        .children(|_| {});
         if let Some(bitmap) = &icon {
             ui.image(bitmap).size(16.0, 16.0).alt(g.name.clone());
         }
@@ -1119,11 +1319,37 @@ fn group_board(
         .children(|ui| {
             let mut q = query.clone();
             let search_changed = {
+                // NSH search box: 32px framed surface row, search glyph
+                // inside the left border, unframed input filling the rest.
                 let mut changed = false;
-                ui.container(Style::row().w((content_width(ui, app) - 280.0).max(180.0)))
-                    .children(|ui| {
-                        changed = c::search_field(ui, pal, &mut q, gt.search_nodes_proto);
-                    });
+                let search_icon = app.assets.bitmap(
+                    "search",
+                    include_str!("../../../assets/ui/search.svg"),
+                    30,
+                    Some(pal.muted),
+                );
+                ui.container(
+                    Style::row()
+                        .w((content_width(ui, app) - 280.0).max(180.0))
+                        .h(32.0)
+                        .px(12.0)
+                        .gap(8.0)
+                        .items_center()
+                        .rounded(tokens::CONTROL_RADIUS)
+                        .bg(pal.surface)
+                        .border(1.0, pal.edge),
+                )
+                .children(|ui| {
+                    if let Some(bitmap) = &search_icon {
+                        ui.image(bitmap).size(15.0, 15.0).alt("🔍".to_owned());
+                    }
+                    changed = ui
+                        .text_input(&mut q)
+                        .placeholder(gt.search_nodes_proto.to_owned())
+                        .w(Sizing::FILL)
+                        .unframed()
+                        .changed();
+                });
                 changed
             };
             if search_changed {
@@ -1164,6 +1390,7 @@ fn group_board(
                 gt.only_favorites,
                 true,
                 only_fav,
+                false,
                 true,
             ) {
                 with_groups(|state| toggle_set(&mut state.only_favorites, &g_name));
@@ -1182,6 +1409,7 @@ fn group_board(
                 },
                 true,
                 by_delay,
+                false,
                 true,
             ) {
                 with_groups(|state| toggle_set(&mut state.sort_delay, &g_name));
@@ -1200,6 +1428,7 @@ fn group_board(
                 },
                 true,
                 hide,
+                false,
                 true,
             ) {
                 with_groups(|state| toggle_set(&mut state.hide_timeouts, &g_name));
@@ -1226,13 +1455,16 @@ fn group_board(
                 },
                 true,
                 list_view,
+                false,
                 true,
             ) {
                 let next = !list_view;
                 with_groups(|state| state.list_override = Some(next));
                 clashlite::session::send(Message::Set(Change::NodeListView(next)));
             }
-            // Separator + whole-group delay test.
+            // Separator + whole-group delay test (NSH: 1px, 18px tall divider).
+            ui.container(Style::column().w(1.0).h(18.0).bg(pal.edge))
+                .children(|_| {});
             let testing_this = s.delay_group.as_deref() == Some(g_name.as_str());
             let any_testing = s.delay_group.is_some() || s.delay_node.is_some();
             if testing_this {
@@ -1248,6 +1480,7 @@ fn group_board(
                 gt.test_delay,
                 can_test && !any_testing,
                 false,
+                true,
                 true,
             ) {
                 clashlite::session::send(Message::Proxy(Request::Delay(g_name.clone())));
@@ -1290,6 +1523,13 @@ fn group_board(
         cols * rows.max(2)
     };
     let more = members.len() > page_limit;
+    // A lone row (fewer members than natural columns) spans the full width:
+    // effective columns clamp to the member count so no empty slots remain.
+    let fit_cols = if list_view || members.is_empty() {
+        cols
+    } else {
+        cols.min(members.len())
+    };
     let chains: Arc<HashSet<String>> = Arc::new(chain_names(s));
 
     if members.is_empty() {
@@ -1310,7 +1550,7 @@ fn group_board(
         });
     } else if expanded {
         let names: Vec<String> = members.iter().map(|n| (*n).clone()).collect();
-        let row_count = names.len().div_ceil(cols);
+        let row_count = names.len().div_ceil(fit_cols);
         let list_height = (win_h - 420.0).clamp(240.0, 900.0);
         let ctx = NodeCtx {
             group_name: g_name.clone(),
@@ -1326,8 +1566,9 @@ fn group_board(
             .estimated_row_height(if list_view { 48.0 } else { 68.0 })
             .h(list_height)
             .show(|ui, row| {
-                let start = row * cols;
-                let Some(chunk) = names_ref.get(start..(start + cols).min(names_ref.len())) else {
+                let start = row * fit_cols;
+                let Some(chunk) = names_ref.get(start..(start + fit_cols).min(names_ref.len()))
+                else {
                     return;
                 };
                 if list_view {
@@ -1343,7 +1584,7 @@ fn group_board(
                                 node_card(ui, app_ref, pal, &ctx, n, running);
                             });
                         }
-                        for _ in chunk.len()..cols {
+                        for _ in chunk.len()..fit_cols {
                             ui.container(Style::column().fill()).children(|_| {});
                         }
                     });
@@ -1381,7 +1622,14 @@ fn group_board(
                         node_card(ui, app, pal, &ctx, n, running);
                     });
                 }
-                for _ in chunk.len()..cols {
+                // Single-row grids fill the width (no trailing empty slots);
+                // multi-row grids keep column alignment with fillers.
+                let fill_to = if members.len().min(page_limit) <= cols {
+                    chunk.len()
+                } else {
+                    cols
+                };
+                for _ in chunk.len()..fill_to {
                     ui.container(Style::column().fill()).children(|_| {});
                 }
             });
@@ -1416,23 +1664,24 @@ fn group_board(
                 } else {
                     group.now.clone()
                 };
-                let chip_label = match &flag {
-                    Some(flag) => format!("{flag} {shown}"),
-                    None => shown,
-                };
+                // NSH footer chip: 26px, 6px radius, selected fill, no
+                // border, accent Medium label (flag emoji separate).
                 ui.container(
                     Style::row()
-                        .h(28.0)
-                        .px(10.0)
+                        .h(26.0)
+                        .px(8.0)
+                        .gap(4.0)
                         .items_center()
-                        .rounded(tokens::PILL_RADIUS)
-                        .bg(pal.selected_fill)
-                        .border(1.0, pal.selected_edge),
+                        .rounded(tokens::CHIP_RADIUS)
+                        .bg(pal.selected_fill),
                 )
                 .children(|ui| {
-                    ui.text(chip_label)
+                    if let Some(flag) = &flag {
+                        ui.text(flag.clone()).text_size(tokens::TEXT_SMALL);
+                    }
+                    ui.text(shown.clone())
                         .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.ink)
+                        .text_color(pal.accent)
                         .font_medium();
                     if overlay_click(
                         ui,
@@ -1457,7 +1706,9 @@ fn content_width(ui: &Ui<'_>, app: &CpuiApp) -> f32 {
     } else {
         tokens::SIDEBAR_WIDTH
     };
-    (win_w - sidebar_w - 32.0).max(200.0)
+    // Shell content is capped at CONTENT_MAX_WIDTH inside 16px padding, so
+    // wider windows must not inflate the column count past visible width.
+    (win_w - sidebar_w - 32.0).clamp(200.0, tokens::CONTENT_MAX_WIDTH)
 }
 
 fn clear_filters(group_name: &str) {
@@ -1477,35 +1728,39 @@ fn region_chip_label(code: &str) -> String {
     format!("{} {}", flag_emoji(code), region_short_label(code))
 }
 
-/// Plain region chip (NSH region bar): selected gets the pale selected fill,
-/// unselected is bare muted text with no box.
+/// Plain region chip (NSH region bar): selected gets the pale selected fill
+/// with accent Medium text and no border; unselected is bare muted text.
 fn region_chip(ui: &mut Ui<'_>, pal: &Palette, label: &str, selected: bool) -> bool {
     let transparent = Color::hex(0x000000).alpha(0.0);
     let mut clicked = false;
-    ui.container(
+    let container = ui.container(
         Style::row()
             .h(26.0)
             .px(10.0)
             .items_center()
-            .rounded(tokens::PILL_RADIUS)
+            .rounded(tokens::CONTROL_RADIUS)
             .bg(if selected {
                 pal.selected_fill
             } else {
                 transparent
-            })
-            .border(
-                1.0,
-                if selected {
-                    pal.selected_edge
-                } else {
-                    transparent
-                },
-            ),
-    )
-    .children(|ui| {
-        ui.text(label.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(if selected { pal.ink } else { pal.muted });
+            }),
+    );
+    let container = if selected {
+        container
+    } else {
+        c::hover_fill_look(container, pal)
+    };
+    container.children(|ui| {
+        if selected {
+            ui.text(label.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.accent)
+                .font_medium();
+        } else {
+            ui.text(label.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.muted);
+        }
         clicked = overlay_click(ui, label, true);
     });
     clicked
@@ -1660,7 +1915,7 @@ fn node_card(
     let bg = if selected {
         pal.selected_fill
     } else {
-        pal.surface
+        pal.surface_alt
     };
     let border = if selected {
         pal.selected_edge
@@ -1689,6 +1944,18 @@ fn node_card(
         container
     };
     container.children(|ui| {
+        // NSH selected card: 3px accent bar inside the card's left edge.
+        if selected {
+            ui.container(
+                Style::default()
+                    .w(3.0)
+                    .h(30.0)
+                    .ml(3.0)
+                    .rounded(tokens::PILL_RADIUS)
+                    .bg(pal.accent),
+            )
+            .children(|_| {});
+        }
         ui.container(
             Style::column()
                 .fill()
@@ -1709,9 +1976,9 @@ fn node_card(
                     ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
                 }
                 ui.text(shown.to_owned())
-                    .text_size(tokens::TEXT_BODY)
+                    .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.ink)
-                    .font_medium();
+                    .font_semibold();
                 let resp = c::overlay_response(ui, shown, enabled, None);
                 if resp.clicked() && enabled {
                     clashlite::session::send(Message::Proxy(Request::Select(
@@ -1771,7 +2038,7 @@ fn node_row(
     let bg = if selected {
         pal.selected_fill
     } else {
-        pal.surface
+        pal.surface_alt
     };
     let border = if selected {
         pal.selected_edge
@@ -1827,9 +2094,9 @@ fn node_row(
                     ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
                 }
                 ui.text(shown.to_owned())
-                    .text_size(tokens::TEXT_BODY)
+                    .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.ink)
-                    .font_medium();
+                    .font_semibold();
                 let resp = c::overlay_response(ui, shown, enabled, None);
                 if resp.clicked() && enabled {
                     clashlite::session::send(Message::Proxy(Request::Select(
@@ -1875,6 +2142,7 @@ fn fav_button(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, ctx: &NodeCtx, 
         gt.favorite_toggle,
         true,
         is_fav,
+        false,
         false,
     ) {
         clashlite::session::send(Message::Proxy(Request::ToggleFavorite(n.to_owned())));
@@ -1956,6 +2224,9 @@ fn node_context_menu(
         }
         if ui.menu_item(gt.test_delay).disabled(!can_test).clicked() {
             clashlite::session::send(Message::Proxy(Request::NodeDelay(node_name.clone())));
+        }
+        if ui.menu_item(gt.favorite_toggle).clicked() {
+            clashlite::session::send(Message::Proxy(Request::ToggleFavorite(node_name.clone())));
         }
         ui.menu_separator();
         if ui.menu_item(gt.copy_node_name).clicked() {
