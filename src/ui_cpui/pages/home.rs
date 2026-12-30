@@ -12,7 +12,7 @@ use crate::ui_shared::tokens;
 use clashlite::commands;
 use clashlite::preferences::{Change, Dashboard, Page, ProxySwitchStyle};
 use clashlite::service::{Action, Message, Phase, Status};
-use cpui::{Color, FillRule, Path, Rect, Sizing, Style, Ui};
+use cpui::{Color, FillRule, LineCap, Path, Rect, Sizing, StrokeStyle, Style, Ui};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -883,12 +883,15 @@ fn hero(
                         }
                     });
                     match &active_node {
-                        Some((node_name, _flag, delay)) => {
+                        Some((node_name, flag, delay)) => {
                             let display = without_flag(node_name).to_owned();
                             let node_testing = s.delay_node.as_deref() == Some(node_name.as_str());
                             let can_test = running && !s.testing();
                             ui.container(Style::row().items_center().gap(8.0))
                                 .children(|ui| {
+                                    if let Some(flag) = flag {
+                                        ui.text(flag.clone()).text_size(tokens::TEXT_TITLE);
+                                    }
                                     ui.text(display.clone())
                                         .text_size(tokens::TEXT_PAGE)
                                         .text_color(pal.ink)
@@ -1109,12 +1112,6 @@ fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
                 p.rounded(Rect::new(x - 2.6, y - 2.6, 5.2, 5.2), 2.6, accent);
             }
         });
-        if let Some(code) = pin_code
-            && let Some(name) = region_label(code)
-        {
-            ui.text(name.to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.muted);
         }
     });
 }
@@ -1519,7 +1516,7 @@ fn traffic_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
         .items_center()
         .children(|ui| {
             if ui
-                .button(d.traffic.to_owned())
+                .button(format!("{} ›", d.traffic))
                 .ghost()
                 .aria_label(d.traffic.to_owned())
                 .clicked()
@@ -1637,7 +1634,7 @@ fn period_metric(ui: &mut Ui<'_>, pal: &Palette, arrow: &str, color: Color, valu
 
 fn period_inline(ui: &mut Ui<'_>, pal: &Palette, label: &str, totals: Option<(u64, u64)>) {
     ui.row().gap(12.0).items_center().children(|ui| {
-        ui.text(label.to_owned())
+        ui.text(format!("{label} ›"))
             .text_size(tokens::TEXT_CAPTION)
             .text_color(pal.muted);
         period_metric(ui, pal, "↓", pal.primary_fill, totals.map(|t| t.0));
@@ -1709,7 +1706,13 @@ fn traffic_chart(ui: &mut Ui<'_>, pal: &Palette, samples: &[(u64, u64)], secs: u
                 continue;
             }
             let (left, right) = (points[points.len() - 1].0, points[0].0);
+            // Catmull-Rom spline through the samples, expressed as cubic
+            // Beziers (c1 = p1 + (p2-p0)/6, c2 = p2 - (p3-p1)/6): the NSH
+            // chart is a smooth curve, not straight segments between
+            // one-second samples. Control points clamp inside the plot.
+            let clamp_y = |y: f32| y.clamp(0.0, bottom);
             let mut fill = Path::new();
+            let mut stroke = Path::new();
             fill.move_to(points[0].0, points[0].1);
             for &(x, y) in &points[1..] {
                 fill.line_to(x, y);

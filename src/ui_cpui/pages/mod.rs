@@ -43,5 +43,8 @@ pub fn render_dialogs(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             custom::render(ui, app, pal);
         });
     }
+    if features::dialog_open(app) {
+        features::render_dialog(ui, app, pal);
+    }
     settings::render_dialogs(ui, app, pal);
 }

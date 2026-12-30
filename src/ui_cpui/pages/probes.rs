@@ -50,7 +50,8 @@ const MARKS: [(&str, &str, Option<Color>); 8] = [
     (
         "www.youtube.com",
         include_str!("../../../assets/marks/youtube.svg"),
-        None,
+        // NSH tints the monochrome mark brand red (0xff0033).
+        Some(Color::hex(0xff0033)),
     ),
     ("x.com", include_str!("../../../assets/marks/x.svg"), None),
     (

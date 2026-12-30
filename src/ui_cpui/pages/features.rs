@@ -14,7 +14,7 @@ use crate::ui_shared::tokens;
 use clashlite::features::common::{FeatureCommand, RequestEnvelope};
 use clashlite::i18n::{feature_format, feature_locales, feature_tr};
 use clashlite::service::Message;
-use cpui::Ui;
+use cpui::{Sizing, Ui};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -130,12 +130,32 @@ fn active_card(app: &CpuiApp) -> Option<(u64, String)> {
         .map(|c| (c.id, c.name.clone()))
 }
 
-pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
-    // Clone-out / write-back around rendering so thread-local drafts can be
-    // borrowed by plain fields (same pattern as custom.rs, but the feature
-    // drafts are large, so we mutate them in place through small scopes).
+/// Dialog kinds for the four feature editors, opened from their inline
+/// entry rows (订阅扩展 / 高级 DNS 与 TUN / 自定义配置 / 备份与迁移).
+pub const DIALOG_KINDS: [&str; 4] = [
+    "feature-enhance",
+    "feature-network",
+    "feature-nodes",
+    "feature-migration",
+];
+
+/// Opens the feature-editor overlay on `tab` (0 enhance, 1 network,
+/// 2 nodes, 3 migration) from wherever the entry row lives.
+pub fn open(app: &mut CpuiApp, tab: usize) {
+    with_state(|s| s.tab = tab.min(3));
+    app.drafts.open_dialog(DIALOG_KINDS[tab.min(3)]);
+}
+
+pub fn dialog_open(app: &CpuiApp) -> bool {
+    DIALOG_KINDS.iter().any(|k| app.drafts.dialog_open(k))
+}
+
+/// Shell-level overlay (Wave 4): the Settings > Advanced tab keeps only
+/// the NSH three sections; these editors live in a centered overlay that
+/// the shell draws after the page, with the four-way segmented switcher
+/// so every editor stays reachable from any entry point.
+pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
-    ui.heading(strings.settings.tab_advanced.to_owned());
     let mut tab = with_state(|s| s.tab);
     let labels = [
         strings.studio.enhance_global,
@@ -143,15 +163,28 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.studio.nodes,
         strings.studio.migration,
     ];
-    if c::segmented_bar(ui, pal, strings.settings.tab_advanced, &mut tab, &labels) {
-        with_state(|s| s.tab = tab);
-    }
-    match tab {
-        0 => enhance::render(ui, app, pal),
-        1 => network::render(ui, app, pal),
-        2 => nodes::render(ui, app, pal),
-        _ => migration::render(ui, app, pal),
-    }
+    c::overlay_panel(ui, pal, 860.0, |ui| {
+        // No title here: each editor renders its own heading below.
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .justify_end()
+            .children(|ui| {
+                if c::icon_button(ui, pal, "✕", strings.common.close, true, false) {
+                    app.drafts.close_dialog();
+                }
+            });
+        if c::segmented_bar(ui, pal, strings.settings.tab_advanced, &mut tab, &labels) {
+            with_state(|s| s.tab = tab);
+        }
+        match tab {
+            0 => enhance::render(ui, app, pal),
+            1 => network::render(ui, app, pal),
+            2 => nodes::render(ui, app, pal),
+            _ => migration::render(ui, app, pal),
+        }
+    });
 }
 
 fn heading(ui: &mut Ui<'_>, text: &str) {
@@ -3855,7 +3888,8 @@ mod tests {
         with_state(|s| *s = FeatState::default());
         let mut app = CpuiApp::for_test();
         app.page = Page::Settings;
-        app.settings_tab = 4;
+        // Feature editors open as shell overlays from their entry rows.
+        app.drafts.open_dialog("feature-enhance");
         Harness::new(app)
     }
 

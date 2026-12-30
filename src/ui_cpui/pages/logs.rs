@@ -353,6 +353,17 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         }
                     });
                 });
+            // Hairline under the tab bar (NSH border_b), accent pill above it.
+            ui.container(
+                Style::default()
+                    .absolute()
+                    .bottom(0.0)
+                    .left(0.0)
+                    .w(Sizing::FILL)
+                    .h(1.0)
+                    .bg(pal.edge),
+            )
+            .children(|_| {});
             ui.container(
                 Style::default()
                     .absolute()
@@ -385,7 +396,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 .text_size(tokens::TEXT_BODY)
                 .text_color(pal.muted);
         });
-        bottom_bar(ui, app, pal, core, ascending, paused, &count_label);
+        bottom_bar(ui, app, pal, core, ascending, paused, total);
         return;
     }
 
@@ -450,7 +461,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         });
     }
 
-    bottom_bar(ui, app, pal, core, ascending, paused, &count_label);
+    bottom_bar(ui, app, pal, core, ascending, paused, total);
     let _ = Level::Info;
 }
 
@@ -461,34 +472,33 @@ fn bottom_bar(
     core: bool,
     ascending: bool,
     paused: bool,
-    count_label: &str,
+    total: usize,
 ) {
     let l = &clashlite::i18n::t().logs;
-    // Bottom status bar: live state (left), count + order toggle (right).
+    // NSH footer: status dot + label, hairline, count, spacer, order toggle.
+    let (dot_color, status_text) = if paused {
+        (pal.muted, l.paused)
+    } else if core && app.status.phase != Phase::Running {
+        (pal.muted, l.inactive)
+    } else {
+        (pal.mint, l.updating)
+    };
     c::divider(ui, pal);
     ui.row()
         .w(Sizing::FILL)
         .gap(8.0)
         .items_center()
         .children(|ui| {
-            let status_text = if paused {
-                l.paused.to_owned()
-            } else if core {
-                if app.status.phase == Phase::Running {
-                    l.live.to_owned()
-                } else {
-                    l.not_running.to_owned()
-                }
-            } else {
-                l.updating.to_owned()
-            };
-            ui.text(status_text)
-                .text_size(tokens::TEXT_SMALL)
+            c::status_dot(ui, dot_color, 6.0);
+            ui.text(status_text.to_owned())
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(pal.muted);
+            ui.container(Style::row().w(1.0).h(11.0).bg(pal.edge))
+                .children(|_| {});
+            ui.text(l.count(total))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(pal.muted);
             ui.spacer();
-            ui.text(count_label)
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
             if c::compact(ui, if ascending { l.oldest } else { l.newest }, true) {
                 with_state(|s| s.ascending = !s.ascending);
             }

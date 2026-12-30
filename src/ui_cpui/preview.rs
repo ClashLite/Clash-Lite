@@ -15,6 +15,7 @@ struct PreviewOptions {
     settings_tab: usize,
     language: String,
     state: String,
+    dialog: String,
 }
 
 fn parse() -> PreviewOptions {
@@ -25,6 +26,7 @@ fn parse() -> PreviewOptions {
     let mut settings_tab = 0usize;
     let mut language = "zh-CN".to_owned();
     let mut state = String::new();
+    let mut dialog = String::new();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -46,6 +48,12 @@ fn parse() -> PreviewOptions {
                 if let Some(v) = args.get(i + 1) {
                     i += 1;
                     state = v.clone();
+                }
+            }
+            "--dialog" => {
+                if let Some(v) = args.get(i + 1) {
+                    i += 1;
+                    dialog = v.clone();
                 }
             }
             "--language" => {
@@ -85,6 +93,8 @@ fn parse() -> PreviewOptions {
                     out = PathBuf::from(v);
                 } else if let Some(v) = other.strip_prefix("--settings-tab=") {
                     settings_tab = v.parse().unwrap_or(0);
+                } else if let Some(v) = other.strip_prefix("--dialog=") {
+                    dialog = v.to_owned();
                 } else if let Some(v) = other.strip_prefix("--theme=") {
                     dark = v == "dark";
                 } else if let Some(v) = other.strip_prefix("--language=") {
@@ -102,6 +112,7 @@ fn parse() -> PreviewOptions {
         settings_tab,
         language,
         state,
+        dialog,
     }
 }
 
@@ -229,8 +240,16 @@ pub fn run() -> Result<(), String> {
     fixture(dir.path(), &options)?;
     let status = clashlite::session::status();
     let mut app = CpuiApp::for_test_with_status(status.clone());
+    app.preview = true;
     app.page = options.page;
     app.settings_tab = options.settings_tab;
+    if !options.dialog.is_empty() {
+        let tab = crate::ui_cpui::pages::features::DIALOG_KINDS
+            .iter()
+            .position(|k| *k == options.dialog)
+            .unwrap_or(0);
+        crate::ui_cpui::pages::features::open(&mut app, tab);
+    }
     crate::ui_cpui::pages::home::seed_preview_ip(&status);
 
     let (light, dark_theme) = theme::build_themes(None);

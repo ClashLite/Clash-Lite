@@ -254,7 +254,7 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
                     .text_size(tokens::TEXT_TITLE)
                     .font_semibold()
                     .text_color(pal.ink);
-                ui.spacer();
+                // NSH: "+" hugs the title with a pale-blue fill.
                 let open_editor = |ui: &mut Ui<'_>| {
                     let q = app.drafts.rules_search.trim().to_owned();
                     with_state(|s| {
@@ -275,17 +275,26 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
                     Some(pal.ink),
                 ) {
                     Some(bitmap) => {
-                        if ui
-                            .button(r.add.to_owned())
-                            .outline()
-                            .small()
-                            .icon(&bitmap)
-                            .icon_only()
-                            .disabled(!ready)
-                            .aria_label(r.add.to_owned())
-                            .tooltip(r.add.to_owned())
-                            .clicked()
-                        {
+                        let mut plus_clicked = false;
+                        ui.container(
+                            Style::row()
+                                .rounded(tokens::CONTROL_RADIUS)
+                                .bg(pal.selected_fill)
+                                .border(1.0, pal.selected_edge),
+                        )
+                        .children(|ui| {
+                            plus_clicked = ui
+                                .button(r.add.to_owned())
+                                .ghost()
+                                .small()
+                                .icon(&bitmap)
+                                .icon_only()
+                                .disabled(!ready)
+                                .aria_label(r.add.to_owned())
+                                .tooltip(r.add.to_owned())
+                                .clicked();
+                        });
+                        if plus_clicked {
                             open_editor(ui);
                         }
                     }
@@ -343,9 +352,19 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
         }
 
         if rows.is_empty() {
-            ui.text(strings.common.no_records.to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
+            // NSH empty state is centered in the card body.
+            ui.container(
+                Style::column()
+                    .w(Sizing::FILL)
+                    .py(28.0)
+                    .items_center()
+                    .justify_center(),
+            )
+            .children(|ui| {
+                ui.text(strings.common.no_records.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+            });
         } else {
             ui.text(r.assigned.to_owned())
                 .text_size(tokens::TEXT_SMALL)

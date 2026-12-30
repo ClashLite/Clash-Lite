@@ -333,8 +333,16 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let l = &strings.links;
     let running = app.status.phase == Phase::Running;
     let (win_w, win_h) = ui.window_size();
-    let wide = win_w >= 1010.0;
-    let extreme = win_w < 600.0;
+    // NSH tiers key off the content-pane width (window minus sidebar), so
+    // at 1100/860 the header is the compact 目标|出口/规则|排序下拉 form.
+    let sidebar_w = if app.sidebar_collapsed || win_w < tokens::NARROW_WINDOW {
+        tokens::SIDEBAR_COLLAPSED_WIDTH
+    } else {
+        tokens::SIDEBAR_WIDTH
+    };
+    let content_w = win_w - sidebar_w;
+    let wide = content_w >= 1010.0;
+    let extreme = content_w < 600.0;
 
     // Snapshot (frozen while paused).
     let snapshot: Arc<Vec<Arc<Flow>>> = if app.drafts.flows_paused {
@@ -491,7 +499,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         .w(98.0)
                         .h(20.0)
                         .items_center()
-                        .justify_end()
+                        .justify_center()
                         .gap(4.0),
                 )
                 .children(|ui| {

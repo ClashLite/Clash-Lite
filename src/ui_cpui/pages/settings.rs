@@ -551,10 +551,10 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     1 => tab_network(ui, app, pal, width),
                     2 => tab_security(ui, app, pal, width),
                     3 => tab_data(ui, app, pal, width),
-                    4 => {
-                        tab_advanced_extra(ui, app, pal, width);
-                        super::features::render(ui, app, pal);
-                    }
+                    // NSH advanced tab: only probe settings, generated
+                    // config and reset. Feature editors open as overlays
+                    // from their entry rows on other tabs/pages.
+                    4 => tab_advanced_extra(ui, app, pal, width),
                     _ => tab_about(ui, app, pal, width),
                 }
             }
@@ -2091,7 +2091,7 @@ fn advanced_nav_row(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.studio.network,
         Some(strings.settings.network.advanced_subtitle),
     ) {
-        app.settings_tab = 4;
+        super::features::open(app, 1);
     }
 }
 
@@ -2719,7 +2719,8 @@ fn backup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                     {
                         flag(app, "settings:backup_links")
                     } else {
-                        true
+                        // NSH default: off.
+                        false
                     };
                     if path.extension().is_none() {
                         let mut p = path.clone();
@@ -2745,7 +2746,8 @@ fn backup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                 .shortcut_texts
                 .contains_key("settings:backup_links")
             {
-                set_store(app, "settings:backup_links", "1");
+                // NSH default: 包含订阅链接 off.
+                set_store(app, "settings:backup_links", "0");
             }
             let mut links = flag(app, "settings:backup_links");
             if c::b4_toggle(ui, pal, b.links, None, &mut links, ready) {
@@ -2793,7 +2795,7 @@ fn backup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                 });
             }
             if c::b4_nav(ui, pal, strings.studio.migration, None) {
-                app.settings_tab = 4;
+                super::features::open(app, 3);
             }
         },
     );

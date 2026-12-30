@@ -46,6 +46,9 @@ pub struct CpuiApp {
     pub shortcuts: shortcuts::ShortcutsState,
     pub waker: Option<Waker>,
     pub dir: PathBuf,
+    /// Offscreen `--preview` rendering: controls that need a live desktop
+    /// query (login-at-startup) stay disabled, mirroring NSH preview.
+    pub preview: bool,
     pub helper_mode: bool,
     pub hide_requested: bool,
     pub quit_requested: bool,
@@ -97,6 +100,7 @@ impl CpuiApp {
             shortcuts: shortcuts::ShortcutsState::default(),
             waker: None,
             dir: PathBuf::from("."),
+            preview: false,
             helper_mode: false,
             hide_requested: false,
             quit_requested: false,

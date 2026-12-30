@@ -428,24 +428,24 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
             } else {
                 (0, 0)
             };
+            // Value and unit share one compact line (never wrapped).
             ui.row().w(Sizing::FILL).gap(12.0).children(|ui| {
                 for (value, chevron, color) in [(down, "⌄", pal.primary_fill), (up, "⌃", pal.mint)]
                 {
                     let (num, unit) = compact_rate_parts(value);
-                    ui.column().gap(0.0).children(move |ui| {
-                        ui.row().gap(2.0).items_center().children(|ui| {
-                            ui.text(chevron.to_owned())
-                                .text_size(tokens::TEXT_BODY)
-                                .text_color(color)
-                                .font_bold();
-                            ui.text(num)
-                                .text_size(16.0)
-                                .text_color(pal.ink)
-                                .font_medium();
-                        });
+                    ui.row().gap(3.0).items_end().children(|ui| {
+                        ui.text(chevron.to_owned())
+                            .text_size(tokens::TEXT_BODY)
+                            .text_color(color)
+                            .font_bold();
+                        ui.text(num)
+                            .text_size(16.0)
+                            .text_color(pal.ink)
+                            .font_medium();
                         ui.text(unit.to_owned())
                             .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.muted);
+                            .text_color(pal.muted)
+                            .truncate();
                     });
                 }
             });

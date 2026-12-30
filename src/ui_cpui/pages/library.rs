@@ -384,7 +384,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let cards = status.library.cards.clone();
     let now = clashlite::subscriptions::now();
 
-    // Header: title + extensions entry (leads to Settings > Advanced enhance).
+    // Header: title + extensions entry (opens the enhance overlay in place).
     ui.row()
         .w(Sizing::FILL)
         .gap(8.0)
@@ -407,14 +407,12 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         .aria_label(ext_label.to_owned())
                         .clicked()
                     {
-                        app.settings_tab = 4;
-                        app.navigate(clashlite::preferences::Page::Settings);
+                        super::features::open(app, 0);
                     }
                 }
                 None => {
                     if c::action(ui, ext_label, true) {
-                        app.settings_tab = 4;
-                        app.navigate(clashlite::preferences::Page::Settings);
+                        super::features::open(app, 0);
                     }
                 }
             }
@@ -788,14 +786,24 @@ fn render_card(
                         }
                     });
                     if card.active {
-                        ui.row().gap(4.0).items_center().children(|ui| {
+                        // NSH: solid blue pill with white text.
+                        ui.container(
+                            Style::row()
+                                .gap(4.0)
+                                .items_center()
+                                .rounded(tokens::PILL_RADIUS)
+                                .bg(pal.primary_fill)
+                                .px(8.0)
+                                .py(2.0),
+                        )
+                        .children(|ui| {
                             ui.text("✓".to_owned())
                                 .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.accent)
+                                .text_color(pal.on_primary)
                                 .font_bold();
                             ui.text(f.in_use.to_owned())
                                 .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.accent)
+                                .text_color(pal.on_primary)
                                 .font_medium();
                         });
                     }
