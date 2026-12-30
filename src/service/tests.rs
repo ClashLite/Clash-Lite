@@ -470,6 +470,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         rx,
         cancel: cancel.clone(),
         snapshot: None,
+        probed: std::collections::HashSet::new(),
     });
     tx.send(DelayUpdate::Done(Err("old-kernel-error".into())))
         .unwrap();
@@ -494,6 +495,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         snapshot: Some(snap),
+        probed: std::collections::HashSet::new(),
     });
     tx.send(DelayUpdate::Node {
         name: "HK-01".into(),
@@ -542,6 +544,7 @@ fn cancel_delay_keeps_sibling_replies() {
         rx: delay_rx,
         cancel: cancel.clone(),
         snapshot: Some(snap),
+        probed: std::collections::HashSet::new(),
     });
     delay_tx
         .send(DelayUpdate::Node {
@@ -580,6 +583,116 @@ fn cancel_delay_keeps_sibling_replies() {
 }
 
 #[test]
+fn select_during_delay_probe_preserves_spinners_and_selection() {
+    let mut tasks = CoreTasks::default();
+    let epoch = tasks.epoch;
+    let (tx, rx) = mpsc::channel();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut active = crate::proxy::Snapshot::default();
+    active.groups.push(crate::proxy::Group {
+        name: "Auto".into(),
+        kind: "Selector".into(),
+        now: "A".into(),
+        fixed: false,
+        members: vec!["A".into(), "B".into(), "C".into()],
+    });
+    for (name, delay) in [("A", Some(42)), ("B", None), ("C", None)] {
+        active.nodes.insert(
+            name.into(),
+            crate::proxy::Node {
+                kind: "Trojan".into(),
+                delay,
+                udp: true,
+            },
+        );
+    }
+    tasks.delay = Some(DelayTask {
+        epoch,
+        rx,
+        cancel,
+        snapshot: Some(active),
+        probed: ["A", "B", "C"].into_iter().map(String::from).collect(),
+    });
+
+    // Simulate a concurrent Select returning the new node with stale pre-probe delays.
+    let mut fresh = crate::proxy::Snapshot {
+        mode: crate::proxy::ProxyMode::Global,
+        ..Default::default()
+    };
+    fresh.groups.push(crate::proxy::Group {
+        name: "Auto".into(),
+        kind: "Selector".into(),
+        now: "B".into(),
+        fixed: true,
+        members: vec!["A".into(), "B".into(), "C".into()],
+    });
+    for (name, delay) in [("A", Some(999)), ("B", Some(888)), ("C", Some(777))] {
+        fresh.nodes.insert(
+            name.into(),
+            crate::proxy::Node {
+                kind: "Trojan".into(),
+                delay,
+                udp: true,
+            },
+        );
+    }
+    let merged = merge_delay_snapshot(&mut tasks.delay, epoch, fresh);
+    assert_eq!(merged.mode, crate::proxy::ProxyMode::Global);
+    assert_eq!(merged.groups[0].now, "B");
+    assert!(merged.groups[0].fixed);
+    assert_eq!(merged.nodes["A"].delay, Some(42));
+    assert_eq!(merged.nodes["B"].delay, None);
+    assert_eq!(merged.nodes["C"].delay, None);
+
+    // Subsequent delay progress must keep the new selection/mode and pending spinners.
+    tx.send(DelayUpdate::Node {
+        name: "B".into(),
+        delay: 55,
+    })
+    .unwrap();
+    let Some(DelayPoll::Progress(next)) = poll_delay_task(&mut tasks.delay, epoch) else {
+        panic!("expected delay progress");
+    };
+    assert_eq!(next.mode, crate::proxy::ProxyMode::Global);
+    assert_eq!(next.groups[0].now, "B");
+    assert!(next.groups[0].fixed);
+    assert_eq!(next.nodes["A"].delay, Some(42));
+    assert_eq!(next.nodes["B"].delay, Some(55));
+    assert_eq!(next.nodes["C"].delay, None);
+
+    // Provider and stale-epoch snapshots pass through without overwriting probe state.
+    let providers = crate::proxy::Snapshot {
+        providers: Some(Vec::new()),
+        ..Default::default()
+    };
+    assert!(
+        merge_delay_snapshot(&mut tasks.delay, epoch, providers)
+            .providers
+            .is_some()
+    );
+    let stale_fresh = crate::proxy::Snapshot {
+        mode: crate::proxy::ProxyMode::Direct,
+        ..Default::default()
+    };
+    assert_eq!(
+        merge_delay_snapshot(&mut tasks.delay, epoch.next(), stale_fresh).mode,
+        crate::proxy::ProxyMode::Direct
+    );
+    assert_eq!(
+        tasks
+            .delay
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .groups[0]
+            .now,
+        "B"
+    );
+}
+
+#[test]
 fn retire_drops_old_replies_and_worker_exit_is_reported() {
     let mut tasks = CoreTasks::default();
     let (_tx, rx) = mpsc::channel();
@@ -589,6 +702,7 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
         rx,
         cancel: cancel.clone(),
         snapshot: None,
+        probed: std::collections::HashSet::new(),
     });
     let (provider_tx, provider_rx) = mpsc::channel();
     tasks.providers = Some((tasks.epoch, provider_rx));
@@ -620,6 +734,7 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         snapshot: None,
+        probed: std::collections::HashSet::new(),
     });
     drop(tx);
     assert!(matches!(
@@ -688,6 +803,7 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                         rx,
                         cancel: cancel.clone(),
                         snapshot: Some(snap),
+                        probed: std::collections::HashSet::new(),
                     });
                     delay_tx = Some(tx);
                     delay_cancel = Some(cancel);
@@ -1032,6 +1148,7 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                     rx,
                     cancel: stale_cancel.clone(),
                     snapshot: None,
+                    probed: std::collections::HashSet::new(),
                 });
                 assert!(
                     poll_delay_task(&mut stale_delay, tasks.epoch).is_none()

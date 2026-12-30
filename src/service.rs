@@ -245,6 +245,10 @@ struct DelayTask {
     rx: mpsc::Receiver<DelayUpdate>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     snapshot: Option<crate::proxy::Snapshot>,
+    /// Nodes whose `delay` is owned by this active probe: pending nodes stay
+    /// `None` (keeping spinners alive) and already-measured nodes keep their
+    /// fresh values when concurrent proxy replies arrive.
+    probed: std::collections::HashSet<String>,
 }
 
 /// Background work bound to one core instance. Replacing or stopping the core
@@ -492,6 +496,34 @@ fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Op
     }
 }
 
+/// Reconciles a fresh controller snapshot with an active delay probe.
+///
+/// Concurrent `Select` / `Unpin` / `Mode` / `Refresh` replies carry the core's
+/// latest selection and mode together with pre-probe delays. Merging preserves
+/// the probe's per-node delay state while updating `task.snapshot` so neither
+/// pending spinners nor the newly selected node revert on the next tick.
+fn merge_delay_snapshot(
+    slot: &mut Option<DelayTask>,
+    current_epoch: CoreEpoch,
+    mut fresh: crate::proxy::Snapshot,
+) -> crate::proxy::Snapshot {
+    let Some(task) = slot.as_mut() else {
+        return fresh;
+    };
+    if task.epoch != current_epoch || fresh.providers.is_some() || fresh.rules.is_some() {
+        return fresh;
+    }
+    if let Some(prev) = &task.snapshot {
+        for name in &task.probed {
+            if let (Some(dst), Some(src)) = (fresh.nodes.get_mut(name), prev.nodes.get(name)) {
+                dst.delay = src.delay;
+            }
+        }
+    }
+    task.snapshot = Some(fresh.clone());
+    fresh
+}
+
 pub fn start(
     dir: PathBuf,
     publish: impl Fn(Status) + Send + 'static,
@@ -734,8 +766,14 @@ pub(crate) fn serve(
                     publish(&view, pending.is_some(), &updater);
                 }
             }
+            let delay_slot = std::cell::RefCell::new(&mut tasks.delay);
+            let delay_epoch = tasks.epoch;
+            let merged_groups = |reply: crate::proxy::Reply| {
+                let mut slot = delay_slot.borrow_mut();
+                groups(reply.map(|snap| merge_delay_snapshot(&mut slot, delay_epoch, snap)));
+            };
             if let (Some(j), Some(c)) = (&tasks.bandwidth, core.as_mut())
-                && j.tick(&mut view.bandwidth, c, &groups)
+                && j.tick(&mut view.bandwidth, c, &merged_groups)
             {
                 if !view.bandwidth.running {
                     if let Some((group, node)) = view.bandwidth.selected.take()
@@ -1835,6 +1873,7 @@ pub(crate) fn serve(
                                         .ok()
                                 });
                             let mut members = Vec::new();
+                            let mut probed = std::collections::HashSet::new();
                             if single {
                                 view.delay_node = Some(group.clone());
                             } else {
@@ -1847,6 +1886,7 @@ pub(crate) fn serve(
                                 if single {
                                     if let Some(node) = s.nodes.get_mut(&group) {
                                         node.delay = None;
+                                        probed.insert(group.clone());
                                     }
                                     groups(Ok(s.clone()));
                                 } else if let Some(g) = s.groups.iter().find(|g| g.name == group) {
@@ -1854,6 +1894,7 @@ pub(crate) fn serve(
                                         if let Some(node) = s.nodes.get_mut(name) {
                                             node.delay = None;
                                             members.push(name.clone());
+                                            probed.insert(name.clone());
                                         }
                                     }
                                     groups(Ok(s.clone()));
@@ -1864,6 +1905,7 @@ pub(crate) fn serve(
                                 rx,
                                 cancel: cancel.clone(),
                                 snapshot: snap,
+                                probed,
                             });
                             std::thread::spawn(move || {
                                 if single {
@@ -1914,7 +1956,9 @@ pub(crate) fn serve(
                                 }
                             });
                         } else {
-                            let reply = c.controller.apply(req.clone(), &mut c.mode);
+                            let reply = c.controller.apply(req.clone(), &mut c.mode).map(|snap| {
+                                merge_delay_snapshot(&mut tasks.delay, tasks.epoch, snap)
+                            });
                             if reply.is_ok() && files.profiles.remember(req) {
                                 save_state(&path, &files, &mut view);
                                 view.mode = c.mode;
