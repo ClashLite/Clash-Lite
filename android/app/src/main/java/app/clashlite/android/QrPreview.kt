@@ -10,7 +10,6 @@ import android.hardware.camera2.*
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.HandlerThread
@@ -112,13 +111,8 @@ internal class QrPreview(
                 }
                 override fun onConfigureFailed(active: CameraCaptureSession) { active.close(); fail() }
             }
-            if (Build.VERSION.SDK_INT >= 28) {
-                device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                    outputs.map(::OutputConfiguration), context.mainExecutor, callback))
-            } else {
-                @Suppress("DEPRECATION")
-                device.createCaptureSession(outputs, callback, main)
-            }
+            device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                outputs.map(::OutputConfiguration), context.mainExecutor, callback))
         } catch (_: CameraAccessException) {
             fail()
         } catch (_: RuntimeException) {

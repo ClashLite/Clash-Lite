@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       build_apk:
-        description: Build and audit isolated Compose Dev APKs with R8
+        description: Build and audit one Compose Dev APK per selected ABI with R8
         type: boolean
         default: true
       abi:
@@ -50,6 +50,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       abis: ${{ steps.meta.outputs.abis }}
+      min_api: ${{ steps.meta.outputs.min_api }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,7 +64,9 @@ jobs:
         run: |
           test "$CONCORD_REF" = "$(head -1 scripts/concord-android.lock)"
           VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          MIN_API="$(python3 -c 'from scripts.android import MIN_API; print(MIN_API)')"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "min_api=$MIN_API" >> "$GITHUB_OUTPUT"
           case "$REQ" in
             all) echo 'abis=["arm64-v8a","armeabi-v7a","x86_64"]' >> "$GITHUB_OUTPUT" ;;
             arm64-v8a|armeabi-v7a|x86_64) printf 'abis=["%s"]\n' "$REQ" >> "$GITHUB_OUTPUT" ;;
@@ -96,25 +99,27 @@ jobs:
           rustup show active-toolchain
           rustup target add aarch64-linux-android x86_64-linux-android
       - name: Cross-check the shared core and Android FFI
+        env:
+          ANDROID_MIN_API: ${{ steps.meta.outputs.min_api }}
         shell: bash
         run: |
           NDK="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android26-clang" \
-          CC_aarch64_linux_android="$NDK/aarch64-linux-android26-clang" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
+          CC_aarch64_linux_android="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
           AR_aarch64_linux_android="$NDK/llvm-ar" \
             cargo check --locked --target aarch64-linux-android --no-default-features --lib
-          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK/x86_64-linux-android26-clang" \
-          CC_x86_64_linux_android="$NDK/x86_64-linux-android26-clang" \
+          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK/x86_64-linux-android$ANDROID_MIN_API-clang" \
+          CC_x86_64_linux_android="$NDK/x86_64-linux-android$ANDROID_MIN_API-clang" \
           AR_x86_64_linux_android="$NDK/llvm-ar" \
             cargo check --locked --target x86_64-linux-android --no-default-features --lib
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android26-clang" \
-          CC_aarch64_linux_android="$NDK/aarch64-linux-android26-clang" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
+          CC_aarch64_linux_android="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
           AR_aarch64_linux_android="$NDK/llvm-ar" \
             cargo check --locked --target aarch64-linux-android -p clashlite-android-ffi
       - name: Compile Java glue (-Werror) and run helper unit tests
         run: |
-          python3 scripts/android.py prepare --allow-missing-concord
-          python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact
+          python3 scripts/android.py prepare --compose --allow-missing-concord
+          python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact scripts.test_update_manifest
       - name: Compose unit tests and lint without a device
         run: |
           android/gradlew -p android --no-daemon -x :app:prepareEngine :app:testDebugUnitTest :app:lintDebug
@@ -130,6 +135,7 @@ jobs:
         abi: ${{ fromJSON(needs.check.outputs.abis) }}
     env:
       ANDROID_ABI: ${{ matrix.abi }}
+      ANDROID_MIN_API: ${{ needs.check.outputs.min_api }}
       CONCORD_REF: ${{ inputs.concord_ref || 'v0.1.1+3' }}
     steps:
       - uses: actions/checkout@v7
@@ -187,34 +193,31 @@ jobs:
           test "$(git -C .local/concord-src rev-parse HEAD)" = "$CONCORD_COMMIT"
           test "$CONCORD_REF" = "$(head -1 scripts/concord-android.lock)"
           python3 scripts/android_compact.py --source .local/concord-src --abi "$ANDROID_ABI" --out .local/mobile
-      - name: Build and audit both Compose Dev API levels
+      - name: Build and audit the Compose Dev APK
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          python3 scripts/android.py prepare --allow-missing-concord --abi "$ANDROID_ABI"
+          python3 scripts/android.py prepare --compose --allow-missing-concord --abi "$ANDROID_ABI"
           OUTPUT=android/app/build
           if [ "$ANDROID_ABI" != arm64-v8a ]; then OUTPUT="$OUTPUT/abi/$ANDROID_ABI"; fi
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           mkdir verified
-          for API in 26 29; do
-            android/gradlew -p android --no-daemon "-PclashLiteAbi=$ANDROID_ABI" "-PclashLiteMinApi=$API" \
-              -PclashLiteSharedCore=.local/mobile/libconcord.so -PclashLiteMeasureDev=true :app:assembleMeasure
-            APK="verified/ClashLite-$VERSION-dev-android-$ANDROID_ABI-api$API.apk"
-            cp "$OUTPUT/outputs/apk/measure/app-measure.apk" "$APK"
-            "$TOOLS/apksigner" verify --verbose "$APK"
-            "$TOOLS/zipalign" -c -P 16 4 "$APK"
-            python3 scripts/android_audit.py --compose --declared-range "$APK" > "verified/audit-api$API.json"
-          done
-          (cd verified && sha256sum *.apk > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
+          android/gradlew -p android --no-daemon "-PclashLiteAbi=$ANDROID_ABI" \
+            -PclashLiteSharedCore=.local/mobile/libconcord.so -PclashLiteMeasureDev=true :app:assembleMeasure
+          NAME="ClashLite-$VERSION-dev-android-$ANDROID_ABI-api$ANDROID_MIN_API.apk"
+          APK="verified/$NAME"
+          cp "$OUTPUT/outputs/apk/measure/app-measure.apk" "$APK"
+          "$TOOLS/apksigner" verify --verbose "$APK"
+          "$TOOLS/zipalign" -c -P 16 4 "$APK"
+          python3 scripts/android_audit.py --compose --declared-range "$APK" > "verified/audit-api$ANDROID_MIN_API.json"
+          (cd verified && sha256sum "$NAME" > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
+          BYTES="$(stat -c %s "$APK")"
+          DIGEST="$(cut -d ' ' -f1 verified/SHA256SUMS.txt)"
           {
             echo "### Compose Dev · $ANDROID_ABI"
             echo '| APK | Bytes | SHA-256 |'
             echo '| --- | ---: | --- |'
-            while read -r digest file; do
-              file="${file#\*}"
-              bytes="$(stat -c %s "verified/$file")"
-              printf '| `%s` | %s | `%s` |\n' "$file" "$bytes" "$digest"
-            done < verified/SHA256SUMS.txt
+            printf '| `%s` | %s | `%s` |\n' "$NAME" "$BYTES" "$DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:

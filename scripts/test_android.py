@@ -118,7 +118,7 @@ class AndroidAbiTests(unittest.TestCase):
                     android_audit.check_declared(report)
                 self.assertEqual(report["unresolved_required_total"], 3)
                 self.assertEqual(report["unresolved_by_api"], {"26": 1, "27": 1, "28": 1, "29": 0})
-            for output in ("", "sdkVersion:'25'", "sdkVersion:'30'", "sdkVersion:'26'\nsdkVersion:'29'"):
+            for output in ("", "sdkVersion:'25'", "sdkVersion:'30'", "sdkVersion:'26'\nsdkVersion:'28'"):
                 with mock.patch.object(android_audit.subprocess, "check_output", return_value=output):
                     with self.assertRaises(SystemExit):
                         android_audit.declared_apis(report, apk, root)
@@ -360,23 +360,29 @@ class AndroidHelperTests(unittest.TestCase):
         vpn = components[".android.ClashLiteVpnService"]
         self.assertEqual(vpn.get(ns + "permission"), "android.permission.BIND_VPN_SERVICE")
 
-    def test_compose_api_26_upgrades_only_use_the_shared_runtime(self):
-        tools = Path("bin")
-        for api, code in ((26, None), (29, None), (29, 8)):
-            opts = android_compose.engine_toolchain(tools, api, code)
-            cc = opts["CC_aarch64_linux_android"]
-            self.assertIn(f"android{api}-clang", cc)
-            self.assertIn(f"android{api}-clang++", opts["CXX_aarch64_linux_android"])
-            self.assertEqual(cc, opts["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"])
+    def test_compose_api_28_is_the_only_build_floor_and_upgrades_need_shared_concord(self):
+        self.assertEqual(android.MIN_API, 28)
         for abi, (target, prefix) in android.ABI_TARGETS.items():
-            opts = android_compose.engine_toolchain(tools, 26, 8, abi, shared_runtime=True)
-            self.assertIn(f"{prefix}26-clang", opts["CC_" + target.replace("-", "_")])
-        for api in (25, 27, 28, 30):
-            with self.subTest(api=api), self.assertRaises(SystemExit):
-                android_compose.engine_toolchain(tools, api, 8, shared_runtime=True)
-        for api, code in ((26, 8), (0, None), (25, None), (30, 8)):
-            with self.assertRaises(SystemExit):
-                android_compose.engine_toolchain(tools, api, code)
+            opts = android_compose.engine_toolchain(Path("bin"), 28, 8, abi, shared_runtime=True)
+            self.assertIn(f"{prefix}28-clang", opts["CC_" + target.replace("-", "_")])
+            with self.assertRaisesRegex(SystemExit, "shared Concord"):
+                android_compose.engine_toolchain(Path("bin"), 28, 8, abi)
+            for bad in (0, 25, 26, 27, 29, 30):
+                for code in (None, 8):
+                    with self.subTest(api=bad, code=code, abi=abi), self.assertRaises(SystemExit):
+                        android_compose.engine_toolchain(Path("bin"), bad, code, abi, shared_runtime=True)
+
+    def test_compose_prepare_does_not_fetch_the_api_29_relay(self):
+        with mock.patch.object(android, "resolve_sdk_and_ndk", return_value=(Path("."), Path("."))), \
+             mock.patch.object(android, "compile_vpn_jar") as jar, \
+             mock.patch.object(android, "ensure_hev_aar") as hev, \
+             mock.patch.object(android, "stage_geodata") as geo:
+            android.main(["prepare", "--compose", "--allow-missing-concord"])
+            jar.assert_called_once()
+            geo.assert_called_once()
+            hev.assert_not_called()
+            android.main(["prepare", "--allow-missing-concord"])
+            hev.assert_called_once()
 
     def test_compose_only_an_explicit_upgrade_enables_release_checks(self):
         inherited = {"CLASHLITE_OFFICIAL_RELEASE": "1"}
@@ -501,12 +507,12 @@ class AndroidHelperTests(unittest.TestCase):
     def test_compose_cargo_and_ndk_follow_the_requested_abi(self):
         for abi, (target, prefix) in android.ABI_TARGETS.items():
             key = target.replace("-", "_")
-            for level in (26, 29):
-                with self.subTest(abi=abi, level=level):
-                    env = android_compose.engine_toolchain(Path("tools"), level, None, abi)
-                    self.assertIn(f"{prefix}{level}-clang", env[f"CC_{key}"])
-                    self.assertIn(f"{prefix}{level}-clang++", env[f"CXX_{key}"])
-                    self.assertEqual(env[f"CC_{key}"], env[f"CARGO_TARGET_{key.upper()}_LINKER"])
+            level = 28
+            with self.subTest(abi=abi, level=level):
+                env = android_compose.engine_toolchain(Path("tools"), level, None, abi)
+                self.assertIn(f"{prefix}{level}-clang", env[f"CC_{key}"])
+                self.assertIn(f"{prefix}{level}-clang++", env[f"CXX_{key}"])
+                self.assertEqual(env[f"CC_{key}"], env[f"CARGO_TARGET_{key.upper()}_LINKER"])
             header = f"Machine: {android.ABI_MACHINES[abi]}\n"
             android.validate_android_concord_elf(header, abi)
             with self.assertRaises(SystemExit):
@@ -533,7 +539,11 @@ class AndroidHelperTests(unittest.TestCase):
                         for lib in android_compose.RUNTIME:
                             (runtime / lib).write_bytes(b"same")
                             bundle.writestr(f"lib/{abi}/{lib}", b"same")
+                    android_compose.verify_packaged(root, apk, abi)
+                    with zipfile.ZipFile(apk, "a") as bundle:
                         bundle.writestr(f"lib/{abi}/libhev-socks5-tunnel.so", b"test")
+                    with self.assertRaises(SystemExit):
+                        android_compose.verify_packaged(root, apk, abi)
                     android_compose.verify_packaged(root, apk, abi, 29)
                     with self.assertRaises(SystemExit):
                         android_compose.verify_packaged(root, apk, abi, 26)
@@ -585,7 +595,7 @@ class AndroidHelperTests(unittest.TestCase):
 
     def test_compose_manifest_distinguishes_dev_and_upgrade_even_for_the_same_version(self):
         dev = """package: name='app.clashlite.android' versionCode='5' versionName='0.6.2' other='1'
-sdkVersion:'29'
+sdkVersion:'28'
 targetSdkVersion:'36'
 launchable-activity: name='app.clashlite.MainActivity' label='ClashLite'
 native-code: 'arm64-v8a'
@@ -594,12 +604,12 @@ native-code: 'arm64-v8a'
                     + "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'\n")
 
         def check(text, code=None):
-            android_compose.check_manifest(text, "arm64-v8a", 29, "0.6.2", code, minified=True)
+            android_compose.check_manifest(text, "arm64-v8a", 28, "0.6.2", code, minified=True)
 
         check(dev)
         check(official, 8)
         for bad, code in ((dev, 8), (official, None), ("", None), (dev + dev, None),
-                          (dev + "application-debuggable\n", None), (dev.replace("'29'", "'26'"), None),
+                          (dev + "application-debuggable\n", None), (dev.replace("'28'", "'26'"), None),
                           (dev.replace("'36'", "'35'"), None), (dev.replace("MainActivity", "Old"), None),
                           (dev.replace("0.6.2", "0.6.3"), None), (official.replace("'8'", "'7'"), 8),
                           (dev.replace("arm64-v8a", "arm64-v8a' 'x86_64"), None),
@@ -607,7 +617,7 @@ native-code: 'arm64-v8a'
                           (dev + "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'\n", None)):
             with self.subTest(bad=bad, code=code), self.assertRaises(SystemExit):
                 check(bad, code)
-        android_compose.check_manifest(dev + "application-debuggable\n", "arm64-v8a", 29, "0.6.2",
+        android_compose.check_manifest(dev + "application-debuggable\n", "arm64-v8a", 28, "0.6.2",
                                        None, minified=False)
 
     def test_minified_apks_need_both_readable_baseline_files(self):
@@ -634,13 +644,22 @@ native-code: 'arm64-v8a'
         for required in ("android/gradlew", ":app:testDebugUnitTest", ":app:lintDebug",
                          "clashlite-android-ffi", "-PclashLiteMeasureDev=true", ":app:assembleMeasure",
                          "scripts/android_compact.py", "scripts/concord-android.lock",
-                         "for API in 26 29", "-PclashLiteMinApi=$API", "scripts/android_audit.py",
+                         "prepare --compose", "min_api", "scripts/android_audit.py",
                          "--declared-range", "apksigner", "zipalign", "SHA256SUMS.txt"):
             self.assertIn(required, workflow)
         for forbidden in ("nsh package", "NSH_BIN", ".nsh/out", "nsh-cli", "clashLiteUpgradeCode",
                           "secrets.", "release upload", "contents: write"):
             self.assertNotIn(forbidden, workflow)
         self.assertNotIn('REQ="$' + '{{', workflow)
+        self.assertEqual(workflow.count(":app:assembleMeasure"), 1)
+        self.assertNotIn("for API in", workflow)
+        self.assertNotIn("android26-clang", workflow)
+        self.assertIn("api$ANDROID_MIN_API.apk", workflow)
+        self.assertIn("from scripts.android import MIN_API", workflow)
+        self.assertIn("clashLiteMinApi=28", (SCRIPTS_DIR.parent / "android/gradle.properties").read_text())
+        gradle = (SCRIPTS_DIR.parent / "android/app/build.gradle.kts").read_text(encoding="utf-8")
+        self.assertIn('gradleProperty("clashLiteMinApi")', gradle)
+        self.assertNotIn("hev-socks5-tunnel.aar", gradle)
 
     def test_hev_download_and_cached_inputs_are_pinned_before_use(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -832,14 +851,14 @@ native-code: 'arm64-v8a'
             self.assertIn("max-page-size=16384", flags)
             self.assertEqual(env["CFLAGS"], "-DNDEBUG")
             self.assertEqual(env["CXXFLAGS"], "-DNDEBUG")
-            self.assertIn("--target=aarch64-linux-android26", env["BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android"])
+            self.assertIn("--target=aarch64-linux-android28", env["BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android"])
             self.assertIn(
-                "aarch64-linux-android26-clang",
+                "aarch64-linux-android28-clang",
                 env["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"],
             )
             cmake_text = toolchain.read_text(encoding="utf-8")
             self.assertIn('set(ANDROID_ABI "arm64-v8a")', cmake_text)
-            self.assertIn('set(ANDROID_PLATFORM "android-26")', cmake_text)
+            self.assertIn('set(ANDROID_PLATFORM "android-28")', cmake_text)
             self.assertIn("android.toolchain.cmake", cmake_text)
 
     def test_windows_toolchain_for_every_abi(self):
@@ -852,9 +871,9 @@ native-code: 'arm64-v8a'
                 toolchain = root / (abi + ".cmake")
                 _, env = android.build_concord_env(root, ndk, abi, toolchain, base_env={})
                 key = target.replace("-", "_")
-                self.assertTrue(env["CC_" + key].endswith(prefix + "26-clang.cmd"))
-                self.assertTrue(env["CXX_" + key].endswith(prefix + "26-clang++.cmd"))
-                self.assertIn("--target=" + prefix + "26", env[f"CARGO_TARGET_{key.upper()}_RUSTFLAGS"])
+                self.assertTrue(env["CC_" + key].endswith(prefix + "28-clang.cmd"))
+                self.assertTrue(env["CXX_" + key].endswith(prefix + "28-clang++.cmd"))
+                self.assertIn("--target=" + prefix + "28", env[f"CARGO_TARGET_{key.upper()}_RUSTFLAGS"])
                 self.assertIn("/lib/clang/18/include", env["BINDGEN_EXTRA_CLANG_ARGS_" + key])
                 self.assertNotIn(chr(92), toolchain.read_text(encoding="utf-8"))
 

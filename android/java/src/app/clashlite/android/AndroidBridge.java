@@ -115,9 +115,6 @@ public final class AndroidBridge {
     }
 
     public static boolean isIgnoringBatteryOptimizations(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return true;
-        }
         try {
             PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
             return pm != null && pm.isIgnoringBatteryOptimizations(context.getPackageName());
@@ -133,7 +130,6 @@ public final class AndroidBridge {
     }
 
     public static boolean openBatterySettings(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
         try {
             context.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -203,7 +199,7 @@ public final class AndroidBridge {
     /** Separate optional relay presence from the OS ability to map sockets to owners. */
     public static int tunnelCapabilities() {
         return (Tun2SocksBridge.isAvailable() ? 1 : 0)
-                | (android.os.Build.VERSION.SDK_INT >= 29 ? 2 : 0);
+                | (Build.VERSION.SDK_INT >= 29 ? 2 : 0);
     }
 
     public static long startEmbedded(String home, String profile, String address, String secret)

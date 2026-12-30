@@ -391,14 +391,12 @@ public final class ClashLiteVpnService extends VpnService {
     }
 
     private void refreshTileState() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                if (!ClashLiteTileService.isAvailable(this)) return;
-                TileService.requestListeningState(
-                        this, new ComponentName(this, ClashLiteTileService.class));
-            } catch (Exception ignored) {
-                // Ignore when tile is not added.
-            }
+        try {
+            if (!ClashLiteTileService.isAvailable(this)) return;
+            TileService.requestListeningState(
+                    this, new ComponentName(this, ClashLiteTileService.class));
+        } catch (Exception ignored) {
+            // Ignore when tile is not added.
         }
     }
 
@@ -414,14 +412,12 @@ public final class ClashLiteVpnService extends VpnService {
     }
 
     private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "Clash Lite VPN", NotificationManager.IMPORTANCE_LOW);
-            channel.setShowBadge(false);
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.createNotificationChannel(channel);
-            }
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID, "Clash Lite VPN", NotificationManager.IMPORTANCE_LOW);
+        channel.setShowBadge(false);
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.createNotificationChannel(channel);
         }
     }
 
@@ -486,11 +482,7 @@ public final class ClashLiteVpnService extends VpnService {
                 .putExtra(EXTRA_PER_APP_ENABLE, perAppEnable)
                 .putExtra(EXTRA_PER_APP_WHITELIST, perAppWhitelist)
                 .putExtra(EXTRA_PER_APP_PACKAGES, packages);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
-        }
+        context.startForegroundService(intent);
     }
 
     // Unlike a user disconnect, a backend stop must not request Local mode

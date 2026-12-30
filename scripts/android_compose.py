@@ -11,8 +11,8 @@ import zipfile
 
 import android_compact
 from android import (
-    ABI_TARGETS, CONCORD_AAR, DEV_PACKAGE, HEV_AAR, LAST_RELEASE_CODE, SHARED_JNI_SYMBOLS, ROOT,
-    UPGRADE_PACKAGE, checked_hev_aar, find_build_tool,
+    ABI_TARGETS, CONCORD_AAR, DEV_PACKAGE, MIN_API, LAST_RELEASE_CODE, SHARED_JNI_SYMBOLS, ROOT,
+    UPGRADE_PACKAGE, find_build_tool,
     find_readelf, resolve_sdk_and_ndk, verify_concord_binary, package_runtime,
     _read_geodata_lock, package_geodata_aar, sha256_file, validate_android_concord_elf,
 )
@@ -149,7 +149,7 @@ def check_profiles(bundle: zipfile.ZipFile) -> None:
             raise SystemExit(f"Invalid packaged baseline profile: {name}")
 
 
-def verify_packaged(output: Path, apk: Path, abi: str = ABI, min_api: int = 29, *,
+def verify_packaged(output: Path, apk: Path, abi: str = ABI, min_api: int = MIN_API, *,
                     version: str | None = None, upgrade_code: int | None = None, minified: bool = False) -> None:
     """AGP must not rewrite the binaries after Rust has pinned the engine digest."""
     if version is not None:
@@ -188,8 +188,10 @@ def engine_environment(source: dict[str, str], upgrade_code: int | None) -> dict
 
 def engine_toolchain(tools: Path, min_api: int, upgrade_code: int | None, abi: str = ABI, *,
                      shared_runtime: bool = False) -> dict[str, str]:
-    if min_api != 29 and not (min_api == 26 and (upgrade_code is None or shared_runtime)):
-        raise SystemExit("API 26 upgrades require a verified shared Concord runtime")
+    if min_api != MIN_API:
+        raise SystemExit(f"Expected minimum API {MIN_API}, got {min_api}")
+    if upgrade_code is not None and not shared_runtime:
+        raise SystemExit("Official builds require a verified shared Concord runtime")
     target, prefix = ABI_TARGETS[abi]
     key = target.replace("-", "_")
     suffix = ".cmd" if os.name == "nt" else ""
@@ -243,10 +245,10 @@ def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: in
     return archive
 
 
-def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shared: Path | None = None,
+def build(output: Path, upgrade_code: int | None = None, min_api: int = MIN_API, shared: Path | None = None,
           abi: str = ABI, concord: Path | None = None, *, shared_digest: str | None = None) -> None:
     if shared is None and concord is None and not CONCORD_AAR.is_file():
-        raise SystemExit("Prepare Concord, Geo and hev inputs with scripts/android.py prepare first")
+        raise SystemExit("Prepare Concord and Geo inputs with scripts/android.py prepare --compose first")
     _, ndk = resolve_sdk_and_ndk()
     readelf = find_readelf(ndk)
     if readelf is None:
@@ -254,8 +256,6 @@ def build(output: Path, upgrade_code: int | None = None, min_api: int = 29, shar
     tools = readelf.parent
     target, prefix = ABI_TARGETS[abi]
     suffix = ".exe" if os.name == "nt" else ""
-    if min_api >= 29:
-        checked_hev_aar(HEV_AAR)
     compilers = engine_toolchain(tools, min_api, upgrade_code, abi, shared_runtime=shared is not None)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -314,7 +314,7 @@ if __name__ == "__main__":
     actions.add_argument("--shared-core", type=Path, help="Trusted local CLI + JNI library from android_compact.py")
     parser.add_argument("--upgrade-code", type=int, help="Explicit official identity for an unsigned upgrade candidate")
     parser.add_argument("--shared-digest", help="SHA-256 of the measured libconcord_mobile.so for an upgrade")
-    parser.add_argument("--min-api", type=int, choices=(26, 29), default=29)
+    parser.add_argument("--min-api", type=int, choices=(MIN_API,), default=MIN_API)
     parser.add_argument("--version", help="Expected version name when verifying the packaged manifest")
     parser.add_argument("--minified", action="store_true", help="Check packaged Baseline Profiles")
     args = parser.parse_args()

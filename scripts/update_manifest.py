@@ -9,8 +9,10 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -89,6 +91,22 @@ def validate_handoff(row):
         row.get(k) != v for k, v in expected.items() if k != "notes"
     ):
         raise ValueError("Invalid legacy Android handoff entry")
+
+
+def _legacy_badging(apk):
+    # Keep Android build tools out of the desktop and normal manifest paths.
+    from android import DEFAULT_SDK, find_build_tool
+
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or DEFAULT_SDK)
+    return subprocess.check_output([find_build_tool(sdk, "aapt"), "dump", "badging", apk],
+                                   encoding="utf-8", errors="replace")
+
+
+def check_legacy_minimum(apk):
+    """0.1.x only filters by ABI and channel, so its entire API 26+ audience must be eligible."""
+    lines = [line.strip() for line in _legacy_badging(apk).splitlines() if line.strip().startswith("sdkVersion:")]
+    if len(lines) != 1 or lines[0] != "sdkVersion:'26'":
+        raise ValueError("Refusing legacy Android update: 0.1.x requires an API 26 migration APK")
 
 
 def _apk_digest(path):
@@ -425,6 +443,8 @@ def main():
                 )
         # The legacy handoff must not reorder or modify any existing desktop records.
         manifest = kept + fresh if args.handoff_only else merge(kept, fresh)
+        if args.legacy_apk:
+            check_legacy_minimum(args.legacy_apk)
         args.output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {len(manifest)} entries for {args.tag} to {args.output}.")
 

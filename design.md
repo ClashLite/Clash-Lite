@@ -9,6 +9,7 @@ Android 使用 [Compose 组件](android/app/src/main/java/app/clashlite/ui)，Wi
 | 层次 | 复用 | Android 适配 |
 | --- | --- | --- |
 | 核心 | 主仓库 Rust 服务与业务 crate，关闭默认 UI 特性 | 通过独立动态库绑定目录、网络权限和系统回调 |
+| 系统版本 | 最低 Android 9（API 28），目标 API 36。三种 ABI 各一包，统一由 Concord 接管 TUN | Android 9 可按应用包含或排除。逐连接识别包名需 Android 10（API 29）及以上。缺少能力时提示限制并保护原规则，避免静默改变出口 |
 | 前台 | `android/app` 使用 Kotlin、单 Activity、Compose 和 Material 3 | UI 进程通过 Binder 发送命令、按需读取分页快照。解绑停止采样，重绑后重新读取，旧确认不能操作新连接 |
 | 后台 | 复用 Concord 调度、分流、测速、配置与日志 | `:vpn` 进程管理 VpnService、TUN、通知与磁贴，应用名单和包名出口规则分开验证 |
 

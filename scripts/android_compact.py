@@ -65,7 +65,7 @@ def link(mobile, out, abi, ndk):
     clang = next((ndk / "toolchains/llvm/prebuilt").glob("*/bin/clang.exe" if os.name == "nt" else "*/bin/clang"))
     cli = out / "concord"
     subprocess.check_call([
-        clang, f"--target={android.ABI_TARGETS[abi][1]}26", "-fPIE", "-pie", "-Os", "-s",
+        clang, f"--target={android.ABI_TARGETS[abi][1]}{android.MIN_API}", "-fPIE", "-pie", "-Os", "-s",
         "-Wl,-z,max-page-size=16384", "-Wl,-z,defs", "-Wl,-rpath,$ORIGIN",
         ROOT / "android/native/cli.c", mobile, "-o", cli,
     ])

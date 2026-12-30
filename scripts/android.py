@@ -2,7 +2,7 @@
 """Prepare, validate, and package Clash Lite Android builds.
 
 Subcommands:
-  prepare        Compile clashlite-vpn.jar, verify/fetch hev-socks5-tunnel.aar,
+  prepare        Compile clashlite-vpn.jar, optionally stage the legacy hev relay,
                  validate an optional Bionic Android Concord binary into
                  concord-bundle.aar, and stage geodata into geodata-bundle.aar.
   build-concord  Cross-compile Concord's CLI and embedded library for
@@ -34,6 +34,10 @@ DEV_PACKAGE = "app.clashlite.android"
 UPGRADE_PACKAGE = "app.clashlite"
 LAST_RELEASE_CODE = 7  # Android 0.1.4. The signed preflight also requires the latest APK.
 ROOT = Path(__file__).resolve().parent.parent
+# Use the Gradle baseline for CMake, bindgen, JNI, AARs and the CI toolchain.
+_properties = (ROOT / "android/gradle.properties").read_text(encoding="utf-8")
+_min_api, = re.findall(r"^clashLiteMinApi=(\d+)$", _properties, re.MULTILINE)
+MIN_API = int(_min_api)
 ANDROID_JAVA_DIR = ROOT / "android" / "java" / "src"
 ANDROID_BUILD_DIR = ROOT / "android" / "build"
 ANDROID_LIBS_DIR = ROOT / "android" / "libs"
@@ -224,13 +228,13 @@ def package_runtime(binary: Path, abi: str, ndk: Path, *, out_aar: Path = CONCOR
         bridge = Path(tmp) / "liblite.so"
         shutil.copyfile(mobile, runtime)
         subprocess.check_call([
-            str(clang), f"--target={ABI_TARGETS[abi][1]}26", "-shared", "-fPIC", "-Os",
+            str(clang), f"--target={ABI_TARGETS[abi][1]}{MIN_API}", "-shared", "-fPIC", "-Os",
             "-Wl,-z,max-page-size=16384", "-Wl,-z,defs", "-Wl,-soname,liblite.so",
             str(ROOT / "android/native/concord.c"), f"-L{tmp}", "-lconcord_mobile", "-o", str(bridge),
         ])
         launcher = Path(tmp) / "libenhance.so"
         subprocess.check_call([
-            str(clang), f"--target={ABI_TARGETS[abi][1]}26", "-fPIE", "-pie", "-Os", "-s",
+            str(clang), f"--target={ABI_TARGETS[abi][1]}{MIN_API}", "-fPIE", "-pie", "-Os", "-s",
             "-Wall", "-Wextra", "-Werror", "-Wl,-z,max-page-size=16384", "-Wl,-z,defs",
             str(ROOT / "android/native/enhance.c"), "-ldl", "-o", str(launcher),
         ])
@@ -243,7 +247,7 @@ def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, br
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
         '    package="app.clashlite.concord">\n'
-        '    <uses-sdk android:minSdkVersion="26" />\n'
+        f'    <uses-sdk android:minSdkVersion="{MIN_API}" />\n'
         '    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />\n'
         '    <permission android:name="app.clashlite.android.permission.AUTOMATION" android:protectionLevel="normal" />\n'
         '    <uses-permission android:name="app.clashlite.android.permission.AUTOMATION" />\n'
@@ -292,7 +296,7 @@ def package_geodata_aar(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
         '    package="app.clashlite.geodata">\n'
-        '    <uses-sdk android:minSdkVersion="26" />\n'
+        f'    <uses-sdk android:minSdkVersion="{MIN_API}" />\n'
         "</manifest>\n"
     )
     tmp = out_aar.with_suffix(".aar.tmp")
@@ -395,14 +399,14 @@ def build_concord_env(
             host_dir = hosts[0]
     bin_dir = host_dir / "bin"
     windows = host_dir.name.startswith("windows-")
-    clang = bin_dir / f"{clang_prefix}26-clang"
+    clang = bin_dir / f"{clang_prefix}{MIN_API}-clang"
     suffix = ".cmd" if windows else ""
 
     toolchain_file.parent.mkdir(parents=True, exist_ok=True)
     cmake_toolchain = ndk / "build" / "cmake" / "android.toolchain.cmake"
     toolchain_file.write_text(
         f'set(ANDROID_ABI "{abi}")\n'
-        'set(ANDROID_PLATFORM "android-26")\n'
+        f'set(ANDROID_PLATFORM "android-{MIN_API}")\n'
         'set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON)\n'
         f'include("{cmake_toolchain.as_posix()}")\n',
         encoding="utf-8",
@@ -418,7 +422,7 @@ def build_concord_env(
     env[f"AR_{under}"] = str(bin_dir / ("llvm-ar.exe" if windows else "llvm-ar"))
     env[f"CARGO_TARGET_{upper}_LINKER"] = str(bin_dir / "clang.exe" if windows else clang)
     env[f"CMAKE_TOOLCHAIN_FILE_{under}"] = toolchain_file.as_posix() if windows else str(toolchain_file)
-    bindgen = f"--sysroot={(host_dir / 'sysroot').as_posix()} --target={clang_prefix}26"
+    bindgen = f"--sysroot={(host_dir / 'sysroot').as_posix()} --target={clang_prefix}{MIN_API}"
     if windows:
         includes = sorted((host_dir / "lib/clang").glob("*/include"))
         if includes:
@@ -431,7 +435,7 @@ def build_concord_env(
     existing_rustflags = env.get(f"CARGO_TARGET_{upper}_RUSTFLAGS", "").strip()
     cxxabi_flag = "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-lc++abi"
     if windows:
-        cxxabi_flag = f"-C link-arg=--target={clang_prefix}26 {cxxabi_flag}"
+        cxxabi_flag = f"-C link-arg=--target={clang_prefix}{MIN_API} {cxxabi_flag}"
     env[f"CARGO_TARGET_{upper}_RUSTFLAGS"] = (
         f"{existing_rustflags} {cxxabi_flag}".strip() if existing_rustflags else cxxabi_flag
     )
@@ -629,7 +633,8 @@ def resolve_nsh_cli(explicit: str | None) -> str:
 def cmd_prepare(args: argparse.Namespace) -> None:
     sdk, ndk = resolve_sdk_and_ndk()
     compile_vpn_jar(sdk)
-    ensure_hev_aar()
+    if not args.compose:
+        ensure_hev_aar()
     if args.concord:
         binary = Path(args.concord).resolve()
         digest = verify_concord_binary(binary, args.abi, ndk)
@@ -822,6 +827,7 @@ def main(argv: list[str] | None = None) -> None:
     p_prep.add_argument("--concord", help="Path to Android concord binary with libconcord.so beside it")
     p_prep.add_argument("--allow-missing-concord", action="store_true")
     p_prep.add_argument("--compact-geo", action="store_true", help="Compress offline assets with Python brotli")
+    p_prep.add_argument("--compose", action="store_true", help="Prepare Compose without the legacy API 29 relay")
     p_prep.add_argument("--skip-geodata", action="store_true")
     p_prep.set_defaults(func=cmd_prepare)
 

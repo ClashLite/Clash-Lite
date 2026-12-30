@@ -216,7 +216,7 @@
 
 - [x] [真机验证](android-compose-qa.md) Concord、`VpnService`、应用接管与连接恢复
 - [x] [交叉编译验证](android-performance.md#062-本地构建矩阵)共享核心与存储，采用 [Compose + Binder + Rust 服务](ARCHITECTURE.md#android-与桌面端的复用边界)
-- [ ] 按 [Android 验收清单](android-compose.md)复核远程构建、低版本真机与正式签名迁移
+- [ ] 按 [Android 验收清单](android-compose.md)复核远程构建、Android 9 真机与正式签名升级
 
 ### iOS 调研
 

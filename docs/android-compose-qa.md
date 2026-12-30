@@ -2,6 +2,8 @@
 
 [功能清单](android-compose.md) · [首版 Dev](#首版-dev) · [测试工具](../android/tests) · [分流与连接矩阵](#分流与连接矩阵) · [发布前验收](android-performance.md#发布前验收)
 
+当前 Dev、CI 和正式候选均以 Android 9（API 28）为最低版本。下文的 API 26、29 分包、旧版签名和升级演练属于历史记录。当前构建与发布条件见[验收表](android-performance.md#发布前验收)。
+
 ## 验收矩阵
 
 按编号查阅操作方法和历史结果。V 为首版，M 为功能，R 为发布前验证，Z 为已定稿界面的历史记录。进度只统计[功能清单](android-compose.md)里的 M 编号。
@@ -129,7 +131,7 @@ M261DB 和 24129PN74C，Android 17，ARM64。只在独立 Dev 与 QA 包内使�
 | [x] | M17、M19 · 控制与资源回收 | Dev 6900b9fb | JVM 84 项全过，含磁贴状态过期、冷启请求去重、语言和提醒条件、连续 12 轮前后台与释放。24 个共享 Java 文件用 API 35、Java 11 严格编译通过。仅系统磁贴受绑定权限保护，私有入口无外部动作。见 dev19b、m17-javac、m17-http 和 scripts/test_android.py。 |
 | 待真机 | M17、M19 · 系统行为 | 需要授权测试设备 | 磁贴和通知控制、撤销授权、相机与锁屏、服务重建和系统网络回调分开复核。无真机证据不记通过。 |
 | [x] | R04 · Android 8 静态检查 | 独立 Dev e21629ce、NDK 27.2 | minSdk 26、目标 36、ARM64。8 项 Rust 路由与 DNS 测试及 84 项 JVM 通过，Lint 0 错误、22 警告。6 库在 API 26、27、28、29 直接必需符号缺失均为 0。应用代码高版本调用共 13 处，逐项核对系统版本分支。详见 r04-dev20-{lint,elf,dex}。 |
-| 待低版本设备 | R04 · API 26–28 执行 | 独立实验包，不下调正式包最低版本 | 普通预编译的移动内核标记为 API 29。符号表不能验证 JNI、反射、系统授权或实际联网。按三个系统分别记录，不能用新手机运行 API 26 构建代替。 |
+| 历史范围 | R04 · API 26–28 执行 | 独立实验包，不下调正式包最低版本 | 普通预编译的移动内核标记为 API 29。符号表不能验证 JNI、反射、系统授权或实际联网。按三个系统分别记录，不能用新手机运行 API 26 构建代替。 |
 | [x] | M13 · 长列表与分组 | Dev f9fe0539，JVM 89 项通过 | 长中文名称样本原响应 172452 字节，超过 65536。Rust 缩减分组元数据并按字节分页，120 个不同目标和 1 个重复名称不再产生重复卡片。JVM 拼接 220 个分组、1200 个目标，验证追加失败、换组、延迟重排、首末页和长标题边界。见 m13-red-size、m13-page-green、dev21b。 |
 | [x] | M13 · 固定和回退 | Windows 主机，锁定版本 Concord，两个本地 SOCKS 出口 | `live_automatic_groups_pin_restore_release` 连续 3 次，每次 9 条回包。两种自动组均验证固定、重开、恢复、再开和收藏，故障样本保留固定 B、实际 A。故障前两出口健康检查均返回 204，故障时只中断 B 的检查。见 m13-live-pin4–6、m13-fixed-pre。 |
 | [x] | R05 · 双库与共享库 | ARM64 测量 Dev，minSdk 29，调试签名 | 双库 44,898,547 字节，共享库加压缩 Geo 26,972,535 字节，减少 39.93%。7 个库的 LOAD 对齐检查通过，Geo 解压结果逐字节一致，DEX、界面资源、Baseline Profile 未变。见[脚本与摘要](android-performance.md#早期-arm64-体积对照)。 |
@@ -306,7 +308,7 @@ python -B scripts/android_recheck.py --concord .local/p0-core/concord.exe --suit
 | Android | SDK 36，NDK 27.2.12479018，JDK 17，`aarch64-linux-android` 工具链。测试包脚本另使用 Android 35 的 SDK 和 Build Tools 35.0.0 |
 | 构建 | Gradle Wrapper 8.14.3，AGP 8.11.0，Kotlin 2.1.21，Compose BOM 2025.06.01。设置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 和 `JAVA_HOME`。准备脚本使用 Python 3.11 以上 |
 | 内核 | 使用与 [NSH 对照构建](android-performance.md) 相同的 ARM64 Concord、配套动态库、Geo 和 hev。核对内核的来源和摘要。桌面测试用的可执行文件及其摘要与手机的分开 |
-| 范围 | 当前 `app.clashlite.android` Dev，ARM64，最低 API 29。API 26–28 仍在 R04。独立 APK 不升级原正式应用 |
+| 范围 | 该轮 `app.clashlite.android` Dev，ARM64，最低 API 29。独立 APK 不升级原正式应用 |
 
 从仓库根目录运行。已有校验过的 AAR 时可以跳过准备步骤。首次需要本地具备或下载相应的构建工具、依赖和公开资源。
 

@@ -30,11 +30,9 @@ if (upgradeCode != null) {
     // beginning with lowercase u can become an invalid Unicode escape.
     layout.buildDirectory.set(layout.projectDirectory.dir("build/migration/$runtimeAbi"))
 }
-// Preserve the API 26 floor of 0.1.x on upgrades. A 29-only APK would still
-// be offered by old clients, which filter updates by channel and ABI only.
-val runtimeApi = providers.gradleProperty("clashLiteMinApi").orNull?.toInt()
-    ?: if (upgradeCode != null) 26 else 29
-require(runtimeApi == 29 || runtimeApi == 26) { "Unsupported minimum API" }
+// The app, JNI and CI read the same Android 9 baseline. Fail on stale -P overrides.
+val runtimeApi = providers.gradleProperty("clashLiteMinApi").get().toInt()
+require(runtimeApi == 28) { "ClashLite requires minimum API 28" }
 // Side-by-side size measurements use the Dev application ID and Android debug
 // certificate. The shared runtime path is opt-in, never inferred from disk.
 val measureDev = providers.gradleProperty("clashLiteMeasureDev").orNull?.toBooleanStrict() ?: false
@@ -43,8 +41,8 @@ val sharedCore = providers.gradleProperty("clashLiteSharedCore").orNull?.let {
 }
 require(sharedCore == null || concordCli == null) { "Select one Concord source" }
 require(!measureDev || upgradeCode == null) { "Dev measurements cannot use the upgrade identity" }
-require(upgradeCode == null || (runtimeApi == 26 && sharedCore != null)) {
-    "0.1.x upgrades require API 26 and the verified shared Concord runtime"
+require(upgradeCode == null || sharedCore != null) {
+    "Official builds require the verified shared Concord runtime"
 }
 val sharedDigest = providers.gradleProperty("clashLiteSharedDigest").orNull
 // An explicit shared library can also exercise the migration runtime in
@@ -166,9 +164,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     if (sharedCore != null) implementation(files(compactGeo))
     else implementation(files("../libs/geodata-bundle.aar"))
-    // The fallback relay declares minSdk 29. Earlier devices hand the TUN to
-    // Concord directly. Do not override a dependency's manifest requirement.
-    if (runtimeApi >= 29) implementation(files("../libs/hev-socks5-tunnel.aar"))
+    // Concord owns the TUN directly. The legacy relay requires API 29.
     implementation(platform("androidx.compose:compose-bom:2025.06.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3")

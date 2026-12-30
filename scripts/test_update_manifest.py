@@ -167,6 +167,19 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release_status.check(release, rows + [old, apk, apk])
 
+    def legacy_candidate(self, cmd, minimum=26):
+        # Old clients pick the URL by ABI alone. Run the real CLI flow with synthetic aapt output.
+        with patch.object(sys, "argv", cmd[1:]), patch.object(update_manifest, "_legacy_badging",
+                return_value=f"sdkVersion:'{minimum}'\n"), patch("builtins.print"):
+            update_manifest.main()
+
+    def test_old_client_cannot_be_offered_a_package_above_its_api_floor(self):
+        for text in ("", "sdkVersion:'invalid'", "sdkVersion:'26'\nsdkVersion:'28'",
+                     "sdkVersion:'27'", "sdkVersion:'28'", "sdkVersion:'29'"):
+            with self.subTest(text=text), patch.object(update_manifest, "_legacy_badging", return_value=text):
+                with self.assertRaisesRegex(ValueError, "API 26"):
+                    update_manifest.check_legacy_minimum(self.dir / "synthetic.apk")
+
     def test_android_handoff_uses_identical_bytes_and_preserves_desktop_and_legacy(self):
         desktop = self.release("v0.6.2")
         original = self.dir / "original.json"
@@ -183,8 +196,11 @@ class ManifestTests(unittest.TestCase):
         cmd = [sys.executable, str(Path(__file__).with_name("update_manifest.py")),
                "--android", "--legacy-apk", str(old), "--tag", "v0.6.2",
                "--dir", str(self.dir), "--merge", str(original), "--output", str(out)]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        out.write_bytes(b"keep existing manifest")
+        with self.assertRaisesRegex(ValueError, "API 26"):
+            self.legacy_candidate(cmd, 28)
+        self.assertEqual(out.read_bytes(), b"keep existing manifest")
+        self.legacy_candidate(cmd)
         merged = json.loads(out.read_text(encoding="utf-8"))
         self.assertCountEqual([e for e in merged if e["platform"] != "android"], desktop)
         mobile = [e for e in merged if e["platform"] == "android"]
@@ -234,8 +250,11 @@ class ManifestTests(unittest.TestCase):
         cmd = [sys.executable, str(Path(__file__).with_name("update_manifest.py")),
                "--android", "--handoff-only", "--legacy-apk", str(old), "--tag", tag,
                "--dir", str(self.dir), "--merge", str(original), "--output", str(out)]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        out.write_bytes(b"keep existing manifest")
+        with self.assertRaisesRegex(ValueError, "API 26"):
+            self.legacy_candidate(cmd, 28)
+        self.assertEqual(out.read_bytes(), b"keep existing manifest")
+        self.legacy_candidate(cmd)
         manifest = json.loads(out.read_text(encoding="utf-8"))
         legacy = dict(update_manifest.android_entry(tag, "arm64-v8a", len(data), sha),
                       url=update_manifest.HANDOFF_URL)

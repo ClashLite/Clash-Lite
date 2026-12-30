@@ -4,40 +4,33 @@
 
 ## 发布前验收
 
-以下八项在准备发布时单独验收。日常 Dev 默认 API 29。0.1.x 迁移候选保留 API 26 下限，低版本构建与静态检查不替代设备验收。
+Dev、CI 和正式候选统一使用 Android 9（最低 API 28，目标 API 36）。不再支持 Android 8.0 和 8.1。静态检查与真机验证分别记录。
 
 | 状态 | 编号 | 检查项 | 验收条件 | 原项 |
 | --- | --- | --- | --- | --- |
 | [ ] | R01 | 构建矩阵与 CI | 按 ABI 核对资源、原生库、打包、压缩、摘要及产物。ARM64 首发，其他架构分别验证。按同一提交记录 CI 验收 | A1–A5 |
-| [x] | R02 | 正式签名和版本 | 正式包 `app.clashlite` 对比 0.1.2 证书，版本码高于已发布最高值。Dev 与正式版隔离，仓库无私钥 | G1 |
+| [ ] | R02 | 正式签名和版本 | 用 API 28 正式候选包核对 `app.clashlite`、0.1.2 证书与递增版本码。Dev 与正式版隔离，仓库无私钥 | G1 |
 | [ ] | R03 | 无损迁移 | 隔离环境旧版加密订阅、节点、分流、主题和语言免卸载升级。验证幂等、失败回滚和外部规则重试 | G2 |
-| [ ] | R04 | Android 8 兼容 | API 26–28 分开核对 Compose、JNI、内核、TUN 与包名能力。无能力时有明确降级，未经实测不宣称支持 | G5 |
-| [x] | R05 | 包体 | ARM64 Release 目标 ≤ 30 MB。列出库、资源、Geo 和签名占比，记录 R8、资源压缩、分 ABI 与 Baseline Profile 状态 | H1 |
+| [ ] | R04 | Android 9 兼容 | API 28 真机核对 Compose、JNI、内核、TUN、应用范围及包名规则降级。与 API 29 及以上系统的逐连接识别分开验证 | G5 |
+| [ ] | R05 | 包体 | API 28 ARM64 Release 目标 ≤ 30 MB。列出库、资源、Geo 和签名占比，记录 R8、资源压缩、分 ABI 与 Baseline Profile 状态 | H1 |
 | [ ] | R06 | 内存 | 同包按进程记录后台代理 PSS 目标 ≤ 40 MB，开窗目标 ≤ 100 MB，含内核。重绑不重复加载 | H2、H3 |
 | [ ] | R07 | 帧率 | 120 与 1,200 节点单双列，记录 Perfetto 帧时间、卡顿与刷新率，目标流畅 60 FPS 和高刷适配 | H4 |
 | [ ] | R08 | 耗电 | 同一设备和测试时长，对比断开、后台空闲、持续传输，记录温度、流量与电量 | H5 |
 
 ## 0.6.2 更新发布
 
+**旧版自动更新暂停。** 0.1.x 按架构和通道判断更新，不检查最低系统版本。Android 8 会收到无法安装的 APK。保留现有下载和更新入口，不上传新版到旧仓库，不生成旧版迁移清单。
+
 | 顺序 | 核对项 | 通过条件 |
 | --- | --- | --- |
-| 1 | 版本 | 主仓库 `android` 分支保留 Compose 源码，迁移包仅使用 `ClashLite/ClashLite-Android` 仓库的 `v0.6.2` 稳定发布。主仓库同名桌面标签不参与这次迁移 |
-| 2 | 构建 | 使用正式身份 `app.clashlite`、版本码 8、0.1.2 同一签名。复核 R01–R08。NSH 检查包、独立 Dev 和体积测量包均不用于迁移 |
-| 3 | 覆盖升级 | 保留最低 API 26，旧更新器只筛选架构和通道。隔离环境使用合成订阅，检查安装拒绝、重试、免卸载迁移、冷启和实际回包。Android 8.0、8.1、9 的静态检查与实测分列，公告注明未完成的设备验证和性能项目 |
-| 4 | 发布与回读 | 本地验证通过并获得发布授权后，从旧仓库回读 `ClashLite-0.6.2-android-arm64-v8a.apk`。与已签名的本地文件核对文件名、长度、SHA-256 和证书。发布页链接到对应源码，保留旧入口 |
-| 5 | 官网和客户端 | 迁移清单只列旧仓库这一个 Android 下载地址。0.1.x 用户覆盖升级一次，新客户端后续只认主仓库。验证官网桌面记录和顺序、旧客户端下载、迁移后新版本检查 |
-
-以下命令只做本地核对。`baseline` 放公开 0.1.2，`local` 放本地签名候选包及 SHA256SUMS.txt，`legacy` 放从旧仓库回读的同名 APK。`current.json` 是官网完整清单。生成清单时同时检查回读文件与本地摘要。
-
-```powershell
-$name = "ClashLite-0.6.2-android-arm64-v8a.apk"
-./scripts/check-android-upgrade.ps1 -ApkOnly -BaselineApk "baseline/ClashLite-0.1.2-android-arm64-v8a.apk" -CandidateApk "legacy/$name"
-python scripts/update_manifest.py --android --handoff-only --tag v0.6.2 --dir local --legacy-apk "legacy/$name" --notes changes.md --merge current.json --output candidate.json
-```
-
-官网同步后用 `python scripts/update_manifest.py --android --handoff-only --tag v0.6.2 --expected candidate.json --verify-live https://clashlite.github.io/ClashLite-web/update.json` 复核。后续 Android 版本省略 `--handoff-only` 和 `--legacy-apk`，继续合并官网完整清单，保留旧仓库 0.6.2 的固定地址。
+| 1 | 生成候选 | 主仓库 `android` 分支构建 `app.clashlite`，版本码 8，最低 API 28。使用与 0.1.2 相同的签名，复核 R01–R08。独立 Dev 测量包仅用于验证 |
+| 2 | 拦截不兼容更新 | [升级预检](../scripts/check-android-upgrade.ps1) 对比旧包及新包的最低系统版本，26 → 28 必须中止。[清单工具](../scripts/update_manifest.py) 在写入旧地址之前用 aapt 读取回读 APK，拒绝最低版本高于 26 或信息不明确的包。普通桌面记录和已存在的旧入口继续保留 |
+| 3 | 覆盖升级 | 仅在授权的 Android 9 及以上隔离设备验证同签名覆盖、安装拒绝和重试、冷启、历史数据、分流与真实回包。保留用户数据，不卸载绕过签名冲突 |
+| 4 | 分发 | 旧客户端迁移方式待定。取得明确的发布授权后按可用渠道核对官网、签名、文件名、长度、SHA-256 和应用内更新结果。禁止用桌面同名标签代替 Android 验收 |
 
 ## 0.6.2 正式候选包
+
+以下为切换最低 API 前的历史结果。不得复用为 API 28 的正式包验收。
 
 | 状态 | 核对项 | 本地结果 |
 | --- | --- | --- |
@@ -66,20 +59,20 @@ python -B scripts/android_audit.py --compose --declared-range --framework-sdk 36
 
 ## Compose 构建与迁移包
 
-- 推送到 `android` 只触发 [Android checks](../.github/workflows/android.yml)，桌面发布保留手动入口。手动调用时可选单个 ABI 或关闭 APK 构建。推送默认检查全部三种 ABI，构建摘要逐包记录字节数及 SHA-256。每个架构的工作流产物含两份 APK、两份 JSON 审计报告和一份 `SHA256SUMS.txt`。
-- 工作流读取 `Cargo.toml` 的版本，编译共享 Rust 与 Android FFI，执行 Java、JVM 单测和 Lint。每种 ABI 产出 API 26、29 两份 R8 测量包、审计报告和摘要。仅使用独立 Dev 身份和调试证书。
+- 推送到 `android` 仅运行 [Android checks](../.github/workflows/android.yml)。桌面发布保留手动入口。工作流手动输入可选单个 ABI 或仅执行检查。
+- 工作流从 `Cargo.toml` 读取版本，从 [Gradle 配置](../android/gradle.properties)读取最低 API。共享 Rust、Android FFI、Java、JVM 单测和 Lint 通过后，ARM64、ARMv7、x86_64 并行构建。每个 ABI 只产出一份 API 28 的 R8 测量 APK、一份 `audit-api28.json` 和一份 `SHA256SUMS.txt`。工作流摘要列出字节数和 SHA-256。使用独立 Dev 身份和调试证书。
 - 环境使用 JDK 17、平台 35 和 36、构建工具 35.0.0、NDK 27.2.12479018、仓库 Rust 工具链和 Python Brotli。Concord `v0.1.1+3` 对应 `fcd534e14290150415c52bff02509ad330499105`。使用原始源码和空输出目录。
-- CLI 与 JNI 共用同一份 Concord 库，CLI 子进程和 VPN 进程的可写内存仍独立。Geo 根据 `scripts/geodata.lock` 校验后以 CLB1 压缩，展开上限 64 MiB。API 29 的备用转发库固定为 2.21.0，下载和已有文件均校验 SHA-256。
-- 用 `-PclashLiteMinApi=26 -PclashLiteSharedCore=.local/shared/libconcord.so :app:assembleDebug` 复核同一套库和压缩 Geo，保留可调试的独立 Dev 身份。
+- CLI 与 JNI 共用同一份 Concord 库，CLI 子进程和 VPN 进程的可写内存仍独立。Geo 根据 `scripts/geodata.lock` 校验后以 CLB1 压缩，展开上限 64 MiB。Compose 不下载或打包最低要求 API 29 的旧版备用转发库。
+- 用 `-PclashLiteSharedCore=.local/shared/libconcord.so :app:assembleDebug` 复核同一套库和压缩 Geo，保留可调试的独立 Dev 身份。
 - 先测独立 Dev 的首次启动、离线 Geo、订阅校验、脚本、VPN、应用分流与双栈 DNS。用同一 ABI、同一最低版本的测量 APK 读取库摘要，正式候选打包前后再次校验。正式包不混用日常 Dev 的生成目录。
 
 ```powershell
-python -B scripts/android.py prepare --allow-missing-concord
+python -B scripts/android.py prepare --compose --allow-missing-concord
 if ($LASTEXITCODE) { throw "Android inputs" }
 python -B scripts/android_compact.py --source .local/concord-src --abi arm64-v8a --out .local/shared
 if ($LASTEXITCODE) { throw "Shared engine build failed" }
 $core = '-PclashLiteSharedCore=.local/shared/libconcord.so'
-& .\android\gradlew.bat -p android $core '-PclashLiteMinApi=26' '-PclashLiteMeasureDev=true' :app:assembleMeasure
+& .\android\gradlew.bat -p android $core '-PclashLiteMeasureDev=true' :app:assembleMeasure
 if ($LASTEXITCODE) { throw "Measure" }
 Copy-Item -LiteralPath android/app/build/outputs/apk/measure/app-measure.apk -Destination .local/measure-arm64.apk
 $digest = python -c "import hashlib,zipfile;print(hashlib.sha256(zipfile.ZipFile('.local/measure-arm64.apk').read('lib/arm64-v8a/libconcord_mobile.so')).hexdigest())"
@@ -92,12 +85,22 @@ if ($LASTEXITCODE) { throw "Candidate" }
 
 ### 0.6.2 本地构建矩阵
 
+| 状态 | 核对项 | API 28 |
+| --- | --- | --- |
+| [x] | ARM64 本地 | 复用本机 Concord 的 R8 测量包，最低 API 28、目标 API 36。27,932,700 字节，SHA-256 前 12 位 `0e04599ef1f8`，审计未发现缺失的必需符号 |
+| [x] | 旧版更新拦截 | 用这份 APK 分别生成旧版专用清单和混合清单，均被拒绝且原文件未变。API 26 样本仅验证最低版本识别，不发布 |
+| [ ] | R01 远程 | 同一提交的 ARM64、ARMv7、x86_64 三包，逐包检查摘要、签名、DEX、Geo、Profile、JNI、16 KiB 对齐及审计结果 |
+| [ ] | R04 设备 | Android 9 的首次启动、系统授权、TUN、应用范围及包名规则降级待真机 |
+
+#### 历史双版本矩阵
+
+旧矩阵记录 API 26 和 29 的对照结果，仅用于追溯。
+
 | 状态 | 复核点 | 结果 |
 | --- | --- | --- |
 | [x] | R01 本地 | Gradle 测量变体。每包仅含指定 ABI，逐包核对名称、版本、启动 Activity、DEX、JNI、Geo、R8、基准配置、签名、16 KiB 对齐及 SHA-256。工作流 YAML、13 个 Shell 代码块和 6 种架构输入在本地检查通过 |
-| [ ] | R01 远程 | 核对 Android checks 的提交、三项打包任务、六份 APK、摘要及审计文件 |
 | [x] | R04 静态 | 三种架构的 API 26 包逐级对照 Android 8.0、8.1、9、10，缺失必需导入均为 0，无 ELF TLS 或过高的编译版本。ARM64 测量包 Lint 为 0 错误、10 警告 |
-| [ ] | R04 设备 | Android 8.0、8.1、9 的首次启动、系统授权、JNI 加载和 TUN 回包待真机。静态扫描每包列出 379 处高版本引用，包含 Compose 和 R8 合并的调用点，不能据此认定全部路径可运行 |
+| 历史 | R04 设备 | 当时的 API 26 包仅做了低版本静态检查。扫描结果不代表在 Android 8 或 9 的运行情况 |
 
 | ABI | 最低 API | 原生库数 | Dev APK 字节 | SHA-256 前 12 位 |
 | --- | --- | --- | --- | --- |
@@ -112,33 +115,11 @@ API 26–28 由 Concord 直接接管 TUN，保留系统 VPN 的按应用包含�
 
 ### Compose 单架构与低版本复核
 
-准备好锁定版本的 Concord 源码副本、[构建环境](android-compose-qa.md)及对应 Rust 标准库。日常 `android/libs` 已含核对过的原版 Geo 和备用转发 AAR。下列构建单独生成 CLI 和移动库，不会替换日常 Concord AAR。仅 Dev 支持 26 和 29 两种最低版本。
-
-```powershell
-$targets = [ordered]@{
-    'arm64-v8a' = 'aarch64-linux-android'
-    'armeabi-v7a' = 'armv7-linux-androideabi'
-    'x86_64' = 'x86_64-linux-android'
-}
-foreach ($abi in $targets.Keys) {
-    python -B scripts/android.py build-concord --source .local/concord-src --runtime-dir .local/matrix --abi $abi
-    if ($LASTEXITCODE) { throw "Concord $abi" }
-    $cli = ".local/matrix/$($targets[$abi])/release/concord"
-    $build = if ($abi -eq 'arm64-v8a') { 'android/app/build' } else { "android/app/build/abi/$abi" }
-    foreach ($api in 29,26) {
-        & .\android\gradlew.bat -p android "-PclashLiteAbi=$abi" "-PclashLiteMinApi=$api" "-PclashLiteConcord=$cli" :app:assembleDebug
-        if ($LASTEXITCODE) { throw "Gradle $abi $api" }
-        $saved = ".local/matrix/dev-$abi-$api.apk"
-        Copy-Item -LiteralPath "$build/outputs/apk/debug/app-debug.apk" -Destination $saved
-        python -B scripts/android_audit.py --compose --declared-range $saved
-        if ($LASTEXITCODE) { throw "Audit $abi $api" }
-    }
-}
-```
+准备锁定版本的 Concord 源码、[构建环境](android-compose-qa.md)及对应 Rust 标准库。按上面的共享库步骤构建，切换架构时同时修改 `--abi` 和 `-PclashLiteAbi`，每个架构使用独立输出目录。ARM64 的 APK 在 `android/app/build/outputs/apk/measure/`，其他架构在 `android/app/build/abi/<ABI>/outputs/apk/measure/`。
 
 - 构建任务核对单一架构、原生库摘要、JNI 导出、DEX 版本和离线资源摘要。锁定的两份 Geo 以原文或 CLB1 压缩方式打包，均比较还原后的摘要。
 - 审核脚本从 APK 清单获取最低 API，保留 26 至 29 四行依赖结果。加 `--declared-range` 时只要求声明范围内的必需符号齐全。省略它会同时检查更低版本的必需符号。运行时使用的第三方库也检查 16 KiB LOAD 对齐和 NDK 目标。
-- Android 8、8.1 和 9 使用 Concord 接管 TUN，不打包声明最低 API 29 的备用转发库。26 版不能仅调低清单下限。AArch64 的 TLS 描述符可能没有未解析符号，应检查 PT_TLS 和 Android 编译版本标记。参见 [Android ELF TLS 支持](https://android.googlesource.com/platform/bionic/+/HEAD/android-changes-for-ndk-developers.md#elf-tls-available-for-api-level-29) 与 [DEX 版本](https://source.android.com/docs/core/runtime/dex-format)。
+- Android 9 使用 Concord 接管 TUN，不打包声明最低 API 29 的备用转发库。内核、FFI、CMake 和清单均按 API 28 构建。AArch64 的 TLS 描述符可能没有未解析符号，应检查 PT_TLS 和 Android 编译版本标记。参见 [Android ELF TLS 支持](https://android.googlesource.com/platform/bionic/+/HEAD/android-changes-for-ndk-developers.md#elf-tls-available-for-api-level-29) 与 [DEX 版本](https://source.android.com/docs/core/runtime/dex-format)。
 - x86_64 的 AndroidX 路径库标记节按 2 字节对齐，LLVM 直接解析会告警。回退读取 `.note.android.ident` 的完整十六进制数据，验证节名、偏移、长度、Android 标识及类型，样本为 API 21。无法识别的库列入 `unknown_build_api_libraries`，不得以空值推断支持。
 - 原生依赖通过后仍要复核各系统的进程冷启动、TUN 交接、包名能力降级、授权与更新。静态结果不能代替设备结果。
 

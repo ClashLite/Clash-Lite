@@ -28,14 +28,7 @@ public final class UpdateProvider extends ContentProvider {
         return UpdateArchive.resolve(context.getFilesDir(), name);
     }
 
-    @SuppressWarnings("deprecation")
-    private static long versionCode(PackageInfo info) {
-        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-    }
-
-    @SuppressWarnings("deprecation")
     private static Signature[] signers(PackageInfo info) {
-        if (Build.VERSION.SDK_INT < 28) return info.signatures;
         return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
     }
 
@@ -50,11 +43,11 @@ public final class UpdateProvider extends ContentProvider {
             }
             PackageManager manager = context.getPackageManager();
             String id = context.getPackageName();
-            int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+            int flags = PackageManager.GET_SIGNING_CERTIFICATES;
             PackageInfo installed = manager.getPackageInfo(id, flags);
             PackageInfo next = manager.getPackageArchiveInfo(file.getPath(), flags);
             if (next == null || !id.equals(next.packageName) || !version.equals(next.versionName)
-                    || versionCode(next) <= versionCode(installed)
+                    || next.getLongVersionCode() <= installed.getLongVersionCode()
                     || next.applicationInfo == null || next.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT) return false;
             Signature[] existing = signers(installed);
             Signature[] candidate = signers(next);
