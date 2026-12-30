@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "arboard",
  "async-channel",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-common"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-compat"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-enhance"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "clashlite-common",
  "clashlite-js",
@@ -806,14 +806,14 @@ dependencies = [
 
 [[package]]
 name = "clashlite-js"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "clashlite-migration"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "clashlite-common",
  "serde",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-nodes"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "clashlite-common",
  "clashlite-regions",
@@ -836,11 +836,11 @@ dependencies = [
 
 [[package]]
 name = "clashlite-regions"
-version = "0.6.1-fix"
+version = "0.6.2"
 
 [[package]]
 name = "clashlite-yaml"
-version = "0.6.1-fix"
+version = "0.6.2"
 dependencies = [
  "serde_json",
 ]
