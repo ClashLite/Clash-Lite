@@ -338,6 +338,7 @@
 - **安卓·共享 NSH 界面与底部导航**：新增 `crates/clashlite-android` 复用共享 NSH 界面与安全区底部四标签导航，隐藏桌面端托盘、系统代理与快捷键设置。仅适用于 Android（实验性，待真机验证）。
 - **安卓·VpnService 接管与磁贴**：新增 `ClashLiteVpnService`、`VpnPermissionActivity` 与快捷开关磁贴，经 `hev-socks5-tunnel` 转发 TUN 流量至 Concord 本地混合端口并支持分应用代理。仅适用于 Android（实验性，待真机验证）。
 - **安卓·GitHub Actions 打包**：新增 `nsh.json`、`scripts/android.py` 与 `.github/workflows/android.yml`，在云端交叉编译 Bionic Concord 并通过 `nsh package` 打包 `arm64-v8a` APK。仅适用于 Android（实验性，待真机验证）。
+- **构建·切换 NSH 依赖至组织镜像**：NSH 依赖源由 `longbridge/nsh.git` 切换为 `ClashLite/nsh.git`（锁定提交 `48db4e03` 不变），新增每日定时同步工作流 `sync-nsh.yml`（需配置 `NSH_SYNC_TOKEN`）。
 
 ## v0.6.1-fix - 2026-12-27
 

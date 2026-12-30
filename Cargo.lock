@@ -2182,7 +2182,7 @@ dependencies = [
 [[package]]
 name = "nsh-base"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "chrono",
  "html5ever",
@@ -2206,7 +2206,7 @@ dependencies = [
 [[package]]
 name = "nsh-core"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -2249,7 +2249,7 @@ dependencies = [
 [[package]]
 name = "nsh-engine"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "crossbeam-channel",
  "env_filter",
@@ -2268,7 +2268,7 @@ dependencies = [
 [[package]]
 name = "nsh-macros"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "imagesize",
  "proc-macro2",
@@ -2281,7 +2281,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-android"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "jni 0.21.1",
  "libc",
@@ -2299,7 +2299,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-apple"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "block2",
  "cc",
@@ -2325,7 +2325,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-linux"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "crossbeam-channel",
  "gtk4",
@@ -2345,7 +2345,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-macos"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "block2",
  "crossbeam-channel",
@@ -2396,7 +2396,7 @@ dependencies = [
 [[package]]
 name = "nsh-testing"
 version = "0.12.0"
-source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "crossbeam-channel",
  "log",

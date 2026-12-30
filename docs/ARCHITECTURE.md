@@ -128,7 +128,7 @@ flowchart TD
 
 ## Windows NSH 本地补丁与升级步骤
 
-根目录 [Cargo.toml](../Cargo.toml) 通过 `[patch."https://github.com/longbridge/nsh.git"]` 将 `nsh-platform-windows` 指向 `vendor/nsh-platform-windows/`。
+根目录 [Cargo.toml](../Cargo.toml) 通过 `[patch."https://github.com/ClashLite/nsh.git"]` 将 `nsh-platform-windows` 指向 `vendor/nsh-platform-windows/`。
 
 - **相对上游 `longbridge/nsh@a0fceced` 的核心差异**：
   1. 隐藏窗口 30 秒后释放空闲图形设备，降低 Windows 托盘常驻时的 GPU 与专用工作集占用（见 `c8f0ac3`、`25592f4`）。
