@@ -294,13 +294,17 @@ fn sort_header(
 ) -> bool {
     let active = sort == key;
     let mut clicked = false;
-    ui.container(
-        Style::row()
-            .w(88.0)
-            .h(20.0)
-            .items_center()
-            .justify_end()
-            .gap(4.0),
+    c::hover_fill_look(
+        ui.container(
+            Style::row()
+                .w(88.0)
+                .h(20.0)
+                .items_center()
+                .justify_end()
+                .gap(4.0)
+                .rounded(tokens::CHIP_RADIUS),
+        ),
+        pal,
     )
     .children(|ui| {
         ui.text(label.to_owned())
@@ -315,15 +319,7 @@ fn sort_header(
             .text_size(11.0)
             .text_color(pal.accent);
         }
-        ui.container(Style::default().absolute().inset(0.0))
-            .children(|ui| {
-                clicked = ui
-                    .button("")
-                    .ghost()
-                    .w(Sizing::FILL)
-                    .aria_label(label.to_owned())
-                    .clicked();
-            });
+        clicked = c::overlay_click(ui, label, true);
     });
     clicked
 }
@@ -494,13 +490,17 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     _ => l.sort_default,
                 };
                 let mut mode_clicked = false;
-                ui.container(
-                    Style::row()
-                        .w(98.0)
-                        .h(20.0)
-                        .items_center()
-                        .justify_center()
-                        .gap(4.0),
+                c::hover_fill_look(
+                    ui.container(
+                        Style::row()
+                            .w(98.0)
+                            .h(20.0)
+                            .items_center()
+                            .justify_center()
+                            .gap(4.0)
+                            .rounded(tokens::CHIP_RADIUS),
+                    ),
+                    pal,
                 )
                 .children(|ui| {
                     ui.text(mode_label.to_owned())
@@ -509,15 +509,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     ui.text("↓".to_owned())
                         .text_size(11.0)
                         .text_color(pal.muted);
-                    ui.container(Style::default().absolute().inset(0.0))
-                        .children(|ui| {
-                            mode_clicked = ui
-                                .button("")
-                                .ghost()
-                                .w(Sizing::FILL)
-                                .aria_label(mode_label.to_owned())
-                                .clicked();
-                        });
+                    mode_clicked = c::overlay_click(ui, mode_label, true);
                 });
                 if mode_clicked {
                     with_state(|s| {
@@ -607,7 +599,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     } else {
                         pal.surface
                     };
-                    ui.container(
+                    // NSH connection row: hover_fill on hover; a selected
+                    // row keeps its selected fill.
+                    let container = ui.container(
                         Style::row()
                             .w(Sizing::FILL)
                             .h(if extreme { 52.0 } else { 56.0 })
@@ -616,8 +610,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .items_center()
                             .bg(bg)
                             .rounded(tokens::CONTROL_RADIUS),
-                    )
-                    .children(|ui| {
+                    );
+                    let container = if is_sel {
+                        c::hover_look(container, pal.selected_fill, Some(tokens::PRESSED_OPACITY))
+                    } else {
+                        c::hover_fill_look(container, pal)
+                    };
+                    container.children(|ui| {
                         ui.container(Style::row().fill()).children(|ui| {
                             ui.column().gap(1.0).children(|ui| {
                                 ui.text(host.clone())
@@ -685,18 +684,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .text_size(tokens::TEXT_SMALL)
                             .text_color(pal.muted);
                         }
-                        ui.container(Style::default().absolute().inset(0.0))
-                            .children(|ui| {
-                                if ui
-                                    .button("")
-                                    .ghost()
-                                    .w(Sizing::FILL)
-                                    .aria_label(l.open_detail.to_owned())
-                                    .clicked()
-                                {
-                                    app.drafts.selected_flow = Some(flow.id.clone());
-                                }
-                            });
+                        if c::overlay_click(ui, l.open_detail, true) {
+                            app.drafts.selected_flow = Some(flow.id.clone());
+                        }
                         if c::icon_button(ui, pal, "✕", l.close, running, false) {
                             clashlite::session::send(Message::CloseConnections(Some(
                                 flow.id.clone(),

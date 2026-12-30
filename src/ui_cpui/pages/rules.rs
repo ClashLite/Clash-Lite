@@ -10,7 +10,7 @@ use crate::ui_shared::tokens;
 use clashlite::routing::Rule;
 use clashlite::service::{Message, Phase};
 use clashlite::subscriptions::{Card, Operation};
-use cpui::{Sizing, Style, Ui};
+use cpui::{Color, Sizing, Style, Ui};
 use std::cell::RefCell;
 
 #[derive(Default)]
@@ -276,16 +276,27 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
                 ) {
                     Some(bitmap) => {
                         let mut plus_clicked = false;
-                        ui.container(
+                        // NSH `add_button`: selected fill at rest, hover
+                        // tone(0x263a54 dark, 0xd8eaff light).
+                        let container = ui.container(
                             Style::row()
                                 .rounded(tokens::CONTROL_RADIUS)
                                 .bg(pal.selected_fill)
                                 .border(1.0, pal.selected_edge),
-                        )
-                        .children(|ui| {
+                        );
+                        let container = if ready {
+                            c::hover_look(
+                                container,
+                                Color::hex(tokens::Tone::new(0x263a54, 0xd8eaff).pick(pal.dark)),
+                                Some(tokens::PRESSED_OPACITY),
+                            )
+                        } else {
+                            container
+                        };
+                        container.children(|ui| {
                             plus_clicked = ui
                                 .button(r.add.to_owned())
-                                .ghost()
+                                .link()
                                 .small()
                                 .icon(&bitmap)
                                 .icon_only()
@@ -383,13 +394,17 @@ fn render_rule_list(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: &Ca
                     let is_missing = missing_rc.contains(dest);
                     ui.container(Style::column().w(Sizing::FILL))
                         .children(|ui| {
-                            ui.container(
-                                Style::row()
-                                    .w(Sizing::FILL)
-                                    .h(44.0)
-                                    .px(12.0)
-                                    .gap(8.0)
-                                    .items_center(),
+                            c::hover_fill_look(
+                                ui.container(
+                                    Style::row()
+                                        .w(Sizing::FILL)
+                                        .h(44.0)
+                                        .px(12.0)
+                                        .gap(8.0)
+                                        .items_center()
+                                        .rounded(tokens::CONTROL_RADIUS),
+                                ),
+                                pal,
                             )
                             .children(|ui| {
                                 match rule {
@@ -790,37 +805,41 @@ fn render_custom_entry(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, card: 
         }
         for (idx, rule) in rules.iter().enumerate() {
             c::divider(ui, pal);
-            ui.row()
-                .w(Sizing::FILL)
-                .h(40.0)
-                .px(12.0)
-                .gap(8.0)
-                .items_center()
-                .children(|ui| {
-                    c::tag(ui, pal, &rule.kind, pal.muted);
-                    ui.text(rule.value.clone())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.ink);
-                    ui.text("→".to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                    c::tag(ui, pal, &rule.target, pal.accent);
-                    ui.spacer();
-                    if c::icon_button(
-                        ui,
-                        pal,
-                        "✕",
-                        clashlite::i18n::t().common.remove,
-                        ready,
-                        false,
-                    ) {
-                        let mut next = rules.clone();
-                        if idx < next.len() {
-                            next.remove(idx);
-                        }
-                        save_custom_lists(app, card, next, card.routes.rule_sets.clone());
+            c::hover_fill_look(
+                ui.row()
+                    .w(Sizing::FILL)
+                    .h(40.0)
+                    .px(12.0)
+                    .gap(8.0)
+                    .items_center()
+                    .rounded(tokens::CONTROL_RADIUS),
+                pal,
+            )
+            .children(|ui| {
+                c::tag(ui, pal, &rule.kind, pal.muted);
+                ui.text(rule.value.clone())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.ink);
+                ui.text("→".to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+                c::tag(ui, pal, &rule.target, pal.accent);
+                ui.spacer();
+                if c::icon_button(
+                    ui,
+                    pal,
+                    "✕",
+                    clashlite::i18n::t().common.remove,
+                    ready,
+                    false,
+                ) {
+                    let mut next = rules.clone();
+                    if idx < next.len() {
+                        next.remove(idx);
                     }
-                });
+                    save_custom_lists(app, card, next, card.routes.rule_sets.clone());
+                }
+            });
         }
     });
     render_editor(ui, app, pal, card, ready);

@@ -5,7 +5,7 @@
 
 use crate::ui_cpui::theme::Palette;
 use crate::ui_shared::tokens;
-use cpui::{Bitmap, Color, Place, Rect, Sizing, Style, Ui};
+use cpui::{Bitmap, Color, Container, Place, Rect, Response, Sizing, Style, Ui};
 use std::collections::HashMap;
 
 fn col(rgb: u32) -> Color {
@@ -53,6 +53,68 @@ impl IconCache {
 }
 
 // --- Containers -----------------------------------------------------------
+
+/// Instant (animation-free) hover/pressed looks for a custom container,
+/// mirroring the NSH `.hover(..).active(opacity)` pair: with theme motion
+/// at 0 the look snaps, never animates. `pressed_opacity` of `None` keeps
+/// the fill solid while pressed (NSH selected rows only fade the fill).
+pub fn hover_look<'u, 'a>(
+    container: Container<'u, 'a>,
+    bg: Color,
+    pressed_opacity: Option<f32>,
+) -> Container<'u, 'a> {
+    let container = container.hover(move |s| s.bg(bg));
+    match pressed_opacity {
+        Some(opacity) => container.active(move |s| s.opacity(opacity)),
+        None => container,
+    }
+}
+
+/// NSH `interactive`/`row_button` look: `hover_fill` on hover, pressed at
+/// `PRESSED_OPACITY`. Apply to clickable rows, cards and nav entries whose
+/// resting fill sits on a surface or the rail.
+pub fn hover_fill_look<'u, 'a>(container: Container<'u, 'a>, pal: &Palette) -> Container<'u, 'a> {
+    hover_look(container, pal.hover_fill, Some(tokens::PRESSED_OPACITY))
+}
+
+/// Sidebar-rail look: `rail_hover` on hover (NSH `nav_button_bare`).
+pub fn rail_hover_look<'u, 'a>(container: Container<'u, 'a>, pal: &Palette) -> Container<'u, 'a> {
+    hover_look(container, pal.rail_hover, Some(tokens::PRESSED_OPACITY))
+}
+
+/// Transparent click surface covering its (relative) parent container.
+/// Uses the `Link` button variant, which never paints a background: a
+/// `Ghost` variant would paint the theme hover fill *over* the content
+/// beneath it. Pair with [`hover_fill_look`] (or a rail/selected look) on
+/// the parent so the hover paint comes from the container itself.
+pub fn overlay_click(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
+    overlay_response(ui, label, enabled, None).clicked()
+}
+
+/// [`overlay_click`] returning the full response, for context menus and
+/// disabled-state handling at whole-row/card click targets.
+pub fn overlay_response(
+    ui: &mut Ui<'_>,
+    label: &str,
+    enabled: bool,
+    tooltip: Option<String>,
+) -> Response {
+    let mut response = None;
+    ui.container(Style::default().absolute().inset(0.0))
+        .children(|ui| {
+            let mut button = ui
+                .button("")
+                .link()
+                .w(Sizing::FILL)
+                .disabled(!enabled)
+                .aria_label(label.to_owned());
+            if let Some(tip) = &tooltip {
+                button = button.tooltip(tip.clone());
+            }
+            response = Some(button.response());
+        });
+    response.expect("overlay button")
+}
 
 pub fn card(ui: &mut Ui<'_>, pal: &Palette, content: impl FnOnce(&mut Ui<'_>)) {
     card_tinted(ui, pal, pal.surface, pal.edge, content);
@@ -263,20 +325,30 @@ pub fn switch_tile(
     on: &mut bool,
     enabled: bool,
 ) -> bool {
+    // NSH `setting_toggle`/`switch_tile`: the whole row hovers with
+    // `hover_fill`; a disabled row dims its text to the muted tone
+    // (NSH applies DISABLED_OPACITY to the row).
+    let label_color = if enabled { pal.ink } else { pal.muted };
     let mut changed = false;
-    ui.container(
+    let container = ui.container(
         Style::row()
             .w(Sizing::FILL)
             .min_h(44.0)
             .gap(12.0)
+            .rounded(tokens::CONTROL_RADIUS)
             .items_center()
             .justify_between(),
-    )
-    .children(|ui| {
+    );
+    let container = if enabled {
+        hover_fill_look(container, pal)
+    } else {
+        container
+    };
+    container.children(|ui| {
         ui.column().gap(2.0).children(|ui| {
             ui.text(label.to_owned())
                 .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink);
+                .text_color(label_color);
             if !detail.is_empty() {
                 ui.text(detail.to_owned())
                     .text_size(tokens::TEXT_SMALL)
@@ -421,6 +493,7 @@ pub fn b4_row(
     subtitle: Option<&str>,
     control: impl FnOnce(&mut Ui<'_>),
 ) {
+    let _ = pal;
     ui.container(
         Style::row()
             .w(Sizing::FILL)
@@ -446,13 +519,20 @@ pub fn b4_row(
 
 pub fn b4_nav(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str>) -> bool {
     let mut clicked = false;
-    ui.container(
-        Style::row()
-            .w(Sizing::FILL)
-            .min_h(44.0)
-            .gap(8.0)
-            .items_center()
-            .justify_between(),
+    // NSH `row_button`/`setting_nav`: whole row hover with `hover_fill`.
+    hover_fill_look(
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .min_h(44.0)
+                .gap(8.0)
+                .px(10.0)
+                .mx(-10.0)
+                .rounded(tokens::CONTROL_RADIUS)
+                .items_center()
+                .justify_between(),
+        ),
+        pal,
     )
     .children(|ui| {
         ui.row().gap(8.0).items_center().children(|ui| {
@@ -463,25 +543,31 @@ pub fn b4_nav(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str>) -
                     .text_color(pal.muted);
             }
         });
-        clicked = ui
-            .button("›".to_owned())
-            .ghost()
-            .aria_label(label.to_owned())
-            .clicked();
+        ui.text("›".to_owned())
+            .text_size(tokens::TEXT_BODY)
+            .text_color(pal.muted);
+        clicked = overlay_click(ui, label, true);
     });
     clicked
 }
 
 pub fn b4_nav_sub(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str>) -> bool {
-    // Stacked nav row (NSH setting_nav): title over subtitle, chevron right.
+    // Stacked nav row (NSH setting_nav): title over subtitle, chevron right;
+    // the whole row hovers with `hover_fill`.
     let mut clicked = false;
-    ui.container(
-        Style::row()
-            .w(Sizing::FILL)
-            .min_h(44.0)
-            .gap(8.0)
-            .items_center()
-            .justify_between(),
+    hover_fill_look(
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .min_h(44.0)
+                .gap(8.0)
+                .px(10.0)
+                .mx(-10.0)
+                .rounded(tokens::CONTROL_RADIUS)
+                .items_center()
+                .justify_between(),
+        ),
+        pal,
     )
     .children(|ui| {
         ui.column().gap(2.0).children(|ui| {
@@ -495,12 +581,10 @@ pub fn b4_nav_sub(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str
                     .text_color(pal.muted);
             }
         });
-        clicked = ui
-            .button("›".to_owned())
-            .ghost()
-            .small()
-            .aria_label(label.to_owned())
-            .clicked();
+        ui.text("›".to_owned())
+            .text_size(tokens::TEXT_BODY)
+            .text_color(pal.muted);
+        clicked = overlay_click(ui, label, true);
     });
     clicked
 }

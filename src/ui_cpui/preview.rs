@@ -185,7 +185,12 @@ fn fixture(dir: &std::path::Path, options: &PreviewOptions) -> Result<(), String
         .samples
         .back()
         .map(|&(down, up)| core::Rate { down, up });
-    if options.page == Page::Settings {
+    if options.page == Page::Settings && options.state == "dns-follow" {
+        status.dns = clashlite::dns::Settings::default();
+    } else if options.page == Page::Settings && options.state == "dns-secure" {
+        status.prefs.secure_dns = true;
+        status.dns = clashlite::dns::Settings::default();
+    } else if options.page == Page::Settings {
         status.bypass = vec![
             "*.corp.example".into(),
             "192.168.*".into(),
@@ -257,6 +262,45 @@ pub fn run() -> Result<(), String> {
     let mut target =
         Offscreen::new(options.width, 720.0, 2.0).map_err(|e| format!("offscreen: {e}"))?;
     let mut ctx = Context::new(active);
+    // Warm-up frame: the settings page seeds its drafts from the status
+    // on first render, so state edits below must land after it.
+    ctx.frame(&mut target, &mut app);
+    // `--state` fixtures mirroring NSH `PreviewWindow`.
+    match options.state.as_str() {
+        "dns-modified" => {
+            app.drafts.dns_mode = 2;
+            app.drafts.dns_nameserver_text =
+                "223.5.5.5\n119.29.29.29\nhttps://dns.example/dns-query".into();
+        }
+        "policy-structured" | "policy-batch" | "policy-error" => {
+            app.drafts.dns_policy_text = if options.state == "policy-error" {
+                "+.corp.example=192.0.2.1\nbad entry here".into()
+            } else {
+                "+.corp.example=192.0.2.1\ngeosite:cn=223.5.5.5, 119.29.29.29".into()
+            };
+            app.drafts.shortcut_texts.insert(
+                "settings:policy_batch".into(),
+                if options.state == "policy-structured" {
+                    "0"
+                } else {
+                    "1"
+                }
+                .into(),
+            );
+            app.drafts.open_dialog("dns-policy");
+        }
+        "filter-modal" => {
+            app.drafts.open_dialog("dns-filter");
+        }
+        "network-edit" => {
+            app.drafts.bypass_text = format!("{}\nproxy.example.com", status.bypass.join("\n"));
+            app.drafts
+                .shortcut_texts
+                .insert("settings:port_custom".into(), "1".into());
+            app.drafts.port_text = "7891".into();
+        }
+        _ => {}
+    }
     ctx.frame(&mut target, &mut app);
     let snapshot = target.snapshot();
     let (w, h) = (snapshot.width as u32, snapshot.height as u32);

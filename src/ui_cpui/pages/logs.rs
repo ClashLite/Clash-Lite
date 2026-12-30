@@ -296,15 +296,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 .text_size(tokens::TEXT_BODY)
                                 .text_color(tint)
                                 .font_medium();
-                            ui.container(Style::default().absolute().inset(0.0))
-                                .children(|ui| {
-                                    clicked = ui
-                                        .button("")
-                                        .ghost()
-                                        .w(Sizing::FILL)
-                                        .aria_label((*label).to_owned())
-                                        .clicked();
-                                });
+                            clicked = c::overlay_click(ui, label, true);
                         });
                         if clicked {
                             with_state(|s| {
@@ -412,15 +404,18 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             };
             let color = level_color(pal, level);
             let is_open = expanded == Some(row);
-            ui.container(
-                Style::row()
-                    .w(Sizing::FILL)
-                    .h(28.0)
-                    .px(12.0)
-                    .gap(8.0)
-                    .items_center()
-                    .bg(pal.surface)
-                    .rounded(tokens::CHIP_RADIUS),
+            c::hover_fill_look(
+                ui.container(
+                    Style::row()
+                        .w(Sizing::FILL)
+                        .h(28.0)
+                        .px(12.0)
+                        .gap(8.0)
+                        .items_center()
+                        .bg(pal.surface)
+                        .rounded(tokens::CHIP_RADIUS),
+                ),
+                pal,
             )
             .children(|ui| {
                 c::status_dot(ui, color, 6.0);

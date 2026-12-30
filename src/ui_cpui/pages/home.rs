@@ -887,37 +887,37 @@ fn hero(
                             let display = without_flag(node_name).to_owned();
                             let node_testing = s.delay_node.as_deref() == Some(node_name.as_str());
                             let can_test = running && !s.testing();
-                            ui.container(Style::row().items_center().gap(8.0))
-                                .children(|ui| {
-                                    if let Some(flag) = flag {
-                                        ui.text(flag.clone()).text_size(tokens::TEXT_TITLE);
-                                    }
-                                    ui.text(display.clone())
-                                        .text_size(tokens::TEXT_PAGE)
-                                        .text_color(pal.ink)
-                                        .font_bold();
-                                    if let Some(bitmap) = app.assets.bitmap(
-                                        "chevron-down",
-                                        include_str!("../../../assets/ui/chevron-down.svg"),
-                                        32,
-                                        Some(pal.muted),
-                                    ) {
-                                        ui.image(&bitmap).size(16.0, 16.0).alt(display.clone());
-                                    }
-                                    let mut clicked = false;
-                                    ui.container(Style::default().absolute().inset(0.0))
-                                        .children(|ui| {
-                                            clicked = ui
-                                                .button("")
-                                                .ghost()
-                                                .w(Sizing::FILL)
-                                                .aria_label(display.clone())
-                                                .clicked();
-                                        });
-                                    if clicked {
-                                        app.navigate(Page::Proxy);
-                                    }
-                                });
+                            c::hover_fill_look(
+                                ui.container(
+                                    Style::row()
+                                        .items_center()
+                                        .gap(8.0)
+                                        .px(4.0)
+                                        .mx(-4.0)
+                                        .rounded(tokens::CONTROL_RADIUS),
+                                ),
+                                pal,
+                            )
+                            .children(|ui| {
+                                if let Some(flag) = flag {
+                                    ui.text(flag.clone()).text_size(tokens::TEXT_TITLE);
+                                }
+                                ui.text(display.clone())
+                                    .text_size(tokens::TEXT_PAGE)
+                                    .text_color(pal.ink)
+                                    .font_bold();
+                                if let Some(bitmap) = app.assets.bitmap(
+                                    "chevron-down",
+                                    include_str!("../../../assets/ui/chevron-down.svg"),
+                                    32,
+                                    Some(pal.muted),
+                                ) {
+                                    ui.image(&bitmap).size(16.0, 16.0).alt(display.clone());
+                                }
+                                if c::overlay_click(ui, &display, true) {
+                                    app.navigate(Page::Proxy);
+                                }
+                            });
                             ui.row().gap(8.0).items_center().children(|ui| {
                                 delay_control(
                                     ui,
@@ -1188,54 +1188,54 @@ fn delay_control(
         )));
         let _ = ui;
     };
-    ui.container(Style::row().items_center().gap(6.0))
-        .children(|ui| {
-            if let Some(bitmap) = app.assets.bitmap(
-                "zap",
-                include_str!("../../../assets/ui/zap.svg"),
-                32,
-                Some(color),
-            ) {
-                ui.image(&bitmap).size(15.0, 15.0).alt(tip.to_owned());
-            }
-            ui.text(label)
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(color)
-                .font_medium();
-            let mut clicked = false;
-            ui.container(Style::default().absolute().inset(0.0))
-                .children(|ui| {
-                    clicked = ui
-                        .button("")
-                        .ghost()
-                        .w(Sizing::FILL)
-                        .disabled(!enabled)
-                        .aria_label(tip.to_owned())
-                        .tooltip(tip.to_owned())
-                        .clicked();
-                });
-            if clicked {
-                probe(ui);
-            }
-            if let Some(bitmap) = app.assets.bitmap(
-                "refresh",
-                include_str!("../../../assets/ui/refresh.svg"),
-                32,
-                Some(pal.muted),
-            ) && ui
-                .button(tip.to_owned())
-                .ghost()
-                .small()
-                .icon(&bitmap)
-                .icon_only()
-                .disabled(!enabled)
-                .aria_label(tip.to_owned())
-                .tooltip(tip.to_owned())
-                .clicked()
-            {
-                probe(ui);
-            }
-        });
+    let container = ui.container(
+        Style::row()
+            .items_center()
+            .gap(6.0)
+            .px(4.0)
+            .mx(-4.0)
+            .rounded(tokens::CONTROL_RADIUS),
+    );
+    let container = if enabled {
+        c::hover_fill_look(container, pal)
+    } else {
+        container
+    };
+    container.children(|ui| {
+        if let Some(bitmap) = app.assets.bitmap(
+            "zap",
+            include_str!("../../../assets/ui/zap.svg"),
+            32,
+            Some(color),
+        ) {
+            ui.image(&bitmap).size(15.0, 15.0).alt(tip.to_owned());
+        }
+        ui.text(label)
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(color)
+            .font_medium();
+        if c::overlay_response(ui, tip, enabled, Some(tip.to_owned())).clicked() {
+            probe(ui);
+        }
+        if let Some(bitmap) = app.assets.bitmap(
+            "refresh",
+            include_str!("../../../assets/ui/refresh.svg"),
+            32,
+            Some(pal.muted),
+        ) && ui
+            .button(tip.to_owned())
+            .ghost()
+            .small()
+            .icon(&bitmap)
+            .icon_only()
+            .disabled(!enabled)
+            .aria_label(tip.to_owned())
+            .tooltip(tip.to_owned())
+            .clicked()
+        {
+            probe(ui);
+        }
+    });
 }
 
 fn port_control(ui: &mut Ui<'_>, pal: &Palette, app: &mut CpuiApp, port: Option<u16>) {
@@ -1302,25 +1302,14 @@ fn proxy_switch(
     let icon = app.assets.bitmap(key, svg, 36, Some(icon_color));
     let mut changed = false;
     let overlay = |ui: &mut Ui<'_>, changed: &mut bool, on: &mut bool| {
-        let mut clicked = false;
-        ui.container(Style::default().absolute().inset(0.0))
-            .children(|ui| {
-                clicked = ui
-                    .button("")
-                    .ghost()
-                    .w(Sizing::FILL)
-                    .disabled(!enabled)
-                    .aria_label(label.to_owned())
-                    .clicked();
-            });
-        if clicked {
+        if c::overlay_click(ui, label, enabled) {
             *on = !*on;
             *changed = true;
         }
     };
     match style {
         ProxySwitchStyle::Standard => {
-            ui.container(
+            let container = ui.container(
                 Style::row()
                     .min_h(36.0)
                     .px(10.0)
@@ -1329,8 +1318,13 @@ fn proxy_switch(
                     .items_center()
                     .justify_between()
                     .rounded(tokens::CONTROL_RADIUS),
-            )
-            .children(|ui| {
+            );
+            let container = if enabled {
+                c::hover_fill_look(container, pal)
+            } else {
+                container
+            };
+            container.children(|ui| {
                 ui.column().gap(1.0).children(|ui| {
                     ui.text(label.to_owned())
                         .text_size(tokens::TEXT_BODY)
@@ -1347,7 +1341,9 @@ fn proxy_switch(
             changed
         }
         ProxySwitchStyle::Compact => {
-            ui.container(
+            // NSH compact: on-state hovers at 0.92 opacity; off-state
+            // hovers with `hover_fill`.
+            let container = ui.container(
                 Style::column()
                     .min_h(46.0)
                     .py(6.0)
@@ -1362,8 +1358,17 @@ fn proxy_switch(
                     } else {
                         pal.surface_alt
                     }),
-            )
-            .children(|ui| {
+            );
+            let container = if !enabled {
+                container
+            } else if *on {
+                container
+                    .hover(|s| s.opacity(0.92))
+                    .active(|s| s.opacity(tokens::PRESSED_OPACITY))
+            } else {
+                c::hover_fill_look(container, pal)
+            };
+            container.children(|ui| {
                 ui.row().gap(8.0).items_center().children(|ui| {
                     if let Some(bitmap) = &icon {
                         ui.image(bitmap).size(16.0, 16.0).alt(label.to_owned());
@@ -1392,7 +1397,7 @@ fn proxy_switch(
             changed
         }
         ProxySwitchStyle::Detailed => {
-            ui.container(
+            let container = ui.container(
                 Style::row()
                     .min_h(44.0)
                     .px(10.0)
@@ -1400,8 +1405,13 @@ fn proxy_switch(
                     .gap(12.0)
                     .items_center()
                     .rounded(tokens::CONTROL_RADIUS),
-            )
-            .children(|ui| {
+            );
+            let container = if enabled {
+                c::hover_fill_look(container, pal)
+            } else {
+                container
+            };
+            container.children(|ui| {
                 if let Some(bitmap) = &icon {
                     ui.image(bitmap).size(18.0, 18.0).alt(label.to_owned());
                 }
@@ -1731,31 +1741,25 @@ fn traffic_chart(ui: &mut Ui<'_>, pal: &Palette, samples: &[(u64, u64)], secs: u
                 continue;
             }
             let (left, right) = (points[points.len() - 1].0, points[0].0);
-            // Catmull-Rom spline through the samples, expressed as cubic
-            // Beziers (c1 = p1 + (p2-p0)/6, c2 = p2 - (p3-p1)/6): the NSH
-            // chart is a smooth curve, not straight segments between
-            // one-second samples. Control points clamp inside the plot.
-            let clamp_y = |y: f32| y.clamp(0.0, bottom);
+            // NSH `smooth_path_ops`: midpoint quadratic spline from the
+            // oldest sample — Q with the previous sample as control and
+            // the midpoint as end — ending in a straight line to the
+            // newest point, so one-second steps read as a flow, not a
+            // sawtooth. (Points here are newest-first; walk reversed.)
             let mut fill = Path::new();
             let mut stroke = Path::new();
-            fill.move_to(points[0].0, points[0].1);
-            stroke.move_to(points[0].0, points[0].1);
-            for i in 1..points.len() {
-                let p1 = points[i - 1];
-                let p2 = points[i];
-                let p0 = points.get(i.wrapping_sub(2)).copied().unwrap_or(p1);
-                let p3 = points.get(i + 1).copied().unwrap_or(p2);
-                let c1 = (
-                    p1.0 + (p2.0 - p0.0) / 6.0,
-                    clamp_y(p1.1 + (p2.1 - p0.1) / 6.0),
-                );
-                let c2 = (
-                    p2.0 - (p3.0 - p1.0) / 6.0,
-                    clamp_y(p2.1 - (p3.1 - p1.1) / 6.0),
-                );
-                fill.cubic_to(c1.0, c1.1, c2.0, c2.1, p2.0, p2.1);
-                stroke.cubic_to(c1.0, c1.1, c2.0, c2.1, p2.0, p2.1);
+            let oldest = points[points.len() - 1];
+            fill.move_to(oldest.0, oldest.1);
+            stroke.move_to(oldest.0, oldest.1);
+            let mut last = oldest;
+            for &(x, y) in points.iter().rev().skip(1) {
+                let mid = ((last.0 + x) / 2.0, (last.1 + y) / 2.0);
+                fill.quad_to(last.0, last.1, mid.0, mid.1);
+                stroke.quad_to(last.0, last.1, mid.0, mid.1);
+                last = (x, y);
             }
+            fill.line_to(last.0, last.1);
+            stroke.line_to(last.0, last.1);
             fill.line_to(right, h);
             fill.line_to(left, h);
             fill.close();

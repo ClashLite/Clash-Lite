@@ -12,6 +12,7 @@ use crate::ui_cpui::CpuiApp;
 use crate::ui_cpui::components as c;
 use crate::ui_cpui::theme::Palette;
 use crate::ui_cpui::toast::ToastLevel;
+use crate::ui_shared::tokens;
 use clashlite::routing::{Chain, Custom, GROUP_KINDS, Group, MAX_CHAIN_HOPS, RuleSet, valid_field};
 use clashlite::service::Message;
 use clashlite::subscriptions::Operation;
@@ -890,7 +891,16 @@ fn render_group_list(
                 }
                 continue;
             }
-            ui.row().gap(8.0).children(|ui| {
+            c::hover_fill_look(
+                ui.row()
+                    .gap(8.0)
+                    .px(8.0)
+                    .mx(-8.0)
+                    .py(4.0)
+                    .rounded(tokens::CONTROL_RADIUS),
+                pal,
+            )
+            .children(|ui| {
                 ui.column().gap(2.0).children(|ui| {
                     ui.text(g.name.clone())
                         .text_size(crate::ui_shared::tokens::TEXT_BODY)
@@ -982,7 +992,16 @@ fn render_chain_list(
                 }
                 continue;
             }
-            ui.row().gap(8.0).children(|ui| {
+            c::hover_fill_look(
+                ui.row()
+                    .gap(8.0)
+                    .px(8.0)
+                    .mx(-8.0)
+                    .py(4.0)
+                    .rounded(tokens::CONTROL_RADIUS),
+                pal,
+            )
+            .children(|ui| {
                 ui.column().gap(2.0).children(|ui| {
                     ui.text(ch.name.clone())
                         .text_size(crate::ui_shared::tokens::TEXT_BODY)

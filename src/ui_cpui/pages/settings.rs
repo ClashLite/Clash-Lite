@@ -1077,52 +1077,55 @@ fn appearance_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
                         let key = format!("theme-preview-{i}-{accent_rgb:06x}");
                         let bitmap = app.assets.bitmap(&key, &markup, 360, None);
                         let mut clicked = false;
-                        ui.container(Style::column().w(card_w + 8.0).gap(8.0).items_center())
+                        c::hover_fill_look(
+                            ui.container(
+                                Style::column()
+                                    .w(card_w + 8.0)
+                                    .p(4.0)
+                                    .gap(8.0)
+                                    .items_center()
+                                    .rounded(tokens::SUBCARD_RADIUS),
+                            ),
+                            pal,
+                        )
+                        .children(|ui| {
+                            ui.container(
+                                Style::column()
+                                    .p(2.0)
+                                    .rounded(tokens::SUBCARD_RADIUS)
+                                    .border(
+                                        2.0,
+                                        if selected {
+                                            pal.accent
+                                        } else {
+                                            pal.accent.alpha(0.0)
+                                        },
+                                    ),
+                            )
                             .children(|ui| {
                                 ui.container(
                                     Style::column()
-                                        .p(2.0)
-                                        .rounded(tokens::SUBCARD_RADIUS)
-                                        .border(
-                                            2.0,
-                                            if selected {
-                                                pal.accent
-                                            } else {
-                                                pal.accent.alpha(0.0)
-                                            },
-                                        ),
+                                        .w(card_w)
+                                        .h(card_h)
+                                        .rounded(tokens::CONTROL_RADIUS)
+                                        .border(1.0, pal.edge),
                                 )
                                 .children(|ui| {
-                                    ui.container(
-                                        Style::column()
-                                            .w(card_w)
-                                            .h(card_h)
-                                            .rounded(tokens::CONTROL_RADIUS)
-                                            .border(1.0, pal.edge),
-                                    )
-                                    .children(|ui| {
-                                        if let Some(bitmap) = &bitmap {
-                                            ui.image(bitmap)
-                                                .size(card_w, card_h)
-                                                .alt((*label).to_owned());
-                                        }
-                                    });
+                                    if let Some(bitmap) = &bitmap {
+                                        ui.image(bitmap)
+                                            .size(card_w, card_h)
+                                            .alt((*label).to_owned());
+                                    }
                                 });
-                                ui.text((*label).to_owned())
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .font_medium()
-                                    .text_color(if selected { pal.ink } else { pal.muted });
-                                ui.container(Style::default().absolute().inset(0.0))
-                                    .children(|ui| {
-                                        clicked = ui
-                                            .button("")
-                                            .ghost()
-                                            .w(Sizing::FILL)
-                                            .aria_label((*label).to_owned())
-                                            .tooltip((*label).to_owned())
-                                            .clicked();
-                                    });
                             });
+                            ui.text((*label).to_owned())
+                                .text_size(tokens::TEXT_SMALL)
+                                .font_medium()
+                                .text_color(if selected { pal.ink } else { pal.muted });
+                            clicked =
+                                c::overlay_response(ui, label, true, Some((*label).to_owned()))
+                                    .clicked();
+                        });
                         if clicked && app.status.prefs.dark != *value {
                             clashlite::session::send(Message::Set(Change::Theme(*value)));
                         }
@@ -3248,7 +3251,15 @@ fn about_info_sections(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width:
                         (strings.update.releases, RELEASES_URL),
                         (a.community, COMMUNITY_URL),
                     ] {
-                        if c::action(ui, &format!("{label} ↗"), true) {
+                        // NSH project links are text links: idle ink,
+                        // accent on hover (CPUI Link variant mixes
+                        // accent -> accent_hover), no box.
+                        if ui
+                            .button(format!("{label} ↗"))
+                            .link()
+                            .aria_label(label.to_owned())
+                            .clicked()
+                        {
                             clashlite::commands::open_url(url);
                         }
                     }

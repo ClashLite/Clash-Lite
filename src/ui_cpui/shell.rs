@@ -65,18 +65,28 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     app.assets
                         .bitmap("panel-left", GLYPH_TOGGLE, 32, Some(pal.muted))
                 {
-                    let toggle = ui
-                        .button(ids::SIDEBAR_TOGGLE.to_owned())
-                        .ghost()
-                        .small()
-                        .icon(&bitmap)
-                        .icon_only()
-                        .aria_label(ids::SIDEBAR_TOGGLE.to_owned())
-                        .aria_description(ids::SIDEBAR_TOGGLE.to_owned())
-                        .tooltip(ids::SIDEBAR_TOGGLE.to_owned());
-                    if toggle.clicked() {
-                        app.sidebar_collapsed = !app.sidebar_collapsed;
-                    }
+                    // NSH `top_sidebar_toggle`: 28px box on the rail,
+                    // `rail_hover` fill + ink glyph on hover.
+                    crate::ui_cpui::components::rail_hover_look(
+                        ui.container(
+                            Style::row()
+                                .w(28.0)
+                                .h(28.0)
+                                .rounded(tokens::CONTROL_RADIUS)
+                                .items_center()
+                                .justify_center(),
+                        ),
+                        pal,
+                    )
+                    .children(|ui| {
+                        ui.image(&bitmap)
+                            .size(16.0, 16.0)
+                            .alt(ids::SIDEBAR_TOGGLE.to_owned());
+                        if crate::ui_cpui::components::overlay_click(ui, ids::SIDEBAR_TOGGLE, true)
+                        {
+                            app.sidebar_collapsed = !app.sidebar_collapsed;
+                        }
+                    });
                 }
             });
 
@@ -165,7 +175,15 @@ fn nav_item(
     } else {
         style.px(12.0)
     };
-    ui.container(style).children(|ui| {
+    // NSH `nav_button_bare`: unselected items hover with `rail_hover`;
+    // the selected pill keeps its fill (no hover repaint).
+    let container = ui.container(style);
+    let container = if selected {
+        container
+    } else {
+        crate::ui_cpui::components::rail_hover_look(container, pal)
+    };
+    container.children(|ui| {
         if let Some(bitmap) = &icon {
             ui.image(bitmap).size(18.0, 18.0).alt(label.to_owned());
         }
@@ -179,21 +197,11 @@ fn nav_item(
             }
             let _ = text;
         }
-        // Click surface covering the whole row.
-        ui.container(Style::default().absolute().inset(0.0))
-            .children(|ui| {
-                if ui
-                    .button("")
-                    .ghost()
-                    .w(Sizing::FILL)
-                    .aria_label(label.to_owned())
-                    .aria_description(ids::page_id(page).to_owned())
-                    .tooltip(label.to_owned())
-                    .clicked()
-                {
-                    app.navigate(page);
-                }
-            });
+        // Click surface covering the whole row (transparent; the rail
+        // hover look on the container paints the hover fill).
+        if crate::ui_cpui::components::overlay_click(ui, label, true) {
+            app.navigate(page);
+        }
     });
 }
 

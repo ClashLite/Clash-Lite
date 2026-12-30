@@ -52,6 +52,9 @@ pub const DANGER_FILL_HOVER: Tone = Tone::fixed(0xab2432);
 /// Default (no custom accent) accent text/fill tones.
 pub const ACCENT_DEFAULT: Tone = Tone::new(0x53a6ff, 0x146cd6);
 pub const PRIMARY_FILL_DEFAULT: Tone = Tone::new(0x1f87f5, 0x1677e6);
+/// NSH `primary_action` hover fill (`tone(0x3695f8, 0x1266c7)` in
+/// `src/ui/components.rs`); the pressed state darkens it a further step.
+pub const PRIMARY_FILL_HOVER_DEFAULT: Tone = Tone::new(0x3695f8, 0x1266c7);
 pub const SELECTED_FILL_DEFAULT: Tone = Tone::new(0x1d2b3d, 0xeaf3ff);
 pub const SELECTED_EDGE_DEFAULT: Tone = Tone::new(0x2d4b73, 0xbad7fc);
 
@@ -90,6 +93,34 @@ pub fn primary_fill_rgb(dark: bool, custom: Option<u32>) -> u32 {
         }
         None => PRIMARY_FILL_DEFAULT.pick(dark),
     }
+}
+
+/// Hover fill of a primary button: the fixed NSH tone for the default
+/// accent; for a custom accent, lifted toward white on dark (mirroring
+/// [`accent_rgb`]) and darkened on light.
+pub fn primary_hover_rgb(dark: bool, custom: Option<u32>) -> u32 {
+    match custom {
+        Some(rgb) => {
+            let rgb = rgb & 0x00ff_ffff;
+            if dark {
+                blend_rgb(rgb, 0xffffff, 0.22)
+            } else {
+                blend_rgb(rgb, 0x000000, 0.10)
+            }
+        }
+        None => PRIMARY_FILL_HOVER_DEFAULT.pick(dark),
+    }
+}
+
+/// Pressed fill of a primary button: one step darker than its hover fill
+/// (NSH presses by opacity; the CPUI button widget takes a solid color).
+pub fn primary_active_rgb(dark: bool, custom: Option<u32>) -> u32 {
+    blend_rgb(primary_hover_rgb(dark, custom), 0x000000, 0.08)
+}
+
+/// Pressed fill of a danger button, one step darker than its hover fill.
+pub fn danger_active_rgb() -> u32 {
+    blend_rgb(DANGER_FILL_HOVER.dark, 0x000000, 0.08)
 }
 
 pub fn selected_fill_rgb(dark: bool, custom: Option<u32>) -> u32 {

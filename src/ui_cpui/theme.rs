@@ -18,6 +18,14 @@ pub struct Palette {
     pub muted: Color,
     pub accent: Color,
     pub primary_fill: Color,
+    pub accent_hover: Color,
+    pub accent_active: Color,
+    pub danger_hover: Color,
+    pub danger_active: Color,
+    pub inverse_fill: Color,
+    pub inverse_fill_hover: Color,
+    pub inverse_edge: Color,
+    pub inverse_fg: Color,
     pub upload_tint: Color,
     pub mint: Color,
     pub warn: Color,
@@ -45,6 +53,14 @@ impl Palette {
             muted: tone(tokens::MUTED),
             accent: Color::hex(tokens::accent_rgb(dark, custom)),
             primary_fill: Color::hex(tokens::primary_fill_rgb(dark, custom)),
+            accent_hover: Color::hex(tokens::primary_hover_rgb(dark, custom)),
+            accent_active: Color::hex(tokens::primary_active_rgb(dark, custom)),
+            danger_hover: Color::hex(tokens::DANGER_FILL_HOVER.pick(dark)),
+            danger_active: Color::hex(tokens::danger_active_rgb()),
+            inverse_fill: tone(tokens::INVERSE_FILL),
+            inverse_fill_hover: tone(tokens::INVERSE_FILL_HOVER),
+            inverse_edge: tone(tokens::INVERSE_EDGE),
+            inverse_fg: tone(tokens::INVERSE_FG),
             upload_tint: tone(tokens::UPLOAD_TINT),
             mint: tone(tokens::MINT),
             warn: tone(tokens::WARN),
@@ -65,6 +81,8 @@ impl Palette {
         // theme in lockstep for custom accents.
         palette.accent = theme.accent;
         palette.primary_fill = theme.accent;
+        palette.accent_hover = theme.accent_hover;
+        palette.accent_active = theme.accent_active;
         palette
     }
 
@@ -78,19 +96,27 @@ impl Palette {
             background: self.backdrop,
             foreground: self.ink,
             surface: self.surface,
-            muted: self.surface_alt,
+            // CPUI paints `muted` as the hover fill of outline/ghost
+            // buttons, menus and list items; NSH's hover fill is exactly
+            // `hover_fill`, so route it there (not the `surface_alt` fill).
+            muted: self.hover_fill,
             muted_foreground: self.muted,
             border: self.edge,
             border_strong: self.edge,
             accent: self.primary_fill,
-            accent_hover: self.primary_fill,
-            accent_active: self.primary_fill,
+            accent_hover: self.accent_hover,
+            accent_active: self.accent_active,
             accent_foreground: self.on_primary,
             secondary: self.control,
             secondary_foreground: self.ink,
             danger: self.danger_fill,
-            danger_hover: Color::hex(tokens::DANGER_FILL_HOVER.pick(self.dark)),
-            danger_active: self.danger_fill,
+            danger_hover: self.danger_hover,
+            danger_active: self.danger_active,
+            danger_foreground: self.on_primary,
+            scrim: Color::hex(0x000000).alpha(0.47),
+            tooltip: self.surface_alt,
+            tooltip_foreground: self.ink,
+            disabled_opacity: tokens::DISABLED_OPACITY,
             success: self.mint,
             warning: self.warn,
             ring: self.primary_fill.alpha(0.35),
@@ -168,6 +194,36 @@ mod tests {
         assert_eq!(light.radius_lg, tokens::CARD_RADIUS);
         assert!(!light.is_dark());
         assert!(dark.is_dark());
+    }
+
+    #[test]
+    fn button_hover_colors_match_nsh() {
+        let (light, dark) = build_themes(None);
+        // NSH primary_action hover: tone(0x3695f8 dark, 0x1266c7 light).
+        assert_eq!(light.accent_hover, Color::hex(0x1266c7));
+        assert_eq!(dark.accent_hover, Color::hex(0x3695f8));
+        assert_ne!(light.accent_active, light.accent_hover);
+        assert_ne!(dark.accent_active, dark.accent_hover);
+        // Outline/ghost hover paints `muted`; NSH hovers with hover_fill.
+        assert_eq!(light.muted, Color::hex(tokens::HOVER_FILL.light));
+        assert_eq!(dark.muted, Color::hex(tokens::HOVER_FILL.dark));
+        // Danger hover is the fixed NSH tone in both palettes.
+        assert_eq!(light.danger_hover, Color::hex(0xab2432));
+        assert_eq!(dark.danger_hover, Color::hex(0xab2432));
+        assert_eq!(light.danger, Color::hex(0xc73742));
+        assert_eq!(light.danger_foreground, Color::hex(0xffffff));
+        assert_eq!(dark.danger_foreground, Color::hex(0xffffff));
+        assert_eq!(light.disabled_opacity, tokens::DISABLED_OPACITY);
+        // Custom accent: hover lifts/darkens the custom fill, active steps down.
+        let (clight, cdark) = build_themes(Some(0x00bcdf));
+        assert_eq!(
+            clight.accent_hover,
+            Color::hex(tokens::primary_hover_rgb(false, Some(0x00bcdf)))
+        );
+        assert_eq!(
+            cdark.accent_active,
+            Color::hex(tokens::primary_active_rgb(true, Some(0x00bcdf)))
+        );
     }
 
     #[test]

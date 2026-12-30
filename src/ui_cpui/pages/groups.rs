@@ -942,18 +942,7 @@ fn svg_icon_button(
 /// Transparent button covering its (relative) parent container; returns the
 /// click. Used for whole-row/card click targets over styled content.
 fn overlay_click(ui: &mut Ui<'_>, label: &str, enabled: bool) -> bool {
-    let mut clicked = false;
-    ui.container(Style::default().absolute().inset(0.0))
-        .children(|ui| {
-            clicked = ui
-                .button("")
-                .ghost()
-                .w(Sizing::FILL)
-                .disabled(!enabled)
-                .aria_label(label.to_owned())
-                .clicked();
-        });
-    clicked
+    c::overlay_click(ui, label, enabled)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1014,7 +1003,15 @@ fn group_keycap(
         cap.w_fill().h(38.0)
     };
     let mut response = None;
-    ui.container(cap).children(|ui| {
+    // NSH keycap: unchosen caps hover with `hover_fill`; the chosen cap
+    // keeps its selected fill (hover only fades via the pressed look).
+    let container = ui.container(cap);
+    let container = if chosen {
+        container
+    } else {
+        c::hover_fill_look(container, pal)
+    };
+    container.children(|ui| {
         if let Some(bitmap) = &icon {
             ui.image(bitmap).size(16.0, 16.0).alt(g.name.clone());
         }
@@ -1027,17 +1024,8 @@ fn group_keycap(
                 text.font_medium();
             }
         }
-        ui.container(Style::default().absolute().inset(0.0))
-            .children(|ui| {
-                let resp = ui
-                    .button("")
-                    .ghost()
-                    .w(Sizing::FILL)
-                    .aria_label(g.name.clone())
-                    .tooltip(tip.clone())
-                    .response();
-                response = Some(resp);
-            });
+        let resp = c::overlay_response(ui, &g.name, true, Some(tip.clone()));
+        response = Some(resp);
     });
     let response = response.expect("keycap overlay button");
     if response.clicked() {
@@ -1681,7 +1669,8 @@ fn node_card(
     };
 
     let mut name_response = None;
-    ui.container(
+    // NSH node card: hover_fill, or the selected fill when already chosen.
+    let container = ui.container(
         Style::row()
             .w(Sizing::FILL)
             .h(60.0)
@@ -1689,8 +1678,17 @@ fn node_card(
             .bg(bg)
             .border(1.0, border)
             .items_center(),
-    )
-    .children(|ui| {
+    );
+    let container = if enabled {
+        if selected {
+            c::hover_look(container, pal.selected_fill, Some(tokens::PRESSED_OPACITY))
+        } else {
+            c::hover_fill_look(container, pal)
+        }
+    } else {
+        container
+    };
+    container.children(|ui| {
         ui.container(
             Style::column()
                 .fill()
@@ -1714,23 +1712,14 @@ fn node_card(
                     .text_size(tokens::TEXT_BODY)
                     .text_color(pal.ink)
                     .font_medium();
-                ui.container(Style::default().absolute().inset(0.0))
-                    .children(|ui| {
-                        let resp = ui
-                            .button("")
-                            .ghost()
-                            .w(Sizing::FILL)
-                            .disabled(!enabled)
-                            .aria_label(shown.to_owned())
-                            .response();
-                        if resp.clicked() && enabled {
-                            clashlite::session::send(Message::Proxy(Request::Select(
-                                ctx.group_name.clone(),
-                                n.to_owned(),
-                            )));
-                        }
-                        name_response = Some(resp);
-                    });
+                let resp = c::overlay_response(ui, shown, enabled, None);
+                if resp.clicked() && enabled {
+                    clashlite::session::send(Message::Proxy(Request::Select(
+                        ctx.group_name.clone(),
+                        n.to_owned(),
+                    )));
+                }
+                name_response = Some(resp);
             });
             // Bottom: kind / chain tag / UDP + favorite + delay badge.
             ui.row().gap(6.0).items_center().children(|ui| {
@@ -1791,7 +1780,8 @@ fn node_row(
     };
 
     let mut name_response = None;
-    ui.container(
+    // NSH node row: hover_fill, or the selected fill when already chosen.
+    let container = ui.container(
         Style::row()
             .w(Sizing::FILL)
             .h(42.0)
@@ -1799,8 +1789,17 @@ fn node_row(
             .bg(bg)
             .border(1.0, border)
             .items_center(),
-    )
-    .children(|ui| {
+    );
+    let container = if enabled {
+        if selected {
+            c::hover_look(container, pal.selected_fill, Some(tokens::PRESSED_OPACITY))
+        } else {
+            c::hover_fill_look(container, pal)
+        }
+    } else {
+        container
+    };
+    container.children(|ui| {
         ui.row()
             .fill()
             .items_center()
@@ -1819,23 +1818,14 @@ fn node_row(
                     .text_size(tokens::TEXT_BODY)
                     .text_color(pal.ink)
                     .font_medium();
-                ui.container(Style::default().absolute().inset(0.0))
-                    .children(|ui| {
-                        let resp = ui
-                            .button("")
-                            .ghost()
-                            .w(Sizing::FILL)
-                            .disabled(!enabled)
-                            .aria_label(shown.to_owned())
-                            .response();
-                        if resp.clicked() && enabled {
-                            clashlite::session::send(Message::Proxy(Request::Select(
-                                ctx.group_name.clone(),
-                                n.to_owned(),
-                            )));
-                        }
-                        name_response = Some(resp);
-                    });
+                let resp = c::overlay_response(ui, shown, enabled, None);
+                if resp.clicked() && enabled {
+                    clashlite::session::send(Message::Proxy(Request::Select(
+                        ctx.group_name.clone(),
+                        n.to_owned(),
+                    )));
+                }
+                name_response = Some(resp);
                 ui.spacer();
                 ui.text(kind.clone())
                     .text_size(tokens::TEXT_CAPTION)
@@ -1894,15 +1884,26 @@ fn delay_badge(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str, running: 
         format_delay(ms)
     };
     let color = delay_color(pal, ms);
-    ui.container(
+    // NSH delay badge: hover paints ink at 18/255 alpha.
+    let container = ui.container(
         Style::row()
             .w(60.0)
             .items_center()
             .justify_end()
             .px(4.0)
-            .h(26.0),
-    )
-    .children(|ui| {
+            .h(26.0)
+            .rounded(tokens::CONTROL_RADIUS),
+    );
+    let container = if can_probe && !pending {
+        c::hover_look(
+            container,
+            pal.ink.alpha(18.0 / 255.0),
+            Some(tokens::PRESSED_OPACITY),
+        )
+    } else {
+        container
+    };
+    container.children(|ui| {
         ui.text(label)
             .text_size(tokens::TEXT_SMALL)
             .text_color(color)

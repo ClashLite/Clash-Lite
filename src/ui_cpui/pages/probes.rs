@@ -403,16 +403,7 @@ fn tool_row(
                 })
                 .text_size(tokens::TEXT_BODY)
                 .text_color(pal.muted);
-                let mut clicked = false;
-                ui.container(Style::default().absolute().inset(0.0))
-                    .children(|ui| {
-                        clicked = ui
-                            .button("")
-                            .ghost()
-                            .w(Sizing::FILL)
-                            .aria_label(heading.to_owned())
-                            .clicked();
-                    });
+                let clicked = c::overlay_click(ui, heading, true);
                 if clicked {
                     with_state(|s| s.tools_open[index] = !s.tools_open[index]);
                 }
@@ -487,7 +478,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 Some(inv_fg),
             );
             let mut run_clicked = false;
-            ui.container(
+            // NSH inverse run-all: hover paints `inverse_fill_hover`.
+            let container = ui.container(
                 Style::row()
                     .h(33.0)
                     .px(12.0)
@@ -496,8 +488,17 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     .rounded(tokens::SUBCARD_RADIUS)
                     .bg(inv_bg)
                     .border(1.0, inv_edge),
-            )
-            .children(|ui| {
+            );
+            let container = if ready && !any_busy {
+                c::hover_look(
+                    container,
+                    pal.inverse_fill_hover,
+                    Some(tokens::PRESSED_OPACITY),
+                )
+            } else {
+                container
+            };
+            container.children(|ui| {
                 if !any_busy && let Some(bitmap) = &run_icon {
                     ui.image(bitmap).size(14.0, 14.0).alt(run_label.to_owned());
                 }
@@ -505,16 +506,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     .text_size(tokens::TEXT_SMALL)
                     .text_color(inv_fg)
                     .font_semibold();
-                ui.container(Style::default().absolute().inset(0.0))
-                    .children(|ui| {
-                        run_clicked = ui
-                            .button("")
-                            .ghost()
-                            .w(Sizing::FILL)
-                            .disabled(!(ready && !any_busy))
-                            .aria_label(run_label.to_owned())
-                            .clicked();
-                    });
+                run_clicked = c::overlay_click(ui, run_label, ready && !any_busy);
             });
             if run_clicked {
                 for (i, (_, host)) in SITES.iter().enumerate() {
@@ -546,17 +538,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     .children(|ui| {
                         ui.container(Style::row().w(Sizing::FILL).h(4.0).rounded(2.0).bg(seg))
                             .children(|_| {});
-                        ui.container(Style::default().absolute().inset(0.0))
-                            .children(|ui| {
-                                clicked = ui
-                                    .button("")
-                                    .ghost()
-                                    .w(Sizing::FILL)
-                                    .disabled(!(ready && !busy.contains(&i)))
-                                    .aria_label((*name).to_owned())
-                                    .tooltip((*name).to_owned())
-                                    .clicked();
-                            });
+                        clicked = c::overlay_response(
+                            ui,
+                            name,
+                            ready && !busy.contains(&i),
+                            Some((*name).to_owned()),
+                        )
+                        .clicked();
                     });
                 if clicked {
                     spawn_probe(i, host, port);
@@ -876,7 +864,29 @@ fn render_tile(
         _ => pal.edge,
     };
     let enabled = ready && !busy;
-    c::card_tinted(ui, pal, pal.surface, border, |ui| {
+    // NSH site tile: hover lifts the border to `cap_edge_hover`
+    // (tone(0x739ac6, 0x7d9fc8)); the translate_y(-1) press is dropped
+    // with the rest of CPUI motion.
+    let container = ui.container(
+        Style::column()
+            .w(Sizing::FILL)
+            .p(16.0)
+            .gap(12.0)
+            .rounded(tokens::CARD_RADIUS)
+            .bg(pal.surface)
+            .border(1.0, border),
+    );
+    let container = if enabled {
+        container.hover(|s| {
+            s.border(
+                1.0,
+                Color::hex(tokens::Tone::new(0x739ac6, 0x7d9fc8).pick(pal.dark)),
+            )
+        })
+    } else {
+        container
+    };
+    container.children(|ui| {
         ui.container(
             Style::column()
                 .w(Sizing::FILL)
@@ -931,18 +941,8 @@ fn render_tile(
                 .font_medium()
                 .text_color(status_color);
         });
-        let mut clicked = false;
-        ui.container(Style::default().absolute().inset(0.0))
-            .children(|ui| {
-                clicked = ui
-                    .button("")
-                    .ghost()
-                    .w(Sizing::FILL)
-                    .disabled(!enabled)
-                    .aria_label(name.to_owned())
-                    .tooltip(p.tile_tip(host).to_owned())
-                    .clicked();
-            });
+        let clicked =
+            c::overlay_response(ui, name, enabled, Some(p.tile_tip(host).to_owned())).clicked();
         if clicked {
             spawn_probe(index, host, port);
         }

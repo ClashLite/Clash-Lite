@@ -795,26 +795,29 @@ fn render_card(
             .justify_between()
             .children(|ui| {
                 ui.row().gap(8.0).items_center().children(|ui| {
-                    ui.container(Style::row().items_center()).children(|ui| {
+                    // NSH title link: name hovers with `hover_fill`.
+                    c::hover_fill_look(
+                        ui.container(
+                            Style::row()
+                                .items_center()
+                                .px(4.0)
+                                .mx(-4.0)
+                                .rounded(tokens::CONTROL_RADIUS),
+                        ),
+                        pal,
+                    )
+                    .children(|ui| {
                         ui.text(card.name.clone())
                             .text_size(tokens::TEXT_BODY)
                             .text_color(pal.ink)
                             .font_semibold();
-                        let mut clicked = false;
-                        ui.container(Style::default().absolute().inset(0.0))
-                            .children(|ui| {
-                                clicked = ui
-                                    .button("")
-                                    .ghost()
-                                    .w(Sizing::FILL)
-                                    .disabled(!ready)
-                                    .aria_label(format!(
-                                        "{} · {}",
-                                        card.name, f.manage_subscription
-                                    ))
-                                    .tooltip(card.name.clone())
-                                    .clicked();
-                            });
+                        let clicked = c::overlay_response(
+                            ui,
+                            &format!("{} · {}", card.name, f.manage_subscription),
+                            ready,
+                            Some(card.name.clone()),
+                        )
+                        .clicked();
                         if clicked {
                             app.drafts.selected_subscription = Some(card.id);
                             open_manage(card);

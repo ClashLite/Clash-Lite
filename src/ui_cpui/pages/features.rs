@@ -599,7 +599,16 @@ mod enhance {
                         .map(|i| get_str(i, "message"))
                         .filter(|m| !m.is_empty())
                         .collect();
-                    ui.row().gap(8.0).children(|ui| {
+                    c::hover_fill_look(
+                        ui.row()
+                            .gap(8.0)
+                            .px(8.0)
+                            .mx(-8.0)
+                            .py(4.0)
+                            .rounded(tokens::CONTROL_RADIUS),
+                        pal,
+                    )
+                    .children(|ui| {
                         ui.column().gap(2.0).children(|ui| {
                             ui.text(name.clone()).text_color(pal.ink);
                             hint(
