@@ -870,16 +870,16 @@ fn keycap_icon(g: &Group) -> &'static str {
         _ => {}
     }
     let lower = g.name.to_lowercase();
-    if lower.contains("流媒体") || lower.contains("media") || lower.contains("stream") {
-        // l10n: data
+    const MEDIA_WORDS: &[&str] = &["流媒体", "media", "stream"]; // l10n: data
+    const GLOBAL_WORDS: &[&str] = &["全球", "global", "other"]; // l10n: data
+    const AUTO_WORDS: &[&str] = &["自动", "auto"]; // l10n: data
+    if MEDIA_WORDS.iter().any(|w| lower.contains(w)) {
         return include_str!("../../../assets/ui/media-play.svg");
     }
-    if lower.contains("全球") || lower.contains("global") || lower.contains("other") {
-        // l10n: data
+    if GLOBAL_WORDS.iter().any(|w| lower.contains(w)) {
         return include_str!("../../../assets/ui/earth.svg");
     }
-    if lower.contains("自动") || lower.contains("auto") {
-        // l10n: data
+    if AUTO_WORDS.iter().any(|w| lower.contains(w)) {
         return include_str!("../../../assets/ui/auto-gauge.svg");
     }
     include_str!("../../../assets/ui/select-cursor.svg")
