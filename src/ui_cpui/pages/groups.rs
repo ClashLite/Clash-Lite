@@ -552,7 +552,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let mode = if running { s.mode } else { snapshot.mode };
 
     if s.yaml.is_empty() {
-        c::page_title(ui, pal, strings.pages.proxy);
+        c::page_title(ui, pal, strings.groups.title);
         no_subscription(ui, app, pal);
         return;
     }

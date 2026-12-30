@@ -464,9 +464,11 @@ fn segment_stop_width(label: &str, has_icon: bool, hero: bool) -> f32 {
     }
     let text_w: f32 = label
         .chars()
-        .map(|c| if c.is_ascii() { 6.7 } else { 12.6 })
+        .map(|c| if c.is_ascii() { 7.4 } else { 14.0 })
         .sum();
-    (text_w + if has_icon { 36.0 } else { 20.0 }).ceil()
+    // Account for px(12)*2 (24px) or px(10)*2 + 14px icon + 6px gap (40px)
+    // plus subpixel safety margin so CJK labels never wrap onto two lines.
+    (text_w + if has_icon { 48.0 } else { 30.0 }).ceil()
 }
 
 /// True 999px capsule segmented bar with instant (animation-free) selection.
