@@ -1148,12 +1148,14 @@ pub(crate) fn serve(
             let mut release_warning = None;
             if matches!(
                 msg,
-                Message::Quit | Message::Run(Action::Stop | Action::Start | Action::Restart)
+                Message::Quit
+                    | Message::MigrateStorage { .. }
+                    | Message::Run(Action::Stop | Action::Start | Action::Restart)
             ) {
                 revive.cancel();
             }
             let shutting_down = match &msg {
-                Message::Quit | Message::Run(Action::Stop) => true,
+                Message::Quit | Message::MigrateStorage { .. } | Message::Run(Action::Stop) => true,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => true,
                 _ => false,
@@ -1930,6 +1932,58 @@ pub(crate) fn serve(
                 #[cfg(test)]
                 Message::CrashTestCore => core.as_mut().unwrap().crash_for_test(),
                 Message::Quit => break,
+                Message::MigrateStorage {
+                    to_portable,
+                    exe_dir,
+                    default_dir,
+                    reply,
+                } => {
+                    let had_core = core.take().is_some();
+                    let result = if to_portable {
+                        crate::portable::migrate_to_portable(&dir, &exe_dir)
+                    } else {
+                        crate::portable::migrate_to_default(&dir, &exe_dir, &default_dir)
+                    };
+                    match result {
+                        Ok(_) => {
+                            crate::session::request_relaunch();
+                            let _ = reply.send_blocking(Ok(()));
+                            break;
+                        }
+                        Err(err) => {
+                            if had_core {
+                                match verify_core(&files.exe)
+                                    .and_then(|()| Core::start(&files, &dir))
+                                {
+                                    Ok(next) => {
+                                        view = Status::running(&files, &next);
+                                        core = Some(next);
+                                        #[cfg(any(
+                                            windows,
+                                            target_os = "macos",
+                                            target_os = "linux"
+                                        ))]
+                                        if before_shutdown != Mode::Local {
+                                            view.network_error = release_warning
+                                                .or_else(|| {
+                                                    session
+                                                        .resume(core.as_ref(), before_shutdown)
+                                                        .err()
+                                                })
+                                                .map(String::from);
+                                        }
+                                    }
+                                    Err(start_err) => {
+                                        view = Status::idle(&files);
+                                        view.error = Some(start_err.into());
+                                    }
+                                }
+                            }
+                            publish(&view, pending.is_some(), &updater);
+                            let _ = reply.send_blocking(Err(err));
+                        }
+                    }
+                }
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => {
                     if updater.install() {

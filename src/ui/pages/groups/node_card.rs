@@ -397,98 +397,78 @@ fn is_probe_pending(busy: bool, group_testing: bool, delay: Option<u64>) -> bool
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn node(
+fn node_context_menu(
     i: Inputs,
-    g: &Group,
-    n: &str,
-    data: &Snapshot,
+    tile: impl IntoElement,
+    group: Arc<str>,
+    id: Arc<str>,
+    enabled: bool,
+    selected: bool,
+    can_test: bool,
+    can_custom: bool,
+) -> impl IntoElement {
+    let gt = &t().groups;
+    let ctx_select_group = Arc::clone(&group);
+    let ctx_select_id = Arc::clone(&id);
+    let ctx_probe_id = Arc::clone(&id);
+    let ctx_copy_id = Arc::clone(&id);
+    let ctx_detail_group = group;
+    let ctx_detail_id = Arc::clone(&id);
+    let ctx_custom_id = id;
+    view()
+        .key((*ctx_custom_id).to_owned())
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            nsh_base::context_menu()
+                .margin(px(8.))
+                .trigger(tile)
+                .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
+                .popup_starting_style(|s| menu_starting_style(s, false))
+                .popup_ending_style(|s| menu_ending_style(s, false))
+                .child(ctx_menu_item(
+                    gt.select_node,
+                    enabled && !selected,
+                    move || {
+                        session::send(Message::Proxy(Request::Select(
+                            (*ctx_select_group).to_owned(),
+                            (*ctx_select_id).to_owned(),
+                        )))
+                    },
+                ))
+                .child(ctx_menu_item(gt.test_delay, can_test, move || {
+                    session::send(Message::Proxy(Request::NodeDelay(
+                        (*ctx_probe_id).to_owned(),
+                    )))
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(gt.copy_node_name, true, move || {
+                    copy_node_name(i, (*ctx_copy_id).to_owned())
+                }))
+                .child(ctx_menu_item(gt.node_details, true, move || {
+                    i.node_detail.set(Some((
+                        (*ctx_detail_group).to_owned(),
+                        (*ctx_detail_id).to_owned(),
+                    )))
+                }))
+                .child(ctx_separator())
+                .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
+                    i.proxy_modal.set(Some(1));
+                    custom::new_group(i, Some((*ctx_custom_id).to_owned()))
+                })),
+        )
+}
+
+fn node_delay_badge(
+    probe_group: Arc<str>,
+    probe_id: Arc<str>,
     running: bool,
-    status: &clashlite::service::Status,
-    is_chain: bool,
     delay_snap: Signal<Arc<Snapshot>>,
     delay_flags: Signal<(Option<String>, Option<String>)>,
 ) -> impl IntoElement {
     let gt = &t().groups;
-    let can_test = running && !status.testing();
-    let meta = data.nodes.get(n);
-    let kind = meta.map_or(n, |v| v.kind.as_str());
-    let selected = g.now == n;
-    // Shared name handles: callbacks clone the Arc when pressed and only then
-    // materialize the String the request/message carries, so rendering a node
-    // allocates its two names once instead of once per callback.
-    let group: Arc<str> = Arc::from(g.name.as_str());
-    let id: Arc<str> = Arc::from(n);
-    let enabled = running && g.selectable();
-    let flag = node_flag(n, meta.map(|v| v.kind.as_str()));
-    let shown = if flag.is_some() { without_flag(n) } else { n };
-    let mut top = view()
-        .flex_row()
-        .items_center()
-        .gap(px(4.))
-        .when(selected, |v| {
-            v.child(symbol(if g.fixed { PIN } else { CHECK }, 13., accent()))
-        })
-        .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_BODY)))
-        .child(
-            text(shown.to_string())
-                .text_size(px(TEXT_SMALL))
-                .font_weight(crate::ui::components::weight_bold())
-                .number_of_lines(1)
-                .flex_1(),
-        );
-    // Keep top mutable-clean if extended later; no-op bind avoided.
-    let _ = &mut top;
-    let bottom = view()
-        .flex_row()
-        .gap(px(6.))
-        .items_center()
-        .overflow_hidden()
-        .child(
-            text(kind.to_owned())
-                .number_of_lines(1)
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        )
-        .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
-        .when(meta.is_some_and(|v| v.udp), |v| {
-            v.child(
-                text("UDP")
-                    .number_of_lines(1)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-        })
-        .when(is_chain && meta.is_some_and(|v| !v.udp), |v| {
-            v.child(
-                text(t().custom.chain_no_udp)
-                    .number_of_lines(1)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-        });
-    let fav_name = Arc::clone(&id);
-    let is_fav = status.favorites.contains(n);
-    // No hover tooltip on repeated cards: each one mounts an overlay subtree
-    // per card. The star is labeled accessibly by `icon_button` and the
-    // context menu carries the same actions in words.
-    let fav = icon_button(
-        if is_fav { STAR_FILLED } else { STAR },
-        22.,
-        14.,
-        true,
-        is_fav,
-        false,
-        gt.favorite_toggle,
-        move || {
-            session::send(Message::Proxy(Request::ToggleFavorite(
-                (*fav_name).to_owned(),
-            )))
-        },
-    );
-    let probe_group = Arc::clone(&group);
-    let probe_id = Arc::clone(&id);
     let badge_hover = with_alpha(ink(), 18);
-    let test = dynamic(move || {
+    dynamic(move || {
         let snap = delay_snap.get();
         let (ref dg, ref dn) = delay_flags.get();
         let group_testing = dg.as_deref() == Some(&*probe_group);
@@ -532,7 +512,101 @@ pub(super) fn node(
                         .number_of_lines(1),
                 )
             })
-    });
+    })
+}
+
+fn node_fav_button(id: Arc<str>, is_fav: bool) -> impl IntoElement {
+    let gt = &t().groups;
+    // No hover tooltip on repeated cards: each one mounts an overlay subtree
+    // per card. The star is labeled accessibly by `icon_button` and the
+    // context menu carries the same actions in words.
+    icon_button(
+        if is_fav { STAR_FILLED } else { STAR },
+        22.,
+        14.,
+        true,
+        is_fav,
+        false,
+        gt.favorite_toggle,
+        move || session::send(Message::Proxy(Request::ToggleFavorite((*id).to_owned()))),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn node(
+    i: Inputs,
+    g: &Group,
+    n: &str,
+    data: &Snapshot,
+    running: bool,
+    status: &clashlite::service::Status,
+    is_chain: bool,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
+) -> impl IntoElement {
+    let can_test = running && !status.testing();
+    let meta = data.nodes.get(n);
+    let kind = meta.map_or(n, |v| v.kind.as_str());
+    let selected = g.now == n;
+    // Shared name handles: callbacks clone the Arc when pressed and only then
+    // materialize the String the request/message carries, so rendering a node
+    // allocates its two names once instead of once per callback.
+    let group: Arc<str> = Arc::from(g.name.as_str());
+    let id: Arc<str> = Arc::from(n);
+    let enabled = running && g.selectable();
+    let flag = node_flag(n, meta.map(|v| v.kind.as_str()));
+    let shown = if flag.is_some() { without_flag(n) } else { n };
+    let top = view()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .when(selected, |v| {
+            v.child(symbol(if g.fixed { PIN } else { CHECK }, 13., accent()))
+        })
+        .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_BODY)))
+        .child(
+            text(shown.to_string())
+                .text_size(px(TEXT_SMALL))
+                .font_weight(crate::ui::components::weight_bold())
+                .number_of_lines(1)
+                .flex_1(),
+        );
+    let bottom = view()
+        .flex_row()
+        .gap(px(6.))
+        .items_center()
+        .overflow_hidden()
+        .child(
+            text(kind.to_owned())
+                .number_of_lines(1)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        )
+        .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
+        .when(meta.is_some_and(|v| v.udp), |v| {
+            v.child(
+                text("UDP")
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        })
+        .when(is_chain && meta.is_some_and(|v| !v.udp), |v| {
+            v.child(
+                text(t().custom.chain_no_udp)
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        });
+    let fav = node_fav_button(Arc::clone(&id), status.favorites.contains(n));
+    let test = node_delay_badge(
+        Arc::clone(&group),
+        Arc::clone(&id),
+        running,
+        delay_snap,
+        delay_flags,
+    );
 
     let select_top_group = Arc::clone(&group);
     let select_top_id = Arc::clone(&id);
@@ -624,56 +698,181 @@ pub(super) fn node(
                 ),
         );
 
-    let ctx_select_group = Arc::clone(&group);
-    let ctx_select_id = Arc::clone(&id);
-    let ctx_probe_id = Arc::clone(&id);
-    let ctx_copy_id = Arc::clone(&id);
-    let ctx_detail_group = group;
-    let ctx_detail_id = Arc::clone(&id);
-    let ctx_custom_id = id;
-    let can_custom = !status.library.busy;
-    view()
-        .key((*ctx_custom_id).to_owned())
-        .flex_1()
+    node_context_menu(
+        i,
+        tile,
+        group,
+        id,
+        enabled,
+        selected,
+        can_test,
+        !status.library.busy,
+    )
+}
+
+/// Full-width single-row list item so long node names remain readable without truncation.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn node_row(
+    i: Inputs,
+    g: &Group,
+    n: &str,
+    data: &Snapshot,
+    running: bool,
+    status: &clashlite::service::Status,
+    is_chain: bool,
+    delay_snap: Signal<Arc<Snapshot>>,
+    delay_flags: Signal<(Option<String>, Option<String>)>,
+) -> impl IntoElement {
+    let can_test = running && !status.testing();
+    let meta = data.nodes.get(n);
+    let kind = meta.map_or(n, |v| v.kind.as_str());
+    let selected = g.now == n;
+    let group: Arc<str> = Arc::from(g.name.as_str());
+    let id: Arc<str> = Arc::from(n);
+    let enabled = running && g.selectable();
+    let flag = node_flag(n, meta.map(|v| v.kind.as_str()));
+    let shown = if flag.is_some() { without_flag(n) } else { n };
+
+    let fav = node_fav_button(Arc::clone(&id), status.favorites.contains(n));
+    let test = node_delay_badge(
+        Arc::clone(&group),
+        Arc::clone(&id),
+        running,
+        delay_snap,
+        delay_flags,
+    );
+
+    let select_group = Arc::clone(&group);
+    let select_id = Arc::clone(&id);
+    let row_hover = if selected {
+        tone(0x23354c, 0xdeecff)
+    } else {
+        hover_fill()
+    };
+
+    let lead = view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
         .min_w(px(0.))
+        .flex_1()
+        .when(selected, |v| {
+            v.child(symbol(if g.fixed { PIN } else { CHECK }, 13., accent()))
+        })
+        .when_some(flag, |v, flag| v.child(emoji(flag, TEXT_BODY)))
         .child(
-            nsh_base::context_menu()
-                .margin(px(8.))
-                .trigger(tile)
-                .popup_style(|s| menu_popup_style(s, 164., CONTROL_RADIUS, 4., false))
-                .popup_starting_style(|s| menu_starting_style(s, false))
-                .popup_ending_style(|s| menu_ending_style(s, false))
-                .child(ctx_menu_item(
-                    gt.select_node,
-                    enabled && !selected,
-                    move || {
-                        session::send(Message::Proxy(Request::Select(
-                            (*ctx_select_group).to_owned(),
-                            (*ctx_select_id).to_owned(),
-                        )))
-                    },
-                ))
-                .child(ctx_menu_item(gt.test_delay, can_test, move || {
-                    session::send(Message::Proxy(Request::NodeDelay(
-                        (*ctx_probe_id).to_owned(),
-                    )))
-                }))
-                .child(ctx_separator())
-                .child(ctx_menu_item(gt.copy_node_name, true, move || {
-                    copy_node_name(i, (*ctx_copy_id).to_owned())
-                }))
-                .child(ctx_menu_item(gt.node_details, true, move || {
-                    i.node_detail.set(Some((
-                        (*ctx_detail_group).to_owned(),
-                        (*ctx_detail_id).to_owned(),
-                    )))
-                }))
-                .child(ctx_separator())
-                .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
-                    i.proxy_modal.set(Some(1));
-                    custom::new_group(i, Some((*ctx_custom_id).to_owned()))
-                })),
+            text(shown.to_string())
+                .text_size(px(TEXT_SMALL))
+                .font_weight(crate::ui::components::weight_bold())
+                .number_of_lines(1)
+                .flex_1(),
+        );
+
+    let meta_row = view()
+        .flex_row()
+        .flex_shrink(0.)
+        .items_center()
+        .gap(px(8.))
+        .child(
+            text(kind.to_owned())
+                .number_of_lines(1)
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
         )
+        .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
+        .when(meta.is_some_and(|v| v.udp), |v| {
+            v.child(
+                text("UDP")
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        })
+        .when(is_chain && meta.is_some_and(|v| !v.udp), |v| {
+            v.child(
+                text(t().custom.chain_no_udp)
+                    .number_of_lines(1)
+                    .text_size(px(TEXT_CAPTION))
+                    .text_color(muted()),
+            )
+        });
+
+    let tile = view()
+        .w_full()
+        .overflow_hidden()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .bg(if selected {
+            selected_fill()
+        } else {
+            surface_alt()
+        })
+        .border_color(if selected {
+            with_alpha(selected_edge(), 140)
+        } else {
+            edge()
+        })
+        .transition()
+        .duration(MOTION_FAST)
+        .when(enabled, move |v| v.hover(move |s| s.bg(row_hover)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .h(px(42.))
+                .when(selected, |v| {
+                    v.child(
+                        view()
+                            .w(px(3.))
+                            .h(px(22.))
+                            .ml(px(3.))
+                            .rounded(px(PILL_RADIUS))
+                            .bg(accent()),
+                    )
+                })
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .flex_row()
+                        .items_center()
+                        .px(px(12.))
+                        .gap(px(10.))
+                        .child(
+                            button()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h_full()
+                                .flex_row()
+                                .items_center()
+                                .text_color(ink())
+                                .disabled(!enabled)
+                                .when(enabled, pressable)
+                                .on_press(move || {
+                                    session::send(Message::Proxy(Request::Select(
+                                        (*select_group).to_owned(),
+                                        (*select_id).to_owned(),
+                                    )))
+                                })
+                                .child(lead),
+                        )
+                        .child(meta_row)
+                        .child(fav)
+                        .child(test),
+                ),
+        );
+
+    node_context_menu(
+        i,
+        tile,
+        group,
+        id,
+        enabled,
+        selected,
+        can_test,
+        !status.library.busy,
+    )
 }
 
 #[cfg(test)]

@@ -15,8 +15,11 @@ use model::{
 pub(in crate::ui) use model::{node_columns, node_rows};
 use node_card::{
     ctx_menu_item, ctx_separator, direct_mode_view, no_subscription, node, node_detail_dialog,
-    providers_card,
+    node_row, providers_card,
 };
+
+const ICON_LAYOUT_GRID: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>"#;
+const ICON_LAYOUT_LIST: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>"#;
 
 const KEYCAP_MOTION_MS: f32 = 95.;
 pub(super) fn options_bar<T: Copy + PartialEq + 'static>(
@@ -1008,6 +1011,32 @@ fn group_board(
         })
     };
 
+    let layout_btn = dynamic(move || {
+        let list_view = i.node_list_view.get();
+        toolset_icon_button(
+            if list_view {
+                ICON_LAYOUT_GRID
+            } else {
+                ICON_LAYOUT_LIST
+            },
+            if list_view {
+                gt.view_cards
+            } else {
+                gt.view_list
+            },
+            list_view,
+            false,
+            true,
+            false,
+            move || {
+                let next = !i.node_list_view.get_untracked();
+                i.node_list_view.set(next);
+                session::send(Message::Set(Change::NodeListView(next)));
+            },
+        )
+        .test_id("proxy-layout-toggle")
+    });
+
     let test_btn = {
         let name = g_name.clone();
         dynamic(move || {
@@ -1056,6 +1085,7 @@ fn group_board(
                 .child(fav_btn)
                 .child(sort_btn)
                 .child(hide_btn)
+                .child(layout_btn)
                 .child(view().w(px(1.)).h(px(17.)).bg(edge()).mx(px(4.)))
                 .child(test_btn),
         );
@@ -1068,7 +1098,8 @@ fn group_board(
     let body = dynamic(move || {
         let g = source.group();
         let chains = custom::chain_names();
-        let cols = i.columns.get();
+        let list_view = i.node_list_view.get();
+        let cols = if list_view { 1 } else { i.columns.get() };
         let all = i.more.get();
         let by_delay = i.group_sort.get().contains(&g.name);
         let hide = i.group_hide_timeouts.get().contains(&g.name);
@@ -1142,7 +1173,11 @@ fn group_board(
             ));
         }
 
-        let page_limit = cols * i.node_rows.get().max(2);
+        let page_limit = if list_view {
+            (i.node_rows.get().max(2) * 3 / 2).max(4)
+        } else {
+            cols * i.node_rows.get().max(2)
+        };
         let more = members.len() > page_limit;
         let expanded = all.contains(&g.name);
         if !expanded {
@@ -1172,8 +1207,6 @@ fn group_board(
             // Expanded lists can hold thousands of cards: virtualize by row
             // so only rows near the viewport exist, reusing the page's outer
             // scroll view (`ListViewport::Parent`, as the rules page does).
-            // Each list row is one visual row of `cols` cards at the fixed
-            // 60px card height plus the 8px row gap.
             let names: std::rc::Rc<Vec<String>> =
                 std::rc::Rc::new(members.iter().map(|n| (*n).clone()).collect());
             let row_source = source.clone();
@@ -1193,6 +1226,23 @@ fn group_board(
                         return view().into_element();
                     };
                     let g = row_source.group();
+                    if list_view {
+                        let n = &chunk[0];
+                        return view()
+                            .pb(px(6.))
+                            .child(node_row(
+                                i,
+                                g,
+                                n,
+                                row_source.snapshot(),
+                                running,
+                                &row_status,
+                                row_chains.contains(n.as_str()),
+                                delay_snap,
+                                delay_flags,
+                            ))
+                            .into_element();
+                    }
                     let mut row = view().flex_row().gap(px(8.)).pb(px(8.));
                     for n in chunk {
                         row = row.child(node(
@@ -1215,9 +1265,25 @@ fn group_board(
             })
             .key_at(move |idx| key_names.get(idx * cols).cloned().unwrap_or_default())
             .viewport(nsh_core::ListViewport::Parent)
-            .estimated_item_size(px(68.))
+            .estimated_item_size(px(if list_view { 48. } else { 68. }))
             .w_full();
             body = body.child(list);
+        } else if list_view {
+            let mut list_col = view().gap(px(6.));
+            for n in members {
+                list_col = list_col.child(node_row(
+                    i,
+                    g,
+                    n,
+                    &snapshot,
+                    running,
+                    &status,
+                    chains.contains(n.as_str()),
+                    delay_snap,
+                    delay_flags,
+                ));
+            }
+            body = body.child(list_col);
         } else {
             let mut grid = view().gap(px(8.));
             for chunk in members.chunks(cols) {

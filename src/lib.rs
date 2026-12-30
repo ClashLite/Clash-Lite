@@ -40,6 +40,7 @@ pub mod mac_agent_tray;
 pub mod mac_lite;
 pub mod network;
 pub mod platform;
+pub mod portable;
 pub mod preferences;
 pub mod proxy;
 #[cfg(any(feature = "ui", feature = "ui-cpui"))]

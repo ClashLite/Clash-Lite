@@ -14,6 +14,8 @@ pub struct Options {
     pub proxy_guard: bool,
     #[cfg(windows)]
     pub launch_proxy_guard: bool,
+    #[cfg(windows)]
+    pub relaunch_wait: Option<u32>,
     pub data_dir: Option<PathBuf>,
     /// `--ui <nsh|cpui>` override; wins over the saved preference.
     pub ui_backend: Option<crate::preferences::UiBackend>,
@@ -31,7 +33,7 @@ pub enum Outcome {
 
 impl Options {
     pub fn start_hidden(&self, tray_preference: bool) -> bool {
-        self.silent || (tray_preference && (self.login || !cfg!(windows)))
+        self.silent || tray_preference
     }
 }
 
@@ -81,6 +83,17 @@ where
             "--proxy-guard" => opts.proxy_guard = true,
             #[cfg(windows)]
             "--launch-proxy-guard" => opts.launch_proxy_guard = true,
+            #[cfg(windows)]
+            _ if s.starts_with("--relaunch-wait=") => {
+                let value = &s["--relaunch-wait=".len()..];
+                let Ok(pid) = value.parse::<u32>() else {
+                    return Outcome::Error(format!(
+                        "Invalid PID for --relaunch-wait=<PID>: {value}\n\n{}",
+                        usage()
+                    ));
+                };
+                opts.relaunch_wait = Some(pid);
+            }
             "--dev-host" if cfg!(debug_assertions) => opts.dev_host = true,
             "--watch-pipe" if cfg!(debug_assertions) => opts.watch_pipe = true,
             "--reload" if cfg!(debug_assertions) => opts.reload = true,
@@ -195,15 +208,15 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn manual_launch_ignores_tray_preference() {
+    fn start_hidden_respects_tray_preference_and_flags() {
         let Outcome::Run(login) = parse(["clashlite", "--login"]) else {
             panic!()
         };
         assert!(login.start_hidden(true));
         assert!(!login.start_hidden(false));
-        assert!(!Options::default().start_hidden(true));
+        assert!(Options::default().start_hidden(true));
+        assert!(!Options::default().start_hidden(false));
         assert!(
             Options {
                 silent: true,

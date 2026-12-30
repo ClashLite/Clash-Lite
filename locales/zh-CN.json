@@ -562,6 +562,8 @@
     "routing": "全局路由：{mode}",
     "server": "节点：{node}",
     "connectivity": "连通性测试",
+    "copy_env": "复制环境变量",
+    "env_copied": "已复制代理环境变量",
     "show_speed": "切换速度视图",
     "quit_app": "退出 Clash Lite",
     "dashboard": "仪表板",
@@ -670,6 +672,8 @@
       "bypass_save": "保存地址",
       "bypass_too_many": "地址最多填写 64 项，请删除多余地址后重试。",
       "port_custom": "自定义",
+      "env_type": "终端环境变量格式",
+      "env_type_hint": "托盘「复制环境变量」生成的终端代理命令格式",
       "port_pending": "服务未运行，启动后显示监听地址。",
       "port_configured": "配置端口 {port}",
       "port_change_hint": "修改端口会短暂中断连接。",
@@ -739,7 +743,14 @@
       "keywords": "断网 保护 加密 doh dot 密钥 钥匙串 订阅链接"
     },
     "folders": {
-      "title": "数据与存储"
+      "title": "数据与存储",
+      "portable": "保存数据到程序目录",
+      "portable_hint": "将配置与订阅保存在应用程序所在目录的 data 文件夹中，便于整体迁移。当前目录：{path}",
+      "portable_readonly": "当前程序目录无写入权限，无法启用便携数据目录。",
+      "portable_enable_confirm": "将把当前配置与订阅复制到程序目录下的 data 文件夹并重启 Clash Lite。",
+      "portable_disable_confirm": "将把数据复制回系统用户目录并重启 Clash Lite，原 data 文件夹会保留为备份。",
+      "portable_apply": "迁移并重启",
+      "portable_failed": "切换数据目录失败，原数据未受影响。"
     },
     "dns": {
       "custom": "自定义 DNS",
@@ -1373,6 +1384,8 @@
     "sort_default": "默认排序",
     "hide_timeouts": "隐藏超时",
     "show_timeouts": "显示超时",
+    "view_list": "切换为列表视图",
+    "view_cards": "切换为卡片视图",
     "kind_selector": "手动选择",
     "kind_url_test": "自动测速",
     "kind_fallback": "故障转移",

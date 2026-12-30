@@ -213,6 +213,8 @@ struct Inputs {
     settings_open: Signal<u16>,
     /// `true` shows every settings group as an open card, like the home dashboard.
     settings_cards: Signal<bool>,
+    /// `true` renders proxy nodes as full-width list rows instead of multi-column cards.
+    node_list_view: Signal<bool>,
     /// Per-section revision: only the affected section body rebuilds when service
     /// data changes, keeping the rest of the page and its controls intact.
     settings_section_rev: [Signal<u64>; SETTINGS_SECTIONS],
@@ -237,6 +239,10 @@ struct Inputs {
     vault_off: Signal<bool>,
     confirm_fail_open: Signal<bool>,
     confirm_reset: Signal<bool>,
+    #[cfg(windows)]
+    confirm_portable: Signal<Option<bool>>,
+    #[cfg(windows)]
+    portable_busy: Signal<bool>,
     confirm_repair: Signal<bool>,
     generated_config: Signal<Option<String>>,
     #[cfg(windows)]
@@ -424,6 +430,8 @@ pub fn App() -> impl IntoElement {
         if !visible || page.get() != Page::Settings {
             inputs.confirm_fail_open.set(false);
             inputs.confirm_reset.set(false);
+            #[cfg(windows)]
+            inputs.confirm_portable.set(None);
         }
         if !visible || page.get() != Page::Proxy {
             inputs.node_detail.set(None);
@@ -654,6 +662,9 @@ pub fn App() -> impl IntoElement {
                 }
                 if status.prefs.settings_open != inputs.settings_open.get_untracked() {
                     inputs.settings_open.set(status.prefs.settings_open);
+                }
+                if status.prefs.node_list_view != inputs.node_list_view.get_untracked() {
+                    inputs.node_list_view.set(status.prefs.node_list_view);
                 }
                 // Only poll section revisions while Settings is on screen: a
                 // fresh mount reads the current snapshot itself.
@@ -1126,6 +1137,7 @@ impl SettingsSnapshot {
             || old.ipv6 != new.ipv6
             || old.sniffer != new.sniffer
             || old.mixed_port != new.mixed_port
+            || old.env_type != new.env_type
         {
             mask |= 1 << 2;
         }
@@ -1577,6 +1589,7 @@ impl Inputs {
             settings_search_open: signal(false),
             settings_open: signal(session::status().prefs.settings_open),
             settings_cards: signal(session::status().prefs.settings_cards),
+            node_list_view: signal(session::status().prefs.node_list_view),
             settings_section_rev: std::array::from_fn(|_| signal(0)),
             speed_group: signal(String::new()),
             test_view: signal(0),
@@ -1599,6 +1612,10 @@ impl Inputs {
             vault_off: signal(false),
             confirm_fail_open: signal(false),
             confirm_reset: signal(false),
+            #[cfg(windows)]
+            confirm_portable: signal(None),
+            #[cfg(windows)]
+            portable_busy: signal(false),
             confirm_repair: signal(false),
             generated_config: signal(None),
             #[cfg(windows)]

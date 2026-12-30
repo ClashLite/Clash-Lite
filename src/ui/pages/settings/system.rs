@@ -403,12 +403,15 @@ pub(super) fn startup_section(
     let mut body = view()
         .gap(px(2.))
         .child(b4_row(
-            if cfg!(windows) {
-                st.startup.login_window_display
-            } else {
-                st.startup.window_display
-            },
-            None,
+            st.startup.window_display,
+            Some(
+                if cfg!(target_os = "linux") {
+                    st.startup.silent_hint_linux
+                } else {
+                    st.startup.silent_hint
+                }
+                .to_owned(),
+            ),
             mode_dropdown,
         ))
         .child(b4_row(
@@ -853,6 +856,80 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
         );
     }
 
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut folders_body = view().gap(px(4.)).child(folders_row);
+
+    #[cfg(windows)]
+    {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::PathBuf::from));
+        if let Some(exe_dir) = exe_dir
+            && !clashlite::portable::is_installed_dir(&exe_dir)
+        {
+            let ft = &t().settings.folders;
+            let active = clashlite::portable::is_portable_active(&exe_dir);
+            let writable = clashlite::portable::dir_is_writable(&exe_dir);
+            let can_toggle = ready && !i.portable_busy.get() && (active || writable);
+            let hint = if !active && !writable {
+                ft.portable_readonly.to_owned()
+            } else {
+                ft.portable_hint(&session::data_dir().display().to_string())
+            };
+            let exe_for_apply = exe_dir.clone();
+            folders_body = folders_body
+                .child(b4_toggle(
+                    ft.portable,
+                    Some(hint),
+                    active,
+                    can_toggle,
+                    move || i.confirm_portable.set(Some(!active)),
+                ))
+                .when_some(i.confirm_portable.get(), |v, target_portable| {
+                    let message = if target_portable {
+                        ft.portable_enable_confirm
+                    } else {
+                        ft.portable_disable_confirm
+                    };
+                    let apply_label = ft.portable_apply;
+                    let exe_dir = exe_for_apply.clone();
+                    v.child(confirm(
+                        message,
+                        apply_label,
+                        move || i.confirm_portable.set(None),
+                        move || {
+                            i.confirm_portable.set(None);
+                            let Some(local_data) = dirs::data_local_dir() else {
+                                i.notify_error(t().settings.folders.portable_failed);
+                                return;
+                            };
+                            let default_dir = clashlite::portable::default_data_dir(
+                                &local_data,
+                                std::env::args_os().any(|a| a == "--dev-host"),
+                            );
+                            i.portable_busy.set(true);
+                            let (tx, rx) = async_channel::bounded(1);
+                            session::send(Message::MigrateStorage {
+                                to_portable: target_portable,
+                                exe_dir: exe_dir.clone(),
+                                default_dir,
+                                reply: tx,
+                            });
+                            run_task(i.owner, async move {
+                                let res = rx.recv().await;
+                                i.portable_busy.set(false);
+                                match res {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(e)) => i.notify_error(&e),
+                                    Err(_) => i.notify_error(t().settings.folders.portable_failed),
+                                }
+                            });
+                        },
+                    ))
+                });
+        }
+    }
+
     view()
         .child(split_section(
             ICON_BACKUP,
@@ -868,7 +945,7 @@ pub(super) fn data_sections(selected: Signal<Option<Tab>>, i: Inputs, narrow: bo
             false,
             false,
             narrow,
-            folders_row.into_element(),
+            folders_body.into_element(),
         ))
         .into_element()
 }

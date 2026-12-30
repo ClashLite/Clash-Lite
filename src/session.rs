@@ -122,6 +122,7 @@ fn state() -> &'static Mutex<State> {
 static SHOW: AtomicBool = AtomicBool::new(false);
 static START_OPEN: AtomicBool = AtomicBool::new(true);
 static QUIT: AtomicBool = AtomicBool::new(false);
+static RELAUNCH: AtomicBool = AtomicBool::new(false);
 static LOCAL_QUIT: AtomicBool = AtomicBool::new(false);
 static RUN_CHECKS: AtomicBool = AtomicBool::new(false);
 static HELPER: AtomicBool = AtomicBool::new(false);
@@ -1410,6 +1411,14 @@ pub fn note_quit() {
 
 pub fn quit_requested() -> bool {
     QUIT.load(Ordering::Relaxed)
+}
+
+pub fn request_relaunch() {
+    RELAUNCH.store(true, Ordering::Relaxed);
+}
+
+pub fn relaunch_requested() -> bool {
+    RELAUNCH.load(Ordering::Relaxed)
 }
 
 /// Waits for the service thread to finish its teardown. Returns false on timeout.

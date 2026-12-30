@@ -1610,6 +1610,65 @@ fn proxy_expanded_nodes_virtualize_by_row() {
 }
 
 #[test]
+fn proxy_layout_toggle_switches_between_cards_and_list() {
+    let _session = preview_session();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let (mut app, _path, _saved, _initial) = start_demo_app(dir.path());
+    let long_name = "HK-IPLC-01-UltraLongNodeNameForListViewVerification";
+    let mut snap = clashlite::proxy::Snapshot::default();
+    let mut members = vec![long_name.to_owned()];
+    members.extend((1..120).map(|n| format!("Node-{n:03}")));
+    snap.groups.push(clashlite::proxy::Group {
+        name: "G1".into(),
+        kind: "Selector".into(),
+        now: long_name.into(),
+        fixed: false,
+        members,
+    });
+    for name in &snap.groups[0].members {
+        snap.nodes.insert(
+            name.clone(),
+            clashlite::proxy::Node {
+                kind: "Trojan".into(),
+                udp: true,
+                delay: Some(36),
+            },
+        );
+    }
+    session::note_groups(Ok(snap));
+    app.set_viewport(nsh_core::Size::new(px(980.), px(650.)))
+        .unwrap();
+    app.press(t().pages.proxy).unwrap();
+    app.wait_for("G1").unwrap();
+    app.wait_for("id:proxy-layout-toggle").unwrap();
+    while rx.try_recv().is_ok() {}
+
+    app.press("id:proxy-layout-toggle").unwrap();
+    app.wait_for(long_name).unwrap();
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|m| matches!(m, Message::Set(Change::NodeListView(true)))),
+        "toggling layout should persist node_list_view=true"
+    );
+
+    app.wait_for(t().groups.expand).unwrap();
+    app.press(t().groups.expand).unwrap();
+    app.wait_for(t().groups.collapse).unwrap();
+    assert!(!app.shows("Node-119"));
+    app.press(t().groups.collapse).unwrap();
+    app.wait_for(t().groups.expand).unwrap();
+
+    app.press("id:proxy-layout-toggle").unwrap();
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|m| matches!(m, Message::Set(Change::NodeListView(false)))),
+        "toggling layout again should persist node_list_view=false"
+    );
+}
+
+#[test]
 fn proxy_links_rules_logs_and_probes_navigation() {
     let _session = preview_session();
     let dir = tempfile::tempdir().unwrap();
