@@ -12,6 +12,9 @@ struct PreviewOptions {
     width: f32,
     dark: bool,
     out: PathBuf,
+    settings_tab: usize,
+    language: String,
+    state: String,
 }
 
 fn parse() -> PreviewOptions {
@@ -19,11 +22,38 @@ fn parse() -> PreviewOptions {
     let mut width = 1100.0f32;
     let mut dark = false;
     let mut out = PathBuf::from("cpui-preview.png");
+    let mut settings_tab = 0usize;
+    let mut language = "zh-CN".to_owned();
+    let mut state = String::new();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--dark" => dark = true,
+            "--theme" => {
+                if let Some(v) = args.get(i + 1) {
+                    i += 1;
+                    dark = v == "dark";
+                }
+            }
+            "--settings-tab" => {
+                if let Some(v) = args.get(i + 1) {
+                    i += 1;
+                    settings_tab = v.parse().unwrap_or(0);
+                }
+            }
+            "--state" => {
+                if let Some(v) = args.get(i + 1) {
+                    i += 1;
+                    state = v.clone();
+                }
+            }
+            "--language" => {
+                if let Some(v) = args.get(i + 1) {
+                    i += 1;
+                    language = v.clone();
+                }
+            }
             "--page" => {
                 if let Some(v) = args.get(i + 1) {
                     i += 1;
@@ -53,6 +83,12 @@ fn parse() -> PreviewOptions {
                     }
                 } else if let Some(v) = other.strip_prefix("--out=") {
                     out = PathBuf::from(v);
+                } else if let Some(v) = other.strip_prefix("--settings-tab=") {
+                    settings_tab = v.parse().unwrap_or(0);
+                } else if let Some(v) = other.strip_prefix("--theme=") {
+                    dark = v == "dark";
+                } else if let Some(v) = other.strip_prefix("--language=") {
+                    language = v.to_owned();
                 }
             }
         }
@@ -63,6 +99,9 @@ fn parse() -> PreviewOptions {
         width,
         dark,
         out,
+        settings_tab,
+        language,
+        state,
     }
 }
 
@@ -80,16 +119,118 @@ fn page_from_name(name: &str) -> Option<Page> {
     })
 }
 
-pub fn run() -> Result<(), String> {
-    let options = parse();
+/// Synthetic Status + groups snapshot mirroring the NSH preview fixture
+/// (`src/ui/preview.rs`, "normal") so both frontends render the same data.
+fn fixture(dir: &std::path::Path, options: &PreviewOptions) -> Result<(), String> {
+    use clashlite::{core, network, subscriptions, traffic};
+    let cities = ["Hong Kong", "Tokyo", "Singapore", "Los Angeles", "London"];
+    let count = cities.len();
+    let names: Vec<_> = (0..count)
+        .map(|n| format!("{} {:02}", cities[n % cities.len()], n + 1))
+        .collect();
+    let proxies: Vec<_> = names
+        .iter()
+        .map(|name| {
+            serde_json::json!({
+                "name":name,"type":"socks5","server":"127.0.0.1","port":9
+            })
+        })
+        .collect();
+    let path = dir.join("demo.yaml");
+    let profile = serde_json::json!({
+        "proxies":proxies, "proxy-groups":[{"name":"PROXY","type":"select","proxies":names}],
+        "rules":["DOMAIN,example.org,DIRECT","MATCH,PROXY"]
+    });
+    std::fs::write(&path, profile.to_string()).map_err(|e| e.to_string())?;
+
     let mut status = clashlite::service::Status::default();
     status.prefs.dark = Some(options.dark);
     status.prefs.page = options.page;
-    status.phase = Phase::Running;
-    status.yaml = "demo.yaml".into();
+    status.prefs.language = clashlite::i18n::Language::fixed(&options.language);
+    if options.state == "groups-list" {
+        status.prefs.node_list_view = true;
+    }
     status.available = true;
-    let mut app = CpuiApp::for_test_with_status(std::sync::Arc::new(status));
+    status.phase = Phase::Running;
+    status.started_at = subscriptions::now().saturating_sub(180);
+    status.yaml = "demo.yaml".into();
+    status.network = network::Mode::System;
+    status.http_port = Some(17890);
+    status.endpoint = "HTTP 127.0.0.1:17890".into();
+    status.version = env!("CONCORD_VERSION").into();
+    status.library.cards.push(
+        serde_json::from_value(serde_json::json!({
+            "id":1,"name":"demo.yaml","origin":"demo.yaml","remote":false,
+            "active":true,"updated":status.started_at,"nodes":count,"local":path
+        }))
+        .map_err(|e| e.to_string())?,
+    );
+    status.samples = std::sync::Arc::new(
+        (0..61)
+            .map(|n| (200 + n * 377 % 6200, 80 + n * 113 % 2200))
+            .collect(),
+    );
+    status.rate = status
+        .samples
+        .back()
+        .map(|&(down, up)| core::Rate { down, up });
+    if options.page == Page::Settings {
+        status.bypass = vec![
+            "*.corp.example".into(),
+            "192.168.*".into(),
+            "printer.local".into(),
+        ];
+        status.dns = clashlite::dns::Settings {
+            custom: true,
+            nameserver: vec![
+                "https://1.1.1.1/dns-query".into(),
+                "tls://1.0.0.1:853".into(),
+            ],
+            fallback: vec!["223.5.5.5".into()],
+            policy: vec![
+                ("+.corp.example".into(), vec!["192.0.2.1".into()]),
+                (
+                    "geosite:cn".into(),
+                    vec!["223.5.5.5".into(), "119.29.29.29".into()],
+                ),
+            ],
+            fake_ip: true,
+            fake_ip_filter: Vec::new(),
+            advanced: None,
+        };
+    }
+    status.traffic = std::sync::Arc::new(traffic::Summary {
+        today: (4_000_000_000, 1_720_000_000),
+        month: (12_700_000_000, 4_060_000_000),
+        days: vec![],
+    });
+
+    clashlite::i18n::apply(status.prefs.language, []);
+    clashlite::session::install(dir.to_path_buf(), true, true);
+    clashlite::session::bind_commands(std::sync::mpsc::channel().0);
+    let mut snapshot = clashlite::proxy::read_profile(&path, false)?;
+    for (index, node) in snapshot.nodes.values_mut().enumerate() {
+        node.delay = Some(24 + (index as u64 * 37) % 210);
+    }
+    if let Some(group) = snapshot.groups.first_mut()
+        && !group.members.is_empty()
+    {
+        group.now = group.members[0].clone();
+    }
+    clashlite::session::note_status(status.clone());
+    clashlite::session::note_groups(Ok(snapshot));
+    clashlite::session::note_groups(clashlite::proxy::read_profile(&path, true));
+    Ok(())
+}
+
+pub fn run() -> Result<(), String> {
+    let options = parse();
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    fixture(dir.path(), &options)?;
+    let status = clashlite::session::status();
+    let mut app = CpuiApp::for_test_with_status(status);
     app.page = options.page;
+    app.settings_tab = options.settings_tab;
 
     let (light, dark_theme) = theme::build_themes(None);
     let active = if options.dark { dark_theme } else { light };
