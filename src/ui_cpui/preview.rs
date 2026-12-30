@@ -290,8 +290,9 @@ pub fn run() -> Result<(), String> {
     }
     crate::ui_cpui::pages::home::seed_preview_ip(&status);
 
-    let (light, dark_theme) = theme::build_themes(None);
-    let active = if options.dark { dark_theme } else { light };
+    // Static theme (motion 0.0): every animated value snaps to its final
+    // state so offscreen screenshots are deterministic.
+    let active = theme::Palette::new(options.dark, None).to_theme_static();
     let mut target =
         Offscreen::new(options.width, 720.0, 2.0).map_err(|e| format!("offscreen: {e}"))?;
     let mut ctx = Context::new(active);

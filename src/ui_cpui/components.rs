@@ -1,9 +1,12 @@
-//! Shared CPUI controls: static (animation-free) counterparts of the NSH
-//! components in `src/ui/components.rs`, built on `ui_shared::tokens`.
+//! Shared CPUI controls: counterparts of the NSH components in
+//! `src/ui/components.rs`, built on `ui_shared::tokens`. Tier-1 motion
+//! (toggle thumbs, sliding segmented pills) runs on the shared pill
+//! spring; with theme motion off (`motion = 0.0`, preview/tests) every
+//! spring snaps straight to its target.
 //! Every action returns `clicked()`/`changed()` so callers stay in charge
 //! of state updates.
 
-use crate::ui_cpui::theme::{Palette, weight_bold, weight_medium, weight_semibold};
+use crate::ui_cpui::theme::{self, Palette, weight_bold, weight_medium, weight_semibold};
 use crate::ui_shared::tokens;
 use cpui::{Bitmap, Color, Container, Place, Rect, Response, Sizing, Style, Ui};
 use std::collections::HashMap;
@@ -110,10 +113,11 @@ pub fn muted_caption(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
 
 // --- Containers -----------------------------------------------------------
 
-/// Instant (animation-free) hover/pressed looks for a custom container,
-/// mirroring the NSH `.hover(..).active(opacity)` pair: with theme motion
-/// at 0 the look snaps, never animates. `pressed_opacity` of `None` keeps
-/// the fill solid while pressed (NSH selected rows only fade the fill).
+/// Hover/pressed looks for a custom container, mirroring the NSH
+/// `.hover(..).active(opacity)` pair (the framework fades the fill when
+/// theme motion is on, and snaps when it is 0). `pressed_opacity` of
+/// `None` keeps the fill solid while pressed (NSH selected rows only
+/// fade the fill).
 pub fn hover_look<'u, 'a>(
     container: Container<'u, 'a>,
     bg: Color,
@@ -509,14 +513,17 @@ fn segment_stop_width(label: &str, has_icon: bool, hero: bool) -> f32 {
     (text_w + if has_icon { 48.0 } else { 30.0 }).ceil()
 }
 
-/// True 999px capsule segmented bar with instant (animation-free) selection.
+/// True 999px capsule segmented bar with a sliding-pill spring selection.
 ///
 /// Never built from `ui.button(..).primary()` — that forces the theme's
-/// 8px boxy radius. Each stop is a 999px-rounded container (`primary_fill`
-/// when selected, transparent with a `hover_fill` hover otherwise) carrying
-/// a transparent overlay button, so the pill is a real capsule at every
-/// size. Outer track: 999px radius, `control` fill, 1px `edge` border,
-/// 3px padding; total height 32px (`SEGMENTED_BAR_H`).
+/// 8px boxy radius. One 999px `primary_fill` pill springs between the
+/// stop geometries (drawn on a passive canvas behind the stops); each
+/// stop is a transparent 999px-rounded container carrying a transparent
+/// overlay button, so the pill is a real capsule at every size and the
+/// a11y `RadioButton` semantics are unchanged. With theme motion off the
+/// springs snap to the selected stop. Outer track: 999px radius,
+/// `control` fill, 1px `edge` border, 3px padding; total height 32px
+/// (`SEGMENTED_BAR_H`).
 pub fn segmented_bar(
     ui: &mut Ui<'_>,
     pal: &Palette,
@@ -562,6 +569,30 @@ fn segmented_bar_inner(
     } else {
         tokens::TEXT_SMALL
     };
+    // Exact stop geometry: widths, then left offsets with the 2px gap
+    // between stops (offsets are relative to the first stop's left edge).
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(label, icon)| segment_stop_width(label, icon.is_some(), hero))
+        .collect();
+    let mut offsets: Vec<f32> = Vec::with_capacity(items.len());
+    let mut acc = 0.0;
+    for width in &widths {
+        offsets.push(acc);
+        acc += width + 2.0;
+    }
+    let target = (*value).min(items.len() - 1);
+    // Sliding pill springs (shared NSH pill spring). A new key starts at
+    // its target and motion-off snaps, keeping preview/tests exact.
+    let pill_fill = pal.primary_fill;
+    let pill_x = ui.spring_with(("seg-x", aria_label), offsets[target], theme::pill_spring());
+    let pill_w = ui
+        .spring_with(("seg-w", aria_label), widths[target], theme::pill_spring())
+        .max(0.0);
+    // Canvas coordinates are local to the track's border box: 1px border
+    // plus the 3px track padding precede the first stop.
+    let pill_left = 1.0 + SEGMENTED_TRACK_PAD + pill_x;
+    let pill_top = 1.0 + SEGMENTED_TRACK_PAD;
     let mut changed = false;
     ui.container(
         Style::row()
@@ -573,6 +604,21 @@ fn segmented_bar_inner(
             .items_center(),
     )
     .children(|ui| {
+        // Sliding pill behind the stops: a passive (pointer-events-none)
+        // canvas covering the whole track, first in paint order so the
+        // stops' transparent fills and hover highlights draw over it.
+        ui.container(Style::default().absolute().inset(0.0))
+            .children(|ui| {
+                ui.canvas(Sizing::FILL, Sizing::FILL)
+                    .pointer_events_none()
+                    .paint(move |p| {
+                        p.rounded(
+                            Rect::new(pill_left, pill_top, pill_w, stop_h),
+                            tokens::PILL_RADIUS,
+                            pill_fill,
+                        );
+                    });
+            });
         for (i, (label, icon)) in items.iter().enumerate() {
             let selected = *value == i;
             let fg = if selected { pal.on_primary } else { pal.muted };
@@ -581,17 +627,17 @@ fn segmented_bar_inner(
                 _ => None,
             };
             let gap = if icon.is_some() { 6.0 } else { 8.0 };
-            let mut style = Style::row()
-                .w(segment_stop_width(label, icon.is_some(), hero))
+            // No selected fill here: the sliding pill behind the stop
+            // paints `primary_fill`; the stop itself stays transparent
+            // (hover/pressed looks below still apply on top of it).
+            let style = Style::row()
+                .w(widths[i])
                 .h(stop_h)
                 .gap(gap)
                 .px(if icon.is_some() { 10.0 } else { 12.0 })
                 .rounded(tokens::PILL_RADIUS)
                 .items_center()
                 .justify_center();
-            if selected {
-                style = style.bg(pal.primary_fill);
-            }
             let container = ui.container(style);
             let container = if selected {
                 hover_look(container, pal.primary_fill, Some(tokens::PRESSED_OPACITY))
@@ -669,21 +715,26 @@ pub fn dropdown_w(
 /// NSH-exact toggle switch (`toggle_track` in `src/ui/components.rs`):
 /// 40×22 track with 8px (`CONTROL_RADIUS`) corners and a 1px border, a
 /// 19×18 white thumb (6px corners) with 3 grip bars that slides between
-/// x=1.5 and x=18.5, `|` in `on_primary` when on, `○` ring when off.
+/// x=1.5 and x=18.5 under the shared pill spring, `|` in `on_primary`
+/// when on, `○` ring when off. Track fill and edge blend with the same
+/// spring progress; with theme motion off the spring snaps, so the
+/// endpoints are pixel-identical either way.
 /// Drawn crisply on a canvas; the transparent overlay button on top keeps
 /// full click/keyboard/a11y (`Role::Switch` with on/off value) semantics.
 pub fn toggle(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool, enabled: bool) -> bool {
     let is_on = *on;
-    let track = if is_on {
-        pal.primary_fill
-    } else {
-        pal.toggle_off_track
-    };
-    let track_edge = if is_on {
-        pal.primary_fill
-    } else {
-        pal.toggle_off_edge
-    };
+    // Snappy pill spring (NSH `pill_spring`): thumb position and track
+    // color share one progress value, clamped so a spring overshoot
+    // never paints outside the track.
+    let t = ui
+        .spring_with(
+            ("toggle", label),
+            if is_on { 1.0 } else { 0.0 },
+            theme::pill_spring(),
+        )
+        .clamp(0.0, 1.0);
+    let track = pal.toggle_off_track.mix(pal.primary_fill, t);
+    let track_edge = pal.toggle_off_edge.mix(pal.primary_fill, t);
     let thumb = pal.on_primary;
     let grip = pal.toggle_grip;
     let ring = pal.toggle_ring;
@@ -692,7 +743,7 @@ pub fn toggle(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool, enable
     } else {
         tokens::DISABLED_OPACITY
     };
-    let thumb_x = if is_on { 18.5 } else { 1.5 };
+    let thumb_x = 1.5 + t * (18.5 - 1.5);
     let mut changed = false;
     ui.container(
         Style::row()
@@ -708,12 +759,13 @@ pub fn toggle(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool, enable
             // Track: 1px edge ring around the fill.
             p.rounded(Rect::new(0.0, 0.0, 40.0, 22.0), 8.0, at(track_edge));
             p.rounded(Rect::new(1.0, 1.0, 38.0, 20.0), 7.0, at(track));
-            if is_on {
-                // Left vertical bar mark.
-                p.rounded(Rect::new(8.0, 6.5, 1.6, 7.0), 1.0, at(thumb));
-            } else {
-                // Right hollow circle mark.
-                p.circle((30.5, 11.0), 3.5, 1.4, at(ring));
+            if t > 0.0 {
+                // Left vertical bar mark, fading in with the spring.
+                p.rounded(Rect::new(8.0, 6.5, 1.6, 7.0), 1.0, thumb.alpha(fade * t));
+            }
+            if t < 1.0 {
+                // Right hollow circle mark, fading out with the spring.
+                p.circle((30.5, 11.0), 3.5, 1.4, ring.alpha(fade * (1.0 - t)));
             }
             // Thumb shadow, then the 19×18 white thumb with 3 grip bars.
             p.rounded(

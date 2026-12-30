@@ -3,10 +3,23 @@
 //! the settings engine switch.
 
 use super::*;
-use cpui_test::{Harness, Role};
+use cpui_test::{Harness, Role, Setup};
 
 fn harness() -> Harness<CpuiApp> {
     Harness::new(CpuiApp::for_test())
+}
+
+/// Harness with the live CPUI theme (`motion = 1.0`) so springs and
+/// `animate_with` transitions actually run; `settle()` then advances the
+/// virtual clock until they come to rest.
+fn motion_harness() -> Harness<CpuiApp> {
+    Harness::with(
+        Setup::new()
+            .size(1200, 720)
+            .theme(theme::Palette::new(false, None).to_theme())
+            .motion(true),
+        CpuiApp::for_test(),
+    )
 }
 
 #[test]
@@ -70,6 +83,60 @@ fn settings_engine_switch_selects_cpui() {
     );
 }
 
+// --- Tier-1 motion: springs / animated widths settle ---------------------
+
+#[test]
+fn motion_sidebar_width_animates_and_settles() {
+    let mut harness = motion_harness();
+    let settings_label = clashlite::i18n::t().pages.settings;
+    let expanded_w = harness.get(Role::Button, settings_label).rect().w;
+    assert!(expanded_w > 120.0, "expanded nav row w={expanded_w}");
+    harness.click(Role::Button, crate::ui_shared::ids::SIDEBAR_TOGGLE);
+    assert!(harness.app.sidebar_collapsed);
+    // The width animation is still in flight right after the toggle.
+    assert!(
+        harness.output().repaint,
+        "sidebar animation should request further frames"
+    );
+    harness.settle();
+    assert!(!harness.output().repaint, "sidebar animation should settle");
+    let collapsed_w = harness.get(Role::Button, settings_label).rect().w;
+    assert!(collapsed_w < 60.0, "collapsed nav row w={collapsed_w}");
+}
+
+#[test]
+fn motion_segmented_pill_slides_and_settles() {
+    let mut harness = motion_harness();
+    let settings_label = clashlite::i18n::t().pages.settings;
+    harness.click(Role::Button, settings_label);
+    harness.settle();
+    assert_eq!(harness.app.drafts.ui_engine_index, 0);
+    harness.click(
+        Role::RadioButton,
+        crate::ui_shared::ids::UI_ENGINE_CPUI_LABEL,
+    );
+    assert_eq!(harness.app.drafts.ui_engine_index, 1);
+    // Pill spring still moving right after the click.
+    assert!(
+        harness.output().repaint,
+        "segmented pill spring should request further frames"
+    );
+    // Drop the "saved" confirmation toast: its real-clock countdown keeps
+    // repainting while `settle` advances only the harness's virtual clock.
+    harness.app.toasts.clear();
+    harness.frame();
+    let (before, width) = frame_pixels(&harness);
+    harness.settle();
+    assert!(!harness.output().repaint, "pill spring should settle");
+    assert_eq!(harness.app.drafts.ui_engine_index, 1);
+    let (after, _) = frame_pixels(&harness);
+    let changed = rect_diff(&before, &after, width, (0.0, 0.0, 1200.0, 720.0));
+    assert!(
+        changed > 40,
+        "sliding pill should visibly move ({changed} px changed)"
+    );
+}
+
 // --- Wave 5: hover pixel parity + click-every-key-button ------------------
 
 fn frame_pixels(harness: &Harness<CpuiApp>) -> (Vec<u32>, u32) {
@@ -101,7 +168,8 @@ fn rect_diff(a: &[u32], b: &[u32], width: u32, rect: (f32, f32, f32, f32)) -> us
 }
 
 /// Hovering `name` must visibly repaint its rect, and leaving must revert
-/// it (motion is 0, so both transitions are instant and complete).
+/// it (the default harness forces theme motion off, so both transitions
+/// are instant and complete).
 fn assert_hover_repaints(harness: &mut Harness<CpuiApp>, role: Role, name: &str) {
     harness.frame();
     let (resting, width) = frame_pixels(harness);

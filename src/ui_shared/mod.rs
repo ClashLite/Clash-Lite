@@ -7,6 +7,10 @@
 /// referenced by production code yet.
 #[allow(dead_code)]
 pub mod ids;
+/// Motion tokens shared by both frontends (NSH keeps its own native
+/// specs; CPUI reads these constants directly).
+#[allow(dead_code)]
+pub mod motion;
 #[cfg(feature = "ui-common")]
 pub mod raster;
 /// Tokens are consumed by both frontends; a frontend not compiled into

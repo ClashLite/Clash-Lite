@@ -1,9 +1,14 @@
-//! CPUI theme built from `ui_shared::tokens`. Motion is hard-off
-//! (`motion = 0`): every state change is instant, which is both the design
-//! requirement and the idle-CPU story.
+//! CPUI theme built from `ui_shared::tokens` and `ui_shared::motion`.
+//! Live themes run with `motion = 1.0` so hover fades, popups, springs and
+//! `animate_with` transitions play (idle CPU stays 0% once settled);
+//! `to_theme_static` keeps `motion = 0.0` for deterministic preview
+//! screenshots and tests.
 
+use crate::ui_shared::motion;
 use crate::ui_shared::tokens;
-use cpui::{Appearance, Color, FontSet, FontSpec, FontWeight, GenericFamily, Theme};
+use cpui::{
+    Appearance, Color, FontSet, FontSpec, FontWeight, GenericFamily, Motion, Spring, Theme,
+};
 
 /// Font weights tuned per platform UI font, mirroring NSH `weight_bold`
 /// (`src/ui/components.rs`): macOS and Windows use the original weights;
@@ -122,7 +127,21 @@ impl Palette {
         palette
     }
 
+    /// Live theme: motion enabled (`motion = 1.0`).
     pub fn to_theme(self) -> Theme {
+        self.to_theme_with_motion(1.0)
+    }
+
+    /// Static theme: motion hard-off (`motion = 0.0`), so every animated
+    /// value snaps to its final state in the current frame. Used by the
+    /// offscreen `--preview` renderer for deterministic screenshots.
+    // Only called from the `ui-preview`-gated preview module (and tests).
+    #[allow(dead_code)]
+    pub fn to_theme_static(self) -> Theme {
+        self.to_theme_with_motion(0.0)
+    }
+
+    fn to_theme_with_motion(self, motion: f32) -> Theme {
         let base = if self.dark {
             Theme::dark()
         } else {
@@ -168,10 +187,33 @@ impl Palette {
             control_height: tokens::BTN_H,
             control_height_lg: 36.0,
             row_height: 44.0,
-            motion: 0.0,
+            motion,
             ..base
         }
     }
+}
+
+/// NSH-aligned pill spring (`pill_spring` in `src/ui/motion.rs`): stiffness
+/// 900 / mass 1 / damping 40 expressed as frequency 30 rad/s at damping
+/// ratio ≈0.67 — snappy with a single ~6% overshoot, for toggle thumbs
+/// and sliding segmented pills.
+pub fn pill_spring() -> Spring {
+    Spring::critically_damped()
+        .frequency(motion::PILL_SPRING_FREQUENCY)
+        .damping(motion::PILL_SPRING_DAMPING)
+}
+
+/// Ease-out-expo transition over `secs` (NSH `EASE_OUT_EXPO`).
+pub fn ease_out_expo(secs: f32) -> Motion {
+    let (x1, y1, x2, y2) = motion::EASE_OUT_EXPO;
+    Motion::new(secs).cubic_bezier(x1, y1, x2, y2)
+}
+
+/// Sidebar collapse/expand transition (NSH `SIDEBAR_EASING` over the
+/// 320ms panel duration).
+pub fn sidebar_motion() -> Motion {
+    let (x1, y1, x2, y2) = motion::SIDEBAR_EASING;
+    Motion::new(motion::MOTION_PANEL_SECS).cubic_bezier(x1, y1, x2, y2)
 }
 
 /// (light, dark) themes for `Options::themes`.
@@ -233,10 +275,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn themes_have_motion_off_and_shared_sizes() {
+    fn themes_have_motion_on_and_shared_sizes() {
         let (light, dark) = build_themes(None);
-        assert_eq!(light.motion, 0.0);
-        assert_eq!(dark.motion, 0.0);
+        assert_eq!(light.motion, 1.0);
+        assert_eq!(dark.motion, 1.0);
+        // Static variant (preview screenshots) snaps instantly.
+        assert_eq!(Palette::new(false, None).to_theme().motion, 1.0);
+        assert_eq!(Palette::new(false, None).to_theme_static().motion, 0.0);
+        assert_eq!(Palette::new(true, None).to_theme_static().motion, 0.0);
+        // Motion helpers carry the shared NSH tokens.
+        let spring = pill_spring();
+        assert_eq!(spring.frequency, motion::PILL_SPRING_FREQUENCY);
+        assert_eq!(spring.damping, motion::PILL_SPRING_DAMPING);
+        assert_eq!(ease_out_expo(0.25).seconds, 0.25);
+        assert_eq!(
+            ease_out_expo(0.25).easing,
+            cpui::Easing::CubicBezier(
+                motion::EASE_OUT_EXPO.0,
+                motion::EASE_OUT_EXPO.1,
+                motion::EASE_OUT_EXPO.2,
+                motion::EASE_OUT_EXPO.3
+            )
+        );
+        assert_eq!(sidebar_motion().seconds, motion::MOTION_PANEL_SECS);
         assert_eq!(light.font_size, tokens::TEXT_BODY);
         assert_eq!(light.control_height, tokens::BTN_H);
         assert_eq!(light.radius_lg, tokens::CARD_RADIUS);

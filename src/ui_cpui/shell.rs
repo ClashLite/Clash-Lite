@@ -212,11 +212,19 @@ fn nav_item(
 }
 
 fn sidebar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bool) {
-    let width = if collapsed {
-        tokens::SIDEBAR_COLLAPSED_WIDTH
-    } else {
-        tokens::SIDEBAR_WIDTH
-    };
+    // Slide the width over the shared sidebar motion (320ms); with theme
+    // motion off it snaps. `animate_with` durations are per unit range,
+    // so animate the normalized 0..1 span and map it onto the width
+    // range. Inner content switches at the midpoint so labels never
+    // wrap mid-slide.
+    let span = tokens::SIDEBAR_WIDTH - tokens::SIDEBAR_COLLAPSED_WIDTH;
+    let t = ui.animate_with(
+        "sidebar-w",
+        if collapsed { 0.0 } else { 1.0 },
+        crate::ui_cpui::theme::sidebar_motion(),
+    );
+    let width = tokens::SIDEBAR_COLLAPSED_WIDTH + t * span;
+    let collapsed = width < 130.0;
     let strings = clashlite::i18n::t();
     ui.container(
         Style::column()
