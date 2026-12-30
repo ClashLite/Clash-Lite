@@ -1130,7 +1130,15 @@ fn group_board(
         .items_center()
         .children(|ui| {
             let mut q = query.clone();
-            if c::search_field(ui, pal, &mut q, gt.search_nodes_proto) {
+            let search_changed = {
+                let mut changed = false;
+                ui.container(Style::row().w((content_width(ui, app) - 280.0).max(180.0)))
+                    .children(|ui| {
+                        changed = c::search_field(ui, pal, &mut q, gt.search_nodes_proto);
+                    });
+                changed
+            };
+            if search_changed {
                 with_groups(|state| {
                     if q.trim().is_empty() {
                         state.queries.remove(&g_name);

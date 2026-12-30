@@ -3920,6 +3920,9 @@ mod tests {
                 "missing tab {key}"
             );
         }
+        // Taller window so the features subtab content sits inside the
+        // settings scroll viewport (advanced sections render above it).
+        h.resize(1200, 1600);
         h.click(Role::RadioButton, nod("ui.tab_groups"));
         assert!(h.find(Role::Button, nod("group.new")).is_some());
         h.click(Role::RadioButton, nod("ui.tab_local"));
