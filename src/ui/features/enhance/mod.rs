@@ -15,8 +15,8 @@ pub(crate) use state::open;
 
 #[cfg(test)]
 use state::{
-    applied_belongs, draft_is_published, preview_belongs, preview_current, preview_target_profile,
-    snapshot_differs,
+    PollSettle, applied_belongs, draft_is_published, poll_delay, preview_belongs, preview_current,
+    preview_target_profile, should_poll, snapshot_differs,
 };
 
 /// Handles Escape hierarchically inside the single Enhance modal shell.
@@ -152,5 +152,93 @@ mod tests {
         let c = json!({"revision": 43});
         assert!(!snapshot_differs(&a, &b));
         assert!(snapshot_differs(&a, &c));
+    }
+
+    #[test]
+    fn idle_snapshot_never_polls() {
+        // `last_dry_run`/`last_precheck` are settled results, not in-flight
+        // state: presenting one must not keep the 80ms timer alive.
+        for snap in [
+            json!({}),
+            json!({"preview": null}),
+            json!({"preview": {"status": "ready"}}),
+            json!({"preview": {"status": "failed"}}),
+            json!({"preview": {"status": "cancelled"}}),
+            json!({"last_dry_run": {"ok": true}, "last_precheck": {"results": []}}),
+        ] {
+            assert_eq!(poll_delay(&snap), None, "{snap}");
+            assert!(!should_poll(&snap), "{snap}");
+        }
+    }
+
+    #[test]
+    fn busy_preview_polls_at_80ms() {
+        for status in ["running", "cancelling"] {
+            let snap = json!({"preview": {"status": status}});
+            assert_eq!(
+                poll_delay(&snap),
+                Some(std::time::Duration::from_millis(80)),
+                "{status}"
+            );
+            assert!(should_poll(&snap), "{status}");
+        }
+    }
+
+    #[test]
+    fn settle_waits_for_the_reply_then_stops_without_a_timer() {
+        let before = json!({"revision": 1, "last_event": {"request_id": "r1"}});
+        let after = json!({"revision": 1, "last_event": {"request_id": "r2"}});
+        let mut settle = PollSettle::new();
+        // Re-armed by send with the pre-send snapshot as baseline: the worker
+        // has not replied yet, so polling continues.
+        settle.kick(&before, 375);
+        assert_eq!(
+            settle.on_snapshot(&before),
+            Some(state::POLL_INTERVAL),
+            "reply still in flight"
+        );
+        // The reply changed the snapshot: settle and leave no timer running.
+        assert_eq!(settle.on_snapshot(&after), None);
+        assert_eq!(settle.on_snapshot(&after), None);
+        // A later send re-arms the same way.
+        settle.kick(&after, 375);
+        assert_eq!(settle.on_snapshot(&after), Some(state::POLL_INTERVAL));
+        assert_eq!(
+            settle.on_snapshot(&json!({"revision": 2})),
+            None,
+            "second reply also settles"
+        );
+    }
+
+    #[test]
+    fn settle_expires_without_a_change_and_stays_stopped() {
+        let snap = json!({"revision": 1});
+        let mut settle = PollSettle::new();
+        settle.kick(&snap, 3);
+        assert_eq!(settle.on_snapshot(&snap), Some(state::POLL_INTERVAL));
+        assert_eq!(settle.on_snapshot(&snap), Some(state::POLL_INTERVAL));
+        assert_eq!(settle.on_snapshot(&snap), Some(state::POLL_INTERVAL));
+        // Budget exhausted (e.g. a dropped command): stop instead of spinning.
+        assert_eq!(settle.on_snapshot(&snap), None);
+        assert_eq!(settle.on_snapshot(&snap), None);
+    }
+
+    #[test]
+    fn busy_preview_keeps_polling_until_it_settles_then_stops() {
+        let idle = json!({"preview": {"status": "ready"}, "revision": 1});
+        let running = json!({"preview": {"status": "running"}, "revision": 1});
+        let cancelling = json!({"preview": {"status": "cancelling"}, "revision": 1});
+        let settled = json!({"preview": {"status": "ready"}, "revision": 2});
+        let mut settle = PollSettle::new();
+        settle.kick(&idle, 375);
+        assert_eq!(settle.on_snapshot(&running), Some(state::POLL_INTERVAL));
+        assert_eq!(settle.on_snapshot(&cancelling), Some(state::POLL_INTERVAL));
+        assert_eq!(settle.on_snapshot(&settled), None);
+        assert_eq!(settle.on_snapshot(&settled), None);
+        // Opening the panel while a preview is already running also polls,
+        // even without a preceding send.
+        let mut fresh = PollSettle::new();
+        assert_eq!(fresh.on_snapshot(&running), Some(state::POLL_INTERVAL));
+        assert_eq!(fresh.on_snapshot(&idle), None);
     }
 }
