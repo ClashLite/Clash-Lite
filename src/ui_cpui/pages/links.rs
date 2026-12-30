@@ -153,15 +153,187 @@ fn middle_ellipsis(path: &str, max_chars: usize) -> String {
     format!("{head}…{tail}")
 }
 
+fn split_rate(value: Option<u64>) -> (String, String) {
+    match value {
+        Some(v) => {
+            let text = rate(Some(v));
+            match text.split_once(' ') {
+                Some((n, u)) => (n.to_owned(), u.to_owned()),
+                None => (text, String::new()),
+            }
+        }
+        None => ("—".to_owned(), String::new()),
+    }
+}
+
+fn spark_panel(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    label: &str,
+    value: Option<u64>,
+    color: Color,
+    values: Vec<u64>,
+    chart_w: f32,
+    big: f32,
+) {
+    let (num, unit) = split_rate(value);
+    ui.container(Style::row().fill().gap(12.0).items_center())
+        .children(|ui| {
+            ui.column().gap(2.0).children(|ui| {
+                ui.text(label.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+                ui.row().gap(4.0).items_end().children(|ui| {
+                    ui.text(num)
+                        .text_size(big)
+                        .text_color(pal.ink)
+                        .font_semibold();
+                    if !unit.is_empty() {
+                        ui.text(unit)
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted)
+                            .font_medium();
+                    }
+                });
+            });
+            ui.spacer();
+            ui.canvas(chart_w, 44.0).paint(move |p| {
+                let (w, h) = p.size();
+                if w <= 0.0 || h <= 0.0 || values.len() < 2 {
+                    return;
+                }
+                let max = values.iter().copied().max().unwrap_or(1).max(1) as f32;
+                let point = |i: usize, v: u64| {
+                    let x = w * i as f32 / (values.len() - 1) as f32;
+                    let y = h - 2.0 - (v as f32 / max) * (h - 6.0);
+                    (x, y)
+                };
+                for i in 1..values.len() {
+                    let (x0, y0) = point(i - 1, values[i - 1]);
+                    let (x1, y1) = point(i, values[i]);
+                    p.rect(
+                        cpui::Rect::new(x0, y0, (x1 - x0).max(1.0), h - y0),
+                        color.alpha(0.16),
+                    );
+                    p.line((x0, y0), (x1, y1), 1.5, color);
+                }
+            });
+        });
+}
+
+fn traffic_panels(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, extreme: bool) {
+    let l = &clashlite::i18n::t().links;
+    let running = app.status.phase == Phase::Running;
+    let chart_w = if extreme { 76.0 } else { 128.0 };
+    let big = if extreme { 20.0 } else { 24.0 };
+    let samples: Vec<(u64, u64)> = if running {
+        app.status
+            .samples
+            .iter()
+            .rev()
+            .take(45)
+            .copied()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let down_values: Vec<u64> = samples.iter().map(|s| s.0).collect();
+    let up_values: Vec<u64> = samples.iter().map(|s| s.1).collect();
+    let rate = app.status.rate;
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(if extreme { 12.0 } else { 24.0 })
+        .items_center()
+        .children(|ui| {
+            spark_panel(
+                ui,
+                pal,
+                l.down_speed,
+                rate.map(|r| r.down),
+                pal.primary_fill,
+                down_values,
+                chart_w,
+                big,
+            );
+            ui.container(Style::column().w(1.0).h(48.0).bg(pal.edge))
+                .children(|_| {});
+            spark_panel(
+                ui,
+                pal,
+                l.up_speed,
+                rate.map(|r| r.up),
+                pal.mint,
+                up_values,
+                chart_w,
+                big,
+            );
+        });
+}
+
+fn next_sort((order, desc): (usize, bool), key: usize) -> (usize, bool) {
+    if order != key {
+        (key, true)
+    } else if desc {
+        (key, false)
+    } else {
+        (0, true)
+    }
+}
+
+fn sort_header(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    label: &str,
+    key: usize,
+    sort: usize,
+    desc: bool,
+) -> bool {
+    let active = sort == key;
+    let mut clicked = false;
+    ui.container(
+        Style::row()
+            .w(88.0)
+            .h(20.0)
+            .items_center()
+            .justify_end()
+            .gap(4.0),
+    )
+    .children(|ui| {
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_CAPTION)
+            .text_color(if active { pal.accent } else { pal.muted });
+        if active {
+            ui.text(if desc {
+                "↓".to_owned()
+            } else {
+                "↑".to_owned()
+            })
+            .text_size(11.0)
+            .text_color(pal.accent);
+        }
+        ui.container(Style::default().absolute().inset(0.0))
+            .children(|ui| {
+                clicked = ui
+                    .button("")
+                    .ghost()
+                    .w(Sizing::FILL)
+                    .aria_label(label.to_owned())
+                    .clicked();
+            });
+    });
+    clicked
+}
+
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let l = &strings.links;
     let running = app.status.phase == Phase::Running;
-    let (win_w, _) = ui.window_size();
+    let (win_w, win_h) = ui.window_size();
     let wide = win_w >= 1010.0;
     let extreme = win_w < 600.0;
-
-    ui.heading(strings.pages.links.to_owned());
 
     // Snapshot (frozen while paused).
     let snapshot: Arc<Vec<Arc<Flow>>> = if app.drafts.flows_paused {
@@ -187,67 +359,25 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         }
     }
     let shown = flows.len();
-    let total_down: u64 = flows.iter().map(|f| f.down).sum();
-    let total_up: u64 = flows.iter().map(|f| f.up).sum();
 
-    // Summary line.
-    ui.row().gap(12.0).items_center().children(|ui| {
-        let label = if !route.is_empty() || !q.is_empty() {
-            l.count_filtered(shown, total)
-        } else {
-            l.count(total)
-        };
-        ui.text(label)
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        ui.text(format!("↓ {}  ↑ {}", bytes(total_down), bytes(total_up)))
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.ink);
-        if let Some(samples) = Some(app.status.samples.clone()) {
-            let _ = samples;
-        }
-        if let Some(r) = &app.status.rate {
-            ui.text(format!("↓ {}  ↑ {}", rate(Some(r.down)), rate(Some(r.up))))
+    // Header: title + count subtitle (left), pause / close-all (right).
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(8.0)
+        .items_center()
+        .children(|ui| {
+            ui.heading(strings.pages.links.to_owned());
+            let label = if !route.is_empty() || !q.is_empty() {
+                l.count_filtered(shown, total)
+            } else {
+                l.count(total)
+            };
+            ui.text(label)
                 .text_size(tokens::TEXT_SMALL)
                 .text_color(pal.muted);
-        }
-    });
-
-    // Toolbar: search, route chips, sort cycle, pause/resume, close-all.
-    c::toolbar(ui, pal, |ui| {
-        ui.row().gap(8.0).items_center().children(|ui| {
-            c::search_field(ui, pal, &mut app.drafts.links_search, l.search);
-            for (key, label) in [
-                ("", l.filter_all),
-                ("proxy", l.filter_proxy),
-                ("direct", l.filter_direct),
-            ] {
-                if c::filter_chip(ui, pal, label, route == key, true) {
-                    app.drafts.links_protocol = key.to_owned();
-                }
-            }
-            // Sort cycle button: default -> down -> up -> down-rate -> up-rate.
-            let sort_label = match sort {
-                1 => l.download,
-                2 => l.upload,
-                3 => l.down_speed,
-                4 => l.up_speed,
-                _ => l.sort_default,
-            };
-            if c::compact(ui, sort_label, true) {
-                with_state(|s| {
-                    if s.sort == 0 {
-                        s.sort = 1;
-                        s.desc = true;
-                    } else if s.sort >= 4 {
-                        s.sort = 0;
-                    } else {
-                        s.sort += 1;
-                    }
-                });
-            }
+            ui.spacer();
             let paused = app.drafts.flows_paused;
-            if c::compact(ui, if paused { l.resume } else { l.pause }, running) {
+            if c::action(ui, if paused { l.resume } else { l.pause }, running) {
                 app.drafts.flows_paused = !paused;
                 if app.drafts.flows_paused {
                     let cur = clashlite::session::flows().0;
@@ -256,184 +386,312 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     with_state(|s| s.frozen = None);
                 }
             }
-            if c::danger_action(ui, l.close_all, running) {
+            if c::action(ui, l.close_all, running) {
                 with_state(|s| s.close_all_confirm = true);
             }
         });
-    });
 
-    // Table header (columns follow the 600/1010 breakpoints).
-    let header_bg = pal.surface_alt;
+    // Traffic panels: live down/up rates with sparklines (NSH layout).
+    traffic_panels(ui, app, pal, extreme);
+
+    // Tools: search (fills) + route segmented filter.
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(8.0)
+        .items_center()
+        .children(|ui| {
+            ui.container(Style::row().w(Sizing::Grow(1.0)))
+                .children(|ui| {
+                    c::search_field(ui, pal, &mut app.drafts.links_search, l.search);
+                });
+            let mut route_idx = match route.as_str() {
+                "proxy" => 1,
+                "direct" => 2,
+                _ => 0,
+            };
+            if c::segmented_bar(
+                ui,
+                pal,
+                l.filter_all,
+                &mut route_idx,
+                &[l.filter_all, l.filter_proxy, l.filter_direct],
+            ) {
+                app.drafts.links_protocol = ["", "proxy", "direct"][route_idx.min(2)].to_owned();
+            }
+        });
+
+    // Table card: sortable header + body (empty state or virtual list).
     ui.container(
-        Style::row()
+        Style::column()
             .w(Sizing::FILL)
-            .h(36.0)
-            .px(12.0)
-            .gap(8.0)
-            .items_center()
-            .bg(header_bg)
-            .rounded(tokens::CONTROL_RADIUS),
+            .rounded(tokens::CARD_RADIUS)
+            .border(1.0, pal.edge)
+            .bg(pal.surface),
     )
     .children(|ui| {
-        ui.text(l.target_process.to_owned())
-            .text_size(tokens::TEXT_CAPTION)
-            .text_color(pal.muted);
-        if !extreme {
-            let label = if wide { l.exit } else { l.exit_rule };
-            ui.text(label.to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.muted);
-        }
-        if wide {
-            for label in [l.rule, l.download, l.upload, l.down_speed, l.up_speed] {
-                ui.text(label.to_owned())
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .h(36.0)
+                .px(12.0)
+                .gap(8.0)
+                .items_center()
+                .bg(pal.surface_alt)
+                .rounded_t(tokens::CARD_RADIUS),
+        )
+        .children(|ui| {
+            ui.container(Style::row().fill()).children(|ui| {
+                ui.text(l.target_process.to_owned())
                     .text_size(tokens::TEXT_CAPTION)
                     .text_color(pal.muted);
+            });
+            if !extreme {
+                let label = if wide { l.exit } else { l.exit_rule };
+                ui.container(Style::row().fill()).children(|ui| {
+                    ui.text(label.to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                });
             }
-        } else if !extreme {
-            ui.text(l.down_speed.to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.muted);
-        }
-    });
-
-    if !running {
-        c::card(ui, pal, |ui| {
-            ui.text(l.not_running.to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-        });
-    } else if flows.is_empty() {
-        let reason = if let Some(e) = &flow_error {
-            e.clone()
-        } else if total > 0 {
-            l.no_match.to_owned()
-        } else {
-            l.none.to_owned()
-        };
-        c::card(ui, pal, |ui| {
-            ui.text(reason)
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-        });
-    } else {
-        let flows = std::rc::Rc::new(flows);
-        let row_flows = flows.clone();
-        let selected_id = app.drafts.selected_flow.clone();
-        ui.list(flows.len())
-            .row_height(if extreme { 52.0 } else { 56.0 })
-            .h(420.0)
-            .show(|ui: &mut Ui<'_>, row: usize| {
-                let Some(flow) = row_flows.get(row) else {
-                    return;
-                };
-                let flow = flow.clone();
-                let direct = is_direct(&flow.chain);
-                let exit = exit_node(&flow.chain).to_owned();
-                let exit_label = if direct {
-                    l.direct.to_owned()
-                } else if exit.is_empty() {
-                    "—".into()
-                } else {
-                    exit
-                };
-                let host = display_host(&flow.host).to_owned();
-                let proc = if flow.process.is_empty() {
-                    "—".into()
-                } else {
-                    flow.process.clone()
-                };
-                let second = if extreme {
-                    format!("{proc} · {exit_label}")
-                } else {
-                    [proc.clone(), flow.network.clone()]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                };
-                let is_sel = selected_id.as_deref() == Some(flow.id.as_str());
-                let bg: Color = if is_sel {
-                    pal.selected_fill
-                } else {
-                    pal.surface
-                };
-                ui.container(
-                    Style::row()
-                        .w(Sizing::FILL)
-                        .h(if extreme { 52.0 } else { 56.0 })
-                        .px(12.0)
-                        .gap(8.0)
-                        .items_center()
-                        .bg(bg)
-                        .rounded(tokens::CONTROL_RADIUS),
-                )
-                .children(|ui| {
-                    ui.column().gap(1.0).children(|ui| {
-                        if ui
-                            .button(host.clone())
-                            .ghost()
-                            .small()
-                            .aria_label(l.open_detail.to_owned())
-                            .clicked()
-                        {
-                            app.drafts.selected_flow = Some(flow.id.clone());
-                        }
-                        ui.text(second)
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.muted);
-                    });
-                    if !extreme {
-                        ui.column().gap(1.0).children(|ui| {
-                            ui.text(exit_label.clone())
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.ink);
-                            if !wide {
-                                ui.text(flow.rule.clone())
-                                    .text_size(tokens::TEXT_CAPTION)
-                                    .text_color(pal.muted);
-                            }
+            if wide {
+                ui.container(Style::row().fill()).children(|ui| {
+                    ui.text(l.rule.to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                });
+                for (key, label) in [
+                    (1usize, l.download),
+                    (2, l.upload),
+                    (3, l.down_speed),
+                    (4, l.up_speed),
+                ] {
+                    if sort_header(ui, pal, label, key, sort, desc) {
+                        with_state(|s| {
+                            let next = next_sort((s.sort, s.desc), key);
+                            s.sort = next.0;
+                            s.desc = next.1;
                         });
                     }
-                    if wide {
-                        ui.text(flow.rule.clone())
+                }
+            } else if !extreme {
+                let mode_label = match (sort, desc) {
+                    (3, true) => l.sort_down_first,
+                    (4, true) => l.sort_up_first,
+                    _ => l.sort_default,
+                };
+                let mut mode_clicked = false;
+                ui.container(
+                    Style::row()
+                        .w(98.0)
+                        .h(20.0)
+                        .items_center()
+                        .justify_end()
+                        .gap(4.0),
+                )
+                .children(|ui| {
+                    ui.text(mode_label.to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.muted);
+                    ui.text("↓".to_owned())
+                        .text_size(11.0)
+                        .text_color(pal.muted);
+                    ui.container(Style::default().absolute().inset(0.0))
+                        .children(|ui| {
+                            mode_clicked = ui
+                                .button("")
+                                .ghost()
+                                .w(Sizing::FILL)
+                                .aria_label(mode_label.to_owned())
+                                .clicked();
+                        });
+                });
+                if mode_clicked {
+                    with_state(|s| {
+                        let next = match (s.sort, s.desc) {
+                            (3, true) => (4, true),
+                            (4, true) => (0, true),
+                            _ => (3, true),
+                        };
+                        s.sort = next.0;
+                        s.desc = next.1;
+                    });
+                }
+            }
+            ui.container(Style::row().w(16.0)).children(|_| {});
+        });
+
+        if !running || flows.is_empty() {
+            let reason = if !running {
+                l.not_running.to_owned()
+            } else if let Some(e) = &flow_error {
+                e.clone()
+            } else if total > 0 {
+                l.no_match.to_owned()
+            } else {
+                l.none.to_owned()
+            };
+            ui.container(
+                Style::column()
+                    .w(Sizing::FILL)
+                    .h(320.0)
+                    .items_center()
+                    .justify_center()
+                    .gap(12.0),
+            )
+            .children(|ui| {
+                if let Some(bitmap) = app.assets.bitmap(
+                    "link",
+                    include_str!("../../../assets/ui/link.svg"),
+                    72,
+                    Some(pal.muted),
+                ) {
+                    ui.image(&bitmap).size(36.0, 36.0).alt(reason.clone());
+                }
+                ui.text(reason)
+                    .text_size(tokens::TEXT_BODY)
+                    .text_color(pal.ink);
+            });
+        } else {
+            let flows = std::rc::Rc::new(flows);
+            let row_flows = flows.clone();
+            let selected_id = app.drafts.selected_flow.clone();
+            ui.list(flows.len())
+                .row_height(if extreme { 52.0 } else { 56.0 })
+                .h((win_h - 430.0).clamp(220.0, 900.0))
+                .show(|ui: &mut Ui<'_>, row: usize| {
+                    let Some(flow) = row_flows.get(row) else {
+                        return;
+                    };
+                    let flow = flow.clone();
+                    let direct = is_direct(&flow.chain);
+                    let exit = exit_node(&flow.chain).to_owned();
+                    let exit_label = if direct {
+                        l.direct.to_owned()
+                    } else if exit.is_empty() {
+                        "—".into()
+                    } else {
+                        exit
+                    };
+                    let host = display_host(&flow.host).to_owned();
+                    let proc = if flow.process.is_empty() {
+                        "—".into()
+                    } else {
+                        flow.process.clone()
+                    };
+                    let second = if extreme {
+                        format!("{proc} · {exit_label}")
+                    } else {
+                        [proc.clone(), flow.network.clone()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    };
+                    let is_sel = selected_id.as_deref() == Some(flow.id.as_str());
+                    let bg: Color = if is_sel {
+                        pal.selected_fill
+                    } else {
+                        pal.surface
+                    };
+                    ui.container(
+                        Style::row()
+                            .w(Sizing::FILL)
+                            .h(if extreme { 52.0 } else { 56.0 })
+                            .px(12.0)
+                            .gap(8.0)
+                            .items_center()
+                            .bg(bg)
+                            .rounded(tokens::CONTROL_RADIUS),
+                    )
+                    .children(|ui| {
+                        ui.container(Style::row().fill()).children(|ui| {
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text(host.clone())
+                                    .text_size(tokens::TEXT_BODY)
+                                    .text_color(pal.ink)
+                                    .font_medium();
+                                ui.text(second)
+                                    .text_size(tokens::TEXT_CAPTION)
+                                    .text_color(pal.muted);
+                            });
+                        });
+                        if !extreme {
+                            ui.container(Style::row().fill()).children(|ui| {
+                                ui.column().gap(1.0).children(|ui| {
+                                    ui.text(exit_label.clone())
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .text_color(pal.ink);
+                                    if !wide {
+                                        ui.text(flow.rule.clone())
+                                            .text_size(tokens::TEXT_CAPTION)
+                                            .text_color(pal.muted);
+                                    }
+                                });
+                            });
+                        }
+                        if wide {
+                            ui.container(Style::row().fill()).children(|ui| {
+                                ui.text(flow.rule.clone())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.muted);
+                            });
+                            for (text, color) in [
+                                (bytes(flow.down), pal.ink),
+                                (bytes(flow.up), pal.ink),
+                                (
+                                    rate(flow.download_rate),
+                                    if flow.download_rate.unwrap_or(0) > 0 {
+                                        pal.upload_tint
+                                    } else {
+                                        pal.muted
+                                    },
+                                ),
+                                (
+                                    rate(flow.upload_rate),
+                                    if flow.upload_rate.unwrap_or(0) > 0 {
+                                        pal.mint
+                                    } else {
+                                        pal.muted
+                                    },
+                                ),
+                            ] {
+                                ui.container(Style::row().w(88.0).items_center().justify_end())
+                                    .children(|ui| {
+                                        ui.text(text)
+                                            .text_size(tokens::TEXT_SMALL)
+                                            .text_color(color);
+                                    });
+                            }
+                        } else if !extreme {
+                            ui.text(format!(
+                                "↓ {}  ↑ {}",
+                                rate(flow.download_rate),
+                                rate(flow.upload_rate)
+                            ))
                             .text_size(tokens::TEXT_SMALL)
                             .text_color(pal.muted);
-                        ui.text(bytes(flow.down))
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.ink);
-                        ui.text(bytes(flow.up))
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.ink);
-                        ui.text(rate(flow.download_rate))
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(if flow.download_rate.unwrap_or(0) > 0 {
-                                pal.upload_tint
-                            } else {
-                                pal.muted
+                        }
+                        ui.container(Style::default().absolute().inset(0.0))
+                            .children(|ui| {
+                                if ui
+                                    .button("")
+                                    .ghost()
+                                    .w(Sizing::FILL)
+                                    .aria_label(l.open_detail.to_owned())
+                                    .clicked()
+                                {
+                                    app.drafts.selected_flow = Some(flow.id.clone());
+                                }
                             });
-                        ui.text(rate(flow.upload_rate))
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(if flow.upload_rate.unwrap_or(0) > 0 {
-                                pal.mint
-                            } else {
-                                pal.muted
-                            });
-                    } else if !extreme {
-                        ui.text(format!(
-                            "↓ {}  ↑ {}",
-                            rate(flow.download_rate),
-                            rate(flow.upload_rate)
-                        ))
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                    }
-                    if c::icon_button(ui, pal, "✕", l.close, running, false) {
-                        clashlite::session::send(Message::CloseConnections(Some(flow.id.clone())));
-                    }
+                        if c::icon_button(ui, pal, "✕", l.close, running, false) {
+                            clashlite::session::send(Message::CloseConnections(Some(
+                                flow.id.clone(),
+                            )));
+                        }
+                    });
                 });
-            });
-    }
+        }
+    });
 
     // Close-all confirmation.
     if with_state(|s| s.close_all_confirm) {
