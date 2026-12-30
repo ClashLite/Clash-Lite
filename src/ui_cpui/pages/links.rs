@@ -908,6 +908,6 @@ mod tests {
             h.find(Role::Button, l.pause).is_some() || h.find(Role::Button, l.resume).is_some()
         );
         assert!(h.find(Role::Button, l.close_all).is_some());
-        assert!(h.find(Role::Button, l.filter_proxy).is_some());
+        assert!(h.find(Role::RadioButton, l.filter_proxy).is_some());
     }
 }
