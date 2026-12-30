@@ -307,7 +307,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     // pause/export/clear actions and the search box (NSH layout).
     ui.row()
         .w(Sizing::FILL)
-        .gap(4.0)
+        .gap(8.0)
         .items_center()
         .children(|ui| {
             c::page_title(ui, pal, strings.pages.logs);
@@ -684,7 +684,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             ui.text(time_only(*time))
                                 .text_size(tokens::TEXT_SMALL)
                                 .text_color(pal.muted)
-                                .mono();
+                                .mono()
+                                .tabular_nums(true);
                         });
                         ui.container(Style::row().w(58.0).gap(8.0).items_center())
                             .children(|ui| {
@@ -738,6 +739,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             .children(|ui| {
                                 ui.text(format!("×{count}"))
                                     .text_size(tokens::TEXT_SMALL)
+                                    .tabular_nums(true)
                                     .text_color(pal.muted);
                                 match &chev {
                                     Some(bitmap) => {

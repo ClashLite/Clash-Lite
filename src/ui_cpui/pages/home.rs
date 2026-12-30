@@ -935,7 +935,7 @@ fn hero(
                             )
                             .children(|ui| {
                                 if let Some(flag) = flag {
-                                    ui.text(flag.clone()).text_size(tokens::TEXT_TITLE);
+                                    ui.text(flag.clone()).text_size(20.0);
                                 }
                                 ui.text(display.clone())
                                     .text_size(tokens::TEXT_PAGE)
@@ -1260,7 +1260,7 @@ fn mode_bar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status, runni
         .position(|m| *m == s.mode)
         .unwrap_or(0);
     // NSH `mode_bar_wide`: Rule = route glyph, Global = wifi glyph (the
-    // Proxy page glyph), Direct = arrow-right; 36px hero pill, equal stops.
+    // Proxy page glyph), Direct = arrow-right; 44px hero pill, equal stops.
     let items: [(&str, Option<(&str, &str)>); 3] = [
         (
             ProxyMode::Rule.label(),
@@ -1285,7 +1285,7 @@ fn mode_bar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status, runni
         clashlite::i18n::t().mode.title,
         &mut idx,
         &items,
-        36.0,
+        c::SEGMENTED_BAR_H_HERO,
     ) && running
     {
         clashlite::session::send(Message::Proxy(clashlite::proxy::Request::Mode(
@@ -1352,7 +1352,8 @@ fn delay_control(
         ui.text(label)
             .text_size(tokens::TEXT_SMALL)
             .text_color(color)
-            .font_medium();
+            .font_medium()
+            .tabular_nums(true);
         if c::overlay_response(ui, tip, enabled, Some(tip.to_owned())).clicked() {
             probe(ui);
         }
@@ -1382,13 +1383,10 @@ fn port_control(ui: &mut Ui<'_>, pal: &Palette, app: &mut CpuiApp, port: Option<
     match port {
         Some(p) => {
             ui.row().gap(6.0).items_center().children(|ui| {
-                ui.text(h.proxy_port.to_owned())
+                ui.text(format!("{} {p}", h.proxy_port))
                     .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-                ui.text(p.to_string())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink)
-                    .font_medium();
+                    .text_color(pal.muted)
+                    .tabular_nums(true);
                 if let Some(bitmap) = app.assets.bitmap(
                     "copy",
                     include_str!("../../../assets/ui/copy.svg"),
@@ -1832,6 +1830,7 @@ fn live_metric(
             ui.text(num)
                 .text_size(tokens::TEXT_PAGE)
                 .font_bold()
+                .tabular_nums(true)
                 .text_color(if value.is_some() { pal.ink } else { pal.muted });
             if !unit.is_empty() {
                 ui.text(unit)
@@ -1855,6 +1854,7 @@ fn period_metric(
         metric_arrow(ui, app, down, color);
         ui.text(value.map_or_else(|| "—".to_owned(), bytes_fmt))
             .text_size(tokens::TEXT_SMALL)
+            .tabular_nums(true)
             .text_color(if value.is_some() { pal.ink } else { pal.muted });
     });
 }
@@ -1867,7 +1867,7 @@ fn period_inline(
     totals: Option<(u64, u64)>,
 ) {
     ui.row().gap(12.0).items_center().children(|ui| {
-        ui.text(format!("{label} ›"))
+        ui.text(label.to_owned())
             .text_size(tokens::TEXT_CAPTION)
             .text_color(pal.muted);
         period_metric(ui, app, pal, true, pal.primary_fill, totals.map(|t| t.0));

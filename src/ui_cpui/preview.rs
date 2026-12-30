@@ -19,6 +19,17 @@ struct PreviewOptions {
     fixture: String,
 }
 
+fn settings_tab_from(v: &str) -> usize {
+    match v {
+        "network" | "1" => 1,
+        "dns" | "security" | "2" => 2,
+        "data" | "3" => 3,
+        "advanced" | "4" => 4,
+        "about" | "5" => 5,
+        _ => 0,
+    }
+}
+
 fn parse() -> PreviewOptions {
     let mut page = Page::Home;
     let mut width = 1100.0f32;
@@ -43,7 +54,7 @@ fn parse() -> PreviewOptions {
             "--settings-tab" => {
                 if let Some(v) = args.get(i + 1) {
                     i += 1;
-                    settings_tab = v.parse().unwrap_or(0);
+                    settings_tab = settings_tab_from(v);
                 }
             }
             "--state" => {
@@ -100,7 +111,7 @@ fn parse() -> PreviewOptions {
                 } else if let Some(v) = other.strip_prefix("--out=") {
                     out = PathBuf::from(v);
                 } else if let Some(v) = other.strip_prefix("--settings-tab=") {
-                    settings_tab = v.parse().unwrap_or(0);
+                    settings_tab = settings_tab_from(v);
                 } else if let Some(v) = other.strip_prefix("--dialog=") {
                     dialog = v.to_owned();
                 } else if let Some(v) = other.strip_prefix("--fixture=") {
@@ -299,6 +310,9 @@ pub fn run() -> Result<(), String> {
     // Warm-up frame: the settings page seeds its drafts from the status
     // on first render, so state edits below must land after it.
     ctx.frame(&mut target, &mut app);
+    // CPUI preview is CPUI: suppress the spurious NSH "switch now" bar
+    // (settings seeding above may have reset this from saved prefs).
+    app.drafts.ui_engine_index = 1;
     // `--state` fixtures mirroring NSH `PreviewWindow`.
     match options.state.as_str() {
         "dns-modified" => {

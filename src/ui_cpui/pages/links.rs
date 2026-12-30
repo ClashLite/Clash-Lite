@@ -188,7 +188,8 @@ fn spark_panel(
                     ui.text(num)
                         .text_size(big)
                         .text_color(pal.ink)
-                        .font_semibold();
+                        .font_semibold()
+                        .tabular_nums(true);
                     if !unit.is_empty() {
                         ui.text(unit)
                             .text_size(tokens::TEXT_SMALL)
@@ -395,7 +396,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             };
             ui.text(label)
                 .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
+                .text_color(pal.muted)
+                .tabular_nums(true);
             ui.spacer();
             let paused = app.drafts.flows_paused;
             if c::action(ui, if paused { l.resume } else { l.pause }, running) {
@@ -421,15 +423,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .gap(8.0)
         .items_center()
         .children(|ui| {
-            let sidebar_w = if app.sidebar_collapsed || win_w < tokens::NARROW_WINDOW {
-                tokens::SIDEBAR_COLLAPSED_WIDTH
-            } else {
-                tokens::SIDEBAR_WIDTH
-            };
-            ui.container(Style::row().w((win_w - sidebar_w - 380.0).max(180.0)))
-                .children(|ui| {
-                    c::search_field(ui, pal, &mut app.drafts.links_search, l.search);
-                });
+            ui.container(Style::row().fill()).children(|ui| {
+                c::search_field(ui, pal, &mut app.drafts.links_search, l.search);
+            });
             let mut route_idx = match route.as_str() {
                 "proxy" => 1,
                 "direct" => 2,
@@ -724,6 +720,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                     .children(|ui| {
                                         ui.text(text)
                                             .text_size(tokens::TEXT_SMALL)
+                                            .tabular_nums(true)
                                             .text_color(color);
                                     });
                             }
@@ -734,6 +731,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 rate(flow.upload_rate)
                             ))
                             .text_size(tokens::TEXT_SMALL)
+                            .tabular_nums(true)
                             .text_color(pal.muted);
                         }
                         if c::overlay_click(ui, l.open_detail, true) {

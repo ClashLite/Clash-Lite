@@ -21,6 +21,8 @@ const GLYPH_LOGS: &str = include_str!("../../assets/ui/scroll-text.svg");
 const GLYPH_TEST: &str = include_str!("../../assets/ui/activity.svg");
 const GLYPH_SETTINGS: &str = include_str!("../../assets/ui/settings.svg");
 const GLYPH_TOGGLE: &str = include_str!("../../assets/ui/panel-left.svg");
+const GLYPH_CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
+const GLYPH_ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
 
 fn app_icon_bitmap() -> &'static Bitmap {
     static ICON: LazyLock<Bitmap> = LazyLock::new(|| {
@@ -106,18 +108,29 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     )
                     .children(|ui| {
                         ui.scroll().fill().children(|ui| {
-                            ui.container(Style::row().w(Sizing::FILL).justify_center().p(16.0))
+                            // NSH shell padding: px_5/pt_4/pb_5; Settings
+                            // manages its own px(20) header/scroll/footer.
+                            let pad = if app.page == Page::Settings {
+                                Style::row().w(Sizing::FILL).justify_center().p(0.0)
+                            } else {
+                                Style::row()
+                                    .w(Sizing::FILL)
+                                    .justify_center()
+                                    .px(20.0)
+                                    .pt(16.0)
+                                    .pb(20.0)
+                            };
+                            ui.container(pad).children(|ui| {
+                                ui.container(
+                                    Style::column()
+                                        .w(Sizing::FILL)
+                                        .max_w(tokens::CONTENT_MAX_WIDTH)
+                                        .gap(12.0),
+                                )
                                 .children(|ui| {
-                                    ui.container(
-                                        Style::column()
-                                            .w(Sizing::FILL)
-                                            .max_w(tokens::CONTENT_MAX_WIDTH)
-                                            .gap(12.0),
-                                    )
-                                    .children(|ui| {
-                                        pages::render(ui, app, pal);
-                                    });
+                                    pages::render(ui, app, pal);
                                 });
+                            });
                         });
                     });
                 });
@@ -161,14 +174,18 @@ fn nav_item(
         .items_center()
         .rounded(tokens::SUBCARD_RADIUS)
         .bg(if selected {
-            pal.selected_fill
+            if pal.dark {
+                Color::hex(0x1f3654)
+            } else {
+                Color::hex(0xd8e8ff)
+            }
         } else {
             pal.rail
         })
         .border(
             1.0,
             if selected {
-                pal.selected_edge
+                pal.accent.alpha(36.0 / 255.0)
             } else {
                 pal.rail
             },
@@ -363,7 +380,7 @@ fn compact_rate_parts(value: u64) -> (String, &'static str) {
     }
 }
 
-fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) {
+fn status_block(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bool) {
     let status = &app.status;
     let strings = clashlite::i18n::t();
     let dot = status_dot_color(status, pal);
@@ -379,16 +396,20 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
                 } else {
                     (0, 0)
                 };
-                for (value, chevron, color) in [(down, "⌄", pal.accent), (up, "⌃", pal.mint)] {
+                for (value, key, svg, color) in [
+                    (down, "chevron-down", GLYPH_CHEVRON_DOWN, pal.accent),
+                    (up, "arrow-up", GLYPH_ARROW_UP, pal.mint),
+                ] {
                     let (num, unit) = compact_rate_parts(value);
+                    let chevron = app.assets.bitmap(key, svg, 32, Some(color));
                     ui.column().gap(1.0).items_center().children(|ui| {
-                        ui.text(chevron.to_owned())
-                            .text_size(12.0)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(color);
+                        if let Some(bitmap) = &chevron {
+                            ui.image(bitmap).size(12.0, 12.0).alt(unit.to_owned());
+                        }
                         ui.text(num)
                             .text_size(13.0)
                             .font_weight(weight_semibold())
+                            .tabular_nums(true)
                             .text_color(pal.ink);
                         ui.text(unit.to_owned())
                             .text_size(10.0)
@@ -398,7 +419,7 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
             });
         return;
     }
-    ui.container(Style::column().w(Sizing::FILL).gap(4.0))
+    ui.container(Style::column().w(Sizing::FILL).min_h(128.0).gap(4.0))
         .children(|ui| {
             // Header: hairline, halo dot + phase label, hairline.
             ui.row()
@@ -407,7 +428,7 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
                 .gap(6.0)
                 .items_center()
                 .children(|ui| {
-                    ui.container(Style::row().w(10.0).h(1.0).bg(pal.edge))
+                    ui.container(Style::row().fill().h(1.0).bg(pal.edge))
                         .children(|_| {});
                     ui.canvas(14.0, 14.0).paint(move |p| {
                         p.rounded(Rect::new(0.0, 0.0, 14.0, 14.0), 7.0, dot.alpha(0.22));
@@ -462,21 +483,25 @@ fn status_block(ui: &mut Ui<'_>, app: &CpuiApp, pal: &Palette, collapsed: bool) 
             let live = status.phase == clashlite::service::Phase::Running && status.rate.is_some();
             let (down, up) = status.rate.map_or((0, 0), |r| (r.down, r.up));
             ui.row().w(Sizing::FILL).gap(0.0).children(|ui| {
-                for (value, chevron, color) in [(down, "⌄", pal.accent), (up, "⌃", pal.mint)] {
+                for (value, key, svg, color) in [
+                    (down, "chevron-down", GLYPH_CHEVRON_DOWN, pal.accent),
+                    (up, "arrow-up", GLYPH_ARROW_UP, pal.mint),
+                ] {
                     let (num, unit) = if live {
                         compact_rate_parts(value)
                     } else {
                         ("—".to_owned(), "")
                     };
+                    let chevron = app.assets.bitmap(key, svg, 32, Some(color));
                     ui.column().fill().gap(1.0).items_center().children(|ui| {
                         ui.row().gap(3.0).items_center().children(|ui| {
-                            ui.text(chevron.to_owned())
-                                .text_size(tokens::TEXT_BODY)
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(color);
+                            if let Some(bitmap) = &chevron {
+                                ui.image(bitmap).size(12.0, 12.0).alt(unit.to_owned());
+                            }
                             ui.text(num)
                                 .text_size(14.0)
                                 .font_weight(weight_semibold())
+                                .tabular_nums(true)
                                 .text_color(if live { pal.ink } else { pal.muted });
                         });
                         ui.text(unit.to_owned())

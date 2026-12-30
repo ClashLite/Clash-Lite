@@ -6,7 +6,7 @@
 //! Every action returns `clicked()`/`changed()` so callers stay in charge
 //! of state updates.
 
-use crate::ui_cpui::theme::{self, Palette, weight_bold, weight_medium, weight_semibold};
+use crate::ui_cpui::theme::{self, Palette, weight_medium, weight_semibold};
 use crate::ui_shared::tokens;
 use cpui::{Bitmap, Color, Container, Place, Rect, Response, Sizing, Style, Ui};
 use std::collections::HashMap;
@@ -71,12 +71,31 @@ impl IconCache {
 // role pins size *and* weight, so headings never fall back to the thin
 // uniform Regular the framework defaults to.
 
-/// Page title: `TEXT_PAGE` (20) Bold in ink (NSH page headers).
+/// Page title: `TEXT_PAGE` (20) SemiBold in ink (NSH page headers).
 pub fn page_title(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
     ui.text(text.to_owned())
         .text_size(tokens::TEXT_PAGE)
-        .font_weight(weight_bold())
+        .font_weight(weight_semibold())
         .text_color(pal.ink);
+}
+
+/// Crisp 15px vector chevron (no `IconCache` needed, so `b4_nav` keeps
+/// its settings-facing signature): 1.6px stroke in `pal.muted`.
+pub fn chevron_right(ui: &mut Ui<'_>, pal: &Palette) {
+    let color = pal.muted;
+    ui.canvas(15.0, 15.0).paint(move |p| {
+        p.line((5.0, 3.5), (10.0, 7.5), 1.6, color);
+        p.line((10.0, 7.5), (5.0, 11.5), 1.6, color);
+    });
+}
+
+/// Crisp 15px vector chevron-down, stroke in `pal.muted`.
+pub fn chevron_down(ui: &mut Ui<'_>, pal: &Palette) {
+    let color = pal.muted;
+    ui.canvas(15.0, 15.0).paint(move |p| {
+        p.line((3.5, 5.0), (7.5, 10.0), 1.6, color);
+        p.line((7.5, 10.0), (11.5, 5.0), 1.6, color);
+    });
 }
 
 /// Card/section heading: `TEXT_TITLE` (15) SemiBold in ink
@@ -340,7 +359,7 @@ fn icon_label_button(
     let mut style = Style::row()
         .h(tokens::BTN_H)
         .px(10.0)
-        .gap(7.0)
+        .gap(6.0)
         .rounded(tokens::CONTROL_RADIUS)
         .items_center()
         .justify_center();
@@ -494,8 +513,9 @@ pub const SEGMENTED_TRACK_PAD: f32 = 3.0;
 pub const SEGMENTED_BAR_H: f32 = tokens::BTN_H;
 /// Compact segmented bar height.
 pub const SEGMENTED_BAR_H_COMPACT: f32 = 28.0;
-/// Hero (Home outbound mode) segmented bar height.
-pub const SEGMENTED_BAR_H_HERO: f32 = 36.0;
+/// Hero (Home outbound mode) segmented bar height: NSH
+/// `SegmentSize::Large` (44 total, 2px track pad + 1px border → 38 pill).
+pub const SEGMENTED_BAR_H_HERO: f32 = 44.0;
 
 /// Deterministic stop width, mirroring NSH `segment_width`: estimated text
 /// width (6.7/ascii char, 12.6/other) plus 20px padding (36px with a leading
@@ -536,7 +556,7 @@ pub fn segmented_bar(
 }
 
 /// [`segmented_bar`] with an optional leading SVG icon `(key, svg)` per stop
-/// and a configurable total bar height: 28 compact, 32 default, 36 hero
+/// and a configurable total bar height: 28 compact, 32 default, 44 hero
 /// (equal 88px stops, TEXT_BODY labels).
 pub fn segmented_bar_icons(
     ui: &mut Ui<'_>,
@@ -563,7 +583,8 @@ fn segmented_bar_inner(
         return false;
     }
     let hero = bar_height > SEGMENTED_BAR_H;
-    let stop_h = (bar_height - 2.0 * SEGMENTED_TRACK_PAD - 2.0).max(18.0);
+    let track_pad = if hero { 2.0 } else { SEGMENTED_TRACK_PAD };
+    let stop_h = (bar_height - 2.0 * track_pad - 2.0).max(18.0);
     let text_size = if hero {
         tokens::TEXT_BODY
     } else {
@@ -590,14 +611,14 @@ fn segmented_bar_inner(
         .spring_with(("seg-w", aria_label), widths[target], theme::pill_spring())
         .max(0.0);
     // Canvas coordinates are local to the track's border box: 1px border
-    // plus the 3px track padding precede the first stop.
-    let pill_left = 1.0 + SEGMENTED_TRACK_PAD + pill_x;
-    let pill_top = 1.0 + SEGMENTED_TRACK_PAD;
+    // plus the track padding precede the first stop.
+    let pill_left = 1.0 + track_pad + pill_x;
+    let pill_top = 1.0 + track_pad;
     let mut changed = false;
     ui.container(
         Style::row()
             .gap(2.0)
-            .p(SEGMENTED_TRACK_PAD)
+            .p(track_pad)
             .rounded(tokens::PILL_RADIUS)
             .bg(pal.control)
             .border(1.0, pal.edge)
@@ -1053,9 +1074,7 @@ pub fn b4_nav(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str>) -
                     .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.muted);
             }
-            ui.text("›".to_owned())
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.muted);
+            chevron_right(ui, pal);
         });
         clicked = overlay_click(ui, label, true);
     });
@@ -1092,9 +1111,7 @@ pub fn b4_nav_sub(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str
                     .text_color(pal.muted);
             }
         });
-        ui.text("›".to_owned())
-            .text_size(tokens::TEXT_BODY)
-            .text_color(pal.muted);
+        chevron_right(ui, pal);
         clicked = overlay_click(ui, label, true);
     });
     clicked
@@ -1104,18 +1121,18 @@ pub fn b4_info_row(ui: &mut Ui<'_>, pal: &Palette, label: &str, value: &str) {
     ui.container(
         Style::row()
             .w(Sizing::FILL)
-            .min_h(36.0)
+            .min_h(40.0)
             .gap(12.0)
             .items_center()
             .justify_between(),
     )
     .children(|ui| {
         ui.text(label.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
+            .text_size(tokens::TEXT_BODY)
+            .text_color(pal.ink);
         ui.text(value.to_owned())
             .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.ink);
+            .text_color(pal.muted);
     });
 }
 

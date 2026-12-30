@@ -929,124 +929,129 @@ fn render_card(
         // Whole-card overlay: the right-click menu trigger (NSH wraps the
         // card in `context_menu`); later siblings paint and hit-test above.
         card_resp = Some(c::overlay_response(ui, &card.name, true, None));
-        // Header: name (opens manage), active mark, refresh icon, overflow menu.
-        ui.row()
-            .w(Sizing::FILL)
-            .gap(8.0)
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    // NSH title link: name hovers with `hover_fill`.
-                    c::hover_fill_look(
-                        ui.container(
-                            Style::row()
-                                .items_center()
-                                .px(4.0)
-                                .mx(-4.0)
-                                .rounded(tokens::CONTROL_RADIUS),
-                        ),
-                        pal,
-                    )
-                    .children(|ui| {
-                        ui.text(card.name.clone())
-                            .text_size(tokens::TEXT_BODY)
-                            .text_color(pal.ink)
-                            .font_semibold();
-                        let clicked = c::overlay_response(
-                            ui,
-                            &format!("{} · {}", card.name, f.manage_subscription),
-                            ready,
-                            Some(card.name.clone()),
-                        )
-                        .clicked();
-                        if clicked {
-                            app.drafts.selected_subscription = Some(card.id);
-                            open_manage(card);
-                            app.drafts.open_dialog("library-manage");
-                        }
-                    });
-                    if card.active {
-                        // NSH active mark: a 16px blue circle holding a
-                        // white check, then blue Medium `使用中` text — no
-                        // pill behind the label.
-                        ui.row().gap(4.0).items_center().children(|ui| {
+        // Title + meta grouped tight (4px) like NSH.
+        ui.column().gap(4.0).children(|ui| {
+            // Header: name (opens manage), active mark, refresh icon, overflow menu.
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        // NSH title link: name hovers with `hover_fill`.
+                        c::hover_fill_look(
                             ui.container(
                                 Style::row()
-                                    .w(16.0)
-                                    .h(16.0)
-                                    .rounded(tokens::PILL_RADIUS)
-                                    .bg(pal.accent)
                                     .items_center()
-                                    .justify_center(),
-                            )
-                            .children(|ui| {
-                                match app.assets.bitmap(
-                                    "check",
-                                    include_str!("../../../assets/ui/check.svg"),
-                                    20,
-                                    Some(pal.on_primary),
-                                ) {
-                                    Some(bitmap) => {
-                                        ui.image(&bitmap).size(10.0, 10.0).alt(f.in_use.to_owned());
-                                    }
-                                    None => {
-                                        ui.text("✓".to_owned())
-                                            .text_size(10.0)
-                                            .text_color(pal.on_primary)
-                                            .font_bold();
-                                    }
-                                }
-                            });
-                            ui.text(f.in_use.to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.accent)
-                                .font_medium();
-                        });
-                    }
-                });
-                ui.row().gap(4.0).items_center().children(|ui| {
-                    let update_label = clashlite::i18n::t().common.update;
-                    match app.assets.bitmap(
-                        "refresh",
-                        include_str!("../../../assets/ui/refresh.svg"),
-                        32,
-                        Some(if spinning { pal.accent } else { pal.muted }),
-                    ) {
-                        Some(bitmap) => {
-                            if ui
-                                .button(update_label.to_owned())
-                                .ghost()
-                                .small()
-                                .icon(&bitmap)
-                                .icon_only()
-                                .disabled(!ready)
-                                .aria_label(update_label.to_owned())
-                                .tooltip(update_label.to_owned())
-                                .clicked()
-                            {
-                                submit(Operation::Update(card.id));
-                            }
-                        }
-                        None => {
-                            if c::icon_button(ui, pal, "↻", update_label, ready, spinning) {
-                                submit(Operation::Update(card.id));
-                            }
-                        }
-                    }
-                    let more_resp = ui.button("•••").ghost().small().response();
-                    ui.dropdown_menu(&more_resp)
-                        .align(cpui::Align::End)
+                                    .px(4.0)
+                                    .mx(-4.0)
+                                    .rounded(tokens::CONTROL_RADIUS),
+                            ),
+                            pal,
+                        )
                         .children(|ui| {
-                            card_menu_items(ui, app, card, ready, idx, total_cards);
+                            ui.text(card.name.clone())
+                                .text_size(tokens::TEXT_TITLE)
+                                .text_color(pal.ink)
+                                .font_semibold();
+                            let clicked = c::overlay_response(
+                                ui,
+                                &format!("{} · {}", card.name, f.manage_subscription),
+                                ready,
+                                Some(card.name.clone()),
+                            )
+                            .clicked();
+                            if clicked {
+                                app.drafts.selected_subscription = Some(card.id);
+                                open_manage(card);
+                                app.drafts.open_dialog("library-manage");
+                            }
                         });
+                        if card.active {
+                            // NSH active mark: a 16px blue circle holding a
+                            // white check, then blue Medium `使用中` text — no
+                            // pill behind the label.
+                            ui.row().gap(4.0).items_center().children(|ui| {
+                                ui.container(
+                                    Style::row()
+                                        .w(16.0)
+                                        .h(16.0)
+                                        .rounded(tokens::PILL_RADIUS)
+                                        .bg(pal.accent)
+                                        .items_center()
+                                        .justify_center(),
+                                )
+                                .children(|ui| {
+                                    match app.assets.bitmap(
+                                        "check",
+                                        include_str!("../../../assets/ui/check.svg"),
+                                        20,
+                                        Some(pal.on_primary),
+                                    ) {
+                                        Some(bitmap) => {
+                                            ui.image(&bitmap)
+                                                .size(10.0, 10.0)
+                                                .alt(f.in_use.to_owned());
+                                        }
+                                        None => {
+                                            ui.text("✓".to_owned())
+                                                .text_size(10.0)
+                                                .text_color(pal.on_primary)
+                                                .font_bold();
+                                        }
+                                    }
+                                });
+                                ui.text(f.in_use.to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.accent)
+                                    .font_medium();
+                            });
+                        }
+                    });
+                    ui.row().gap(4.0).items_center().children(|ui| {
+                        let update_label = clashlite::i18n::t().common.update;
+                        match app.assets.bitmap(
+                            "refresh",
+                            include_str!("../../../assets/ui/refresh.svg"),
+                            32,
+                            Some(if spinning { pal.accent } else { pal.muted }),
+                        ) {
+                            Some(bitmap) => {
+                                if ui
+                                    .button(update_label.to_owned())
+                                    .ghost()
+                                    .small()
+                                    .icon(&bitmap)
+                                    .icon_only()
+                                    .disabled(!ready)
+                                    .aria_label(update_label.to_owned())
+                                    .tooltip(update_label.to_owned())
+                                    .clicked()
+                                {
+                                    submit(Operation::Update(card.id));
+                                }
+                            }
+                            None => {
+                                if c::icon_button(ui, pal, "↻", update_label, ready, spinning) {
+                                    submit(Operation::Update(card.id));
+                                }
+                            }
+                        }
+                        let more_resp = ui.button("•••").ghost().small().response();
+                        ui.dropdown_menu(&more_resp)
+                            .align(cpui::Align::End)
+                            .children(|ui| {
+                                card_menu_items(ui, app, card, ready, idx, total_cards);
+                            });
+                    });
                 });
-            });
-        if !meta_parts.is_empty() {
-            ui.text(meta_parts.join("  ·  "))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-        }
+            if !meta_parts.is_empty() {
+                ui.text(meta_parts.join("  ·  "))
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+            }
+        });
         if quota.has_details() {
             render_quota(ui, pal, &quota);
         }

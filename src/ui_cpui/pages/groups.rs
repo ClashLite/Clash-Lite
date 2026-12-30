@@ -1578,7 +1578,7 @@ fn group_board(
                             node_row(ui, app_ref, pal, &ctx, n, running);
                         });
                 } else {
-                    ui.row().gap(8.0).pb(8.0).children(|ui| {
+                    ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
                         for n in chunk {
                             ui.container(Style::column().fill()).children(|ui| {
                                 node_card(ui, app_ref, pal, &ctx, n, running);
@@ -1616,7 +1616,7 @@ fn group_board(
         let mut at = 0;
         while at < members.len().min(page_limit) {
             let chunk = &members[at..(at + cols).min(members.len().min(page_limit))];
-            ui.row().gap(8.0).children(|ui| {
+            ui.row().w(Sizing::FILL).gap(8.0).children(|ui| {
                 for n in chunk {
                     ui.container(Style::column().fill()).children(|ui| {
                         node_card(ui, app, pal, &ctx, n, running);
@@ -1968,9 +1968,7 @@ fn node_card(
             // Top: check / flag / name (the select target).
             ui.row().gap(4.0).items_center().children(|ui| {
                 if selected {
-                    ui.text(if ctx.group_fixed { "📌" } else { "✓" }.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.accent);
+                    selected_mark(ui, app, pal, ctx.group_fixed);
                 }
                 if let Some(flag) = &flag {
                     ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
@@ -1978,7 +1976,7 @@ fn node_card(
                 ui.text(shown.to_owned())
                     .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.ink)
-                    .font_semibold();
+                    .font_bold();
                 let resp = c::overlay_response(ui, shown, enabled, None);
                 if resp.clicked() && enabled {
                     clashlite::session::send(Message::Proxy(Request::Select(
@@ -2086,9 +2084,7 @@ fn node_row(
             .gap(10.0)
             .children(|ui| {
                 if selected {
-                    ui.text(if ctx.group_fixed { "📌" } else { "✓" }.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.accent);
+                    selected_mark(ui, app, pal, ctx.group_fixed);
                 }
                 if let Some(flag) = &flag {
                     ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
@@ -2096,7 +2092,7 @@ fn node_row(
                 ui.text(shown.to_owned())
                     .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.ink)
-                    .font_semibold();
+                    .font_bold();
                 let resp = c::overlay_response(ui, shown, enabled, None);
                 if resp.clicked() && enabled {
                     clashlite::session::send(Message::Proxy(Request::Select(
@@ -2130,21 +2126,59 @@ fn node_row(
     }
 }
 
+/// Selected-node mark: 13px SVG check (selectable group) or pin (fixed
+/// group) in accent, matching NSH `node_card`.
+fn selected_mark(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, fixed: bool) {
+    let (key, svg) = if fixed {
+        ("pin", include_str!("../../../assets/ui/pin.svg"))
+    } else {
+        ("check", include_str!("../../../assets/ui/check.svg"))
+    };
+    match app.assets.bitmap(key, svg, 26, Some(pal.accent)) {
+        Some(bitmap) => {
+            ui.image(&bitmap).size(13.0, 13.0).alt(key.to_owned());
+        }
+        None => {
+            ui.text(if fixed { "📌" } else { "✓" }.to_owned())
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(pal.accent);
+        }
+    }
+}
+
 fn fav_button(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, ctx: &NodeCtx, n: &str) {
     let gt = &clashlite::i18n::t().groups;
     let is_fav = ctx.status.favorites.contains(n);
-    if svg_icon_button(
-        ui,
-        app,
-        pal,
+    // Pinned 22×22 box with a 14px star so favorites align in one column
+    // across cards and list rows (NSH `FAV_BUTTON_WIDTH`).
+    let tint = if is_fav { pal.accent } else { pal.muted };
+    let bitmap = app.assets.bitmap(
         if is_fav { "star-filled" } else { "star" },
         if is_fav { ICON_STAR_FILLED } else { ICON_STAR },
-        gt.favorite_toggle,
-        true,
-        is_fav,
-        false,
-        false,
-    ) {
+        28,
+        Some(tint),
+    );
+    let mut clicked = false;
+    c::hover_fill_look(
+        ui.container(
+            Style::row()
+                .w(22.0)
+                .h(22.0)
+                .items_center()
+                .justify_center()
+                .rounded(tokens::CHIP_RADIUS),
+        ),
+        pal,
+    )
+    .children(|ui| {
+        if let Some(bitmap) = &bitmap {
+            ui.image(bitmap)
+                .size(14.0, 14.0)
+                .alt(gt.favorite_toggle.to_owned());
+        }
+        clicked = overlay_click(ui, gt.favorite_toggle, true);
+    });
+    if clicked {
         clashlite::session::send(Message::Proxy(Request::ToggleFavorite(n.to_owned())));
     }
 }
@@ -2167,12 +2201,12 @@ fn delay_badge(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str, running: 
     // NSH delay badge: hover paints ink at 18/255 alpha.
     let container = ui.container(
         Style::row()
-            .w(60.0)
+            .w(72.0)
             .items_center()
             .justify_end()
-            .px(4.0)
-            .h(26.0)
-            .rounded(tokens::CONTROL_RADIUS),
+            .px(6.0)
+            .h(22.0)
+            .rounded(tokens::CHIP_RADIUS),
     );
     let container = if can_probe && !pending {
         c::hover_look(
@@ -2185,9 +2219,10 @@ fn delay_badge(ui: &mut Ui<'_>, pal: &Palette, ctx: &NodeCtx, n: &str, running: 
     };
     container.children(|ui| {
         ui.text(label)
-            .text_size(tokens::TEXT_SMALL)
+            .text_size(tokens::TEXT_CAPTION)
             .text_color(color)
-            .font_medium();
+            .font_medium()
+            .tabular_nums(true);
         if overlay_click(ui, gt.test_delay, can_probe && !pending) {
             clashlite::session::send(Message::Proxy(Request::NodeDelay(n.to_owned())));
         }

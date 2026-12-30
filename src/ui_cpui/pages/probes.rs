@@ -374,6 +374,8 @@ fn tool_row(
     body: impl FnOnce(&mut Ui<'_>),
 ) {
     let open = with_state(|s| s.tools_open[index]);
+    // 15px vector chevron (canvas): an `IconCache` fetch here would clash
+    // with the body closure's `app` capture at every call site.
     c::divider(ui, pal);
     ui.container(Style::column().w(Sizing::FILL))
         .children(|ui| {
@@ -383,7 +385,7 @@ fn tool_row(
                 ui.container(
                     Style::row()
                         .w(Sizing::FILL)
-                        .h(49.0)
+                        .h(48.0)
                         .gap(12.0)
                         .items_center(),
                 ),
@@ -405,13 +407,11 @@ fn tool_row(
                 ui.text(summary.to_owned())
                     .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.muted);
-                ui.text(if open {
-                    "⌄".to_owned()
+                if open {
+                    c::chevron_down(ui, pal);
                 } else {
-                    "›".to_owned()
-                })
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.muted);
+                    c::chevron_right(ui, pal);
+                }
                 let clicked = c::overlay_click(ui, heading, true);
                 if clicked {
                     with_state(|s| s.tools_open[index] = !s.tools_open[index]);
@@ -950,6 +950,7 @@ fn render_tile(
             ui.text(status_label)
                 .text_size(tokens::TEXT_SMALL)
                 .font_medium()
+                .tabular_nums(true)
                 .text_color(status_color);
         });
         let clicked =
@@ -1004,6 +1005,7 @@ fn render_speed(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     let _ = ui.progress((**rate as f64 / max_rate as f64).clamp(0.0, 1.0));
                     ui.text(clashlite::bandwidth::speed(**rate))
                         .text_size(tokens::TEXT_SMALL)
+                        .tabular_nums(true)
                         .text_color(pal.muted);
                 });
             }
