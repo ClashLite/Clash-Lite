@@ -17,6 +17,26 @@
 | [ ] | R07 | 帧率 | 120 与 1,200 节点单双列，记录 Perfetto 帧时间、卡顿与刷新率，目标流畅 60 FPS 和高刷适配 | H4 |
 | [ ] | R08 | 耗电 | 同一设备和测试时长，对比断开、后台空闲、持续传输，记录温度、流量与电量 | H5 |
 
+## 0.6.2 更新发布
+
+| 顺序 | 核对项 | 通过条件 |
+| --- | --- | --- |
+| 1 | 版本 | 从主仓库 `android` 分支准备 Compose 代码。正式发布在 `main` 核对发布计划为 `v0.6.2`。分支版本已是 0.6.2，直接再升一次补丁号会得到 0.6.3 |
+| 2 | 构建 | 使用正式身份 `app.clashlite`、版本码 8、0.1.2 同一签名。复核 R01–R08。现有 NSH 检查包、独立 Dev 和体积测量包均不用于迁移 |
+| 3 | 覆盖升级 | 旧 ARM64 包最低 API 26，当前正式候选配置最低 API 29。旧更新器不检查系统下限。先解决 26–28 兼容并逐版实测，再向旧客户端开放。隔离环境用合成订阅验证安装拒绝重试、免卸载迁移、重启及实际回包 |
+| 4 | 同一份 APK | 从主仓库构建并签名一次。把 `ClashLite-0.6.2-android-arm64-v8a.apk` 同时放到 `ClashLite/Clash-Lite` 和 `ClashLite/ClashLite-Android` 的 `v0.6.2` 稳定发布中。旧仓库说明链接指向主仓库对应源码。分别回读两处 APK 和摘要 |
+| 5 | 官网和客户端 | 官网下载优先主仓库。合并清单，检查新旧两个入口、版本和最低系统要求。0.1.x 从旧仓库升级一次，0.6.2 后从主仓库更新。旧仓库保留最后一次发布，后续只更新主仓库 |
+
+以下命令只做本地核对。将公开 0.1.4 放在 `baseline`，两处回读的同名 APK 分放在 `primary` 和 `legacy`，主仓库摘要文件放入 `primary`。从官网取得当前完整的 `current.json`。成品签名与系统兼容性须单独检查，生成清单只比对文件名、长度与 SHA-256。
+
+```powershell
+$name = "ClashLite-0.6.2-android-arm64-v8a.apk"
+./scripts/check-android-upgrade.ps1 -ApkOnly -BaselineApk "baseline/ClashLite-0.1.4-android-arm64-v8a.apk" -CandidateApk "primary/$name"
+python scripts/update_manifest.py --android --tag v0.6.2 --dir primary --legacy-apk "legacy/$name" --notes changes.md --merge current.json --output candidate.json
+```
+
+后续 Android 版本省略 `--legacy-apk`，仍合并官网完整清单，保留旧仓库 0.6.2 的固定地址。官网同步后用 `python scripts/update_manifest.py --android --tag v0.6.2 --expected candidate.json --verify-live https://clashlite.github.io/ClashLite-web/update.json` 复核本次迁移清单。
+
 ## 包体与系统兼容性
 
 ```powershell

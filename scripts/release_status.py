@@ -5,8 +5,12 @@ import sys
 import time
 from urllib.error import HTTPError
 
+from changelog import is_preview
 from release_matrix import FORMATS, TARGETS, suffix
-from update_manifest import ABIS, LIVE_MANIFEST_URL, PACKAGE_KIND, REPOSITORY, UPDATABLE, fetch_json
+from update_manifest import (
+    ABIS, ANDROID_ABIS, HANDOFF_TAG, HANDOFF_URL, LIVE_MANIFEST_URL, PACKAGE_KIND,
+    REPOSITORY, UPDATABLE, android_entry, android_url, fetch_json, is_main_arm64, version_key,
+)
 
 API = REPOSITORY.replace("https://github.com/", "https://api.github.com/repos/") + "/releases/"
 TAG = r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?"
@@ -16,7 +20,7 @@ def check(release, manifest, tag=None):
     actual = release["tag_name"]
     if not re.fullmatch(TAG, actual) or (tag and actual != tag) or release["draft"]:
         raise ValueError("Unexpected release tag or draft")
-    preview = "-" in actual
+    preview = is_preview(actual[1:])
     if release["prerelease"] != preview or (not tag and preview):
         raise ValueError("Unexpected release channel")
     version = actual[1:]
@@ -54,6 +58,33 @@ def check(release, manifest, tag=None):
             for key, value in expected.items():
                 if row.get(key) != value:
                     raise ValueError(f"{name} differs in {key} between release and update.json")
+    # A desktop tag may also contain Android builds. Validate each advertised
+    # ABI against the public asset, including the one-time legacy download.
+    for abi in ANDROID_ABIS:
+        name = f"ClashLite-{version}-android-{abi}.apk"
+        url = android_url(actual, abi)
+        urls = [url]
+        if actual == HANDOFF_TAG and abi == "arm64-v8a":
+            urls.append(HANDOFF_URL)
+            if HANDOFF_URL in by_url and url not in by_url and not any(
+                is_main_arm64(row) and "stable" in row["version_channel"]
+                and version_key(row) > version_key(by_url[HANDOFF_URL]) for row in manifest
+            ):
+                raise ValueError("The legacy download cannot replace the main ARM64 release")
+        if not any(key in by_url for key in urls):
+            continue
+        asset = assets.get(name)
+        if not asset or asset["browser_download_url"] != url:
+            raise ValueError(f"Missing or invalid GitHub asset {name}")
+        digest = asset.get("digest") or ""
+        if not digest.startswith("sha256:"):
+            raise ValueError(f"Missing SHA-256 for {name}")
+        expected = android_entry(actual, abi, asset["size"], digest.removeprefix("sha256:"))
+        for key in urls:
+            row = by_url.pop(key, None)
+            if row is not None and any(row.get(k) != v for k, v in expected.items() if k not in ("notes", "url")):
+                raise ValueError(f"Android manifest differs from {name}")
+        packages += 1
     if by_url:
         raise ValueError(f"Unexpected update.json entries for {actual}")
     return f"{actual} OK | {packages} packages + SHA256SUMS.txt | {len(rows)} update.json entries"

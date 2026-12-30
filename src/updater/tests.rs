@@ -81,6 +81,7 @@ fn mock_with(
         Worker {
             port: None,
             beta: false,
+            android_abi: None,
             mirror: crate::preferences::UpdateMirror::Direct,
             manifest: String::new(),
             repository,
@@ -197,17 +198,17 @@ fn preview_channel_prefers_a_newer_prerelease() {
         "assets": [{"name": filename("2.1.0-beta.1", false).unwrap(), "size": 64, "digest": format!("sha256:{}", "cd".repeat(32))}]
     });
     let body = serde_json::to_vec(&serde_json::json!([preview, stable])).unwrap();
-    let State::Available(pkg) = select_list(&body, "2.0.0", true).unwrap() else {
+    let Some(State::Available(pkg)) = select_page(&body, "2.0.0", true, None).unwrap() else {
         panic!("preview")
     };
     assert_eq!(pkg.version, "2.1.0-beta.1");
-    let State::Available(pkg) = select_list(&body, "1.9.0", false).unwrap() else {
+    let Some(State::Available(pkg)) = select_page(&body, "1.9.0", false, None).unwrap() else {
         panic!("stable")
     };
     assert_eq!(pkg.version, "2.0.0");
     assert!(matches!(
-        select_list(&body, "3.0.0", true),
-        Ok(State::Current)
+        select_page(&body, "3.0.0", true, None),
+        Ok(Some(State::Current))
     ));
 }
 
@@ -219,10 +220,10 @@ fn mac_preview_tag_is_platform_and_channel_specific() {
         "assets":[{"name":filename("2.0.0-alpha.4", true).unwrap(),"size":64,"digest":format!("sha256:{}", "ab".repeat(32))}]}
     ])).unwrap();
     assert!(matches!(
-        select_list(&body, "1.0.0", false),
-        Ok(State::Current)
+        select_page(&body, "1.0.0", false, None),
+        Ok(Some(State::Current))
     ));
-    let result = select_list(&body, "1.0.0", true).unwrap();
+    let result = select_page(&body, "1.0.0", true, None).unwrap().unwrap();
     if cfg!(target_os = "macos") {
         let State::Available(pkg) = result else {
             panic!("missing Mac preview")
@@ -265,8 +266,8 @@ fn stable_channel_accepts_fix_hotfix_release() {
     ]))
     .unwrap();
     assert!(matches!(
-        select_list(&list, "0.6.0", false),
-        Ok(State::Missing(v)) if v == "0.6.1-fix"
+        select_page(&list, "0.6.0", false, None),
+        Ok(Some(State::Missing(v))) if v == "0.6.1-fix"
     ));
 }
 
@@ -312,7 +313,7 @@ fn manifest_entry(version: &str, installer: bool, channels: &[&str]) -> serde_js
 
 fn pick(entries: Vec<serde_json::Value>, current: &str, beta: bool) -> Option<State> {
     let body = serde_json::to_vec(&entries).unwrap();
-    select_manifest(&body, current, beta, env!("CARGO_PKG_REPOSITORY"))
+    select_manifest(&body, current, beta, env!("CARGO_PKG_REPOSITORY"), None)
 }
 
 #[test]
@@ -352,7 +353,7 @@ fn manifest_rejects_foreign_files_and_bad_digests() {
     // Nothing usable for this machine, so the caller asks GitHub instead.
     assert!(pick(vec![foreign, short, huge, other], "1.0.0", false).is_none());
     assert!(pick(vec![], "1.0.0", false).is_none());
-    assert!(select_manifest(b"not json", "1.0.0", false, "x").is_none());
+    assert!(select_manifest(b"not json", "1.0.0", false, "x", None).is_none());
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -625,6 +626,7 @@ fn live_update_via_proxy() {
     let worker = Worker {
         port: Some(port),
         beta: false,
+        android_abi: None,
         mirror: crate::preferences::UpdateMirror::Direct,
         manifest: String::new(),
         repository: env!("CARGO_PKG_REPOSITORY").into(),
@@ -797,24 +799,31 @@ fn android_manifest_filters_abi_channel_repository_and_integrity() {
             "url":format!("{repo}/releases/download/v{version}/ClashLite-{version}-android-{abi}.apk")
         })
     };
-    let mut legacy = entry("0.1.4", "arm64-v8a");
-    legacy["url"] = serde_json::json!(format!(
-        "{ANDROID_REPO}/releases/download/v0.1.4/ClashLite-0.1.4-android-arm64-v8a.apk"
-    ));
-    let legacy = serde_json::to_vec(&[legacy]).unwrap();
-    assert!(matches!(
-        select_manifest_for(&legacy, "0.1.2", false, repo, "android", "aarch64"),
-        Some(State::Available(_))
-    ));
+    // The final 0.1.x handoff is served to the old Kotlin updater only.
+    // A newer-looking legacy URL must never steal a main-repository update.
+    let mut legacy = entry("9.0.0", "arm64-v8a");
+    legacy["url"] = serde_json::json!(
+        "https://github.com/ClashLite/ClashLite-Android/releases/download/v9.0.0/ClashLite-9.0.0-android-arm64-v8a.apk"
+    );
+    for beta in [false, true] {
+        let body = serde_json::to_vec(std::slice::from_ref(&legacy)).unwrap();
+        assert!(select_manifest(&body, "0.6.2", beta, repo, Some("arm64-v8a")).is_none());
+        let mixed = serde_json::to_vec(&[legacy.clone(), entry("0.6.3", "arm64-v8a")]).unwrap();
+        assert!(matches!(
+            select_manifest(&mixed, "0.6.2", beta, repo, Some("arm64-v8a")),
+            Some(State::Available(pkg)) if pkg.version == "0.6.3"
+        ));
+    }
     for (arch, abi) in [
         ("arm", "armeabi-v7a"),
         ("aarch64", "arm64-v8a"),
         ("x86_64", "x86_64"),
     ] {
+        assert_eq!(android_abi(arch), Some(abi));
         let body = serde_json::to_vec(&[entry("0.7.0", abi), entry("0.7.1-beta.1", abi)]).unwrap();
         for (beta, expected) in [(false, "0.7.0"), (true, "0.7.1-beta.1")] {
             let Some(State::Available(pkg)) =
-                select_manifest_for(&body, "0.6.2", beta, repo, "android", arch)
+                select_manifest(&body, "0.6.2", beta, repo, Some(abi))
             else {
                 panic!("missing Android {arch}")
             };
@@ -822,7 +831,7 @@ fn android_manifest_filters_abi_channel_repository_and_integrity() {
             assert!(pkg.installer && pkg.format == Format::Apk);
         }
         assert!(matches!(
-            select_manifest_for(&body, "0.7.0", false, repo, "android", arch),
+            select_manifest(&body, "0.7.0", false, repo, Some(abi)),
             Some(State::Current)
         ));
         for (key, value) in [
@@ -835,9 +844,157 @@ fn android_manifest_filters_abi_channel_repository_and_integrity() {
             let mut bad = entry("0.7.0", abi);
             bad[key] = value;
             let body = serde_json::to_vec(&[bad]).unwrap();
-            assert!(select_manifest_for(&body, "0.6.2", false, repo, "android", arch).is_none());
+            assert!(select_manifest(&body, "0.6.2", false, repo, Some(abi)).is_none());
         }
     }
+}
+
+#[test]
+fn android_release_list_ignores_desktop_tags_and_other_abis() {
+    let release = |v: &str, suffix: &str, preview: bool| {
+        serde_json::json!({
+            "tag_name": format!("v{v}"), "draft": false, "prerelease": preview,
+            "assets": [{"name": format!("ClashLite-{v}-{suffix}"), "size": 4096,
+                        "digest": format!("sha256:{}", "ba".repeat(32))}]
+        })
+    };
+    let mut draft = release("1.0.0", "android-arm64-v8a.apk", false);
+    draft["draft"] = true.into();
+    let rows = vec![
+        draft,
+        release("0.8.2", "windows-x64-setup.exe", false),
+        release("0.8.1", "android-x86_64.apk", false),
+        release("0.8.0", "android-armeabi-v7a.apk", false),
+        release("0.7.1-beta.2", "android-arm64-v8a.apk", true),
+        release("0.7.1-beta.1", "android-arm64-v8a.apk", false),
+        release("0.7.0", "android-arm64-v8a.apk", false),
+        release("0.6.3-beta.1", "android-arm64-v8a.apk", true),
+    ];
+    for releases in [rows.clone(), rows.iter().rev().cloned().collect()] {
+        let body = serde_json::to_vec(&releases).unwrap();
+        for (abi, beta, expected) in [
+            ("arm64-v8a", false, "0.7.0"),
+            ("arm64-v8a", true, "0.7.1-beta.2"),
+            ("x86_64", false, "0.8.1"),
+            ("armeabi-v7a", false, "0.8.0"),
+        ] {
+            let Some(State::Available(pkg)) = select_page(&body, "0.6.2", beta, Some(abi)).unwrap()
+            else {
+                panic!("no update for {abi}");
+            };
+            assert_eq!(pkg.version, expected);
+            assert_eq!(pkg.tag, format!("v{expected}"));
+            assert!(pkg.installer && pkg.format == Format::Apk);
+        }
+        assert!(matches!(
+            select_page(&body, "0.7.0", false, Some("arm64-v8a")),
+            Ok(Some(State::Current))
+        ));
+    }
+    let mut bad = rows[6].clone();
+    bad["assets"][0]["digest"] = "sha256:bad".into();
+    let body = serde_json::to_vec(&[bad]).unwrap();
+    assert!(
+        matches!(select_page(&body, "0.6.2", false, Some("arm64-v8a")), Err(e) if e == t().updater.missing_sha)
+    );
+}
+
+#[test]
+fn android_current_manifest_survives_a_desktop_only_github_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut worker, _, server) = mock_with(|repo| {
+        let v = env!("CARGO_PKG_VERSION");
+        let rows = serde_json::json!([{
+            "platform":"android", "version":v, "abis":["arm64-v8a"], "size":4096,
+            "version_channel":["stable","beta"], "sha256":"ab".repeat(32),
+            "url":format!("{repo}/releases/download/v{v}/ClashLite-{v}-android-arm64-v8a.apk")
+        }]);
+        let releases = serde_json::json!([{
+            "tag_name":"v9.9.0","draft":false,"prerelease":false,
+            "assets":[{"name":"ClashLite-9.9.0-windows-x64-setup.exe","size":4096}]
+        }]);
+        vec![
+            full(serde_json::to_vec(&rows).unwrap()),
+            full(serde_json::to_vec(&releases).unwrap()),
+        ]
+    });
+    worker.android_abi = Some("arm64-v8a");
+    worker.manifest = format!("{}/update.json", worker.repository);
+    let api = format!("{}/releases?per_page=8", worker.repository);
+    assert!(matches!(worker.check(dir.path(), &api), Ok(State::Current)));
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[test]
+fn android_checksums_follow_the_matching_apk_when_latest_is_desktop_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "ClashLite-9.1.0-android-arm64-v8a.apk";
+    let feed = serde_json::json!([
+        {"tag_name":"v9.2.0","draft":false,"prerelease":false,
+         "assets":[{"name":"ClashLite-9.2.0-windows-x64-setup.exe","size":4096}]},
+        {"tag_name":"v9.1.0","draft":false,"prerelease":false,
+         "assets":[{"name":name,"size":4096}]}
+    ]);
+    let sums = format!("{}  {name}\n", "de".repeat(32));
+    let (mut worker, _, server) = mock(vec![
+        full(serde_json::to_vec(&feed).unwrap()),
+        full(sums.into_bytes()),
+    ]);
+    assert_eq!(worker.github_api(), API);
+    worker.android_abi = Some("arm64-v8a");
+    assert_eq!(
+        worker.github_api(),
+        "https://api.github.com/repos/ClashLite/Clash-Lite/releases?per_page=8"
+    );
+    let api = format!("{}/releases?per_page=8", worker.repository);
+    let Ok(State::Available(pkg)) = worker.check(dir.path(), &api) else {
+        panic!("no apk");
+    };
+    assert_eq!(pkg.version, "9.1.0");
+    assert_eq!(pkg.sha256, "de".repeat(32));
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("get /releases?per_page=8 "));
+    assert!(requests[1].starts_with("get /releases/download/v9.1.0/sha256sums.txt "));
+}
+
+#[test]
+fn android_pages_past_desktop_only_releases_and_stops_at_an_installed_apk() {
+    let dir = tempfile::tempdir().unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let desktop = serde_json::json!({
+        "tag_name":"v9.9.0", "draft":false, "prerelease":false,
+        "assets":[{"name":"ClashLite-9.9.0-windows-x64-setup.exe","size":4096}]
+    });
+    let desktop_page = serde_json::to_vec(&vec![desktop.clone(); 8]).unwrap();
+    let apk_page = |v: &str| {
+        let mut rows = vec![desktop.clone(); 7];
+        rows.push(serde_json::json!({
+            "tag_name":format!("v{v}"), "draft":false, "prerelease":false,
+            "assets":[{"name":android_filename(v,"arm64-v8a"),"size":4096,
+                       "digest":format!("sha256:{}", "ef".repeat(32))}]
+        }));
+        serde_json::to_vec(&rows).unwrap()
+    };
+    let (mut worker, _, server) = mock(vec![
+        full(desktop_page.clone()),
+        full(apk_page("9.2.1")),
+        full(apk_page(version)),
+    ]);
+    worker.android_abi = Some("arm64-v8a");
+    let api = format!("{}/releases?per_page=8", worker.repository);
+    assert!(
+        matches!(worker.check(dir.path(), &api), Ok(State::Available(p)) if p.version == "9.2.1")
+    );
+    assert!(matches!(worker.check(dir.path(), &api), Ok(State::Current)));
+    let calls = server.join().unwrap();
+    assert!(calls[1].starts_with("get /releases?per_page=8&page=2 "));
+    assert!(calls[2].starts_with("get /releases?per_page=8 "));
+
+    let (mut worker, _, server) = mock(vec![full(desktop_page); 4]);
+    worker.android_abi = Some("arm64-v8a");
+    let api = format!("{}/releases?per_page=8", worker.repository);
+    assert!(matches!(worker.check(dir.path(), &api), Ok(State::Empty)));
+    assert_eq!(server.join().unwrap().len(), 4);
 }
 
 #[test]

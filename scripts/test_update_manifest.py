@@ -1,5 +1,6 @@
 """Build update.json from synthetic artifacts in a temporary directory."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -32,16 +33,24 @@ class ManifestTests(unittest.TestCase):
         sums = update_manifest.read_sums(self.dir / "SHA256SUMS.txt")
         return update_manifest.entries(tag, self.dir, sums, "1. **A**：说明")
 
-    def test_public_release_matches_only_the_requested_channel(self):
-        tag = "v1.2.0"
-        rows = self.release(tag)
+    @staticmethod
+    def public_release(tag, apk=None):
         assets = [
             dict(name=name, size=100 + i, state="uploaded", digest=f"sha256:{i:064x}",
                  browser_download_url=f"{update_manifest.REPOSITORY}/releases/download/{tag}/{name}")
             for i, name in enumerate(filenames(tag[1:]))
         ]
         assets.append(dict(name="SHA256SUMS.txt", size=101, state="uploaded"))
-        release = dict(tag_name=tag, assets=assets, prerelease=False, draft=False)
+        if apk:
+            assets.append(dict(name=apk["url"].split("/")[-1], state="uploaded", size=apk["size"],
+                               digest="sha256:" + apk["sha256"], browser_download_url=apk["url"]))
+        return dict(tag_name=tag, assets=assets, prerelease=False, draft=False)
+
+    def test_public_release_matches_only_the_requested_channel(self):
+        tag = "v1.2.0"
+        rows = self.release(tag)
+        release = self.public_release(tag)
+        assets = release["assets"]
         mixed = self.release("v1.3.0-beta.1") + rows
         self.assertIn(tag, release_status.check(release, mixed))
         for key, value in (("size", 0), ("sha256", "f" * 64), ("abis", []),
@@ -116,6 +125,137 @@ class ManifestTests(unittest.TestCase):
             merged = update_manifest.merge(mobile, desktop)
             self.assertCountEqual(merged, mobile + desktop)
         self.assertCountEqual(update_manifest.merge(stable, mobile[:1]), stable + mobile[:1])
+
+    def test_stable_fix_uses_the_same_channel_on_all_platforms(self):
+        tag = "v0.6.3-fix"
+        rows = self.release(tag)
+        apk = update_manifest.android_entry(tag, "arm64-v8a", 4096, "de" * 32)
+        release = self.public_release(tag, apk)
+        self.assertTrue(all(row["version_channel"] == ["stable", "beta"] for row in [*rows, apk]))
+        self.assertIn(tag, release_status.check(release, rows + [apk]))
+        with self.assertRaises(ValueError):
+            release_status.check(dict(release, prerelease=True), rows + [apk], tag)
+
+    def test_desktop_release_accepts_verified_android_rows_for_the_same_tag(self):
+        tag = "v0.6.2"
+        rows = self.release(tag)
+        base = f"{update_manifest.REPOSITORY}/releases/download/{tag}"
+        name = "ClashLite-0.6.2-android-arm64-v8a.apk"
+        apk = dict(platform="android", version="0.6.2", abis=["arm64-v8a"], channels=["*"],
+                   version_channel=["stable", "beta"], sha256="de" * 32, size=4096, url=f"{base}/{name}")
+        release = self.public_release(tag, apk)
+        assets = release["assets"]
+        old = dict(apk, url=apk["url"].replace("Clash-Lite/", "ClashLite-Android/"))
+        self.assertIn(tag, release_status.check(release, rows + [old, apk]))
+        self.assertIn(tag, release_status.check(release, rows + [apk]))
+        with self.assertRaises(ValueError):
+            release_status.check(release, rows + [old])
+        newer = update_manifest.android_entry("v0.6.3", "arm64-v8a", 4096, "ab" * 32)
+        self.assertIn(tag, release_status.check(release, rows + [old, newer]))
+        with self.assertRaises(ValueError):
+            release_status.check(release, rows + [old, dict(newer, url="https://example.org/app.apk")])
+        with self.assertRaises(ValueError):
+            release_status.check(dict(release, assets=assets[:-1]), rows + [old, apk])
+        for digest in (apk["sha256"], "sha256:" + "00" * 32, "sha256:bad"):
+            bad = dict(assets[-1], digest=digest)
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                release_status.check(dict(release, assets=assets[:-1] + [bad]), rows + [old, apk])
+        for change in ({"sha256": "0" * 64}, {"size": 9}, {"abis": ["x86_64"]},
+                       {"url": "https://example.org/file.apk"}, {"version_channel": ["beta"]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                release_status.check(release, rows + [apk, dict(old, **change)])
+        with self.assertRaises(ValueError):
+            release_status.check(release, rows + [old, apk, apk])
+
+    def test_android_handoff_uses_identical_bytes_and_preserves_desktop_and_legacy(self):
+        desktop = self.release("v0.6.2")
+        original = self.dir / "original.json"
+        original.write_text(json.dumps(desktop), encoding="utf-8")
+        name = "ClashLite-0.6.2-android-arm64-v8a.apk"
+        data = b"PK\x03\x04" + b"synthetic" * 40
+        (self.dir / name).write_bytes(data)
+        (self.dir / "legacy").mkdir()
+        old = self.dir / "legacy" / name
+        old.write_bytes(data)
+        sha = hashlib.sha256(data).hexdigest()
+        (self.dir / "SHA256SUMS.txt").write_text(f"{sha}  {name}\n", encoding="utf-8")
+        out = self.dir / "updated.json"
+        cmd = [sys.executable, str(Path(__file__).with_name("update_manifest.py")),
+               "--android", "--legacy-apk", str(old), "--tag", "v0.6.2",
+               "--dir", str(self.dir), "--merge", str(original), "--output", str(out)]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        merged = json.loads(out.read_text(encoding="utf-8"))
+        self.assertCountEqual([e for e in merged if e["platform"] != "android"], desktop)
+        mobile = [e for e in merged if e["platform"] == "android"]
+        self.assertEqual(len(mobile), 2)
+        self.assertTrue(mobile[0]["url"].startswith(update_manifest.REPOSITORY + "/"))
+        self.assertEqual({e["sha256"] for e in mobile}, {sha})
+        self.assertEqual({e["size"] for e in mobile}, {len(data)})
+        self.assertEqual({e["url"] for e in mobile}, {
+            f"https://github.com/ClashLite/{repo}/releases/download/v0.6.2/{name}"
+            for repo in ("Clash-Lite", "ClashLite-Android")})
+        self.assertEqual(update_manifest.merge(merged, mobile), merged)
+        current = next(e for e in mobile if "/Clash-Lite/" in e["url"])
+        legacy = next(e for e in mobile if "/ClashLite-Android/" in e["url"])
+        for incomplete in ([], desktop, [legacy], [dict(current, sha256="bad")]):
+            with self.subTest(rows=len(incomplete)), self.assertRaises(ValueError):
+                update_manifest.verify_live_manifest(
+                    "https://example.invalid/", incomplete, tag="v0.6.2", android=True,
+                    fetcher=lambda _: self.fail("Incomplete local input must not poll the website"),
+                    timeout=0)
+        later = dict(current, version="0.6.3", url=current["url"].replace("0.6.2", "0.6.3"))
+        self.assertCountEqual(update_manifest.merge(merged, [later]), desktop + [legacy, later])
+        old.write_bytes(data[:-1] + b"!")
+        failed = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("identical ARM64 APK", failed.stderr)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8")), merged)
+        changed = [dict(e, sha256="00" * 32) for e in mobile]
+        with self.assertRaises(ValueError):
+            update_manifest.merge(merged, changed)
+        next_desktop = self.release("v0.6.3")
+        self.assertCountEqual(update_manifest.merge(merged, next_desktop), mobile + next_desktop)
+
+    def test_android_manifest_rejects_empty_wrong_tag_missing_or_corrupt_packages(self):
+        tag = "v0.6.2"
+        name = "ClashLite-0.6.2-android-arm64-v8a.apk"
+        data = b"test apk"
+        digest = hashlib.sha256(data).hexdigest()
+        with self.assertRaises(ValueError):
+            update_manifest.android_entries(tag, self.dir, {})
+        for invalid in ("0.6.2", "v0.6.2/other", "v0.6.2-beta.0"):
+            with self.subTest(tag=invalid), self.assertRaises(ValueError):
+                update_manifest.android_entries(invalid, self.dir, {})
+        with self.assertRaises(FileNotFoundError):
+            update_manifest.android_entries(tag, self.dir, {name: digest})
+        for size in (0, 3, 256 * 1024 * 1024 + 1):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                update_manifest.android_entry(tag, "arm64-v8a", size, digest)
+        (self.dir / name).write_bytes(data)
+        for sums in ({}, {name: "ab" * 32}, {name: "bad"}):
+            with self.subTest(sums=sums), self.assertRaises(ValueError):
+                update_manifest.android_entries(tag, self.dir, sums)
+        with self.assertRaises(ValueError):
+            update_manifest.android_entries(tag, self.dir, {name: digest}, legacy_apk=self.dir / name)
+        with self.assertRaises(ValueError):
+            update_manifest.android_entries("v0.6.3", self.dir, {}, legacy_apk=self.dir / name)
+        for tag in ("v0.6.3", "v0.6.3-beta.1", "v0.6.3-fix"):
+            sums = {}
+            for abi in ("arm64-v8a", "x86_64", "armeabi-v7a"):
+                path = self.dir / f"ClashLite-{tag[1:]}-android-{abi}.apk"
+                path.write_bytes(data)
+                sums[path.name] = digest
+            rows = update_manifest.android_entries(tag, self.dir, sums)
+            self.assertEqual(len(rows), 3)
+            for row in rows:
+                self.assertEqual(row["version_channel"], ["beta"] if "beta" in tag else ["stable", "beta"])
+                self.assertTrue(row["url"].startswith(update_manifest.REPOSITORY + "/releases/download/"))
+            with self.assertRaises(ValueError):
+                update_manifest.android_entries(tag, self.dir, sums, legacy_apk=self.dir / name)
+            self.assertEqual(update_manifest.verify_live_manifest(
+                "https://example.invalid/", rows, tag=tag, android=True,
+                fetcher=lambda _: rows, timeout=0), rows)
 
     def test_preview_keeps_stable_and_stable_replaces_older(self):
         stable = self.release("v1.2.0")
