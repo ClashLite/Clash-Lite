@@ -323,6 +323,11 @@ pub enum Message {
     Pick(PathBuf),
     Set(Change),
     Dns(crate::dns::Settings),
+    /// Save the secure preset and custom payload together, with one restart.
+    DnsMode(bool, crate::dns::Settings),
+    /// Check the mobile editor's snapshot again on the service thread.
+    #[serde(skip)]
+    MobileDnsMode(u64, bool, crate::dns::Settings),
     /// Extra hosts that skip the system proxy, already split by [`crate::network::parse_bypass`].
     Bypass(Vec<String>),
     FlushDns,

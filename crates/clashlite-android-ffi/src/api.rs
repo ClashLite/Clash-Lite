@@ -191,6 +191,7 @@ enum Call {
         id: String,
     },
     Dns {},
+    CheckDnsEntries(network_settings::Entries),
     PreviewDns(network_settings::Draft),
     SaveDns(network_settings::Draft),
     FlushDns {},
@@ -643,6 +644,12 @@ fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
         "can_repair":MobileMaintenance::Repair.allowed(s), "can_reset":MobileMaintenance::Reset.allowed(s),
         "geo_days":s.prefs.geo_days, "probe":s.prefs.probe_target, "timeout":s.prefs.probe_timeout_ms,
     });
+    summary["listeners"] = if s.phase == Phase::Running {
+        s.endpoint.as_str()
+    } else {
+        ""
+    }
+    .into();
     summary["groups_ready"] = (s.phase == Phase::Running && groups.is_some()).into();
     summary
 }
@@ -1247,6 +1254,7 @@ fn dispatch(call: Call) -> Result<Value> {
             Ok(send(Message::Connections(0)))
         }
         Call::Dns {} => Ok(network_settings::form(&s)),
+        Call::CheckDnsEntries(draft) => Ok(draft.check()),
         Call::PreviewDns(draft) => network_settings::preview(&s, draft),
         Call::SaveDns(draft) => network_settings::save(&s, draft).map(send),
         Call::FlushDns {} => network_settings::flush(&s).map(send),

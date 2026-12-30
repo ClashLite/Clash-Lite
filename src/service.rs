@@ -1345,6 +1345,22 @@ fn serve_with_geo(
                 }
                 Message::MobileCatalog(_, op) => Message::Subscription(op),
                 Message::MobileCancelUpdates(_) => Message::CancelUpdates,
+                Message::MobileDnsMode(revision, secure, settings) => {
+                    if pending.is_some()
+                        || restoring.is_some()
+                        || session.pending()
+                        || core.is_some() != (view.phase == Phase::Running)
+                        || files.dns.revision(files.prefs.secure_dns) != revision
+                    {
+                        view.notice = Some(t().studio.stale.into());
+                        view.notice_success = Some(false);
+                        publish(&view, pending.is_some(), &updater);
+                        view.notice = None;
+                        view.notice_success = None;
+                        continue;
+                    }
+                    Message::DnsMode(secure, settings)
+                }
                 Message::MobileMaintenance(task, revision) => {
                     if pending.is_some()
                         || restoring.is_some()
@@ -1376,6 +1392,7 @@ fn serve_with_geo(
                     &msg,
                     Message::Set(_)
                         | Message::Dns(_)
+                        | Message::DnsMode(_, _)
                         | Message::Run(Action::Start | Action::Restart | Action::Startup)
                 )
                 || (restoring.is_some()
@@ -1529,6 +1546,7 @@ fn serve_with_geo(
                 #[cfg(any(target_os = "android", test))]
                 Message::AndroidVpnStopped(_) => unreachable!("normalized before dispatch"),
                 Message::MobileMaintenance(..)
+                | Message::MobileDnsMode(..)
                 | Message::ReviewedBandwidth(..)
                 | Message::CheckProfile(_)
                 | Message::MobileCatalog(..)
@@ -2397,14 +2415,20 @@ fn serve_with_geo(
                     view.notice = Some(t().studio.stale.into());
                     view.notice_success = Some(false);
                 }
-                Message::Dns(ref settings) if net::dns_validation_error(settings).is_some() => {
+                Message::Dns(ref settings) | Message::DnsMode(_, ref settings)
+                    if net::dns_validation_error(settings).is_some() =>
+                {
                     view.error = net::dns_validation_error(settings);
                 }
-                Message::Prepared(Ok(_)) | Message::Set(_) | Message::Dns(_) => {
+                Message::Prepared(Ok(_))
+                | Message::Set(_)
+                | Message::Dns(_)
+                | Message::DnsMode(_, _) => {
                     let network_setting = cfg!(target_os = "android")
                         && matches!(
                             &msg,
                             Message::Dns(_)
+                                | Message::DnsMode(_, _)
                                 | Message::Set(
                                     Change::Fallback(_)
                                         | Change::Ipv6(_)
@@ -2500,6 +2524,10 @@ fn serve_with_geo(
                         }
                         Message::Set(change) => next.prefs.apply(change),
                         Message::Dns(settings) => {
+                            next.dns = net::dns_change(settings);
+                        }
+                        Message::DnsMode(secure, settings) => {
+                            next.prefs.secure_dns = secure;
                             next.dns = net::dns_change(settings);
                         }
                         _ => unreachable!(),

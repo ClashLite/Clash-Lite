@@ -2,12 +2,12 @@ use super::{Message, MobileMaintenance, Phase, Result, Status};
 use clashlite::{dns, features::network::AdvancedDns, preferences::Change};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Draft {
     custom: bool,
+    secure: Option<bool>,
     nameserver: String,
     fallback: String,
     advanced: Option<Box<AdvancedDns>>,
@@ -17,20 +17,66 @@ pub(super) struct Draft {
     revision: Option<u64>,
 }
 
-// A backup or migration can replace settings while the dialog is still open.
-// Compare the whole DNS object, including advanced fields that are not editable.
-fn revision(settings: &dns::Settings) -> u64 {
-    let mut hash = DefaultHasher::new();
-    serde_json::to_vec(settings)
-        .unwrap_or_default()
-        .hash(&mut hash);
-    hash.finish() & i64::MAX as u64
+/// Validate an entry or a pasted list with the same parser used on save.
+/// Only return positions and limits. Resolver URLs may contain private paths.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Entries {
+    field: Field,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Field {
+    Primary,
+    Fallback,
+    Policy,
+    Filter,
+}
+
+impl Entries {
+    pub(super) fn check(self) -> Value {
+        let servers = matches!(self.field, Field::Primary | Field::Fallback);
+        let policy = matches!(self.field, Field::Policy);
+        let max = if servers {
+            dns::MAX_SERVERS
+        } else {
+            dns::MAX_POLICIES
+        };
+        let mut count = 0;
+        for entry in self
+            .text
+            .split(|c: char| c == ';' || c == '\n' || (!policy && (c == ',' || c.is_whitespace())))
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            count += 1;
+            let valid = match self.field {
+                Field::Primary | Field::Fallback => dns::parse_servers(entry).is_ok(),
+                Field::Policy => dns::parse_policy(entry).is_ok(),
+                Field::Filter => dns::parse_filter(entry).is_ok(),
+            };
+            if count > max || !valid {
+                return json!({"invalid":count, "overflow":count > max});
+            }
+        }
+        if count == 0 && matches!(self.field, Field::Primary) {
+            return json!({"invalid":1});
+        }
+        json!({"count":count})
+    }
 }
 
 pub(super) fn form(s: &Status) -> Value {
-    let saved = &s.dns;
+    editor(&s.dns, s.prefs.secure_dns, s.prefs.ipv6)
+}
+
+fn editor(saved: &dns::Settings, secure: bool, ipv6: bool) -> Value {
     json!({
-        "revision": revision(saved), "custom":saved.custom, "ipv6":s.prefs.ipv6,
+        "revision": saved.revision(secure), "custom":saved.custom, "secure":secure && !saved.custom, "ipv6":ipv6,
+        "secure_upstreams":dns::SECURE_UPSTREAMS, "builtin_filter":dns::FAKE_IP_FILTER,
+        "max_servers":dns::MAX_SERVERS, "max_policies":dns::MAX_POLICIES,
         "nameserver":dns::format_servers(&saved.nameserver),
         "fallback":dns::format_servers(&saved.fallback),
         "policy":dns::format_policy(&saved.policy),
@@ -53,7 +99,13 @@ pub(super) fn ready(s: &Status) -> Result<()> {
 
 fn candidate(s: &Status, draft: Draft) -> Result<dns::Settings> {
     ready(s)?;
-    if draft.revision.is_some_and(|id| id != revision(&s.dns)) {
+    if draft.custom && draft.secure == Some(true) {
+        return Err("dns_invalid");
+    }
+    if draft
+        .revision
+        .is_some_and(|id| id != s.dns.revision(s.prefs.secure_dns))
+    {
         return Err("dns_stale");
     }
     let mut next = s.dns.clone();
@@ -87,7 +139,27 @@ pub(super) fn preview(s: &Status, draft: Draft) -> Result<Value> {
 }
 
 pub(super) fn save(s: &Status, draft: Draft) -> Result<Message> {
-    candidate(s, draft).map(Message::Dns)
+    let secure = draft.secure;
+    let revision = draft.revision;
+    let settings = candidate(s, draft)?;
+    // A draft can fit while the normalized form plus presets exceeds Binder's
+    // reply limit. Never accept an edit that the user cannot reopen.
+    let display = editor(
+        &settings,
+        secure.unwrap_or(s.prefs.secure_dns),
+        s.prefs.ipv6,
+    );
+    if display.to_string().len() + 128 > super::LIMIT {
+        return Err("too_large");
+    }
+    match secure {
+        Some(preset) => Ok(Message::MobileDnsMode(
+            revision.ok_or("dns_stale")?,
+            preset,
+            settings,
+        )),
+        None => Ok(Message::Dns(settings)),
+    }
 }
 
 pub(super) fn change(s: &Status, change: Change) -> Result<Message> {
@@ -157,6 +229,98 @@ mod tests {
         "direct":"127.0.0.1:15060","respect_rules":true,"fake_range":"198.19.0.1/16",
         "geoip":true,"country":"JP","cidr":"198.51.100.0/24, 2001:db8::/32","domains":"+.blocked.test"});
         msg
+    }
+
+    #[test]
+    fn encrypted_edits_are_atomic_and_guard_both_stored_preferences() {
+        let mut s = base();
+        let follow = form(&s);
+        assert_eq!(follow["max_servers"], 8);
+        assert_eq!(follow["max_policies"], 64);
+        assert_eq!(follow["builtin_filter"], json!(dns::FAKE_IP_FILTER));
+        assert_eq!(follow["secure_upstreams"], json!(dns::SECURE_UPSTREAMS));
+        let mut edit = message();
+        edit["secure"] = false.into();
+        assert!(matches!(save(&s, draft(edit.clone())), Err("dns_stale")));
+        edit["revision"] = follow["revision"].clone();
+        s.prefs.secure_dns = true;
+        assert!(matches!(save(&s, draft(edit.clone())), Err("dns_stale")));
+        edit["revision"] = form(&s)["revision"].clone();
+        edit["secure"] = true.into();
+        assert!(matches!(save(&s, draft(edit.clone())), Err("dns_invalid")));
+        edit["secure"] = false.into();
+        let Message::MobileDnsMode(revision, false, saved) = save(&s, draft(edit)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(revision, s.dns.revision(true));
+        s.dns = saved.clone();
+        assert!(s.dns.custom && s.prefs.secure_dns);
+        let legacy = form(&s);
+        assert_eq!(legacy["secure"], false);
+        for secure in [true, false] {
+            // Never replace the saved content with an unfinished hidden draft.
+            let other = json!({"op":"save_dns","revision":legacy["revision"],
+                "custom":false,"secure":secure,"nameserver":"invalid","fallback":"",
+                "policy":"not done","fake_ip_filter":"oops!"});
+            let Message::MobileDnsMode(_, flag, keep) = save(&s, draft(other)).unwrap() else {
+                panic!()
+            };
+            assert_eq!(flag, secure);
+            assert_eq!(
+                keep,
+                dns::Settings {
+                    custom: false,
+                    ..saved.clone()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn reject_an_edit_that_would_overflow_the_next_binder_reply() {
+        // 64 valid policies, each with four legal long resolver URLs. Tune
+        // the last part so the request fits but the expanded form would not.
+        let mut data = message();
+        let server = format!("https://dns.test/{}", "a".repeat(235));
+        let list = vec![server; 4].join(",");
+        let policies = (0..dns::MAX_POLICIES)
+            .map(|i| format!("+.{i}.t={list}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        assert!(dns::parse_policy(&policies).is_ok());
+        data["policy"] = policies.into();
+        assert!(data.to_string().len() < super::super::LIMIT);
+        assert!(matches!(save(&base(), draft(data)), Err("too_large")));
+    }
+
+    #[test]
+    fn entry_checks_report_positions_without_echoing_private_addresses() {
+        let check = |field: &str, text: &str| {
+            let data = json!({"op":"check_dns_entries", "field":field, "text":text});
+            let super::super::Call::CheckDnsEntries(entries) =
+                serde_json::from_value(data).unwrap()
+            else {
+                panic!()
+            };
+            entries.check()
+        };
+        assert_eq!(check("primary", "")["invalid"], 1);
+        assert_eq!(check("fallback", "")["count"], 0);
+        assert_eq!(check("primary", &"127.0.0.1 ".repeat(8))["count"], 8);
+        assert_eq!(
+            check("fallback", &"system,".repeat(9)),
+            json!({"invalid":9,"overflow":true})
+        );
+        let policy = "+.test=https://dns.test/q?token=secret; \ngeosite:cn=system,127.0.0.1";
+        assert_eq!(check("policy", policy), json!({"count":2}));
+        assert_eq!(
+            check("policy", &format!("{policy}; bad name=system")),
+            json!({"invalid":3,"overflow":false})
+        );
+        assert_eq!(check("policy", &"+.test=system;".repeat(64))["count"], 64);
+        assert_eq!(check("policy", &"+.test=system;".repeat(65))["invalid"], 65);
+        assert_eq!(check("filter", "*.lan bad?")["invalid"], 2);
+        assert_eq!(check("filter", &"*.lan ".repeat(65))["invalid"], 65);
     }
 
     #[test]

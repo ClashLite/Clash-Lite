@@ -1406,6 +1406,111 @@ fn reset_clears_choices_and_custom_dns() {
     service.send(Message::Quit).unwrap();
 }
 #[test]
+fn dns_mode_applies_secure_flag_and_payload_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let service = start(
+        dir.path().into(),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        || {},
+    );
+    let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    next();
+    let payload = crate::dns::Settings {
+        custom: true,
+        nameserver: vec!["192.0.2.53".into()],
+        ..Default::default()
+    };
+    service
+        .send(Message::DnsMode(true, {
+            let mut kept = payload.clone();
+            kept.custom = false;
+            kept
+        }))
+        .unwrap();
+    let encrypted = next();
+    assert!(encrypted.prefs.secure_dns);
+    assert!(!encrypted.dns.custom);
+    assert_eq!(encrypted.dns.nameserver, payload.nameserver);
+    service
+        .send(Message::DnsMode(false, payload.clone()))
+        .unwrap();
+    let custom = next();
+    assert!(!custom.prefs.secure_dns);
+    assert_eq!(custom.dns, payload);
+    let invalid = crate::dns::Settings {
+        custom: true,
+        nameserver: vec!["not a server".into()],
+        ..Default::default()
+    };
+    service.send(Message::DnsMode(true, invalid)).unwrap();
+    let rejected = next();
+    assert_eq!(rejected.dns, payload);
+    assert!(!rejected.prefs.secure_dns);
+    service.send(Message::Quit).unwrap();
+}
+#[test]
+fn mobile_dns_mode_rechecks_the_queue_and_preserves_state_after_failed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("files.json");
+    let (tx, rx) = mpsc::channel();
+    let service = start(
+        dir.path().into(),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        || {},
+    );
+    let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let form = next();
+    let before = form.dns.revision(form.prefs.secure_dns);
+    let edit = || Message::MobileDnsMode(before, !form.prefs.secure_dns, form.dns.clone());
+    service.send(edit()).unwrap();
+    let saved = next();
+    assert_eq!(saved.prefs.secure_dns, !form.prefs.secure_dns);
+    assert_eq!(saved.dns, form.dns);
+    let after = saved.dns.revision(saved.prefs.secure_dns);
+    assert_ne!(before, after);
+    let custom = crate::dns::Settings {
+        custom: true,
+        nameserver: vec!["192.0.2.53".into()],
+        ..Default::default()
+    };
+    service
+        .send(Message::MobileDnsMode(before, false, custom.clone()))
+        .unwrap();
+    let stale = next();
+    assert_eq!(stale.notice_success, Some(false));
+    assert_eq!(stale.prefs.secure_dns, saved.prefs.secure_dns);
+    assert_eq!(stale.dns, form.dns);
+    let previous = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    service
+        .send(Message::MobileDnsMode(after, false, custom.clone()))
+        .unwrap();
+    let failed = next();
+    assert!(failed.save_failed);
+    assert_eq!(failed.dns, saved.dns);
+    assert_eq!(failed.prefs.secure_dns, saved.prefs.secure_dns);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, previous).unwrap();
+    service
+        .send(Message::MobileDnsMode(after, false, custom.clone()))
+        .unwrap();
+    let retried = next();
+    assert!(!retried.save_failed && !retried.prefs.secure_dns);
+    assert_eq!(retried.dns, custom);
+    let restored = load_files(&path).0;
+    assert!(!restored.prefs.secure_dns);
+    assert_eq!(restored.dns, custom);
+    service.send(Message::Quit).unwrap();
+}
+#[test]
 fn bypass_list_is_validated_and_kept_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let launch = || {

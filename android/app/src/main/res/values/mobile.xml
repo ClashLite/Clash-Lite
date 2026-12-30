@@ -61,7 +61,7 @@
     <string name="mobile_hide_app">Configured</string>
     <string name="mobile_not_set">Unassigned</string>
     <string name="mobile_inherit">Use subscription</string>
-    <string name="mobile_dns_auto">Automatic</string>
+    <string name="mobile_dns_auto">Follow profile</string>
     <string name="mobile_reject">Reject</string>
     <string name="mobile_appsearch">App name or package</string>
     <string name="mobile_smart">Smart routing</string>
@@ -620,7 +620,6 @@
     <string name="document_redacted">Read only · Credentials hidden</string>
     <string name="document_unconfirmed">The saved file has changed. Your draft is still open.</string>
     <string name="secure_dns">Encrypted DNS</string>
-    <string name="secure_dns_overridden">Custom DNS takes priority. Disable it to use this option.</string>
     <string name="secure_dns_detail">Use Cloudflare DoH and DoT by default. Keep domain policies.</string>
     <string name="core_retry">Restart after a core failure</string>
     <string name="core_retry_detail">Retry up to 3 times while the service is alive. Reconnect VPN manually.</string>

@@ -27,7 +27,7 @@ fn mobile_dns() {
     serve(&remote, &yaml, 100);
     until("test source", |s| s["count"] == 1 && s["busy"] == false);
     let form = call(json!({"op":"dns"}));
-    let mut request = json!({"op":"preview_dns","revision":form["revision"],"custom":true,
+    let mut request = json!({"op":"preview_dns","revision":form["revision"],"custom":true,"secure":false,
         "nameserver":primary.address,"fallback":backup.address,"policy":format!("+.policy.test={}",split.address),
         "fake_ip":true,"fake_ip_filter":"+.direct.test, +.policy.test",
         "advanced":{"bootstrap":primary.address,"proxy":proxy.address,"direct":direct.address,
@@ -93,6 +93,33 @@ fn mobile_dns() {
     assert!(split.saw("edited.policy.test"));
     call(json!({"op":"stop_core"}));
     until("stopped", |s| s["phase"] == "idle");
+    let custom = call(json!({"op":"dns"}));
+    for (secure, label) in [(true, "encrypted"), (false, "follow")] {
+        let form = call(json!({"op":"dns"}));
+        let command = json!({"op":"save_dns","revision":form["revision"],"custom":false,
+            "secure":secure,"nameserver":"ignored draft","fallback":"","policy":"incomplete"});
+        call(command);
+        until(label, |s| {
+            s["custom_dns"] == false && s["secure_dns"] == secure
+        });
+        let now = call(json!({"op":"dns"}));
+        assert_ne!(now["revision"], form["revision"]);
+        for field in [
+            "advanced",
+            "nameserver",
+            "fallback",
+            "fake_ip_filter",
+            "policy",
+        ] {
+            assert_eq!(now[field], custom[field], "{field} after {label}");
+        }
+    }
+    request["revision"] = call(json!({"op":"dns"}))["revision"].clone();
+    call(request);
+    until("restored custom with preset off", |s| {
+        s["custom_dns"] == true && s["secure_dns"] == false
+    });
+    assert_eq!(call(json!({"op":"dns"})), custom);
     let saved: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("files.json")).unwrap()).unwrap();
     assert_eq!(

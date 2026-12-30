@@ -94,11 +94,34 @@ internal fun Reports(client: ServiceClient, report: () -> Unit, archive: () -> U
     }
 }
 
+internal data class LocalListener(val protocol: String, val port: Int) {
+    val address get() = "127.0.0.1:$port"
+}
+
+// Core reports the actual mixed, HTTP and SOCKS listeners, including any port
+// assigned after a collision. Never copy a configured port as an active one.
+internal fun Overview.activeListeners(): List<LocalListener> {
+    if (phase != "running") return emptyList()
+    if (listeners.isEmpty()) return listOfNotNull(port.takeIf { it in 1..65535 }?.let { LocalListener("", it) })
+    return listeners.split(" · ").mapNotNull { entry ->
+        val address = entry.substringAfterLast(' ')
+        val actual = address.substringAfter("127.0.0.1:", "").toIntOrNull() ?: return@mapNotNull null
+        if (actual !in 1..65535 || address != "127.0.0.1:$actual") return@mapNotNull null
+        LocalListener(entry.substringBeforeLast(' ', ""), actual)
+    }
+}
+
 @Composable
 internal fun PortControl(client: ServiceClient) {
+    val context = LocalContext.current
     val state = client.state
     val configured = state.savedPort.takeIf { it > 0 }?.toString().orEmpty()
-    val locked = state.portLocked || state.busy || !client.ready
+    val active = remember(client.ready, state.phase, state.port, state.listeners) {
+        if (client.ready) state.activeListeners() else emptyList()
+    }
+    val listener = active.firstOrNull()
+    var menu by remember(active, state.coreGeneration) { mutableStateOf(false) }
+    val locked = state.portLocked || state.phase == "running" || state.busy || !client.ready
     var editing by remember(locked) { mutableStateOf(false) }
     val inherited = tr(R.string.mobile_inherit)
     val title = tr(R.string.pref_port)
@@ -108,12 +131,36 @@ internal fun PortControl(client: ServiceClient) {
         if (previous != state.savedPort && !state.saveFailed) client.success(saved)
         previous = state.savedPort
     }
-    SettingRow(title, if (locked) tr(R.string.mobile_port_lock) else null) {
-        if (locked) {
-            val port = if (state.phase == "running") state.port.takeIf { it > 0 }?.toString()
-                else configured.takeIf { it.isNotEmpty() }
-            ValueTag(port ?: if (state.phase == "running") tr(R.string.mobile_missing_port) else inherited,
-                if (port == null) TagTone.Muted else TagTone.Accent)
+    val detail = when {
+        listener != null && state.savedPort > 0 && state.savedPort != listener.port ->
+            tr(R.string.dns_configured_port, configured)
+        listener != null -> listener.address
+        locked -> tr(R.string.mobile_port_lock)
+        else -> null
+    }
+    fun copy(target: LocalListener) {
+        if (client.ready && state.coreGeneration == client.state.coreGeneration &&
+            target in client.state.activeListeners()) {
+            copySensitiveText(context, client, target.address)
+        } else client.problem(context.getString(R.string.mobile_missing_port))
+    }
+    val open: (() -> Unit)? = if (listener == null) null else ({
+        if (active.size > 1) menu = true else copy(listener)
+    })
+    SettingRow(title, detail, open = open) {
+        if (listener != null) {
+            ValueTag(listener.port.toString(), TagTone.Accent, R.drawable.ic_copy)
+            LitePopupMenu(menu, { menu = false }) {
+                active.forEach { item ->
+                    LiteMenuOption("${item.protocol} ${item.address}", false) {
+                        menu = false
+                        copy(item)
+                    }
+                }
+            }
+        } else if (locked) {
+            ValueTag(if (state.phase == "running") tr(R.string.mobile_missing_port)
+                else configured.ifEmpty { inherited }, TagTone.Muted)
         } else LiteTool({ editing = true }) {
             Text(configured.ifEmpty { inherited })
             Glyph(R.drawable.ic_arrow_right_01, size = 15.dp)

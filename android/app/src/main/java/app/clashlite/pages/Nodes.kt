@@ -1,5 +1,6 @@
 package app.clashlite.pages
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -14,6 +15,7 @@ import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.core.content.edit
 import app.clashlite.R
 import app.clashlite.android.*
 import app.clashlite.ui.*
@@ -95,7 +97,9 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     var search by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
     val byGroup = remember(state.id) { mutableStateMapOf<String, GroupFilter>() }
-    var columns by rememberSaveable { mutableStateOf(true) }
+    val context = LocalContext.current
+    val appearance = remember(context) { context.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
+    var columns by remember(appearance) { mutableStateOf(appearance.getBoolean("nodeColumns", true)) }
     var group by remember(state.id, state.mode) { mutableStateOf("") }
     val ready = state.nodeEntryNotice(client.ready) == null
     var data by remember(state.id, state.mode, ready) { mutableStateOf<Members?>(null) }
@@ -107,7 +111,6 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     var pending by remember(state.id, state.mode, ready) { mutableStateOf<NodeChange?>(null) }
     var editor by remember { mutableStateOf(false) }
     var overlays by remember(state.id) { mutableStateOf<OverlayStart?>(null) }
-    val context = LocalContext.current
     val scroll = rememberLazyStaggeredGridState()
     val active = data
     fun closeSearch() { search = false; text = "" }
@@ -134,7 +137,10 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     PageHeader(Page.Nodes) {
         if (ready && active != null && active.groups.isNotEmpty()) {
             IconTool(if (columns) R.drawable.ic_list else R.drawable.ic_grid,
-                tr(if (columns) R.string.mobile_single else R.string.mobile_grid)) { columns = !columns }
+                tr(if (columns) R.string.mobile_single else R.string.mobile_grid)) {
+                columns = !columns
+                appearance.edit { putBoolean("nodeColumns", columns) }
+            }
             IconTool(R.drawable.ic_link_01, tr(R.string.overlay_nodes), enabled = !state.busy) {
                 overlays = OverlayStart(OverlaySection.Chain)
             }

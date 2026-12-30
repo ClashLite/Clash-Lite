@@ -22,4 +22,17 @@
     <string name="dns_preview_hint">Counts show entries in this draft. Preview sends no queries and makes no connection changes.</string>
     <string name="dns_tun">VPN tunnel preview</string>
     <string name="dns_tun_hint">Shows saved scope and core preferences. Android sets up routes. Preview does not request VPN permission.</string>
+    <string name="dns_configured_port">Configured port · %1$s</string>
+    <string name="dns_mode">DNS mode</string>
+    <string name="dns_follow_detail">Use the DNS settings from the active profile and routing rules.</string>
+    <string name="dns_policy_count">Entries · %1$d / %2$d</string>
+    <string name="dns_filter_default">Leave empty for built-in exclusions</string>
+    <string name="dns_built_in">Built-in exclusions</string>
+    <string name="dns_field_limit">%1$s · Maximum entries %2$d</string>
+    <string name="dns_field_invalid">Check entry %2$d in %1$s</string>
+    <string name="dns_pattern">Domain pattern</string>
+    <string name="dns_resolvers">DNS servers</string>
+    <string name="dns_edit_kind">Edit mode</string>
+    <string name="dns_single">Individual</string>
+    <string name="dns_batch">Bulk</string>
 </resources>

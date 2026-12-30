@@ -5,9 +5,10 @@ use serde_yaml::Value;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-const MAX_SERVERS: usize = 8;
-const MAX_POLICIES: usize = 64;
-pub(crate) const FAKE_IP_FILTER: [&str; 19] = [
+pub const MAX_SERVERS: usize = 8;
+pub const MAX_POLICIES: usize = 64;
+pub const SECURE_UPSTREAMS: [&str; 2] = ["https://1.1.1.1/dns-query", "tls://1.0.0.1:853"];
+pub const FAKE_IP_FILTER: [&str; 19] = [
     "*.lan",
     "*.local",
     "+.local",
@@ -51,6 +52,16 @@ pub struct Settings {
 pub const FAKE_IP_SUPPORTED: bool = true;
 
 impl Settings {
+    /// A dialog may outlive a backup restore or another queued edit. Include
+    /// the separate encrypted preset, even if custom settings currently win.
+    pub fn revision(&self, secure: bool) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        secure.hash(&mut hash);
+        serde_json::to_vec(self).unwrap_or_default().hash(&mut hash);
+        hash.finish() & i64::MAX as u64
+    }
+
     /// Common text editor used by the desktop form and Android IPC. An absent
     /// optional field belongs to an older client and must not erase stored rules.
     pub fn edited(

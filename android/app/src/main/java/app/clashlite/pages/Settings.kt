@@ -106,14 +106,9 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
                     }
                     SettingDivider()
                     SettingRow(tr(R.string.match_dns), open = { dns = true }) {
-                        ValueTag(tr(if (state.customDns) R.string.custom_dns else R.string.mobile_dns_auto),
-                            if (state.customDns) TagTone.Accent else TagTone.Muted, R.drawable.ic_arrow_right_01)
-                    }
-                    SettingDivider()
-                    Toggle(tr(R.string.secure_dns), state.secureDns && !state.customDns,
-                        tr(if (state.customDns) R.string.secure_dns_overridden else R.string.secure_dns_detail),
-                        enabled = editable && !state.customDns) {
-                        client.send("secure_dns", "enabled" to it)
+                        val mode = DnsMode.of(state.customDns, state.secureDns)
+                        ValueTag(tr(mode.label), if (mode == DnsMode.Follow) TagTone.Muted else TagTone.Accent,
+                            R.drawable.ic_arrow_right_01)
                     }
                     SettingDivider()
                     PortControl(client)

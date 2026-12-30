@@ -22,4 +22,17 @@
     <string name="dns_preview_hint">仅校验当前草稿。数字为配置条数，不会发起查询或更改连接。</string>
     <string name="dns_tun">VPN 隧道预览</string>
     <string name="dns_tun_hint">显示已保存的接管范围与内核偏好。实际路由由 Android 建立，打开预览不会申请 VPN 权限。</string>
+    <string name="dns_configured_port">配置端口 · %1$s</string>
+    <string name="dns_mode">DNS 模式</string>
+    <string name="dns_follow_detail">使用当前订阅和分流规则的 DNS 设置。</string>
+    <string name="dns_policy_count">%1$d / %2$d 条</string>
+    <string name="dns_filter_default">留空使用内置例外</string>
+    <string name="dns_built_in">内置例外</string>
+    <string name="dns_field_limit">%1$s 最多可填 %2$d 项</string>
+    <string name="dns_field_invalid">请检查%1$s的第 %2$d 项</string>
+    <string name="dns_pattern">域名匹配</string>
+    <string name="dns_resolvers">DNS 服务器</string>
+    <string name="dns_edit_kind">编辑方式</string>
+    <string name="dns_single">逐条</string>
+    <string name="dns_batch">批量</string>
 </resources>

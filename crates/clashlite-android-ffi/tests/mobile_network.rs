@@ -25,15 +25,20 @@ fn approve(action: &str, plan: &Value) -> Value {
 fn mobile_network() {
     let temp = tempfile::tempdir().unwrap();
     let (a, b, direct) = (listener(), listener(), listener());
-    let port = listener().local_addr().unwrap().port();
+    let hold = listener();
+    let port = hold.local_addr().unwrap().port();
     let _svc = LocalService::start(temp.path(), port);
     let stopped = until("initial", |s| s["phase"] == "idle" && s["count"] == 0);
     assert_eq!(stopped["can_repair"], false);
     assert_eq!(stopped["can_reset"], true);
+    assert_eq!(stopped["listeners"], "");
     rejected(json!({"op":"maintenance","action":"repair"}), "busy");
     session::VISIBLE.store(true, Ordering::Release);
     call(json!({"op":"open","page":"Files"}));
-    call(json!({"op":"import","text":config("Proxy", &a, &b)}));
+    let socks = listener().local_addr().unwrap().port();
+    drop(hold);
+    let yaml = format!("socks-port: {socks}\n{}", config("Proxy", &a, &b));
+    call(json!({"op":"import","text":yaml}));
     let imported = until("local profile", |s| {
         s["count"] == 1 && s["busy"] == false && s["can_repair"] == true
     });
@@ -93,6 +98,9 @@ fn mobile_network() {
     assert_eq!(running["secure_dns"], false);
     assert_eq!(running["can_reset"], false);
     assert_eq!(running["port"], port);
+    let listeners = running["listeners"].as_str().unwrap();
+    assert!(listeners.contains(&format!("127.0.0.1:{port}")));
+    assert!(listeners.contains(&format!("SOCKS 127.0.0.1:{socks}")));
     assert_eq!(call(json!({"op":"dns"}))["nameserver"], "");
     rejected(approve("repair", &start), "maintenance_stale");
     rejected(json!({"op":"maintenance","action":"reset"}), "busy");

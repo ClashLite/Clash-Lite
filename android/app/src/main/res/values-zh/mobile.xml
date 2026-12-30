@@ -59,7 +59,7 @@
     <string name="mobile_hide_app">已设置</string>
     <string name="mobile_not_set">未设置</string>
     <string name="mobile_inherit">跟随订阅</string>
-    <string name="mobile_dns_auto">自动</string>
+    <string name="mobile_dns_auto">跟随配置</string>
     <string name="mobile_reject">拦截</string>
     <string name="mobile_appsearch">应用名或包名</string>
     <string name="mobile_smart">智能分流</string>
@@ -611,7 +611,6 @@
     <string name="document_redacted">只读 · 已隐藏凭据</string>
     <string name="document_unconfirmed">保存后文件内容发生变化，草稿已保留</string>
     <string name="secure_dns">加密 DNS</string>
-    <string name="secure_dns_overridden">自定义 DNS 优先，关闭后恢复此选项</string>
     <string name="secure_dns_detail">默认上游使用 Cloudflare DoH 和 DoT，保留分域策略</string>
     <string name="core_retry">异常后重启内核</string>
     <string name="core_retry_detail">服务仍在时最多重试 3 次，VPN 需手动重连</string>

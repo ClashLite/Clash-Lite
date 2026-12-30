@@ -683,10 +683,8 @@ fn apply_profile_settings(
         v["tun"]["enable"] = false.into();
     } else if prefs.secure_dns {
         v["dns"]["enable"] = true.into();
-        v["dns"]["nameserver"] = Value::Sequence(vec![
-            "https://1.1.1.1/dns-query".into(),
-            "tls://1.0.0.1:853".into(),
-        ]);
+        v["dns"]["nameserver"] =
+            Value::Sequence(crate::dns::SECURE_UPSTREAMS.map(Into::into).into());
         v["tun"]["enable"] = false.into();
         v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
     }

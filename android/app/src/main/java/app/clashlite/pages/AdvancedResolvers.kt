@@ -127,11 +127,7 @@ internal fun TunnelPreview(client: ServiceClient, close: () -> Unit) {
         }
         SettingRow(tr(R.string.mobile_mtu)) { ValueTag(data.optInt("mtu").toString()) }
         SettingRow(tr(R.string.match_dns)) {
-            ValueTag(tr(when {
-                state.customDns -> R.string.custom_dns
-                state.secureDns -> R.string.secure_dns
-                else -> R.string.mobile_dns_auto
-            }))
+            ValueTag(tr(DnsMode.of(state.customDns, state.secureDns).label))
         }
         BooleanDetail(R.string.mobile_ip6, state.ipv6)
         BooleanDetail(R.string.net_sniffer, state.sniffer)
