@@ -206,7 +206,7 @@ pub fn primary(
         std::fs::remove_file(&path)?
     }
     let socket = UnixDatagram::bind(path)?;
-    std::thread::spawn(move || {
+    super::spawn_compact("primary-wake", 128 * 1024, move || {
         let _lock = lock;
         while socket.recv(&mut [0]).is_ok() {
             wake()

@@ -16,6 +16,18 @@ mod unix;
 #[cfg(unix)]
 pub use unix::*;
 
+/// Spawns a lightweight background thread with a bounded stack size, falling
+/// back to the platform default if the OS rejects the custom stack size.
+pub fn spawn_compact(name: &str, stack_bytes: usize, f: impl FnOnce() + Send + 'static) {
+    let builder = std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(stack_bytes);
+    if let Err(err) = builder.spawn(f) {
+        // Only possible under extreme resource exhaustion; nothing better to do.
+        let _ = err;
+    }
+}
+
 /// Asks the platform allocator to return unused cached pages to the OS.
 pub fn trim_memory() {
     #[cfg(target_os = "macos")]

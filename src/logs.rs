@@ -302,7 +302,7 @@ pub fn follow(
         secret: api.secret.clone(),
     };
     let api = api.clone();
-    std::thread::spawn(move || {
+    crate::platform::spawn_compact("core-log-follow", 256 * 1024, move || {
         let _ = run(&api, query, &stop, &*sink);
         alive.store(false, Ordering::Relaxed);
     });

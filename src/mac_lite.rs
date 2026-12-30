@@ -195,7 +195,7 @@ pub fn start_agent_server(dir: PathBuf, tx: Sender<Message>) {
         Err(_) => return,
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    std::thread::spawn(move || {
+    crate::platform::spawn_compact("agent-ipc-accept", 256 * 1024, move || {
         accept_in_threads(listener, move |stream| serve_connection(&dir, stream));
     });
 }
@@ -204,7 +204,7 @@ fn accept_in_threads(listener: UnixListener, handle: impl Fn(UnixStream) + Send 
     let handle = Arc::new(handle);
     for stream in listener.incoming().flatten() {
         let handle = Arc::clone(&handle);
-        std::thread::spawn(move || handle(stream));
+        crate::platform::spawn_compact("agent-ipc-read", 512 * 1024, move || handle(stream));
     }
 }
 
@@ -231,7 +231,7 @@ fn serve_connection(_dir: &Path, stream: UnixStream) {
     crate::session::poke();
 
     let write_stream = Arc::clone(&writer);
-    std::thread::spawn(move || {
+    crate::platform::spawn_compact("agent-ipc-write", 512 * 1024, move || {
         send_channels(&write_stream);
         remove_connection(id);
     });
