@@ -104,7 +104,8 @@ fn render_svg(
     tint: Option<[u8; 4]>,
 ) -> Option<RgbaBuffer> {
     let options = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_str(svg, &options).ok()?;
+    let resolvers = resvg::usvg::Resolvers::default();
+    let tree = resvg::usvg::Tree::from_str(svg, &options, &resolvers).ok()?;
     let size = tree.size();
     let (sw, sh) = (size.width(), size.height());
     if !(sw > 0.0 && sh > 0.0) {
