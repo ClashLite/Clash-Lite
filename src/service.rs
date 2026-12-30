@@ -459,6 +459,13 @@ enum DelayPoll {
     Done(Result<(), String>),
 }
 
+pub(crate) fn service_poll_interval(task_busy: bool) -> Duration {
+    // The core emits one traffic sample per second. Poll quickly only while a
+    // background task needs low-latency progress; when merely visible and idle,
+    // use the same 650 ms cadence as hidden idle to avoid 5 Hz wakeups.
+    Duration::from_millis(if task_busy { 200 } else { 650 })
+}
+
 fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Option<DelayPoll> {
     let task = slot.as_mut()?;
     if task.epoch != current_epoch {
@@ -1072,13 +1079,12 @@ pub(crate) fn serve(
                 })
             } else if let Some(c) = core.as_mut() {
                 // The core emits one sample per second. Commands wake the receiver immediately.
-                let busy = pending.is_some()
+                let task_busy = pending.is_some()
                     || tasks.fetching.is_some()
                     || tasks.providers.is_some()
                     || tasks.delay.is_some()
-                    || tasks.bandwidth.is_some()
-                    || crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
-                let interval = Duration::from_millis(if busy { 200 } else { 650 });
+                    || tasks.bandwidth.is_some();
+                let interval = service_poll_interval(task_busy);
                 let wait = updater
                     .wait()
                     .map_or(interval, |d| d.min(interval))
