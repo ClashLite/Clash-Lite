@@ -1988,3 +1988,9 @@ fn an_undo_that_cannot_read_the_card_back_deletes_nothing() {
     svc.send(Message::Quit).unwrap();
     wait.recv_timeout(Duration::from_secs(5)).unwrap();
 }
+
+#[test]
+fn hidden_log_follow_uses_warning_and_visible_uses_debug() {
+    assert_eq!(log_follow_level(true), crate::logs::Level::Debug);
+    assert_eq!(log_follow_level(false), crate::logs::Level::Warning);
+}

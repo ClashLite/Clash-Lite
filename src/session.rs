@@ -372,6 +372,8 @@ pub fn set_page(page: crate::preferences::Page) {
     }
 }
 
+const IDLE_CORE_LOG_LIMIT: usize = 64;
+
 impl State {
     fn release_ui_caches(&mut self) {
         PAUSED.store(false, Ordering::Relaxed);
@@ -383,13 +385,33 @@ impl State {
         self.route_targets = Arc::default();
         self.providers = None;
         self.providers_requested = false;
+        // Drop noisy Debug/Info core logs when no window is visible while
+        // keeping recent Warning/Error entries for Diagnostics (`Page::Test`).
+        let kept: std::collections::VecDeque<_> = self
+            .core_logs
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.level,
+                    crate::logs::Level::Error | crate::logs::Level::Warning
+                )
+            })
+            .take(IDLE_CORE_LOG_LIMIT)
+            .cloned()
+            .collect();
+        self.core_logs = if kept.is_empty() {
+            Arc::default()
+        } else {
+            Arc::new(kept)
+        };
     }
 }
 
 /// Drops UI-only snapshots once the window closes so idle/tray mode does not
-/// retain connection lists, parsed rules, or provider lists.
+/// retain connection lists, parsed rules, provider lists, or debug core logs.
 pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
+    crate::platform::trim_memory();
 }
 pub static INITIALIZED: AtomicBool = AtomicBool::new(false);
 pub fn take_toast() -> Option<String> {
@@ -1203,7 +1225,23 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
             "INFO".to_owned(),
             "kept".into(),
         )])),
-        core_logs: Arc::default(),
+        core_logs: Arc::new(std::collections::VecDeque::from([
+            crate::logs::Entry {
+                time: 3,
+                level: crate::logs::Level::Debug,
+                text: "debug noise".into(),
+            },
+            crate::logs::Entry {
+                time: 2,
+                level: crate::logs::Level::Warning,
+                text: "keep warning".into(),
+            },
+            crate::logs::Entry {
+                time: 1,
+                level: crate::logs::Level::Error,
+                text: "keep error".into(),
+            },
+        ])),
         quiet: 3,
         last: Some(std::time::Instant::now()),
         flows: Arc::new(vec![Arc::new(Flow {
@@ -1226,10 +1264,15 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
     assert!(s.route_targets.is_empty());
     assert!(s.providers.is_none());
     assert!(!s.providers_requested);
-    // Tray menu and recent events stay intact.
+    // Tray menu, recent events, and warning/error core logs stay intact.
     assert_eq!(s.status.yaml, "demo.yaml");
     assert!(s.groups.is_some());
     assert_eq!(s.events.len(), 1);
+    assert_eq!(s.core_logs.len(), 2);
+    assert!(s.core_logs.iter().all(|e| matches!(
+        e.level,
+        crate::logs::Level::Warning | crate::logs::Level::Error
+    )));
 }
 
 #[test]
@@ -1515,6 +1558,9 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
         state.release_ui_caches();
     }
     drop(state);
+    if !visible {
+        crate::platform::trim_memory();
+    }
     // Flows and logs are dropped on page switch, so re-entering them must
     // resync. Rules remain cached until the window closes, so only real
     // content changes bump CH_RULES.

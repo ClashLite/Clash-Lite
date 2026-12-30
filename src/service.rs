@@ -466,6 +466,17 @@ pub(crate) fn service_poll_interval(task_busy: bool) -> Duration {
     Duration::from_millis(if task_busy { 200 } else { 650 })
 }
 
+/// While a window is open, follow Debug logs for the Logs page; while hidden
+/// in tray mode, follow Warning+ so routine DNS/TCP chatter does not churn
+/// heap memory while Diagnostics still captures recent warnings and errors.
+pub(crate) fn log_follow_level(visible: bool) -> crate::logs::Level {
+    if visible {
+        crate::logs::Level::Debug
+    } else {
+        crate::logs::Level::Warning
+    }
+}
+
 fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Option<DelayPoll> {
     let task = slot.as_mut()?;
     if task.epoch != current_epoch {
@@ -686,7 +697,9 @@ pub(crate) fn serve(
         let mut log_retry = std::time::Instant::now();
         let mut revive = revive::Revive::default();
         loop {
-            let level = crate::logs::Level::Debug;
+            let level = log_follow_level(
+                crate::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed),
+            );
             let desired = core.as_ref();
             let restart = match (desired, &log_follow) {
                 (None, None) => false,

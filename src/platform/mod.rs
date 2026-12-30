@@ -15,6 +15,20 @@ pub use windows::*;
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+
+/// Asks the platform allocator to return unused cached pages to the OS.
+pub fn trim_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: NULL relieves all malloc zones; goal 0 purges as much as possible.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+}
 fn spawn_error(error: std::io::Error, fallback: &'static str) -> &'static str {
     if error.kind() == std::io::ErrorKind::PermissionDenied {
         crate::i18n::t().core.permission
