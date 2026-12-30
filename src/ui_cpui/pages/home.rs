@@ -412,6 +412,39 @@ fn wake(app: &CpuiApp) {
     }
 }
 
+/// Preview-only: seed the IP result (and its sync key) so the offline
+/// preview renders the same synthetic IP card as the NSH preview, whose
+/// fetch closure returns fixed data. Key format must mirror `sync_ip`.
+#[cfg(feature = "ui-preview")]
+pub fn seed_preview_ip(s: &Status) {
+    use clashlite::ipinfo::Route;
+    let key = Route::current(s).map(|route| match route {
+        Route::Local => format!("local|{:?}|{:?}", s.phase, s.network),
+        Route::Proxy(port) => format!(
+            "{port}|{:?}|{}|{}|{:?}|{:?}",
+            s.network,
+            s.started_at,
+            s.yaml,
+            s.mode,
+            clashlite::session::groups()
+                .and_then(|g| exit_node(&g, s.mode))
+                .map(|(_, node)| node)
+        ),
+    });
+    with_home(|state| {
+        state.ip_key = key;
+        state.ip_retried = true;
+        state.ip_result = Some(Ok(clashlite::ipinfo::IpInfo {
+            ip: "203.0.113.4".parse().expect("static ip"),
+            city: "Shanghai".to_owned(),
+            country: "CN".to_owned(),
+            hosting: None,
+            mobile: false,
+            risk: None,
+        }));
+    });
+}
+
 /// Keeps the IP lookup keyed to the current route (NSH `sync_ip`): a key
 /// change drops the old result and starts a fresh lookup for the new route.
 fn sync_ip(app: &CpuiApp, s: &Status) -> Option<clashlite::ipinfo::Route> {
@@ -544,19 +577,17 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let s: Arc<Status> = app.status.clone();
     let dashboard = with_home(|state| state.dashboard_draft).unwrap_or(s.prefs.dashboard);
     let strings = clashlite::i18n::t();
-    let running = s.phase == Phase::Running;
 
-    // Header row: page title, card-editor toggle, start/stop primary action.
+    // Header row: page title + card-editor toggle (NSH has no start/stop here).
     ui.container(Style::row().w(Sizing::FILL).items_center().gap(8.0))
         .children(|ui| {
             ui.heading(strings.pages.home.to_owned());
             ui.spacer();
             let editor_open = with_home(|state| state.editor_open);
             if ui
-                .button(strings.dashboard.customize.to_owned())
+                .button(strings.shell.edit_cards.to_owned())
                 .ghost()
-                .small()
-                .aria_label(strings.dashboard.customize.to_owned())
+                .aria_label(strings.shell.edit_cards.to_owned())
                 .clicked()
             {
                 with_home(|state| {
@@ -568,13 +599,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     };
                 });
                 let _ = editor_open;
-            }
-            if running {
-                if c::danger_action(ui, strings.common.stop, true) {
-                    clashlite::session::send(Message::Run(Action::Stop));
-                }
-            } else if c::primary_action(ui, strings.common.start, commands::can_start(&s)) {
-                clashlite::session::send(Message::Run(Action::Start));
             }
         });
 
@@ -859,25 +883,52 @@ fn hero(
                         }
                     });
                     match &active_node {
-                        Some((node_name, flag, delay)) => {
+                        Some((node_name, _flag, delay)) => {
                             let display = without_flag(node_name).to_owned();
                             let node_testing = s.delay_node.as_deref() == Some(node_name.as_str());
                             let can_test = running && !s.testing();
+                            ui.container(Style::row().items_center().gap(8.0))
+                                .children(|ui| {
+                                    ui.text(display.clone())
+                                        .text_size(tokens::TEXT_PAGE)
+                                        .text_color(pal.ink)
+                                        .font_bold();
+                                    if let Some(bitmap) = app.assets.bitmap(
+                                        "chevron-down",
+                                        include_str!("../../../assets/ui/chevron-down.svg"),
+                                        32,
+                                        Some(pal.muted),
+                                    ) {
+                                        ui.image(&bitmap).size(16.0, 16.0).alt(display.clone());
+                                    }
+                                    let mut clicked = false;
+                                    ui.container(Style::default().absolute().inset(0.0))
+                                        .children(|ui| {
+                                            clicked = ui
+                                                .button("")
+                                                .ghost()
+                                                .w(Sizing::FILL)
+                                                .aria_label(display.clone())
+                                                .clicked();
+                                        });
+                                    if clicked {
+                                        app.navigate(Page::Proxy);
+                                    }
+                                });
                             ui.row().gap(8.0).items_center().children(|ui| {
-                                if let Some(flag) = flag {
-                                    ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
+                                delay_control(
+                                    ui,
+                                    app,
+                                    pal,
+                                    node_name,
+                                    *delay,
+                                    node_testing,
+                                    can_test,
+                                );
+                                if ui.window_size().0 >= 940.0 {
+                                    ui.container(Style::column().w(1.0).h(12.0).bg(pal.edge))
+                                        .children(|_| {});
                                 }
-                                if ui
-                                    .button(display.clone())
-                                    .ghost()
-                                    .aria_label(display.clone())
-                                    .clicked()
-                                {
-                                    app.navigate(Page::Proxy);
-                                }
-                            });
-                            ui.row().gap(8.0).items_center().children(|ui| {
-                                delay_control(ui, pal, node_name, *delay, node_testing, can_test);
                                 port_control(ui, pal, app, s.http_port);
                             });
                         }
@@ -924,11 +975,16 @@ fn hero(
         for (key, glyph, label, active) in [
             (
                 "system",
-                "🌐",
+                include_str!("../../../assets/ui/link.svg"),
                 strings.common.system_proxy,
                 s.network.system(),
             ),
-            ("tun", "◎", strings.common.tun_mode, s.network.tun()),
+            (
+                "tun",
+                include_str!("../../../assets/ui/route.svg"),
+                strings.common.tun_mode,
+                s.network.tun(),
+            ),
         ] {
             if key == "tun" && !clashlite::network::tun_supported() {
                 continue;
@@ -962,6 +1018,7 @@ fn hero(
             let mut on = active;
             if proxy_switch(
                 ui,
+                app,
                 pal,
                 dashboard.proxy_switch_style,
                 glyph,
@@ -977,7 +1034,7 @@ fn hero(
             }
         }
         ui.spacer();
-        mode_bar(ui, s, running);
+        mode_bar(ui, pal, s, running);
     });
 
     if s.restart_exhausted {
@@ -997,6 +1054,23 @@ fn hero(
     }
 }
 
+fn region_label(code: &str) -> Option<&'static str> {
+    // Region names matching the shared region data (data, not UI copy).
+    Some(match code {
+        "CN" => "中国",     // l10n: data
+        "HK" => "中国香港", // l10n: data
+        "TW" => "台湾",     // l10n: data
+        "JP" => "日本",     // l10n: data
+        "KR" => "韩国",     // l10n: data
+        "SG" => "新加坡",   // l10n: data
+        "MY" => "马来西亚", // l10n: data
+        "TH" => "泰国",     // l10n: data
+        "US" => "美国",     // l10n: data
+        "GB" => "英国",     // l10n: data
+        _ => return None,
+    })
+}
+
 fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
     let pin = pin_code.and_then(|code| {
         HUBS.iter()
@@ -1005,59 +1079,54 @@ fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
     });
     let dot = pal.muted.alpha(0.55);
     let accent = pal.accent;
-    ui.canvas(168.0, 84.0).paint(move |p| {
-        let (w, h) = p.size();
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        let step_x = w / WORLD_W as f32;
-        let step_y = h / WORLD_H as f32;
-        for (row, line) in WORLD_MASK.iter().enumerate() {
-            for (col, ch) in line.chars().enumerate() {
-                if ch != '#' {
-                    continue;
-                }
-                let cx = (col as f32 + 0.5) * step_x;
-                let cy = (row as f32 + 0.5) * step_y;
-                let r = step_x.min(step_y) * 0.32;
-                p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, dot);
+    ui.column().gap(2.0).items_center().children(|ui| {
+        ui.canvas(168.0, 84.0).paint(move |p| {
+            let (w, h) = p.size();
+            if w <= 0.0 || h <= 0.0 {
+                return;
             }
-        }
-        if let Some((lon, lat)) = pin {
-            let x = (lon + 180.0) / 360.0 * w;
-            let y = (80.0 - lat) / 140.0 * h;
-            p.rounded(
-                Rect::new(x - 5.0, y - 5.0, 10.0, 10.0),
-                5.0,
-                accent.alpha(0.28),
-            );
-            p.rounded(Rect::new(x - 2.6, y - 2.6, 5.2, 5.2), 2.6, accent);
+            let step_x = w / WORLD_W as f32;
+            let step_y = h / WORLD_H as f32;
+            for (row, line) in WORLD_MASK.iter().enumerate() {
+                for (col, ch) in line.chars().enumerate() {
+                    if ch != '#' {
+                        continue;
+                    }
+                    let cx = (col as f32 + 0.5) * step_x;
+                    let cy = (row as f32 + 0.5) * step_y;
+                    let r = step_x.min(step_y) * 0.32;
+                    p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, dot);
+                }
+            }
+            if let Some((lon, lat)) = pin {
+                let x = (lon + 180.0) / 360.0 * w;
+                let y = (80.0 - lat) / 140.0 * h;
+                p.rounded(
+                    Rect::new(x - 5.0, y - 5.0, 10.0, 10.0),
+                    5.0,
+                    accent.alpha(0.28),
+                );
+                p.rounded(Rect::new(x - 2.6, y - 2.6, 5.2, 5.2), 2.6, accent);
+            }
+        });
+        if let Some(code) = pin_code
+            && let Some(name) = region_label(code)
+        {
+            ui.text(name.to_owned())
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(pal.muted);
         }
     });
 }
 
-fn mode_bar(ui: &mut Ui<'_>, s: &Status, running: bool) {
+fn mode_bar(ui: &mut Ui<'_>, pal: &Palette, s: &Status, running: bool) {
     use clashlite::proxy::ProxyMode;
     let mut idx = ProxyMode::ALL
         .iter()
         .position(|m| *m == s.mode)
         .unwrap_or(0);
-    let changed = ui
-        .segmented(&mut idx)
-        .large()
-        .aria_label(clashlite::i18n::t().mode.title.to_owned())
-        .children(|group| {
-            for (i, m) in ProxyMode::ALL.into_iter().enumerate() {
-                group.item(i, m.label()).disabled(!running);
-            }
-        });
-    if changed
-        && idx
-            != ProxyMode::ALL
-                .iter()
-                .position(|m| *m == s.mode)
-                .unwrap_or(0)
-    {
+    let items: Vec<&str> = ProxyMode::ALL.iter().map(|m| m.label()).collect();
+    if c::segmented_bar(ui, pal, clashlite::i18n::t().mode.title, &mut idx, &items) && running {
         clashlite::session::send(Message::Proxy(clashlite::proxy::Request::Mode(
             ProxyMode::ALL[idx],
         )));
@@ -1066,6 +1135,7 @@ fn mode_bar(ui: &mut Ui<'_>, s: &Status, running: bool) {
 
 fn delay_control(
     ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
     pal: &Palette,
     node_name: &str,
     delay: Option<u64>,
@@ -1090,38 +1160,97 @@ fn delay_control(
     } else {
         h.click_test_delay
     };
-    let text = format!("⚡ {label}");
-    if ui
-        .button(text)
-        .ghost()
-        .small()
-        .disabled(!enabled)
-        .aria_label(tip.to_owned())
-        .tooltip(tip.to_owned())
-        .clicked()
-    {
+    let probe = |ui: &mut Ui<'_>| {
         clashlite::session::send(Message::Proxy(clashlite::proxy::Request::NodeDelay(
             node_name.to_owned(),
         )));
-    }
-    let _ = color;
+        let _ = ui;
+    };
+    ui.container(Style::row().items_center().gap(6.0))
+        .children(|ui| {
+            if let Some(bitmap) = app.assets.bitmap(
+                "zap",
+                include_str!("../../../assets/ui/zap.svg"),
+                32,
+                Some(color),
+            ) {
+                ui.image(&bitmap).size(15.0, 15.0).alt(tip.to_owned());
+            }
+            ui.text(label)
+                .text_size(tokens::TEXT_SMALL)
+                .text_color(color)
+                .font_medium();
+            let mut clicked = false;
+            ui.container(Style::default().absolute().inset(0.0))
+                .children(|ui| {
+                    clicked = ui
+                        .button("")
+                        .ghost()
+                        .w(Sizing::FILL)
+                        .disabled(!enabled)
+                        .aria_label(tip.to_owned())
+                        .tooltip(tip.to_owned())
+                        .clicked();
+                });
+            if clicked {
+                probe(ui);
+            }
+            if let Some(bitmap) = app.assets.bitmap(
+                "refresh",
+                include_str!("../../../assets/ui/refresh.svg"),
+                32,
+                Some(pal.muted),
+            ) {
+                if ui
+                    .button(tip.to_owned())
+                    .ghost()
+                    .small()
+                    .icon(&bitmap)
+                    .icon_only()
+                    .disabled(!enabled)
+                    .aria_label(tip.to_owned())
+                    .tooltip(tip.to_owned())
+                    .clicked()
+                {
+                    probe(ui);
+                }
+            }
+        });
 }
 
 fn port_control(ui: &mut Ui<'_>, pal: &Palette, app: &mut CpuiApp, port: Option<u16>) {
     let h = &clashlite::i18n::t().home;
     match port {
         Some(p) => {
-            if ui
-                .button(format!("{} {p} ⧉", h.proxy_port))
-                .ghost()
-                .small()
-                .aria_label(h.copy_port.to_owned())
-                .tooltip(h.copy_port.to_owned())
-                .clicked()
-            {
-                ui.copy_text(p.to_string());
-                app.notify(ToastLevel::Info, h.port_copied(p));
-            }
+            ui.row().gap(6.0).items_center().children(|ui| {
+                ui.text(h.proxy_port.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.muted);
+                ui.text(p.to_string())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.ink)
+                    .font_medium();
+                if let Some(bitmap) = app.assets.bitmap(
+                    "copy",
+                    include_str!("../../../assets/ui/copy.svg"),
+                    32,
+                    Some(pal.muted),
+                ) {
+                    if ui
+                        .button(h.copy_port.to_owned())
+                        .ghost()
+                        .small()
+                        .icon(&bitmap)
+                        .icon_only()
+                        .aria_label(h.copy_port.to_owned())
+                        .tooltip(h.copy_port.to_owned())
+                        .clicked()
+                    {
+                        ui.copy_text(p.to_string());
+                        app.notify(ToastLevel::Info, h.port_copied(p));
+                    }
+                }
+            });
         }
         None => {
             ui.text(format!("{} —", h.proxy_port))
@@ -1135,119 +1264,139 @@ fn port_control(ui: &mut Ui<'_>, pal: &Palette, app: &mut CpuiApp, port: Option<
 #[allow(clippy::too_many_arguments)]
 fn proxy_switch(
     ui: &mut Ui<'_>,
+    app: &mut CpuiApp,
     pal: &Palette,
     style: ProxySwitchStyle,
-    glyph: &str,
+    svg: &str,
     label: &str,
     detail: &str,
     note: Option<&str>,
     on: &mut bool,
     enabled: bool,
 ) -> bool {
-    let strings = clashlite::i18n::t();
+    // Mirrors the NSH `proxy_switch` arms (components.rs).
+    let icon_color = if *on { pal.accent } else { pal.muted };
+    let key = if label == clashlite::i18n::t().common.tun_mode {
+        "route"
+    } else {
+        "link"
+    };
+    let icon = app.assets.bitmap(key, svg, 36, Some(icon_color));
+    let mut changed = false;
+    let overlay = |ui: &mut Ui<'_>, changed: &mut bool, on: &mut bool| {
+        let mut clicked = false;
+        ui.container(Style::default().absolute().inset(0.0))
+            .children(|ui| {
+                clicked = ui
+                    .button("")
+                    .ghost()
+                    .w(Sizing::FILL)
+                    .disabled(!enabled)
+                    .aria_label(label.to_owned())
+                    .clicked();
+            });
+        if clicked {
+            *on = !*on;
+            *changed = true;
+        }
+    };
     match style {
         ProxySwitchStyle::Standard => {
-            let mut changed = false;
             ui.container(
                 Style::row()
-                    .min_w(180.0)
-                    .min_h(44.0)
+                    .min_h(36.0)
+                    .px(10.0)
+                    .py(6.0)
                     .gap(12.0)
                     .items_center()
-                    .justify_between(),
+                    .justify_between()
+                    .rounded(tokens::CONTROL_RADIUS),
             )
             .children(|ui| {
-                ui.column().gap(2.0).children(|ui| {
+                ui.column().gap(1.0).children(|ui| {
                     ui.text(label.to_owned())
                         .text_size(tokens::TEXT_BODY)
+                        .font_semibold()
                         .text_color(pal.ink);
-                    ui.text(detail.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
                     if let Some(note) = note {
                         ui.text(note.to_owned())
                             .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
+                            .text_color(pal.muted);
                     }
                 });
-                changed = c::switch(ui, pal, "", on, enabled);
+                changed = c::switch(ui, pal, label, on, enabled);
             });
             changed
         }
         ProxySwitchStyle::Compact => {
-            let mut changed = false;
             ui.container(
-                Style::row()
-                    .gap(8.0)
+                Style::column()
+                    .min_h(46.0)
+                    .py(6.0)
+                    .px(12.0)
+                    .gap(2.0)
                     .items_center()
+                    .justify_center()
                     .rounded(tokens::CONTROL_RADIUS)
-                    .bg(pal.control)
-                    .border(1.0, pal.edge)
-                    .px(10.0)
-                    .min_h(36.0),
+                    .border(1.0, if *on { pal.selected_edge } else { pal.edge })
+                    .bg(if *on {
+                        pal.selected_fill
+                    } else {
+                        pal.surface_alt
+                    }),
             )
             .children(|ui| {
-                ui.text(glyph.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(if *on { pal.accent } else { pal.muted });
-                ui.text(label.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink);
+                ui.row().gap(8.0).items_center().children(|ui| {
+                    if let Some(bitmap) = &icon {
+                        ui.image(bitmap).size(16.0, 16.0).alt(label.to_owned());
+                    }
+                    ui.text(label.to_owned())
+                        .text_size(tokens::TEXT_BODY)
+                        .font_semibold()
+                        .text_color(if *on { pal.accent } else { pal.ink });
+                    ui.container(Style::row().w(14.0).items_center())
+                        .children(|ui| {
+                            if *on {
+                                ui.text("✓".to_owned())
+                                    .text_size(tokens::TEXT_SMALL)
+                                    .text_color(pal.accent)
+                                    .font_bold();
+                            }
+                        });
+                });
                 if let Some(note) = note {
                     ui.text(note.to_owned())
                         .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.warn);
+                        .text_color(icon_color);
                 }
-                if *on {
-                    ui.text("✓".to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .font_semibold()
-                        .text_color(pal.accent);
-                }
-                changed = c::switch(ui, pal, "", on, enabled);
+                overlay(ui, &mut changed, on);
             });
             changed
         }
         ProxySwitchStyle::Detailed => {
-            let mut changed = false;
             ui.container(
                 Style::row()
-                    .min_w(200.0)
                     .min_h(44.0)
-                    .gap(10.0)
-                    .items_center(),
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(12.0)
+                    .items_center()
+                    .rounded(tokens::CONTROL_RADIUS),
             )
             .children(|ui| {
-                ui.text(glyph.to_owned())
-                    .text_size(tokens::TEXT_PAGE)
-                    .text_color(if *on { pal.accent } else { pal.muted });
-                ui.column().gap(2.0).children(|ui| {
+                if let Some(bitmap) = &icon {
+                    ui.image(bitmap).size(18.0, 18.0).alt(label.to_owned());
+                }
+                ui.column().gap(1.0).children(|ui| {
                     ui.text(label.to_owned())
                         .text_size(tokens::TEXT_BODY)
                         .font_semibold()
                         .text_color(pal.ink);
                     ui.text(detail.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                    if let Some(note) = note {
-                        ui.text(note.to_owned())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
-                    }
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(icon_color);
                 });
-                ui.spacer();
-                ui.text(
-                    if *on {
-                        strings.common.on
-                    } else {
-                        strings.common.off
-                    }
-                    .to_owned(),
-                )
-                .text_size(tokens::TEXT_SMALL)
-                .font_semibold()
-                .text_color(if *on { pal.accent } else { pal.muted });
-                changed = c::switch(ui, pal, "", on, enabled);
+                overlay(ui, &mut changed, on);
             });
             changed
         }
@@ -1368,23 +1517,27 @@ fn traffic_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
         return;
     }
     let secs = with_home(|state| state.window_secs);
-    ui.row().gap(12.0).items_center().children(|ui| {
-        if ui
-            .button(d.traffic.to_owned())
-            .ghost()
-            .aria_label(d.traffic.to_owned())
-            .clicked()
-        {
-            with_home(|state| state.history = true);
-        }
-        ui.spacer();
-        let mut idx = if secs >= 300 { 1 } else { 0 };
-        if c::segmented_bar(ui, pal, d.traffic, &mut idx, &[d.window_1m, d.window_5m]) {
-            with_home(|state| {
-                state.window_secs = if idx == 1 { 300 } else { 60 };
-            });
-        }
-    });
+    ui.row()
+        .w(Sizing::FILL)
+        .gap(12.0)
+        .items_center()
+        .children(|ui| {
+            if ui
+                .button(d.traffic.to_owned())
+                .ghost()
+                .aria_label(d.traffic.to_owned())
+                .clicked()
+            {
+                with_home(|state| state.history = true);
+            }
+            ui.spacer();
+            let mut idx = if secs >= 300 { 1 } else { 0 };
+            if c::segmented_bar(ui, pal, d.traffic, &mut idx, &[d.window_1m, d.window_5m]) {
+                with_home(|state| {
+                    state.window_secs = if idx == 1 { 300 } else { 60 };
+                });
+            }
+        });
 
     let samples: Vec<(u64, u64)> = s.samples.iter().copied().collect();
     let rate = s.rate;
@@ -1413,7 +1566,7 @@ fn traffic_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
         ui.container(Style::column().fill().gap(8.0))
             .children(|ui| {
                 traffic_chart(ui, pal, &samples, secs);
-                ui.row().justify_between().children(|ui| {
+                ui.row().w(Sizing::FILL).justify_between().children(|ui| {
                     for label in [d.ago(secs), d.ago(secs / 2), d.now.to_owned()] {
                         ui.text(label)
                             .text_size(tokens::TEXT_CAPTION)
@@ -1428,6 +1581,7 @@ fn traffic_card(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status) {
     let summary = &s.traffic;
     let known = summary.is_computed();
     ui.row()
+        .w(Sizing::FILL)
         .gap(12.0)
         .items_center()
         .justify_between()
@@ -2334,13 +2488,17 @@ mod tests {
         // Mode capsule (large segmented): clicking Direct selects it.
         harness.click(Role::RadioButton, strings.mode.direct);
         harness.frame();
-        // System proxy + TUN switches render in the hero.
-        assert!(harness.all(Role::Switch).len() >= 2);
-        let first_switch = harness.all(Role::Switch)[0].center();
-        harness.click_at(first_switch);
+        // System proxy + TUN tiles render in the hero (compact style tiles
+        // are whole-button targets named by their labels).
+        assert!(
+            harness
+                .find(Role::Button, strings.common.system_proxy)
+                .is_some()
+        );
+        harness.click(Role::Button, strings.common.system_proxy);
         harness.frame();
         // Edit-cards toggle opens the editor with the three switch styles.
-        harness.click(Role::Button, strings.dashboard.customize);
+        harness.click(Role::Button, strings.shell.edit_cards);
         assert!(
             harness
                 .find(Role::Label, strings.dashboard.proxy_switch_style)
@@ -2368,7 +2526,7 @@ mod tests {
                 .find(Role::Button, strings.dashboard.traffic)
                 .is_some()
         );
-        harness.click(Role::Button, strings.dashboard.customize);
+        harness.click(Role::Button, strings.shell.edit_cards);
         // First switch in the editor card toggles the traffic card off; the
         // local draft hides it immediately.
         assert!(harness.all(Role::Switch).len() >= 5);

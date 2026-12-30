@@ -228,9 +228,10 @@ pub fn run() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     fixture(dir.path(), &options)?;
     let status = clashlite::session::status();
-    let mut app = CpuiApp::for_test_with_status(status);
+    let mut app = CpuiApp::for_test_with_status(status.clone());
     app.page = options.page;
     app.settings_tab = options.settings_tab;
+    crate::ui_cpui::pages::home::seed_preview_ip(&status);
 
     let (light, dark_theme) = theme::build_themes(None);
     let active = if options.dark { dark_theme } else { light };
