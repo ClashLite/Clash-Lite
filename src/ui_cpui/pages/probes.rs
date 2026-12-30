@@ -1206,6 +1206,7 @@ mod tests {
         );
         assert!(h.find(Role::Label, "GitHub").is_some());
         // Diagnosis run button lives inside the collapsed tool row.
+        h.resize(1200, 1100);
         h.click(Role::Button, p.diagnose_row_title);
         assert!(
             h.find(Role::Button, clashlite::i18n::t().diagnose.run)
