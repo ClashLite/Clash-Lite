@@ -424,6 +424,60 @@ fn hover_screenshots_when_requested() {
 }
 
 #[test]
+fn about_link_hover_repaints_in_dark_mode() {
+    let s = clashlite::i18n::t();
+    let mut harness = Harness::with(
+        cpui_test::Setup::new().theme(cpui::Theme::dark()),
+        CpuiApp::for_test(),
+    );
+    harness.resize(1200, 1400);
+    harness.click(Role::Button, s.pages.settings);
+    harness.click(Role::RadioButton, s.settings.tab_about);
+    assert_hover_repaints(&mut harness, Role::Button, s.settings.about.website);
+}
+
+#[test]
+fn dns_modals_seed_from_drafts_and_stay_compact() {
+    let mut harness = harness();
+    harness.resize(1100, 720);
+    let s = clashlite::i18n::t();
+    // Direct opens (as in `--preview --state …`) without the row-click
+    // seeding must still populate both modals from the drafts.
+    harness.app.drafts.dns_policy_text =
+        "+.corp.example=192.0.2.1\ngeosite:cn=223.5.5.5, 119.29.29.29".into();
+    harness.app.drafts.open_dialog("dns-policy");
+    harness.frame();
+    assert!(
+        harness.find(Role::Label, "2 / 64").is_some(),
+        "structured policy modal shows both seeded rows"
+    );
+    // Compact framing: the footer sits well above the window bottom
+    // instead of stretching to ~95% of the window height.
+    let heading = harness.get(Role::Label, "2 / 64").rect();
+    let complete = harness
+        .get(Role::Button, s.settings.dns.policy_complete)
+        .rect();
+    assert!(
+        complete.y - heading.y < 500.0,
+        "policy modal wraps its content ({}px from counter to footer)",
+        complete.y - heading.y
+    );
+    // Batch mode keeps the seeded lines.
+    harness.click(Role::Button, s.settings.dns.policy_batch);
+    harness.frame();
+    assert!(harness.find(Role::Label, "2 / 64").is_some());
+    harness.app.drafts.close_dialog();
+    harness.frame();
+    // Filter modal falls back to the 19 built-in domains when unseeded.
+    harness.app.drafts.open_dialog("dns-filter");
+    harness.frame();
+    assert!(
+        harness.find(Role::Label, "19 / 64").is_some(),
+        "filter modal shows the built-in list count"
+    );
+}
+
+#[test]
 fn settings_dns_dialogs_open_and_escape_closes() {
     let mut harness = harness();
     harness.resize(1200, 1400);

@@ -535,17 +535,19 @@ pub fn b4_nav(ui: &mut Ui<'_>, pal: &Palette, label: &str, meta: Option<&str>) -
         pal,
     )
     .children(|ui| {
+        ui.text(label.to_owned()).text_size(tokens::TEXT_BODY);
+        // Value sits right-aligned next to the single trailing chevron
+        // (NSH `justify_between` rows), never clustered beside the title.
         ui.row().gap(8.0).items_center().children(|ui| {
-            ui.text(label.to_owned()).text_size(tokens::TEXT_BODY);
             if let Some(meta) = meta {
                 ui.text(meta.to_owned())
                     .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.muted);
             }
+            ui.text("›".to_owned())
+                .text_size(tokens::TEXT_BODY)
+                .text_color(pal.muted);
         });
-        ui.text("›".to_owned())
-            .text_size(tokens::TEXT_BODY)
-            .text_color(pal.muted);
         clicked = overlay_click(ui, label, true);
     });
     clicked
@@ -642,9 +644,14 @@ pub fn overlay_panel(
                     .border(1.0, pal.edge),
             )
             .children(|ui| {
-                ui.scroll().w(Sizing::FILL).h(max_h - 40.0).children(|ui| {
-                    ui.column().w(Sizing::FILL).gap(16.0).children(content);
-                });
+                // `max_h`, not a fixed height: the panel wraps its content
+                // compactly and only scrolls when content exceeds the cap.
+                ui.scroll()
+                    .w(Sizing::FILL)
+                    .max_h(max_h - 40.0)
+                    .children(|ui| {
+                        ui.column().w(Sizing::FILL).gap(16.0).children(content);
+                    });
             });
         });
 }

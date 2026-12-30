@@ -273,11 +273,18 @@ pub fn run() -> Result<(), String> {
                 "223.5.5.5\n119.29.29.29\nhttps://dns.example/dns-query".into();
         }
         "policy-structured" | "policy-batch" | "policy-error" => {
-            app.drafts.dns_policy_text = if options.state == "policy-error" {
+            // The modal edits its own `settings:policy_modal_text` store;
+            // seeding only `dns_policy_text` left it empty (NSH seeds its
+            // policy rows here).
+            let text = if options.state == "policy-error" {
                 "+.corp.example=192.0.2.1\nbad entry here".into()
             } else {
                 "+.corp.example=192.0.2.1\ngeosite:cn=223.5.5.5, 119.29.29.29".into()
             };
+            app.drafts.dns_policy_text.clone_from(&text);
+            app.drafts
+                .shortcut_texts
+                .insert("settings:policy_modal_text".into(), text);
             app.drafts.shortcut_texts.insert(
                 "settings:policy_batch".into(),
                 if options.state == "policy-structured" {
@@ -287,9 +294,20 @@ pub fn run() -> Result<(), String> {
                 }
                 .into(),
             );
+            if options.state == "policy-error" {
+                let err = clashlite::dns::parse_policy("bad entry here")
+                    .expect_err("preview fixture entry must be invalid");
+                app.drafts
+                    .shortcut_texts
+                    .insert("settings:policy_error".into(), format!("2 · {err}"));
+            }
             app.drafts.open_dialog("dns-policy");
         }
         "filter-modal" => {
+            app.drafts.shortcut_texts.insert(
+                "settings:filter_draft".into(),
+                clashlite::dns::FAKE_IP_FILTER.join("\n"),
+            );
             app.drafts.open_dialog("dns-filter");
         }
         "network-edit" => {

@@ -563,7 +563,34 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 
     if app.settings_tab == 2 && query.is_empty() {
         c::divider(ui, pal);
-        dns_footer(ui, app, pal);
+        // Align the footer with the right settings content column (NSH
+        // `settings-dns-footer-bar`): same max-width track as the scroll
+        // body, with the 22% left column as a spacer on wide pages.
+        ui.container(Style::row().w(Sizing::FILL).p(4.0))
+            .children(|ui| {
+                ui.container(
+                    Style::column()
+                        .w(Sizing::FILL)
+                        .max_w(tokens::SETTINGS_MAX_W),
+                )
+                .children(|ui| {
+                    if width < 520.0 {
+                        dns_footer(ui, app, pal);
+                    } else {
+                        let left_w = (width * 0.22).clamp(118.0, 180.0);
+                        ui.row()
+                            .w(Sizing::FILL)
+                            .gap(16.0)
+                            .items_start()
+                            .children(|ui| {
+                                ui.container(Style::column().w(left_w)).children(|_| {});
+                                ui.container(Style::column().fill()).children(|ui| {
+                                    dns_footer(ui, app, pal);
+                                });
+                            });
+                    }
+                });
+            });
     }
 }
 
@@ -1252,14 +1279,21 @@ fn accent_control(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         clashlite::session::send(Message::Set(Change::Accent(value)));
                     }
                 }
-                if c::icon_button(
-                    ui,
-                    pal,
-                    "◎",
-                    strings.settings.custom_accent,
-                    true,
-                    flag(app, "settings:hex_open"),
-                ) {
+                // Custom-accent trigger: a full-size hollow ring matching
+                // the preset swatches' 19px diameter (NSH custom ring).
+                let ring = if flag(app, "settings:hex_open") {
+                    Color::hex(active_rgb)
+                } else {
+                    pal.accent
+                };
+                let resp = ui
+                    .canvas(24.0, 24.0)
+                    .aria_label(strings.settings.custom_accent.to_owned())
+                    .paint(move |p| {
+                        let (w, h) = p.size();
+                        p.circle((w / 2.0, h / 2.0), 9.5, 2.2, ring);
+                    });
+                if resp.clicked() {
                     let open = !flag(app, "settings:hex_open");
                     set_flag(app, "settings:hex_open", open);
                 }
@@ -1840,7 +1874,7 @@ fn bypass_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                 pal,
                 &mut app.drafts.bypass_text,
                 n.bypass_placeholder,
-                3,
+                4,
                 true,
             );
             let edited = app.drafts.bypass_text != saved;
@@ -2280,7 +2314,7 @@ fn dns_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                 } else {
                     d.custom_configured(app.status.dns.nameserver.len())
                 };
-                let meta = format!("{status_text}  ›");
+                let meta = status_text;
                 if c::b4_nav(ui, pal, d.edit_custom, Some(&meta)) {
                     app.drafts.dns_mode = 2;
                     set_store(app, "settings:dns_error", "");
@@ -2327,10 +2361,8 @@ fn dns_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                 );
 
                 // Domain policy row.
-                let policy_meta = format!(
-                    "{}  ›",
-                    d.policy_count(policy_entry_count(&app.drafts.dns_policy_text.clone()))
-                );
+                let policy_meta =
+                    d.policy_count(policy_entry_count(&app.drafts.dns_policy_text.clone()));
                 if c::b4_nav(ui, pal, d.policy, Some(&policy_meta)) && ready {
                     set_store(
                         app,
@@ -2361,7 +2393,7 @@ fn dns_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32, fi
                 } else {
                     d.filter_custom(server_count(&app.drafts.dns_fake_ip_filter_text.clone()))
                 };
-                let filter_meta = format!("{filter_label}  ›");
+                let filter_meta = filter_label;
                 if c::b4_nav(ui, pal, d.fake_ip_filter, Some(&filter_meta)) && ready {
                     let draft = if app.drafts.dns_fake_ip_filter_text.trim().is_empty() {
                         clashlite::dns::FAKE_IP_FILTER.join("\n")
@@ -2427,6 +2459,16 @@ fn dns_footer(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let d = &strings.settings.dns;
+    // Direct opens (preview fixtures) bypass the row click that seeds the
+    // modal text; fall back to the saved draft once, before any edit.
+    if !app
+        .drafts
+        .shortcut_texts
+        .contains_key("settings:policy_modal_text")
+    {
+        let seeded = app.drafts.dns_policy_text.clone();
+        set_store(app, "settings:policy_modal_text", seeded);
+    }
     let batch = flag(app, "settings:policy_batch");
     let error = get_store(app, "settings:policy_error");
 
@@ -2528,7 +2570,30 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     rows.remove(idx.min(rows.len().saturating_sub(1)));
                     structural_changed = true;
                 }
-                if c::ghost_action(ui, d.policy_add, true) {
+                // NSH add row: leading `+` glyph + label, hover fill.
+                let mut add_clicked = false;
+                c::hover_fill_look(
+                    ui.container(
+                        Style::row()
+                            .h(32.0)
+                            .px(8.0)
+                            .mx(-8.0)
+                            .gap(6.0)
+                            .items_center()
+                            .rounded(tokens::CONTROL_RADIUS),
+                    ),
+                    pal,
+                )
+                .children(|ui| {
+                    ui.text("+".to_owned())
+                        .text_size(14.0)
+                        .text_color(pal.muted);
+                    ui.text(d.policy_add.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .text_color(pal.ink);
+                    add_clicked = c::overlay_click(ui, d.policy_add, true);
+                });
+                if add_clicked {
                     rows.push((String::new(), String::new()));
                     structural_changed = true;
                 }
@@ -2612,6 +2677,20 @@ fn policy_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 fn filter_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let d = &strings.settings.dns;
+    // Direct opens (preview fixtures) bypass the row click that seeds the
+    // draft; fall back to the saved draft (or the built-in list) once.
+    if !app
+        .drafts
+        .shortcut_texts
+        .contains_key("settings:filter_draft")
+    {
+        let seeded = if app.drafts.dns_fake_ip_filter_text.trim().is_empty() {
+            clashlite::dns::FAKE_IP_FILTER.join("\n")
+        } else {
+            app.drafts.dns_fake_ip_filter_text.clone()
+        };
+        set_store(app, "settings:filter_draft", seeded);
+    }
     let draft_snapshot = get_store(app, "settings:filter_draft");
     let count = clashlite::dns::parse_filter(&draft_snapshot)
         .map(|l| l.len())
@@ -2627,7 +2706,7 @@ fn filter_modal(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             subtle(ui, pal, d.filter_hint);
             {
                 let text = store(app, "settings:filter_draft");
-                c::multiline_field(ui, pal, text, "*.lan", 5, true);
+                c::multiline_field(ui, pal, text, "*.lan", 7, true);
             }
             ui.text(d.filter_builtin_list(clashlite::dns::FAKE_IP_FILTER.len()))
                 .text_size(tokens::TEXT_SMALL)
@@ -3109,7 +3188,7 @@ fn about_hero(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32) {
     let strings = clashlite::i18n::t();
     let u = &strings.update;
     let a = &strings.settings.about;
-    let version_line = if clashlite::IS_RELEASE {
+    let version_line = if clashlite::IS_RELEASE || app.preview {
         format!(
             "{}  ·  {}",
             a.version(clashlite::DISPLAY_VERSION),
@@ -3221,7 +3300,7 @@ fn about_info_sections(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width:
             c::b4_info_row(ui, pal, a.ui, "CPUI 0.4.3");
             c::b4_info_row(ui, pal, a.license, "PolyForm Noncommercial 1.0.0");
             let open = flag(app, "settings:notices_open");
-            if c::b4_nav(ui, pal, a.notices, Some(if open { "−" } else { "+" })) {
+            if c::b4_nav(ui, pal, a.notices, None) {
                 set_flag(app, "settings:notices_open", !open);
             }
             if open {
@@ -3251,15 +3330,27 @@ fn about_info_sections(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width:
                         (strings.update.releases, RELEASES_URL),
                         (a.community, COMMUNITY_URL),
                     ] {
-                        // NSH project links are text links: idle ink,
-                        // accent on hover (CPUI Link variant mixes
-                        // accent -> accent_hover), no box.
-                        if ui
-                            .button(format!("{label} ↗"))
-                            .link()
-                            .aria_label(label.to_owned())
-                            .clicked()
-                        {
+                        // NSH project links: muted medium label + arrow at
+                        // rest, on a visible hover pill (hover_fill).
+                        let mut clicked = false;
+                        ui.container(
+                            Style::row()
+                                .h(32.0)
+                                .px(10.0)
+                                .gap(5.0)
+                                .items_center()
+                                .justify_center()
+                                .rounded(tokens::CONTROL_RADIUS),
+                        )
+                        .hover(|s| s.bg(pal.hover_fill))
+                        .children(|ui| {
+                            ui.text(format!("{label} ↗"))
+                                .text_size(13.0)
+                                .font_medium()
+                                .text_color(pal.muted);
+                            clicked = c::overlay_click(ui, label, true);
+                        });
+                        if clicked {
                             clashlite::commands::open_url(url);
                         }
                     }
