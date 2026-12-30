@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpStream,
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -144,9 +144,23 @@ fn parse(line: &str) -> Option<Entry> {
     })
 }
 
+#[derive(Default)]
+struct Cancellation {
+    stopped: AtomicBool,
+    // The handle can wake a blocked worker without extending the socket
+    // lifetime when the peer disconnects first.
+    socket: Mutex<Weak<TcpStream>>,
+}
+
+impl Cancellation {
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+}
+
 /// A running subscription. Dropping it stops the worker.
 pub struct Follow {
-    stop: Arc<AtomicBool>,
+    stop: Arc<Cancellation>,
     alive: Arc<AtomicBool>,
     pub level: Level,
     pub secret: String,
@@ -160,7 +174,10 @@ impl Follow {
 
 impl Drop for Follow {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.stopped.store(true, Ordering::Release);
+        if let Some(socket) = self.stop.socket.lock().unwrap().upgrade() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -170,7 +187,7 @@ pub fn follow(
     sink: Arc<dyn Fn(Vec<Entry>) + Send + Sync>,
 ) -> Option<Follow> {
     let query = level.query()?;
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(Cancellation::default());
     let alive = Arc::new(AtomicBool::new(true));
     let handle = Follow {
         stop: stop.clone(),
@@ -189,10 +206,19 @@ pub fn follow(
 fn run(
     api: &Controller,
     query: &str,
-    stop: &AtomicBool,
+    stop: &Cancellation,
     sink: &(dyn Fn(Vec<Entry>) + Send + Sync),
 ) -> std::io::Result<()> {
-    let mut socket = TcpStream::connect_timeout(&api.address, Duration::from_millis(400))?;
+    let stream = Arc::new(TcpStream::connect_timeout(
+        &api.address,
+        Duration::from_millis(400),
+    )?);
+    *stop.socket.lock().unwrap() = Arc::downgrade(&stream);
+    // Drop may have raced the connect before it could see this socket.
+    if stop.stopped() {
+        return Ok(());
+    }
+    let mut socket = stream.as_ref();
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
     socket.set_read_timeout(Some(Duration::from_secs(3)))?;
     write!(
@@ -215,14 +241,14 @@ fn run(
             break;
         }
     }
-    // Short reads let the worker notice a stop request between log lines.
-    reader
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_millis(200)))?;
+    // An idle stream sleeps until data, EOF or cancellation. Only a
+    // pending batch needs a deadline to flush sparse records.
+    socket.set_read_timeout(None)?;
     let mut batch = Vec::new();
     let mut flushed = Instant::now();
     let mut raw = Vec::new();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.stopped() {
+        let was_empty = batch.is_empty();
         match reader.read_until(b'\n', &mut raw) {
             Ok(0) => break,
             Ok(_) if raw.ends_with(b"\n") => {
@@ -242,12 +268,23 @@ fn run(
         if raw.len() > MAX_LINE * 4 {
             raw.clear();
         }
-        if !batch.is_empty() && flushed.elapsed() >= FLUSH {
-            sink(std::mem::take(&mut batch));
-            flushed = Instant::now();
+        if stop.stopped() {
+            return Ok(());
+        }
+        if !batch.is_empty() {
+            let remaining = FLUSH.saturating_sub(flushed.elapsed());
+            if remaining.is_zero() {
+                sink(std::mem::take(&mut batch));
+                flushed = Instant::now();
+                if !was_empty {
+                    socket.set_read_timeout(None)?;
+                }
+            } else if was_empty {
+                socket.set_read_timeout(Some(remaining))?;
+            }
         }
     }
-    if !batch.is_empty() && !stop.load(Ordering::Relaxed) {
+    if !batch.is_empty() && !stop.stopped() {
         sink(batch);
     }
     Ok(())
@@ -274,6 +311,13 @@ mod tests {
         assert_eq!(e.text, "[TCP] a --> b[0m match");
         assert!(parse(r#"{"type":"trace","payload":"x"}"#).is_none());
         assert!(parse("not json").is_none());
+        assert!(parse("").is_none());
+        assert!(parse(r#"{"type":"debug","payload":"partial"#).is_none());
+        let payload = "界".repeat(MAX_LINE + 1);
+        let line = serde_json::json!({"type":"debug","payload":payload}).to_string();
+        let entry = parse(&line).unwrap();
+        assert_eq!(entry.level, Level::Debug);
+        assert_eq!(entry.text, "界".repeat(MAX_LINE));
         assert!(Level::Off.query().is_none());
         assert_eq!(
             serde_json::from_str::<Level>(r#""warning""#).unwrap(),
@@ -335,6 +379,35 @@ mod tests {
     }
 
     #[test]
+    fn dropping_subscription_interrupts_a_pending_header() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Controller {
+            address: server.local_addr().unwrap(),
+            secret: "test".into(),
+        };
+        let f = follow(&api, Level::Debug, Arc::new(|_| panic!("unexpected log"))).unwrap();
+        let (socket, _) = server.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        drop(f);
+        match reader.read_line(&mut line) {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected cancellation, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn follows_a_mock_stream_until_dropped() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let api = Controller {
@@ -352,7 +425,17 @@ mod tests {
                     b"HTTP/1.0 200 OK\r\n\r\n{\"type\":\"info\",\"payload\":\"one\"}\n\n{\"type\":\"error\",\"payload\":\"two\"}\n",
                 )
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(800));
+            // A sparse batch must arrive without EOF. The worker must then
+            // leave its blocking read as soon as the subscription is dropped.
+            socket
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut rest = Vec::new();
+            match std::io::Read::read_to_end(&mut reader, &mut rest) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("subscription stayed open: {other:?}"),
+            }
         });
         let (tx, rx) = std::sync::mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
