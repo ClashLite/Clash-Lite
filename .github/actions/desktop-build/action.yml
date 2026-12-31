@@ -1,0 +1,108 @@
+name: Desktop package
+description: Package and verify one desktop target on a native runner
+inputs:
+  platform:
+    description: windows, macos or linux
+    required: true
+  arch:
+    description: x64 or arm64
+    required: true
+  rust:
+    description: Native Rust target resolved by release_matrix.py
+    required: true
+  format:
+    description: One native format or all
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install font subsetting tooling
+      if: inputs.platform != 'macos'
+      shell: bash
+      run: python -m pip install fonttools
+    - name: Install Linux build dependencies
+      if: inputs.platform == 'linux'
+      shell: bash
+      env:
+        FORMAT: ${{ inputs.format }}
+      run: |
+        deps=(libgtk-4-dev libfontconfig-dev clang mold curl ca-certificates)
+        if [[ "$FORMAT" == rpm || "$FORMAT" == all ]]; then deps+=(rpm); fi
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends "${deps[@]}"
+        echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+        case "$FORMAT" in
+          deb|rpm|AppImage|all) python -m pip install Pillow ;;
+        esac
+    - name: Install AppImage tool
+      if: inputs.platform == 'linux' && (inputs.format == 'AppImage' || inputs.format == 'all')
+      shell: bash
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+          "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage"
+        chmod +x "$RUNNER_TEMP/appimagetool"
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+    - name: Ensure Inno Setup 6
+      if: inputs.platform == 'windows' && (inputs.format == 'exe' || inputs.format == 'all')
+      shell: pwsh
+      run: |
+        if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+          choco install innosetup --yes --no-progress
+        }
+    - name: Select Rust target
+      shell: bash
+      env:
+        TARGET: ${{ inputs.rust }}
+      run: |
+        rustup show active-toolchain
+        rustup target add "$TARGET"
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: package-${{ inputs.platform }}-${{ inputs.arch }}
+    - uses: taiki-e/install-action@nextest
+    - name: Build selected formats and validate output
+      shell: bash
+      env:
+        CLASHLITE_TARGET: ${{ inputs.rust }}
+        PLATFORM: ${{ inputs.platform }}
+        ARCH: ${{ inputs.arch }}
+        FORMAT: ${{ inputs.format }}
+      run: python scripts/desktop_ci.py build --platform "$PLATFORM" --arch "$ARCH" --format "$FORMAT"
+    - name: Test the selected target
+      shell: bash
+      env:
+        CLASHLITE_TARGET: ${{ inputs.rust }}
+      run: |
+        cargo fmt --check
+        cargo nextest run --cargo-profile release-test --locked --workspace --target "$CLASHLITE_TARGET"
+        case "$RUNNER_OS" in
+          Windows) export CLASHLITE_TEST_EXE="$(cygpath -w "$PWD/target/$CLASHLITE_TARGET/release/concord.exe")" ;;
+          Linux|macOS) export CLASHLITE_TEST_EXE="$PWD/target/$CLASHLITE_TARGET/release/concord" ;;
+        esac
+        cargo test --lib --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact proxy::tests::live_slow_group core::tests::live_connections
+    - name: Test the signed Mac bundle with isolated loopback connections
+      if: inputs.platform == 'macos'
+      shell: bash
+      env:
+        CLASHLITE_TARGET: ${{ inputs.rust }}
+        ARCH: ${{ inputs.arch }}
+      run: |
+        arch=arm64
+        if [[ "$ARCH" == x64 ]]; then arch=x86_64; fi
+        test "$(uname -m)" = "$arch"
+        app="$PWD/target/Clash Lite.app"
+        codesign --verify --deep --strict "$app"
+        for binary in clashlite concord; do
+          lipo "$app/Contents/MacOS/$binary" -verify_arch "$arch"
+        done
+        export CLASHLITE_TEST_EXE="$app/Contents/MacOS/concord"
+        export NO_PROXY=127.0.0.1,localhost
+        cargo test --lib --profile release-test --locked --target "$CLASHLITE_TARGET" -- --ignored --exact core::tests::live_connections subscriptions::tests::live_meta_subscription service::tests::live_session_restore
+    - name: Upload selected files only
+      uses: actions/upload-artifact@v7
+      with:
+        name: ClashLite-${{ inputs.platform }}-${{ inputs.arch }}
+        path: verified/
+        compression-level: 0
+        retention-days: 30
+        if-no-files-found: error

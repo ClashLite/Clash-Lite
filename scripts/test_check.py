@@ -1318,6 +1318,50 @@ class WorkflowGuardTests(unittest.TestCase):
         desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
         self.assertRegex(desktop, r"(?m)^    branches: \[main, Dev\]$")
 
+    def test_standalone_desktop_entries_use_one_native_job_by_default(self):
+        import release_matrix
+        configs = {
+            "windows": ("x64", "exe"),
+            "linux": ("x64", "deb"),
+            "macos": ("arm64", "dmg"),
+        }
+        repo = SCRIPTS_DIR.parent
+        workflows = repo / ".github/workflows"
+        for platform, (arch, fmt) in configs.items():
+            with self.subTest(platform=platform):
+                text = (workflows / f"{platform}.yml").read_text(encoding="utf-8")
+                self.assertEqual(_workflow_trigger_names(text), {"workflow_call", "workflow_dispatch"})
+                self.assertIn("uses: ./.github/workflows/desktop.yml", text)
+                self.assertIn("options: [check, build]", text)
+                self.assertIn(f"platform: {platform}", text)
+                self.assertIn("contents: read", text)
+                self.assertNotIn("write", text)
+                self.assertNotIn("secrets", text)
+                self.assertEqual(text.count(f"default: {arch}"), 2)
+                if platform == "macos":
+                    self.assertIn("format: dmg", text)
+                else:
+                    self.assertEqual(text.count(f"default: {fmt}"), 2)
+                    choices = ", ".join([*release_matrix.FORMATS[platform], "all"])
+                    self.assertIn(f"options: [{choices}]", text)
+                job, = release_matrix.matrix(platform, arch, fmt)["include"]
+                self.assertEqual(job["formats"], [fmt])
+        for file in ("desktop.yml", "release.yml"):
+            text = (workflows / file).read_text(encoding="utf-8")
+            self.assertIn("uses: ./.github/actions/desktop-build", text)
+            self.assertIn("format: ${{ matrix.format }}", text)
+        desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
+        self.assertIn("if: inputs.mode == 'build' || inputs.mode == 'full'", desktop)
+        self.assertIn("CLASHLITE_OFFICIAL_RELEASE: '0'", desktop)
+        self.assertNotIn("secrets.", desktop)
+        action = (repo / ".github/actions/desktop-build/action.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/desktop_ci.py build", action)
+        self.assertIn("inputs.format == 'exe' || inputs.format == 'all'", action)
+        self.assertIn("inputs.format == 'AppImage' || inputs.format == 'all'", action)
+        self.assertIn("path: verified/", action)
+        self.assertNotIn("path: target/", action)
+        self.assertNotIn("secrets.", action)
+
     def test_pr_checks_use_read_only_checkout_and_no_release_trigger(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
         desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
@@ -1345,11 +1389,10 @@ class WorkflowGuardTests(unittest.TestCase):
                 msg=f"{wf.name} contains a falsy GitHub Actions ternary expression",
             )
         desktop = (workflows_dir / "desktop.yml").read_text(encoding="utf-8")
-        self.assertRegex(
-            desktop,
-            r"name:\s*linux\s*\n\s*fetch_depth:\s*0\b",
-            msg="desktop.yml Linux job must fetch full git history (fetch_depth: 0) for changelog check",
-        )
+        import release_matrix
+        for item in release_matrix.matrix()["include"]:
+            self.assertEqual(item["fetch_depth"], 0 if item["platform"] == "linux" else 1)
+        self.assertIn("python3 scripts/desktop_ci.py plan", desktop)
         self.assertIn("fetch-depth: ${{ matrix.fetch_depth }}", desktop)
 
 

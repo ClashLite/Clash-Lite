@@ -95,6 +95,15 @@ cargo dev
 
 ### 单包验证
 
+在 GitHub Actions 选择平台和分支。独立工作流默认只打下表中的一个包。`mode=check` 只运行检查，`mode=build` 验证并上传所选产物。架构或格式选 `all` 才会扩展相应维度。四个入口均无发布权限。
+
+| 入口 | 默认 | 可选目标 |
+| --- | --- | --- |
+| [Windows](.github/workflows/windows.yml) | x64 EXE | x64、ARM64，EXE 或 ZIP |
+| [macOS](.github/workflows/macos.yml) | ARM64 DMG | ARM64、Intel x64，DMG |
+| [Linux](.github/workflows/linux.yml) | x64 DEB | x64、ARM64，DEB、RPM、AppImage、TAR.GZ 或 ZIP |
+| [Android](.github/workflows/android.yml) | ARM64 Dev APK | arm64-v8a、armeabi-v7a、x86_64，R8 Dev 或 Debug |
+
 用 `python3 scripts/desktop_ci.py plan --platform linux --arch arm64 --format deb` 查看将要构建的目标。把 `plan` 换成 `build`，在对应架构的本机生成安装包。默认输出到新目录 `verified/`，也可以通过 `--out` 指定空闲路径。选 `zip` 只保留便携包，选单种安装包只保留该格式。一次构建一组平台和架构，格式可选 `all`。
 
 ### 手动发布

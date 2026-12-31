@@ -69,6 +69,7 @@ def build(platform, arch, fmt, out_dir):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["plan", "build"])
+    parser.add_argument("--mode", choices=["check", "build", "full"], default="check")
     parser.add_argument("--platform", choices=[*FORMATS, "all"], required=True)
     parser.add_argument("--arch", choices=["x64", "arm64", "all", "default"], required=True)
     parser.add_argument("--format", required=True)
