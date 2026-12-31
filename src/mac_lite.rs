@@ -8,6 +8,7 @@ use crate::preferences::Page;
 use crate::service::Message;
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     io::{BufRead, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
@@ -108,6 +109,29 @@ fn write_line<T: serde::Serialize>(writer: &Writer, value: &T) -> std::io::Resul
     stream.flush()
 }
 
+const MALLOC_SPACE_EFFICIENT: &str = "MallocSpaceEfficient";
+pub(crate) const AGENT_MALLOC_MARKER: &str = "CLASH_LITE_AGENT_MALLOC";
+
+/// Injects space-efficient libmalloc mode for the agent unless the user set
+/// it (including `0`); the marker records that this program injected it.
+fn inject_agent_malloc(command: &mut Command, inherited: Option<&OsStr>) {
+    if inherited.is_none() {
+        command
+            .env(MALLOC_SPACE_EFFICIENT, "1")
+            .env(AGENT_MALLOC_MARKER, "1");
+    }
+}
+
+/// Removes space-efficient mode and its marker only when the marker shows
+/// this program injected them, leaving any user-set value untouched.
+pub(crate) fn remove_injected_agent_malloc(command: &mut Command, marker: Option<&OsStr>) {
+    if marker == Some(OsStr::new("1")) {
+        command
+            .env_remove(MALLOC_SPACE_EFFICIENT)
+            .env_remove(AGENT_MALLOC_MARKER);
+    }
+}
+
 fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>, checks: bool) {
     let mut command = Command::new(executable);
     command
@@ -122,10 +146,20 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
         // Override any inherited `MallocMaxMagazines=2` from the app bundle's
         // `LSEnvironment` so the agent stays on a single magazine.
         command.env("MallocMaxMagazines", "1");
-    } else if role == "helper" && std::env::var_os("MallocMaxMagazines").is_none() {
-        // Cap the UI helper to two libmalloc magazines so heap bursts return
-        // pages faster without stalling concurrent UI/IPC threads.
-        command.env("MallocMaxMagazines", "2");
+        inject_agent_malloc(
+            &mut command,
+            std::env::var_os(MALLOC_SPACE_EFFICIENT).as_deref(),
+        );
+    } else if role == "helper" {
+        remove_injected_agent_malloc(
+            &mut command,
+            std::env::var_os(AGENT_MALLOC_MARKER).as_deref(),
+        );
+        if std::env::var_os("MallocMaxMagazines").is_none() {
+            // Cap the UI helper to two libmalloc magazines so heap bursts return
+            // pages faster without stalling concurrent UI/IPC threads.
+            command.env("MallocMaxMagazines", "2");
+        }
     }
     if let Some(page) = page
         && let Ok(value) = serde_json::to_value(page)
@@ -822,6 +856,56 @@ pub fn connect(dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    fn explicit_env<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .map(|(_, value)| value)
+    }
+
+    #[test]
+    fn agent_malloc_injected_only_when_space_efficient_unset() {
+        for (inherited, injected) in [
+            (None, true),
+            (Some("0"), false),
+            (Some("1"), false),
+            (Some(""), false),
+        ] {
+            let mut command = Command::new("agent");
+            inject_agent_malloc(&mut command, inherited.map(OsStr::new));
+            let expected = injected.then_some(Some(OsStr::new("1")));
+            assert_eq!(
+                explicit_env(&command, MALLOC_SPACE_EFFICIENT),
+                expected,
+                "inherited={inherited:?}"
+            );
+            assert_eq!(
+                explicit_env(&command, AGENT_MALLOC_MARKER),
+                expected,
+                "inherited={inherited:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn injected_agent_malloc_removed_for_helper_only_when_marked() {
+        for (marker, removed) in [(Some("1"), true), (Some("0"), false), (None, false)] {
+            let mut command = Command::new("helper");
+            remove_injected_agent_malloc(&mut command, marker.map(OsStr::new));
+            let expected = removed.then_some(None);
+            assert_eq!(
+                explicit_env(&command, MALLOC_SPACE_EFFICIENT),
+                expected,
+                "marker={marker:?}"
+            );
+            assert_eq!(
+                explicit_env(&command, AGENT_MALLOC_MARKER),
+                expected,
+                "marker={marker:?}"
+            );
+        }
+    }
 
     #[test]
     fn accepts_second_client_while_first_is_open() {
