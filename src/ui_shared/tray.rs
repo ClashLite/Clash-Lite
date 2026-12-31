@@ -25,6 +25,7 @@ use std::sync::LazyLock;
 #[path = "tray_linux.rs"]
 mod tray_linux;
 #[cfg(windows)]
+#[path = "tray_windows.rs"]
 mod tray_windows;
 
 /// Which bundled tray PNG a status maps to.
@@ -636,6 +637,31 @@ mod tests {
                 "folder {id} present"
             );
         }
+    }
+
+    #[test]
+    fn toggle_lite_routes_to_host_event() {
+        // handle_action maps the menu pick to ToggleLite; the hosting
+        // process decides what it means (exit UI in agent-client mode,
+        // hide/show window in single-process fallback).
+        assert_eq!(
+            handle_action(TrayActionId::ToggleLite, &running()),
+            Some(TrayHostEvent::ToggleLite)
+        );
+        let checked = |spec: &TraySpec| match find_action(&spec.items, &TrayActionId::ToggleLite) {
+            Some(TrayItemSpec::Action { checked, .. }) => Some(*checked),
+            _ => None,
+        };
+        assert_eq!(checked(&build_spec(&running(), true)), Some(false));
+        assert_eq!(checked(&build_spec(&running(), false)), Some(true));
+        assert_eq!(
+            handle_action(TrayActionId::Quit, &running()),
+            Some(TrayHostEvent::Quit)
+        );
+        assert_eq!(
+            handle_action(TrayActionId::OpenDashboard, &running()),
+            Some(TrayHostEvent::ShowPage(Page::Home))
+        );
     }
 
     #[test]

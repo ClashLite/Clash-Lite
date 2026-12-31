@@ -135,6 +135,11 @@ pub(crate) fn relaunch_with_backend(
                 command.env("CLASH_LITE_PAGE", page_value);
             }
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        if session::is_helper() {
+            command.env("CLASH_LITE_ROLE", "helper");
+            command.env("CLASH_LITE_DATA_DIR", &dir);
+        }
         command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -149,9 +154,15 @@ pub(crate) fn relaunch_with_backend(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // Single-process platforms: graceful service quit releases the lock
-        // the relaunched process is waiting on.
-        session::send(service::Message::Quit);
+        if session::is_helper() {
+            // Agent-client mode: only this window process exits; the agent
+            // keeps the core, system proxy and TUN running.
+            session::request_local_quit();
+        } else {
+            // Single-process fallback: graceful service quit releases the
+            // lock the relaunched process is waiting on.
+            session::send(service::Message::Quit);
+        }
     }
 }
 
@@ -256,6 +267,12 @@ fn main() {
     } else {
         visible
     };
+    #[cfg(any(windows, target_os = "linux"))]
+    let visible = if clashlite::desktop_agent::is_helper_process() {
+        true
+    } else {
+        visible
+    };
     if trace_startup {
         eprintln!(
             "startup: prefs_and_visibility={}us",
@@ -347,6 +364,98 @@ fn main() {
             );
         }
         return;
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let agent_mode = clashlite::desktop_agent::standalone_agent_exe().is_some()
+            || clashlite::desktop_agent::agent_available(&dir);
+        if agent_mode {
+            if clashlite::desktop_agent::is_agent_process()
+                && clashlite::desktop_agent::standalone_agent_exe().is_some()
+            {
+                clashlite::desktop_agent::spawn_agent(&dir);
+                return;
+            }
+            // A hidden launch is the tray-only agent itself. A non-silent
+            // launch with a running agent opens a window attached to it.
+            let open_window =
+                visible || (!silent && clashlite::desktop_agent::agent_available(&dir));
+            if !open_window {
+                clashlite::desktop_agent::spawn_agent(&dir);
+                return;
+            }
+            let lock_dir = clashlite::desktop_agent::helper_dir(&dir);
+            std::fs::create_dir_all(&lock_dir).expect("window lock directory");
+            if !platform::primary(&lock_dir, silent, session::ask_show).expect("window instance") {
+                return;
+            }
+            let page = opts
+                .page
+                .or_else(|| clashlite::desktop_agent::initial_page())
+                .or_else(|| saved_prefs.as_ref().map(|prefs| prefs.page))
+                .unwrap_or_default();
+            session::install_helper(dir.clone(), local_once && !reloading, visible, page);
+            if clashlite::desktop_agent::initial_checks() {
+                session::request_checks();
+            }
+            if clashlite::desktop_agent::connect(&dir).is_err() {
+                return;
+            }
+            if dev && watched {
+                std::thread::spawn(|| {
+                    wait_watch_pipe_eof(std::io::stdin(), session::request_local_quit);
+                });
+            }
+            #[cfg(feature = "ui-cpui")]
+            if backend == clashlite::preferences::UiBackend::Cpui {
+                if let Err(error) = ui_cpui::run(dir.clone(), page, true) {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+                // Client mode: exiting the UI must not stop the agent.
+                return;
+            }
+            #[cfg(not(feature = "ui"))]
+            {
+                let _ = backend;
+                eprintln!("no frontend compiled in (enable ui or ui-cpui)");
+                std::process::exit(2);
+            }
+            #[cfg(feature = "ui")]
+            {
+                #[cfg(windows)]
+                let windows_assets = ui::windows_asset_dir();
+                #[cfg(windows)]
+                nsh_platform::set_ui_sets(vec![ui::desktop_widget_registry(
+                    windows_assets.as_deref(),
+                )]);
+                #[cfg(not(windows))]
+                nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
+                #[cfg(target_os = "linux")]
+                platform::hint_ui_text();
+                let mut options = nsh_platform::AppOptions {
+                    login_item: true,
+                    title: "Clash Lite".to_owned(),
+                    app_id: if dev {
+                        "app.clashlite.nsh.dev"
+                    } else {
+                        "app.clashlite.desktop"
+                    }
+                    .to_owned(),
+                    size: (1100, 720),
+                    ..Default::default()
+                };
+                #[cfg(windows)]
+                {
+                    options.asset_base = windows_assets.map(nsh_platform::AssetBase::Directory);
+                }
+                let _ = nsh_platform::run_app(
+                    nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
+                    options,
+                );
+            }
+            return;
+        }
     }
     #[cfg(windows)]
     if let Some(pid) = opts.relaunch_wait {
@@ -475,7 +584,7 @@ fn run_agent_process(dir: std::path::PathBuf, local_once: bool) {
 /// holds the pipe open without writing, so EOF means it exited or is about to
 /// restart this process. A read failure is treated like EOF: the pipe is gone
 /// either way and waiting longer cannot recover it.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn wait_watch_pipe_eof<R: std::io::Read>(mut pipe: R, on_eof: impl FnOnce()) {
     let mut buf = [0u8; 1];
     loop {

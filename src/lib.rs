@@ -27,6 +27,12 @@ pub mod commands;
 pub mod connections;
 pub mod core;
 pub mod delay_cache;
+// Dead code on macOS test builds: the client half is only wired into
+// `session` on Windows/Linux (macOS uses `mac_lite`), but the module is
+// compiled under `cfg(test)` everywhere so its protocol tests run on any host.
+#[cfg(any(windows, target_os = "linux", test))]
+#[allow(dead_code)]
+pub mod desktop_agent;
 pub mod diagnose;
 pub mod dns;
 pub mod features;

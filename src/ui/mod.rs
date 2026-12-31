@@ -441,6 +441,8 @@ pub fn App() -> impl IntoElement {
         if session::is_helper() {
             #[cfg(target_os = "macos")]
             clashlite::mac_lite::client_visible(visible, page.get());
+            #[cfg(any(windows, target_os = "linux"))]
+            clashlite::desktop_agent::client_visible(visible, page.get());
         }
         inputs.on_page_change(page.get(), visible);
         if !session::is_helper() {

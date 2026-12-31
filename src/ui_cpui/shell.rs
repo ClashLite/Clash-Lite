@@ -445,14 +445,14 @@ fn window_buttons(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let t = clashlite::i18n::t();
     let maxed = ui.window_maximized();
     let items: [(&str, &str, &str, bool); 3] = [
-        ("win-min", GLYPH_WIN_MIN, t.common.minimize, false),
+        ("win-min", GLYPH_WIN_MIN, t.nav.minimize, false),
         (
             "win-max",
             GLYPH_WIN_MAX,
             if maxed {
                 t.common.restore
             } else {
-                t.common.maximize
+                t.nav.maximize
             },
             false,
         ),
