@@ -2220,11 +2220,11 @@ pub(crate) struct StatusMsg {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct RateMsg {
+pub(crate) struct RateMsg<S = std::collections::VecDeque<(u64, u64)>, T = crate::traffic::Summary> {
     rate: Option<crate::core::Rate>,
-    samples: TrafficSamples,
+    samples: S,
     totals: (u64, u64),
-    traffic: Arc<crate::traffic::Summary>,
+    traffic: T,
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -2295,7 +2295,9 @@ pub(crate) fn status_channel() -> StatusMsg {
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-pub(crate) fn rate_channel() -> RateMsg {
+// Share buffers for sending. Decode into owned values so inspecting a wire
+// message does not allocate Arc headers until it is applied to the session.
+pub(crate) fn rate_channel() -> RateMsg<TrafficSamples, Arc<crate::traffic::Summary>> {
     let state = state().lock().expect("session");
     let status = &state.status;
     RateMsg {
@@ -2426,9 +2428,9 @@ pub(crate) fn apply_remote_rate(msg: RateMsg) {
     let mut state = state().lock().expect("session");
     let status = Arc::make_mut(&mut state.status);
     status.rate = msg.rate;
-    status.samples = msg.samples;
+    status.samples = Arc::new(msg.samples);
     status.totals = msg.totals;
-    status.traffic = msg.traffic;
+    status.traffic = Arc::new(msg.traffic);
     drop(state);
     INITIALIZED.store(true, Ordering::Release);
     HOME_DIRTY.store(true, Ordering::Release);
@@ -2518,25 +2520,23 @@ fn remote_rate_updates_only_live_fields() {
     let yaml_before = status().yaml.clone();
     let mut samples = std::collections::VecDeque::new();
     samples.push_back((3, 4));
-    let samples = Arc::new(samples);
-    let traffic = Arc::new(crate::traffic::Summary {
+    let traffic = crate::traffic::Summary {
         today: (5, 6),
         month: (7, 8),
         days: vec![(1, 2, 3)],
-    });
+    };
     apply_remote_rate(RateMsg {
         rate: Some(crate::core::Rate { down: 10, up: 20 }),
-        samples: Arc::clone(&samples),
+        samples,
         totals: (1, 2),
-        traffic: Arc::clone(&traffic),
+        traffic,
     });
     let rate = rate().expect("rate applied");
     assert_eq!((rate.down, rate.up), (10, 20));
     assert_eq!(status().totals, (1, 2));
     assert_eq!(status().yaml, yaml_before);
-    // The decoded Arc handles are stored as-is, not re-wrapped in a copy.
-    assert!(Arc::ptr_eq(&status().samples, &samples));
-    assert!(Arc::ptr_eq(&status().traffic, &traffic));
+    assert_eq!(status().samples.front(), Some(&(3, 4)));
+    assert_eq!(status().traffic.today, (5, 6));
 }
 
 #[cfg(target_os = "macos")]
