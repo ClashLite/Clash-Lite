@@ -238,6 +238,7 @@ fn system_locales() -> Vec<String> {
             fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
         }
         let mut buf = [0u16; 85];
+        // SAFETY: `buf` is a writable 85-unit UTF-16 buffer matching `LOCALE_NAME_MAX_LENGTH`.
         let written = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
         if written > 1 {
             let tag = String::from_utf16_lossy(&buf[..(written as usize - 1)]);

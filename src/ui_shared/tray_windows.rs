@@ -227,7 +227,8 @@ fn create(shared: Arc<Shared>) -> Result<HWND, String> {
         }
     };
     // A process that runs elevated is told of the taskbar only if it lets
-    // that message through. SAFETY: the window is ours.
+    // that message through.
+    // SAFETY: the window is ours and `pointer` remains valid until `WM_NCDESTROY`.
     unsafe {
         let _ = ChangeWindowMessageFilterEx(hwnd, (*pointer).taskbar_created, MSGFLT_ALLOW, None);
     }
