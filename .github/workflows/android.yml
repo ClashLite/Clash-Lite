@@ -4,226 +4,102 @@ on:
     branches: [android]
   workflow_call:
     inputs:
-      build_apk:
-        type: boolean
-        default: true
+      mode:
+        type: string
+        default: check
       abi:
         type: string
-        default: all
-      concord_ref:
+        default: arm64-v8a
+      variant:
         type: string
-        default: v0.1.1+3
+        default: dev
   workflow_dispatch:
     inputs:
-      build_apk:
-        description: Build and audit one Compose Dev APK per selected ABI with R8
-        type: boolean
-        default: true
-      abi:
-        description: Target Android ABI
+      mode:
+        description: 只检查或检查后打包
         type: choice
-        options:
-          - all
-          - arm64-v8a
-          - armeabi-v7a
-          - x86_64
-        default: all
-      concord_ref:
-        description: Concord tag from scripts/concord-android.lock
-        type: string
-        default: v0.1.1+3
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+        options: [check, build]
+        default: build
+      abi:
+        description: 处理器架构
+        type: choice
+        options: [arm64-v8a, armeabi-v7a, x86_64, all]
+        default: arm64-v8a
+      variant:
+        description: dev 启用 R8，debug 可调试
+        type: choice
+        options: [dev, debug]
+        default: dev
+
 permissions:
   contents: read
+
 env:
-  CONCORD_COMMIT: 97cb089a9871cfc993ff7aa70e43fe43ef8fdae6
-  ANDROID_PLATFORM: platforms;android-36
-  ANDROID_BUILD_TOOLS: build-tools;35.0.0
-  ANDROID_NDK_VERSION: 27.2.12479018
+  ABI: ${{ inputs.abi || 'arm64-v8a' }}
+  VARIANT: ${{ inputs.variant || 'dev' }}
+
 jobs:
   check:
-    name: Compose, Rust and Java checks
+    name: Compose, Rust and Java
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      abis: ${{ steps.meta.outputs.abis }}
-      min_api: ${{ steps.meta.outputs.min_api }}
+      matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Read app metadata and target ABIs
-        id: meta
+      - id: meta
+        name: Check inputs and resolve selected targets
         env:
-          REQ: ${{ inputs.abi || 'all' }}
-          CONCORD_REF: ${{ inputs.concord_ref || 'v0.1.1+5' }}
-        shell: bash
-        run: |
-          test "$CONCORD_REF" = "$(head -1 scripts/concord-android.lock)"
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
-          MIN_API="$(python3 -c 'from scripts.android import MIN_API; print(MIN_API)')"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "min_api=$MIN_API" >> "$GITHUB_OUTPUT"
-          case "$REQ" in
-            all) echo 'abis=["arm64-v8a","armeabi-v7a","x86_64"]' >> "$GITHUB_OUTPUT" ;;
-            arm64-v8a|armeabi-v7a|x86_64) printf 'abis=["%s"]\n' "$REQ" >> "$GITHUB_OUTPUT" ;;
-            *) echo "Unsupported ABI" >&2; exit 1 ;;
-          esac
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Install Geo codec
-        run: python3 -m pip install Brotli==1.2.0
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Install Android platform, build-tools and NDK
-        shell: bash
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-35" "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
-          test -d "$ANDROID_HOME/build-tools/35.0.0"
-          test -d "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          MODE: ${{ inputs.mode || 'check' }}
+        run: python3 scripts/android_ci.py plan --abi "$ABI" --variant "$VARIANT" --mode "$MODE" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/android-toolchain
       - uses: Swatinem/rust-cache@v2
-      - name: Install Android Rust targets
-        run: |
-          rustup show active-toolchain
-          rustup target add aarch64-linux-android x86_64-linux-android
-      - name: Cross-check the shared core and Android FFI
-        env:
-          ANDROID_MIN_API: ${{ steps.meta.outputs.min_api }}
-        shell: bash
-        run: |
-          NDK="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
-          CC_aarch64_linux_android="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
-          AR_aarch64_linux_android="$NDK/llvm-ar" \
-            cargo check --locked --target aarch64-linux-android --no-default-features --lib
-          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK/x86_64-linux-android$ANDROID_MIN_API-clang" \
-          CC_x86_64_linux_android="$NDK/x86_64-linux-android$ANDROID_MIN_API-clang" \
-          AR_x86_64_linux_android="$NDK/llvm-ar" \
-            cargo check --locked --target x86_64-linux-android --no-default-features --lib
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
-          CC_aarch64_linux_android="$NDK/aarch64-linux-android$ANDROID_MIN_API-clang" \
-          AR_aarch64_linux_android="$NDK/llvm-ar" \
-            cargo check --locked --target aarch64-linux-android -p clashlite-android-ffi
-      - name: Compile Java glue (-Werror) and run helper unit tests
+        with:
+          key: android-check-${{ env.ABI }}
+      - name: Check the selected Rust core and FFI targets
+        run: python3 scripts/android_ci.py check --install-targets --abi "$ABI"
+      - name: Java and offline regression tests
         run: |
           python3 scripts/android.py prepare --compose --allow-missing-concord
           python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact scripts.test_update_manifest
-      - name: Compose unit tests and lint without a device
-        run: |
-          android/gradlew -p android --no-daemon -x :app:prepareEngine :app:testDebugUnitTest :app:lintDebug
+      - name: Exercise the Android service and FFI on the host
+        run: cargo test --locked --lib --no-default-features --features clashlite/qr -p clashlite -p clashlite-android-ffi
+      - name: JVM unit tests and lint
+        run: android/gradlew -p android --no-daemon -x :app:prepareEngine :app:testDebugUnitTest :app:lintDebug
+
   package-apk:
-    name: package ${{ matrix.abi }} APK
+    name: ${{ inputs.variant }} · ${{ matrix.abi }}
     needs: check
-    if: github.event_name == 'push' || inputs.build_apk
+    if: inputs.mode == 'build'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        abi: ${{ fromJSON(needs.check.outputs.abis) }}
-    env:
-      ANDROID_ABI: ${{ matrix.abi }}
-      ANDROID_MIN_API: ${{ needs.check.outputs.min_api }}
-      CONCORD_REF: ${{ inputs.concord_ref || 'v0.1.1+5' }}
+      matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Install Geo codec
-        run: python3 -m pip install Brotli==1.2.0
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Install SDK, NDK, cmake, ninja and libclang
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build clang libclang-dev
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-35" "$ANDROID_PLATFORM" "$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
-          test -d "$ANDROID_HOME/build-tools/35.0.0"
-          test -d "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.abi }}
-      - name: Resolve Rust target for ABI
-        id: abi
-        shell: bash
-        run: |
-          case "$ANDROID_ABI" in
-            arm64-v8a) echo "rust_target=aarch64-linux-android" >> "$GITHUB_OUTPUT" ;;
-            armeabi-v7a) echo "rust_target=armv7-linux-androideabi" >> "$GITHUB_OUTPUT" ;;
-            x86_64) echo "rust_target=x86_64-linux-android" >> "$GITHUB_OUTPUT" ;;
-            *) echo "Unsupported ABI: $ANDROID_ABI" >&2; exit 1 ;;
-          esac
-      - name: Add Android Rust target
-        run: |
-          rustup show active-toolchain
-          rustup target add "${{ steps.abi.outputs.rust_target }}"
-      - name: Check out the locked Concord source
-        uses: actions/checkout@v7
-        with:
-          repository: ClashLite/concord
-          ref: ${{ env.CONCORD_COMMIT }}
-          path: .local/concord-src
-          persist-credentials: false
-      - name: Cross-compile a single Concord library for CLI and JNI
-        run: |
-          test "$(git -C .local/concord-src rev-parse HEAD)" = "$CONCORD_COMMIT"
-          test "$CONCORD_REF" = "$(head -1 scripts/concord-android.lock)"
-          python3 scripts/android_compact.py --source .local/concord-src --abi "$ANDROID_ABI" --out .local/mobile
-      - name: Build and audit the Compose Dev APK
+          key: android-dev-${{ matrix.abi }}
+      - name: Add selected Rust target
         env:
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          python3 scripts/android.py prepare --compose --allow-missing-concord --abi "$ANDROID_ABI"
-          OUTPUT=android/app/build
-          if [ "$ANDROID_ABI" != arm64-v8a ]; then OUTPUT="$OUTPUT/abi/$ANDROID_ABI"; fi
-          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-          mkdir verified
-          android/gradlew -p android --no-daemon "-PclashLiteAbi=$ANDROID_ABI" \
-            -PclashLiteSharedCore=.local/mobile/libconcord.so -PclashLiteMeasureDev=true :app:assembleMeasure
-          NAME="ClashLite-$VERSION-dev-android-$ANDROID_ABI-api$ANDROID_MIN_API.apk"
-          APK="verified/$NAME"
-          cp "$OUTPUT/outputs/apk/measure/app-measure.apk" "$APK"
-          "$TOOLS/apksigner" verify --verbose "$APK"
-          "$TOOLS/zipalign" -c -P 16 4 "$APK"
-          python3 scripts/android_audit.py --compose --declared-range "$APK" > "verified/audit-api$ANDROID_MIN_API.json"
-          (cd verified && sha256sum "$NAME" > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
-          BYTES="$(stat -c %s "$APK")"
-          DIGEST="$(cut -d ' ' -f1 verified/SHA256SUMS.txt)"
-          {
-            echo "### Compose Dev · $ANDROID_ABI"
-            echo '| APK | Bytes | SHA-256 |'
-            echo '| --- | ---: | --- |'
-            printf '| `%s` | %s | `%s` |\n' "$NAME" "$BYTES" "$DIGEST"
-          } >> "$GITHUB_STEP_SUMMARY"
+          TARGET: ${{ matrix.rust }}
+        run: rustup target add "$TARGET"
+      - uses: ./.github/actions/android-concord
+        with:
+          abi: ${{ matrix.abi }}
+      - name: Build, audit and verify one APK
+        env:
+          TARGET_ABI: ${{ matrix.abi }}
+        run: python3 scripts/android_ci.py build --variant "$VARIANT" --abi "$TARGET_ABI" --core .local/mobile/libconcord.so --out verified
       - uses: actions/upload-artifact@v7
         with:
-          name: clashlite-android-dev-v${{ needs.check.outputs.version }}-${{ matrix.abi }}
-          path: |
-            verified/*.apk
-            verified/SHA256SUMS.txt
-            verified/audit-api*.json
+          name: clashlite-android-${{ inputs.variant }}-v${{ needs.check.outputs.version }}-${{ matrix.abi }}
+          path: verified/
           if-no-files-found: error

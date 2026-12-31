@@ -16,8 +16,8 @@ on:
       suffix:
         description: 可选版本后缀（仅 stable 支持 fix，例如 0.6.1-fix 并标记为 latest）
         type: choice
-        options: ['', fix]
-        default: ''
+        options: [none, fix]
+        default: none
       platforms:
         description: 构建平台（发布必须选 all）
         type: choice
@@ -33,9 +33,9 @@ on:
         type: string
         default: ''
       include_android:
-        description: 同步构建全部 Android APK（arm64-v8a / armeabi-v7a / x86_64）
+        description: 额外试打 Android ARM64 Dev 包
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: ${{ (inputs.mode == 'publish' || inputs.mode == 'draft') && 'desktop-release' || github.run_id }}
@@ -81,11 +81,11 @@ jobs:
   android:
     name: Build Android APKs
     needs: validate
-    if: inputs.mode != 'preview' && inputs.include_android
+    if: inputs.mode == 'build' && inputs.include_android
     uses: ./.github/workflows/android.yml
     with:
-      build_apk: true
-      abi: all
+      mode: build
+      abi: arm64-v8a
 
   build:
     name: Build ${{ matrix.name }}

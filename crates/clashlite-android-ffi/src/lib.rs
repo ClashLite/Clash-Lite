@@ -370,8 +370,7 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeUiState(
 static JNI_KEEP_UI_STATE: extern "system" fn(JNIEnv<'_>, JClass<'_>, jboolean, jboolean) =
     Java_app_clashlite_android_NativeBridge_nativeUiState;
 
-// Keep JNI symbols rooted against dead-code stripping when linked into
-// `nsh-cli`'s generated cdylib wrapper.
+// Keep Android callbacks reachable when the FFI cdylib is linked with LTO.
 #[cfg(target_os = "android")]
 #[used]
 static JNI_KEEP_STARTED: extern "system" fn(JNIEnv<'_>, JClass<'_>, i64, jboolean, JString<'_>) =

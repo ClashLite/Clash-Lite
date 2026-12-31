@@ -143,8 +143,9 @@ def find_build_tool(sdk: Path, name: str) -> Path:
     bt_root = sdk / "build-tools"
     if bt_root.is_dir():
         versions = sorted(p for p in bt_root.iterdir() if p.is_dir())
+        extension = (".bat" if name == "apksigner" else ".exe") if os.name == "nt" else ""
         for v in reversed(versions):
-            cand = v / (f"{name}.exe" if os.name == "nt" else name)
+            cand = v / (name + extension)
             if cand.is_file():
                 return cand
     found = shutil.which(name)
@@ -246,7 +247,7 @@ def package_geodata_aar(
     entries: list[str] | None = None,
     *, compact: bool = False,
 ) -> None:
-    """Wrap geodata files in an AAR so `nsh-cli` merges them into APK `assets/geo/`."""
+    """Bundle verified Geo inputs as Gradle assets under assets/geo/."""
     names = entries if entries is not None else [name for name, _ in _read_geodata_lock()]
     if not names:
         raise SystemExit("No geodata entries specified for geodata-bundle.aar")
@@ -357,7 +358,7 @@ def build_concord_env(
     env[f"BINDGEN_EXTRA_CLANG_ARGS_{under}"] = bindgen
     env["BORING_BSSL_RUST_CPPLIB"] = "c++_static"
     # Android NDK splits static C++ runtime into libc++_static.a + libc++abi.a
-    # (concord-net/concord bins/android/build.rs links c++abi; bins/desktop does not).
+    # (ClashLite/concord bins/android/build.rs links c++abi; bins/desktop does not).
     existing_rustflags = env.get(f"CARGO_TARGET_{upper}_RUSTFLAGS", "").strip()
     cxxabi_flag = "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-lc++abi"
     if windows:
@@ -449,44 +450,31 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 
 
 def cmd_build_concord(args: argparse.Namespace) -> None:
-    sdk, ndk = resolve_sdk_and_ndk()
+    _, ndk = resolve_sdk_and_ndk()
     for tool in ("cmake", "ninja"):
         if shutil.which(tool) is None:
             raise SystemExit(f"Missing required build tool for Concord Android cross-compile: {tool}")
     src_dir = Path(args.source).resolve()
     if not (src_dir / "Cargo.toml").is_file():
         raise SystemExit(f"Concord source not found at {src_dir}")
-    ensure_concord_ca_bundle(src_dir)
-    isolated = args.runtime_dir.resolve() if args.runtime_dir else None
-    toolchain_root = isolated if isolated else Path(tempfile.gettempdir())
-    toolchain_file = toolchain_root / f"clashlite-android-{args.abi}.toolchain.cmake"
-    target, env = build_concord_env(sdk, ndk, args.abi, toolchain_file)
-    if isolated:
-        env["CARGO_TARGET_DIR"] = str(isolated)
-    subprocess.check_call(
-        [
-            "cargo",
-            "build",
-            "--locked",
-            "--release",
-            "--target",
-            target,
-            "-p",
-            "concord-desktop",
-            "-p",
-            "concord-android",
-        ],
-        cwd=src_dir,
-        env=env,
-    )
-    out = (src_dir / env.get("CARGO_TARGET_DIR", "target")) / target / "release" / "concord"
-    digest = verify_concord_binary(out, args.abi, ndk)
-    if isolated:
-        mobile = verify_concord_binary(out.with_name("libconcord.so"), args.abi, ndk)
-        print(f"Built {args.abi} at {out} (CLI sha256={digest}, library sha256={mobile})")
-        return
-    package_runtime(out, args.abi, ndk)
-    print(f"Built and packaged {CONCORD_AAR.relative_to(ROOT)} (sha256={digest})")
+    # Older callers still use build-concord and its target/release layout.
+    # The upstream desktop executable alone cannot be built for Android.
+    from android_compact import build
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / args.abi
+        build(src_dir, out, args.abi)
+        digest = verify_concord_binary(out / "concord", args.abi, ndk)
+        if args.runtime_dir:
+            mobile = verify_concord_binary(out / "libconcord.so", args.abi, ndk)
+            dest = args.runtime_dir.resolve() / ABI_TARGETS[args.abi][0] / "release"
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in ("concord", "libconcord.so"):
+                shutil.copy2(out / name, dest / name)
+            print(f"Built {args.abi} at {dest} (CLI sha256={digest}, library sha256={mobile})")
+            return
+        package_runtime(out / "concord", args.abi, ndk)
+        print(f"Built and packaged {CONCORD_AAR.relative_to(ROOT)} (sha256={digest})")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -504,10 +492,10 @@ def main(argv: list[str] | None = None) -> None:
     p_prep.set_defaults(func=cmd_prepare)
 
     p_concord = sub.add_parser("build-concord", help="Cross-compile Bionic Concord from source")
-    p_concord.add_argument("--source", required=True, help="Path to concord-net/concord checkout")
+    p_concord.add_argument("--source", required=True, help="Path to ClashLite/concord checkout")
     p_concord.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
     p_concord.add_argument("--runtime-dir", type=Path,
-                           help="Build into this Cargo directory without replacing the prepared runtime AAR")
+                           help="Write the CLI and shared library under TARGET/release without replacing the runtime AAR")
     p_concord.set_defaults(func=cmd_build_concord)
 
     args = parser.parse_args(argv)

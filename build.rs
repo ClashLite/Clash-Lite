@@ -34,7 +34,9 @@ fn main() {
             &std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()),
         );
     }
-    let lock_text = if target.ends_with("android") {
+    // armv7-linux-androideabi does not end with "android".
+    let android = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android");
+    let lock_text = if android {
         include_str!("scripts/concord-android.lock")
     } else {
         include_str!("scripts/concord.lock")
@@ -48,26 +50,15 @@ fn main() {
     };
     let ver_dot = version.replace('+', ".");
     let exact_asset = format!("concord-{ver_dot}-{target}{suffix}");
-    let fallback_asset = match target.as_str() {
-        "aarch64-linux-android" => Some(format!("concord-{ver_dot}-aarch64-unknown-linux-musl")),
-        "x86_64-linux-android" => Some(format!("concord-{ver_dot}-x86_64-unknown-linux-musl")),
-        _ => None,
-    };
-    let locked_entries: Vec<(&str, &str)> =
-        entries.filter_map(|line| line.split_once(' ')).collect();
-    let lock_sha = locked_entries
-        .iter()
-        .find(|(name, _)| *name == exact_asset)
-        .or_else(|| {
-            fallback_asset
-                .as_deref()
-                .and_then(|fb| locked_entries.iter().find(|(name, _)| *name == fb))
-        })
-        .map(|(_, sha)| *sha);
+    let lock_sha = entries
+        .filter_map(|line| line.split_once(' '))
+        .find_map(|(asset, sha)| (asset == exact_asset).then_some(sha));
     println!("cargo:rerun-if-env-changed=CLASHLITE_CONCORD_SHA256");
     // macOS packaging may ad-hoc sign an unsigned upstream core before building;
     // embed that signed binary's digest so runtime verification matches the app bundle.
-    // Custom/local Android builds may also supply CLASHLITE_CONCORD_SHA256 directly.
+    // Android packages always supply the digest of the actual NDK launcher.
+    // A standalone debug check has no engine. Its non-hex marker cannot match
+    // a real SHA-256 in verify_core. Never use a Linux ELF digest on Android.
     let sha = match std::env::var("CLASHLITE_CONCORD_SHA256") {
         Ok(raw) if !raw.trim().is_empty() => {
             let normalized = raw.trim().to_ascii_lowercase();
@@ -76,6 +67,9 @@ fn main() {
                 "Invalid CLASHLITE_CONCORD_SHA256"
             );
             normalized
+        }
+        _ if android && !is_release && std::env::var("PROFILE").as_deref() == Ok("debug") => {
+            "unpackaged".to_owned()
         }
         _ => lock_sha.expect("No bundled Concord for target").to_owned(),
     };

@@ -1,0 +1,35 @@
+name: Android Concord
+description: Build the locked Concord library for one ABI
+inputs:
+  abi:
+    description: Android ABI
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: lock
+      name: Resolve pinned core revision
+      shell: bash
+      run: |
+        python3 -c 'import sys; sys.path.insert(0, "scripts"); import android_ci; print("commit=" + android_ci.concord_commit())' >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v7
+      with:
+        repository: ClashLite/concord
+        ref: ${{ steps.lock.outputs.commit }}
+        path: .local/concord-src
+        persist-credentials: false
+    - name: Cross-compile CLI and JNI
+      shell: bash
+      env:
+        ABI: ${{ inputs.abi }}
+        CORE_COMMIT: ${{ steps.lock.outputs.commit }}
+      run: |
+        test "$(git -C .local/concord-src rev-parse HEAD)" = "$CORE_COMMIT"
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends cmake ninja-build clang libclang-dev
+        # Inherit the selected project toolchain. Entering Concord's workspace
+        # otherwise installs its full cross-platform Rust target list.
+        toolchain="$(rustup show active-toolchain)"
+        export RUSTUP_TOOLCHAIN="${toolchain%% *}"
+        python3 scripts/android_compact.py --source .local/concord-src --abi "$ABI" --out .local/mobile
+        python3 scripts/android.py prepare --compose --allow-missing-concord --abi "$ABI"

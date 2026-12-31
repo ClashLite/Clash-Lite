@@ -58,7 +58,11 @@ class MobileBuildTests(unittest.TestCase):
         desktop = self.source / "bins/desktop"
         (desktop / "src").mkdir(parents=True)
         (desktop / "Cargo.toml").write_text("[dependencies]\n", encoding="utf-8")
-        original = 'fn main() -> ExitCode {\n    let mut args = std::env::args().skip(1);\n}\n'
+        original = (
+            '#[cfg(unix)]\nuse concord_platform::runs_as_root as is_privileged;\n'
+            'fn main() -> ExitCode {\n    let mut args = std::env::args().skip(1);\n}\n'
+            'fn options() -> Options { Options { privileged: is_privileged(), } }\n'
+        )
         (desktop / "src/main.rs").write_text(original, encoding="utf-8")
         lock = '[[package]]\nname = "concord-desktop"\ndependencies = [\n]\n\n[[package]]\nname = "other"\n'
         (self.source / "Cargo.lock").write_text(lock, encoding="utf-8")
@@ -70,6 +74,9 @@ class MobileBuildTests(unittest.TestCase):
         entry = (self.output / "bins/desktop/src/shared.rs").read_text(encoding="utf-8")
         self.assertIn("clashlite_concord_cli", entry)
         self.assertNotIn("std::env::args()", entry)
+        self.assertNotIn("runs_as_root", entry)
+        self.assertNotIn("is_privileged()", entry)
+        self.assertIn("privileged: false,", entry)
         with self.assertRaises(FileExistsError):
             android_compact.stage(self.source, self.output)
 

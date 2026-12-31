@@ -24,7 +24,8 @@ Android 9 起支持安装（最低 API 28，目标 API 36）。Android 9 可以�
 | [x] | R02 | 正式签名和版本 | [API 28 正式包](#062-更新发布)的包名、版本码和签名已核对。Dev 与正式版的包名和证书不同，仓库未跟踪签名材料 | G1 |
 | [ ] | R03 | 无损迁移 | 隔离环境旧版加密订阅、节点、分流、主题和语言免卸载升级。验证幂等、失败回滚和外部规则重试 | G2 |
 | [ ] | R04 | Android 9 兼容 | API 28 真机核对 Compose、JNI、内核、TUN、应用范围及包名规则降级。与 API 29 及以上系统的逐连接识别分开验证 | G5 |
-| [x] | R05 | 包体 | API 28 ARM64 Release 实测 [28.02 MB](#062-更新发布)，达到 ≤ 30 MB 的目标。已检查 R8、资源压缩、单 ABI 与 Baseline Profile | H1 |
+| [x] | R05 | 0.6.2 包体 | API 28 ARM64 Release 实测 [28.02 MB](#062-更新发布)。已检查 R8、资源压缩、单 ABI 与 Baseline Profile | H1 |
+| [ ] | R05 | 新内核包体 | Concord v0.1.1+5 的 ARM64 压缩 Dev 实测 33,604,412 字节，超过 30 MB 目标。对比 +3 的 28,002,332 字节，压缩后的 `libconcord_mobile.so` 增加 5,602,077 字节。正式签名包需另测 | H1 |
 | [ ] | R06 | 内存 | 同包按进程记录后台代理 PSS 目标 ≤ 40 MB，开窗目标 ≤ 100 MB，含内核。重绑不重复加载 | H2、H3 |
 | [ ] | R07 | 帧率 | 120 与 1,200 节点单双列，记录 Perfetto 帧时间、卡顿与刷新率，目标流畅 60 FPS 和高刷适配 | H4 |
 | [ ] | R08 | 耗电 | 同一设备和测试时长，对比断开、后台空闲、持续传输，记录温度、流量与电量 | H5 |
@@ -108,9 +109,11 @@ python -B android/tests/test_verify_device.py
 
 ### Compose 构建与迁移包
 
-- 推送到 `android` 仅运行 [Android checks](../.github/workflows/android.yml)。桌面发布保留手动入口。工作流手动输入可选单个 ABI 或仅执行检查。
-- 工作流从 `Cargo.toml` 读取版本，从 [Gradle 配置](../android/gradle.properties)读取最低 API。共享 Rust、Android FFI、Java、JVM 单测和 Lint 通过后，ARM64、ARMv7、x86_64 并行构建。每个 ABI 只产出一份 API 28 的 R8 测量 APK、一份 `audit-api28.json` 和一份 `SHA256SUMS.txt`。工作流摘要列出字节数和 SHA-256。使用独立 Dev 身份和调试证书。
-- 环境使用 JDK 17、平台 35 和 36、构建工具 35.0.0、NDK 27.2.12479018、仓库 Rust 工具链和 Python Brotli。Concord `v0.1.1+3` 对应 `fcd534e14290150415c52bff02509ad330499105`。使用原始源码和空输出目录。
+- [Android checks](../.github/workflows/android.yml) 手动运行默认只打 ARM64 的压缩 Dev 包。`mode=check` 只检查，`mode=build` 在检查通过后打包。推送到 `android` 只检查 ARM64。
+- `abi` 可选 `arm64-v8a`、`armeabi-v7a`、`x86_64` 或 `all`。仅为选中的架构检查共享 Rust 与 FFI。共享服务及 FFI 的主机单测、Java 编译、JVM 单测和 Lint 每次运行一次。选择 `all` 时三种 APK 并行构建。
+- `variant=dev` 使用 R8 测量变体，`variant=debug` 保留调试信息。两者都使用独立 Dev 身份和调试证书，每包附 API 28 审计、SHA-256 与文件大小。压缩 ARM64 Dev 超出 30,000,000 字节时在运行摘要显示警告，不影响上传。内核提交锁定在 [concord-android.lock](../scripts/concord-android.lock)。
+- 环境使用 JDK 17、平台 35 和 36、构建工具 35.0.0、NDK 27.2.12479018、仓库 Rust 工具链和 Python Brotli。[ClashLite/concord](https://github.com/ClashLite/concord) 的 `v0.1.1+5` 对应 `97cb089a9871cfc993ff7aa70e43fe43ef8fdae6`。使用原始源码和空输出目录。
+- 两个构建命令都在临时副本中适配 Concord 的桌面入口。Android 以应用 UID 运行，由系统 VPN 授权提供 TUN，跳过桌面专用的 root 判断。
 - CLI 与 JNI 共用同一份 Concord 库，CLI 子进程和 VPN 进程的可写内存仍独立。Geo 根据 `scripts/geodata.lock` 校验后以 CLB1 压缩，展开上限 64 MiB。Compose 不下载或打包最低要求 API 29 的旧版备用转发库。
 - 用 `-PclashLiteSharedCore=.local/shared/libconcord.so :app:assembleDebug` 复核同一套库和压缩 Geo，保留可调试的独立 Dev 身份。
 - 先测独立 Dev 的首次启动、离线 Geo、订阅校验、脚本、VPN、应用分流与双栈 DNS。用同一 ABI、同一最低版本的测量 APK 读取库摘要，正式候选打包前后再次校验。正式包不混用日常 Dev 的生成目录。

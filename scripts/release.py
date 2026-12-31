@@ -124,7 +124,7 @@ if __name__ == "__main__":
     if args.command == "plan":
         data, notes = plan(env["GITHUB_REF"], env["PLATFORM"], env["MODE"],
                            env["BUMP"], env["CHANNEL"], env["RESUME"],
-                           env.get("SUFFIX", ""))
+                           "" if env.get("SUFFIX") == "none" else env.get("SUFFIX", ""))
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             for key, value in data.items():
                 print(f"{key}={json.dumps(value) if isinstance(value, dict) else value}", file=output)

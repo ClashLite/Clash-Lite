@@ -1,0 +1,27 @@
+name: Android toolchain
+description: Prepare the shared Java, Python, Android SDK and NDK build tools
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Install toolchain and Geo encoder
+      shell: bash
+      env:
+        NDK: '27.2.12479018'
+      run: |
+        python3 -m pip install Brotli==1.2.0
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        test -x "$sdkmanager"
+        # The hosted runner has accepted the standard Android licenses.
+        "$sdkmanager" --install 'platforms;android-35' 'platforms;android-36' 'build-tools;35.0.0' "ndk;$NDK"
+        test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+        test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+        test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+        test -d "$ANDROID_HOME/ndk/$NDK"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"

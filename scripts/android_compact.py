@@ -43,6 +43,10 @@ concord-android = { path = "../android" }
     code = (desktop / "src/main.rs").read_text(encoding="utf-8")
     code = replace_once(code, "fn main() -> ExitCode {", "fn cli(mut args: impl Iterator<Item = String>) -> ExitCode {")
     code = replace_once(code, "    let mut args = std::env::args().skip(1);\n", "")
+    # The desktop binary checks Unix root privileges using a macOS/Linux-only
+    # export. Android runs under the app UID and receives TUN via VpnService.
+    code = replace_once(code, "#[cfg(unix)]\nuse concord_platform::runs_as_root as is_privileged;\n", "")
+    code = replace_once(code, "privileged: is_privileged(),", "privileged: false,")
     bridge = (ROOT / "android/native/cli.rs").read_text(encoding="utf-8")
     (desktop / "src/shared.rs").write_text(code + "\n" + bridge, encoding="utf-8")
 
@@ -76,6 +80,22 @@ def link(mobile, out, abi, ndk):
     print(f"CLASHLITE_CONCORD_SHA256={android.verify_concord_binary(cli, abi, ndk)}")
 
 
+def build(source, out, abi):
+    """Compile the shared CLI and JNI adapter in a fresh, isolated checkout."""
+    sdk, ndk = android.resolve_sdk_and_ndk()
+    work = out.resolve().with_name(out.name + "-build")
+    stage(source.resolve(strict=True), work)
+    android.ensure_concord_ca_bundle(work)
+    target, env = android.build_concord_env(sdk, ndk, abi, work / "android.cmake")
+    env["CARGO_TARGET_DIR"] = str(work / "target")
+    subprocess.check_call([
+        "cargo", "rustc", "--locked", "--release", "--target", target, "-j", "2",
+        "-p", "concord-desktop", "--lib", "--", "-C", "link-arg=-lc++abi",
+        "-C", "link-arg=-Wl,-soname,libconcord_mobile.so",
+    ], cwd=work, env=env)
+    link(work / "target" / target / "release/libconcord_mobile.so", out, abi, ndk)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
@@ -84,18 +104,8 @@ if __name__ == "__main__":
     parser.add_argument("--abi", choices=android.ABI_TARGETS, default="arm64-v8a")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    sdk, ndk = android.resolve_sdk_and_ndk()
     if args.library:
+        _, ndk = android.resolve_sdk_and_ndk()
         link(args.library.resolve(strict=True), args.out, args.abi, ndk)
     else:
-        work = args.out.resolve().with_name(args.out.name + "-build")
-        stage(args.source.resolve(strict=True), work)
-        android.ensure_concord_ca_bundle(work)
-        target, env = android.build_concord_env(sdk, ndk, args.abi, work / "android.cmake")
-        env["CARGO_TARGET_DIR"] = str(work / "target")
-        subprocess.check_call([
-            "cargo", "rustc", "--locked", "--release", "--target", target, "-j", "2",
-            "-p", "concord-desktop", "--lib", "--", "-C", "link-arg=-lc++abi",
-            "-C", "link-arg=-Wl,-soname,libconcord_mobile.so",
-        ], cwd=work, env=env)
-        link(work / "target" / target / "release/libconcord_mobile.so", args.out, args.abi, ndk)
+        build(args.source, args.out, args.abi)
