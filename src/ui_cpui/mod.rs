@@ -315,7 +315,19 @@ impl App for CpuiApp {
         }
         // Tray (Windows/Linux) and global shortcuts.
         self.tray.sync(app, &self.status.clone());
-        if self.tray.handle_events(app, &self.status.clone()) {
+        let tray_quit = self.tray.handle_events(app, &self.status.clone());
+        if let Some(page) = self.tray.take_page() {
+            self.navigate(page);
+        }
+        if let Some((is_error, message)) = self.tray.take_notify() {
+            let level = if is_error {
+                toast::ToastLevel::Error
+            } else {
+                toast::ToastLevel::Info
+            };
+            self.notify(level, message);
+        }
+        if tray_quit {
             self.quit_requested = true;
             clashlite::session::send(Message::Quit);
             app.quit();

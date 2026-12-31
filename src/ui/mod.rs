@@ -107,8 +107,6 @@ pub(crate) fn desktop_widget_registry(
 use pages::*;
 #[cfg(not(target_os = "android"))]
 use shell::shell;
-#[cfg(not(target_os = "android"))]
-use tray::menu;
 type PolicyRows = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
 
 #[derive(Clone, Copy)]
@@ -284,8 +282,10 @@ struct Inputs {
 use nsh_core::desktop::TitleBarControls;
 #[cfg(not(target_os = "android"))]
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+use nsh_core::element::desktop::set_tray;
 #[cfg(not(target_os = "android"))]
-use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
+use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, tray, window};
 use nsh_core::prelude::*;
 /// Window geometry lives in `ui_shared::tokens` (single source of truth).
 #[cfg(target_os = "macos")]
@@ -367,7 +367,7 @@ pub fn App() -> impl IntoElement {
                 .locale_rev
                 .set(inputs.locale_rev.get_untracked().wrapping_add(1));
             if !session::is_helper() {
-                set_tray(menu(open, page, show_panel, inputs));
+                tray::sync_tray(open, page, show_panel, inputs);
             }
         }
     });
@@ -444,7 +444,7 @@ pub fn App() -> impl IntoElement {
         }
         inputs.on_page_change(page.get(), visible);
         if !session::is_helper() {
-            set_tray(menu(open, page, show_panel, inputs));
+            tray::sync_tray(open, page, show_panel, inputs);
         }
         if visible {
             refresh(page.get());
@@ -530,6 +530,8 @@ pub fn App() -> impl IntoElement {
                 }
                 show_panel();
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            tray::drain_native_tray(open_task, page_task, show_panel, inputs);
             if session::take_run_checks() {
                 inputs.checks.run_all();
             }
@@ -579,7 +581,7 @@ pub fn App() -> impl IntoElement {
                         let tray = TraySnapshot::from_status(&session::status());
                         if tray != last_tray {
                             last_tray = tray;
-                            set_tray(menu(open_task, page_task, show_panel, inputs));
+                            tray::sync_tray(open_task, page_task, show_panel, inputs);
                         }
                     }
                 }
@@ -810,7 +812,7 @@ pub fn App() -> impl IntoElement {
             if tray != last_tray {
                 last_tray = tray;
                 if !session::is_helper() {
-                    set_tray(menu(open_task, page_task, show_panel, inputs));
+                    tray::sync_tray(open_task, page_task, show_panel, inputs);
                 }
             }
         }

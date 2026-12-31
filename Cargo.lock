@@ -753,6 +753,7 @@ dependencies = [
  "crc32fast",
  "dirs",
  "flate2",
+ "futures-lite",
  "getrandom 0.4.4",
  "gtk4",
  "hmac",
@@ -789,6 +790,7 @@ dependencies = [
  "windows 0.101.0",
  "windows-sys 0.101.0",
  "winresource",
+ "zbus",
 ]
 
 [[package]]

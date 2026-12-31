@@ -1,52 +1,113 @@
-//! Windows/Linux tray via `cpui_desktop::Tray`, mirroring the NSH tray menu
-//! (`src/ui/tray.rs`). On macOS the `clashlite-agent` process owns the menu
-//! bar tray, so the CPUI helper keeps no tray of its own.
+//! Tray for the CPUI frontend, driven by the shared spec in
+//! `crate::ui_shared::tray` so the icon, menu, tooltip and actions match the
+//! NSH frontend exactly.
+//!
+//! - Windows and Linux: the shared standalone `NativeTray` (Win32 on
+//!   Windows, `zbus` StatusNotifierItem on Linux; no `cpui_desktop::Tray`,
+//!   no second icon).
+//! - macOS: no-op; the `clashlite-agent` process owns the menu bar tray.
 
+#[cfg(not(target_os = "macos"))]
+use crate::ui_shared::tray::{TrayHostEvent, build_spec, handle_action};
+use clashlite::preferences::Page;
 use clashlite::service::Status;
-use std::hash::{DefaultHasher, Hash, Hasher};
+
+#[cfg(not(target_os = "macos"))]
+fn apply_host_event(
+    event: TrayHostEvent,
+    app: &mut cpui::AppControl<'_>,
+    status: &Status,
+    state: &mut HostState,
+) -> bool {
+    match event {
+        TrayHostEvent::PrimaryClick => show_main(app, status),
+        TrayHostEvent::ShowPage(page) => {
+            state.page = Some(page);
+            show_main(app, status);
+        }
+        TrayHostEvent::ToggleLite => {
+            if app.windows().contains(&cpui::Window::MAIN) {
+                app.hide_window(cpui::Window::MAIN);
+            } else {
+                show_main(app, status);
+            }
+        }
+        TrayHostEvent::Quit => {
+            state.quit = true;
+            return true;
+        }
+        TrayHostEvent::Notify { is_error, message } => {
+            state.notify = Some((is_error, message));
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+struct HostState {
+    quit: bool,
+    page: Option<Page>,
+    notify: Option<(bool, String)>,
+}
+
+/// Small wake adapter: a `cpui::Waker` behind the std `Wake` trait so the
+/// shared `NativeTray::set_waker(std::task::Waker)` can call it.
+#[cfg(not(target_os = "macos"))]
+struct WakeCpui(cpui::Waker);
+#[cfg(not(target_os = "macos"))]
+impl std::task::Wake for WakeCpui {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.wake();
+    }
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        self.0.wake();
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use super::*;
-    use cpui::{AppControl, Bitmap, Window};
-    use cpui_desktop::{Tray, TrayEvent, TrayItem, TrayMenu};
+    use crate::ui_shared::tray::{NativeTray, TrayEvent};
+    use cpui::{AppControl, Window};
 
     pub struct TrayState {
-        pub tray: Option<Tray>,
-        pub hash: u64,
-        pub quit: bool,
+        native: Option<NativeTray>,
+        host: HostState,
     }
 
     impl Default for TrayState {
         fn default() -> Self {
             Self {
-                tray: None,
-                hash: 0,
-                quit: false,
+                native: None,
+                host: HostState::default(),
             }
         }
     }
 
     impl TrayState {
         pub fn is_some(&self) -> bool {
-            self.tray.is_some()
+            self.native.is_some()
         }
 
-        fn icon() -> Bitmap {
-            // 32x32 solid glyph; the desktop scales it to its tray size.
-            Bitmap::from_rgba(32, 32, vec![128, 128, 128, 255].repeat(32 * 32))
-                .unwrap_or_else(|| Bitmap::from_rgba(1, 1, vec![0, 0, 0, 255]).expect("1px"))
+        pub fn take_page(&mut self) -> Option<Page> {
+            self.host.page.take()
+        }
+
+        pub fn take_notify(&mut self) -> Option<(bool, String)> {
+            self.host.notify.take()
         }
 
         pub fn sync(&mut self, app: &mut AppControl<'_>, status: &Status) {
-            if self.tray.is_none() {
-                match Tray::new("app.clashlite.desktop", &Self::icon()) {
-                    Ok(tray) => {
-                        tray.wake_with(app.waker());
-                        self.tray = Some(tray);
+            if self.native.is_none() {
+                match NativeTray::new() {
+                    Ok(mut native) => {
+                        native.set_waker(std::task::Waker::from(std::sync::Arc::new(WakeCpui(
+                            app.waker(),
+                        ))));
+                        self.native = Some(native);
                     }
                     Err(_) => {
-                        // No tray area: make sure a window exists instead.
                         if !app.windows().contains(&Window::MAIN) {
                             app.open_window(Window::MAIN, super::main_options(status));
                         }
@@ -54,91 +115,36 @@ mod imp {
                     }
                 }
             }
-            let hash = menu_hash(status);
-            if hash != self.hash {
-                self.hash = hash;
-                if let Some(tray) = &self.tray {
-                    tray.set_menu(&build_menu(status));
-                }
+            let spec = build_spec(status, app.windows().contains(&Window::MAIN));
+            if let Some(native) = &mut self.native {
+                native.sync(&spec);
             }
         }
 
-        /// Handles tray events; returns true when the app should quit.
         pub fn handle_events(&mut self, app: &mut AppControl<'_>, status: &Status) -> bool {
-            let events: Vec<TrayEvent> = self
-                .tray
-                .as_ref()
-                .map(|t| t.events().collect())
+            let events = self
+                .native
+                .as_mut()
+                .map(|n| n.poll_events())
                 .unwrap_or_default();
             for event in events {
-                match event {
-                    TrayEvent::Clicked => super::show_main(app, status),
-                    TrayEvent::Menu(id) => match id.as_str() {
-                        "open" => super::show_main(app, status),
-                        "quit" => {
-                            self.quit = true;
-                            return true;
-                        }
-                        "system" => super::toggle_command("system", status),
-                        "tun" => super::toggle_command("tun", status),
-                        "copy_env" => super::copy_env(status),
-                        other => {
-                            if let Some(mode) = other
-                                .strip_prefix("mode-")
-                                .and_then(|i| i.parse::<usize>().ok())
-                                .and_then(|i| clashlite::proxy::ProxyMode::ALL.get(i).copied())
-                            {
-                                clashlite::session::send(clashlite::service::Message::Proxy(
-                                    clashlite::proxy::Request::Mode(mode),
-                                ));
-                            }
-                        }
-                    },
-                    _ => {}
+                let host = match event {
+                    TrayEvent::PrimaryClick => Some(TrayHostEvent::PrimaryClick),
+                    TrayEvent::Action(id) => handle_action(id, status),
+                };
+                if let Some(host) = host
+                    && apply_host_event(host, app, status, &mut self.host)
+                {
+                    return true;
                 }
             }
-            false
+            self.host.quit
         }
-    }
-
-    pub fn build_menu(status: &Status) -> TrayMenu {
-        let strings = clashlite::i18n::t();
-        let t = &strings.tray;
-        let running = status.phase == clashlite::service::Phase::Running;
-        let mode_menu = clashlite::proxy::ProxyMode::ALL.iter().enumerate().fold(
-            TrayMenu::new(),
-            |menu, (i, mode)| {
-                menu.item(
-                    TrayItem::new(format!("mode-{i}"), mode.label())
-                        .checked(running && status.mode == *mode)
-                        .disabled(!running),
-                )
-            },
-        );
-        let mode_title = if running {
-            t.mode(status.mode.label())
-        } else {
-            strings.mode.title.to_owned()
-        };
-        TrayMenu::new()
-            .item(TrayItem::new("open", t.open_app))
-            .submenu(mode_title, mode_menu)
-            .item(
-                TrayItem::new("system", strings.common.system_proxy)
-                    .checked(status.network.system()),
-            )
-            .item(TrayItem::new("tun", strings.common.tun_mode).checked(status.network.tun()))
-            .separator()
-            .item(
-                TrayItem::new("copy_env", t.copy_env)
-                    .disabled(!running || status.http_port.is_none()),
-            )
-            .item(TrayItem::new("quit", t.quit))
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub use imp::{TrayState, build_menu};
+pub use imp::TrayState;
 
 #[cfg(target_os = "macos")]
 pub struct TrayState;
@@ -155,46 +161,15 @@ impl TrayState {
     pub fn is_some(&self) -> bool {
         false
     }
+    pub fn take_page(&mut self) -> Option<Page> {
+        None
+    }
+    pub fn take_notify(&mut self) -> Option<(bool, String)> {
+        None
+    }
     pub fn sync(&mut self, _app: &mut cpui::AppControl<'_>, _status: &Status) {}
     pub fn handle_events(&mut self, _app: &mut cpui::AppControl<'_>, _status: &Status) -> bool {
         false
-    }
-}
-
-pub fn menu_hash(status: &Status) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    format!(
-        "{:?}|{}|{}|{}|{}|{:?}",
-        status.phase,
-        status.network.system(),
-        status.network.tun(),
-        status.mode.label(),
-        status.yaml,
-        status.http_port
-    )
-    .hash(&mut hasher);
-    hasher.finish()
-}
-
-fn toggle_command(key: &str, status: &Status) {
-    if let Some(msg) = clashlite::commands::command(key, status) {
-        clashlite::session::send(msg);
-    }
-}
-
-/// Mirrors the NSH tray's "copy proxy environment variables" item; on macOS
-/// the agent tray owns this action (`mac_agent_tray::AgentAction::CopyEnv`).
-#[cfg(not(target_os = "macos"))]
-fn copy_env(status: &Status) {
-    let Some(port) = (status.phase == clashlite::service::Phase::Running)
-        .then_some(status.http_port)
-        .flatten()
-    else {
-        return;
-    };
-    let text = clashlite::commands::proxy_env_command(port, status.prefs.env_type);
-    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-        let _ = clipboard.set_text(text);
     }
 }
 
@@ -217,10 +192,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_hash_changes_with_network_state() {
+    fn spec_hash_changes_with_network_state() {
         let mut status = Status::default();
-        let before = menu_hash(&status);
+        let before = crate::ui_shared::tray::build_spec(&status, true).hash;
         status.network = clashlite::network::Mode::System;
-        assert_ne!(before, menu_hash(&status));
+        assert_ne!(
+            before,
+            crate::ui_shared::tray::build_spec(&status, true).hash
+        );
     }
 }

@@ -12,8 +12,13 @@ pub mod ids;
 #[allow(dead_code)]
 pub mod motion;
 #[cfg(feature = "ui-common")]
+pub mod network;
+#[cfg(feature = "ui-common")]
 pub mod raster;
 /// Tokens are consumed by both frontends; a frontend not compiled into
 /// this binary leaves some tones unused.
 #[allow(dead_code)]
 pub mod tokens;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
+pub mod tray;
