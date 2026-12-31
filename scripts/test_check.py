@@ -94,6 +94,7 @@ class CheckScriptTests(unittest.TestCase):
             (
                 "test_android.py",
                 "test_android_compact.py",
+                "test_android_release.py",
                 "test_android_metrics.py",
                 "test_android_routes.py",
                 "test_changelog.py",
@@ -588,6 +589,7 @@ class CheckChangesTests(unittest.TestCase):
             ("installer", "test_packaging.py"),
             ("desktop_ci", "test_packaging.py"),
             ("android_ci", "test_android.py"),
+            ("android_release", "test_android_release.py"),
             ("ci_targets", "test_check.py"),
         ):
             with self.subTest(script=script):

@@ -64,7 +64,7 @@ jobs:
       - name: Java and offline regression tests
         run: |
           python3 scripts/android.py prepare --compose --allow-missing-concord
-          python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact scripts.test_update_manifest
+          python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact scripts.test_android_release scripts.test_update_manifest
       - name: Exercise the Android service and FFI on the host
         run: cargo test --locked --lib --no-default-features --features clashlite/qr -p clashlite -p clashlite-android-ffi
       - name: JVM unit tests and lint

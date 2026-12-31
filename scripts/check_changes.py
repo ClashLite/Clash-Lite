@@ -27,6 +27,7 @@ SCRIPT_TEST_MAP = {
     "desktop_ci": "test_packaging.py",
     "installer": "test_packaging.py",
     "android_ci": "test_android.py",
+    "android_release": "test_android_release.py",
     "doctor": "test_tooling.py",
     "install_nsh_skills": "test_tooling.py",
     "task_tree": "test_task_tree.py",
