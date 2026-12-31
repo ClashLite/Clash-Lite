@@ -87,7 +87,11 @@ impl IconCache {
         } else {
             crate::ui_shared::raster::rasterize_svg(key, svg, w_px, h_px, tint8)?
         };
-        let bitmap = Bitmap::from_rgba(buffer.width, buffer.height, buffer.bytes.clone())?;
+        let bitmap = Bitmap::from_rgba(
+            buffer.width,
+            buffer.height,
+            std::sync::Arc::clone(&buffer.bytes),
+        )?;
         self.map.insert(cache_key, bitmap.clone());
         Some(bitmap)
     }
@@ -1455,7 +1459,10 @@ mod tests {
     fn icon_cache_rasterizes_once() {
         let mut cache = IconCache::default();
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect x="2" y="2" width="6" height="6" fill="#ff0000"/></svg>"##;
+        let pixels = crate::ui_shared::raster::rasterize_svg("k", svg, 20, 20, None).unwrap();
         let first = cache.bitmap("k", svg, 20, None).expect("bitmap");
+        // The renderer and Bitmap share one pixel allocation.
+        assert!(std::sync::Arc::strong_count(&pixels.bytes) > 1);
         assert_eq!(first.size(), (20, 20));
         assert_eq!(cache.len(), 1);
         let second = cache.bitmap("k", svg, 20, None).expect("cached");
