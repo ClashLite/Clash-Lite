@@ -79,7 +79,6 @@
 - **构建·升级 NSH 至 0.12.0**：NSH 锁定提交由 `e89cf5ff` 升级至 `48db4e03`（`0.12.0`），`Cargo.lock` 同步刷新并清除旧版条目；`vendor/nsh-platform-windows` 变基至新版上游，保留空闲设备释放与动画节流补丁，解决 `animation.rs` 与 `surface.rs` 合并冲突并补齐 `UI_ViewManagement` 与 `Win32_UI_TextServices` 特性（全平台；Windows 后端未在本机 macOS 编译）。
 - **构建·切换 NSH 依赖至组织镜像**：NSH 依赖源由 `longbridge/nsh.git` 切换为 `ClashLite/nsh.git`（锁定提交 `48db4e03` 不变），新增每日定时同步工作流 `sync-nsh.yml`（需配置 `NSH_SYNC_TOKEN`）。
 
-<<<<<<< HEAD
 ## v0.7.0-alpha.1 - 2026-12-30
 
 1. **界面·渲染引擎可切换**：Windows、macOS 和 Linux 在「设置 → 常规」新增 NSH / CPUI 渲染引擎分段选择，切换只重启界面、代理内核与系统代理/TUN 全程不中断，CPUI 首次启动失败会自动回退 NSH；CPUI 为纯 CPU 渲染、低内存，首页、代理组、订阅、连接、规则、日志、测试与设置（含自定义分组/链式代理、域名策略与 Fake-IP 过滤弹窗、高级 DNS 与 TUN、配置预览）已完整复刻 NSH 页面与视觉。
@@ -90,8 +89,6 @@
 6. **开发工具·双前端同数据预览**：Windows、macOS 和 Linux 的 `--preview --ui cpui` 离屏预览与 NSH 预览共用同一份合成订阅、流量样本、节点延迟与 IP 数据，并支持设置分tab、列表视图与亮暗主题参数，可逐页同尺寸截图比对双前端视觉。
 7. **开发工具·双前端共享层**：Windows、macOS 和 Linux 新增 `ui_shared` 共享设计令牌、语义 ID 与 SVG 光栅缓存供 NSH / CPUI 共用，新增纯 CPUI 构建（`--features ui-cpui`，无 GTK/GPU 依赖）与 `--preview --ui cpui` 离屏预览，并纳入本地门禁检查。
 
-=======
->>>>>>> origin/Dev
 ## v0.6.2 - 2026-12-30
 
 1. **存储·程序目录 data 自动优先读取**：Windows、macOS 和 Linux 启动时只要可执行文件同级存在 `data` 文件夹（无需标记文件或设置开关）即自动优先保存与读取配置，不存在则回退到默认用户目录；Windows 与 Linux 便携版归档（ZIP / TAR.GZ）默认附带 `data` 目录，删去即可恢复用户目录，安装版默认不包含 `data` 目录。适用于 Windows、macOS 和 Linux。
