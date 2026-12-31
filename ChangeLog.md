@@ -1,6 +1,7 @@
 # 更新日志
 
 ## Unreleased
+- **桌面·关窗释放托盘规则缓存**：macOS、Windows 和 Linux 独立托盘在窗口隐藏或断开时释放已解析的规则缓存，关窗前开始的解析不再回填该缓存。
 - **桌面·直开应用补齐分配器杂志限制**：macOS 打包 `Info.plist` 注入 `LSEnvironment` 的 `MallocMaxMagazines=2`，让直接启动的 `.app` 在初始化前生效；独立托盘进程启动时强制覆盖为 `1` 以避免继承退化（仅 macOS）。
 - **服务·三端 IPC 读循环复用行缓冲**：macOS 与 Windows/Linux 代理 IPC 服务端及客户端读循环改为复用 `String` 与 `read_line()`，并在大消息超过 64 KiB 后自动收缩至 16 KiB，消除逐条 JSON 消息反复分配带来的堆碎片（全平台）。
 - **核心·工作线程上限收紧至 2**：默认将 Concord（含 macOS 特权 TUN helper）的 `TOKIO_WORKER_THREADS` 上限由 4 收紧至 2，降低常驻线程栈与分配器缓存开销（全平台）。

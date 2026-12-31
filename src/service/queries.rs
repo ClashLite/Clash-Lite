@@ -4,12 +4,37 @@
 use super::{Files, Message};
 use std::{
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, Mutex},
     time::SystemTime,
 };
 
-type RulesCacheEntry = (PathBuf, u64, Option<SystemTime>, crate::proxy::Snapshot);
-static RULES_CACHE: LazyLock<Mutex<Option<RulesCacheEntry>>> = LazyLock::new(|| Mutex::new(None));
+type RulesCacheEntry = (
+    PathBuf,
+    u64,
+    Option<SystemTime>,
+    Arc<crate::proxy::Snapshot>,
+);
+
+#[derive(Default)]
+struct RulesCache {
+    generation: u64,
+    entry: Option<RulesCacheEntry>,
+}
+
+static RULES_CACHE: Mutex<RulesCache> = Mutex::new(RulesCache {
+    generation: 0,
+    entry: None,
+});
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) fn invalidate_rules_cache() {
+    let old = {
+        let mut cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.entry.take()
+    };
+    drop(old);
+}
 
 /// Handles one read-only query, returning `None` when it was answered. Any
 /// other message comes back unchanged so the loop routes it exactly once.
@@ -73,27 +98,35 @@ fn read_rules(files: &Files) -> crate::proxy::Reply {
     let meta = std::fs::metadata(&files.yaml).ok();
     let key_len = meta.as_ref().map_or(0, |m| m.len());
     let key_mtime = meta.as_ref().and_then(|m| m.modified().ok());
-    let cache = &*RULES_CACHE;
-    let cached = {
-        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard
+    let (generation, cached) = {
+        let cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = cache
+            .entry
             .as_ref()
             .filter(|(path, len, mtime, _)| {
                 *path == files.yaml && *len == key_len && *mtime == key_mtime
             })
-            .map(|(_, _, _, snap)| snap.clone())
+            .map(|(_, _, _, snap)| Arc::clone(snap));
+        (cache.generation, hit)
     };
-    match cached {
-        Some(snap) => Ok(snap),
-        None => {
-            let parsed = crate::proxy::read_profile(&files.yaml, true);
-            if let Ok(snap) = &parsed {
-                *cache.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some((files.yaml.clone(), key_len, key_mtime, snap.clone()));
-            }
-            parsed
-        }
+    if let Some(snap) = cached {
+        return Ok((*snap).clone());
     }
+    let parsed = crate::proxy::read_profile(&files.yaml, true)?;
+    let entry = (
+        files.yaml.clone(),
+        key_len,
+        key_mtime,
+        Arc::new(parsed.clone()),
+    );
+    let mut cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    // Never repopulate the cache if the window closed during parsing.
+    if cache.generation == generation {
+        let old = cache.entry.replace(entry);
+        drop(cache);
+        drop(old);
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -192,6 +225,24 @@ mod tests {
         let (tx, rx) = async_channel::bounded(1);
         assert!(handle(Message::RenderConfig(tx), &missing, dir.path(), &noop).is_none());
         assert!(recv(&rx).is_err());
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[test]
+    fn agent_close_releases_cached_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            yaml: dir.path().join("profile.yaml"),
+            ..Default::default()
+        };
+        std::fs::write(&files.yaml, "rules: ['MATCH,DIRECT']").unwrap();
+        read_rules(&files).unwrap();
+        let cached = {
+            let cache = RULES_CACHE.lock().unwrap();
+            Arc::downgrade(&cache.entry.as_ref().unwrap().3)
+        };
+        crate::session::set_remote_visibility(false, None);
+        assert!(cached.upgrade().is_none());
     }
 
     #[test]

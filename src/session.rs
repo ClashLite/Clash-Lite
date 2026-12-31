@@ -2062,6 +2062,7 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
     }
     drop(state);
     if !visible {
+        crate::service::invalidate_rules_cache();
         crate::delay_cache::flush_and_unload();
         crate::platform::trim_memory();
     }
