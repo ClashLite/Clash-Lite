@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 pub struct RgbaBuffer {
     pub width: u32,
     pub height: u32,
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<[u8]>,
 }
 
 type CacheKey = (String, u32, u32, [u8; 4]);
@@ -185,7 +185,7 @@ fn render_svg(
     Some(RgbaBuffer {
         width: width_px,
         height: height_px,
-        bytes,
+        bytes: bytes.into(),
     })
 }
 

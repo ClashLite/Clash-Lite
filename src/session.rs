@@ -15,12 +15,18 @@ use std::{
 pub struct RuleList {
     /// A successfully read profile may legitimately declare zero rules.
     pub loaded: bool,
-    pub items: Vec<crate::routing::Rule>,
+    pub items: Arc<Vec<crate::routing::Rule>>,
     pub processes: std::collections::HashSet<String>,
 }
 
 impl RuleList {
     pub fn new(items: Vec<crate::routing::Rule>) -> Self {
+        Self::from_shared(Arc::new(items))
+    }
+
+    /// Builds the list around an existing allocation (snapshot cache, IPC
+    /// payload) instead of copying it again.
+    pub fn from_shared(items: Arc<Vec<crate::routing::Rule>>) -> Self {
         let processes = items
             .iter()
             .filter_map(|rule| rule.process())
@@ -1015,7 +1021,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             if MOBILE_SUSPENDED.load(Ordering::Acquire) {
                 return;
             }
-            let rules = Arc::new(RuleList::new(items));
+            let rules = Arc::new(RuleList::from_shared(items));
             // Only names declared in the profile pass routing::check_target.
             let groups: std::collections::HashSet<_> = groups.into_iter().map(|g| g.name).collect();
             let mut targets: Vec<_> = nodes
@@ -1700,7 +1706,7 @@ fn mobile_background_discards_late_page_replies_until_resume() {
             ..Default::default()
         }));
         note_groups(Ok(Snapshot {
-            rules: Some(vec![
+            rules: Some(Arc::new(vec![
                 crate::routing::Rule {
                     scope: String::new(),
                     index: 1,
@@ -1708,7 +1714,7 @@ fn mobile_background_discards_late_page_replies_until_resume() {
                     category: 0,
                 };
                 1200
-            ]),
+            ])),
             ..Default::default()
         }));
     };
@@ -1812,10 +1818,10 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
         nodes.insert("Auto".to_owned(), crate::proxy::Node::default());
         Ok(Snapshot {
             providers: None,
-            rules: Some(vec![crate::routing::Rule {
+            rules: Some(Arc::new(vec![crate::routing::Rule {
                 line: line.into(),
                 ..sample_rule.clone()
-            }]),
+            }])),
             groups: vec![crate::proxy::Group {
                 name: "Auto".into(),
                 ..Default::default()
@@ -1844,7 +1850,7 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     let vacant = rules_rev();
     let empty = || {
         Ok(Snapshot {
-            rules: Some(Vec::new()),
+            rules: Some(Arc::new(Vec::new())),
             ..Default::default()
         })
     };
@@ -1895,7 +1901,7 @@ fn groups_rev_increments_even_when_previous_arc_drops() {
     #[cfg(target_os = "macos")]
     {
         apply_remote_groups(GroupsMsg {
-            groups: make_groups(Some(120)).ok(),
+            groups: make_groups(Some(120)).ok().map(Arc::new),
             error: None,
         });
         let rev3 = groups_rev();
@@ -2062,6 +2068,7 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
     }
     drop(state);
     if !visible {
+        crate::service::invalidate_rules_cache();
         crate::delay_cache::flush_and_unload();
         crate::platform::trim_memory();
     }
@@ -2186,8 +2193,8 @@ pub fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
-struct WireFlow {
-    flow: Flow,
+pub(crate) struct WireFlow<T = Flow> {
+    flow: T,
     // `Flow` marks per-second rates `#[serde(skip)]`; carry them explicitly so
     // the IPC wire format stays strongly typed without intermediate JSON Values.
     download_rate: Option<u64>,
@@ -2197,12 +2204,15 @@ struct WireFlow {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct StatusMsg {
-    status: Status,
+    status: Arc<Status>,
     // `Status` skips live sample buffers on its own serde impl; carry them
     // explicitly here without going through an intermediate `serde_json::Value`.
-    samples: std::collections::VecDeque<(u64, u64)>,
+    // With serde's `rc` feature an `Arc` serializes exactly like its inner
+    // value, so the wire format is unchanged while senders clone only the
+    // handle and receivers reuse the decoded allocation.
+    samples: TrafficSamples,
     totals: (u64, u64),
-    traffic: crate::traffic::Summary,
+    traffic: Arc<crate::traffic::Summary>,
     toast: Option<String>,
     #[serde(default)]
     toast_level: Option<u8>,
@@ -2210,26 +2220,24 @@ pub(crate) struct StatusMsg {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct RateMsg {
+pub(crate) struct RateMsg<S = std::collections::VecDeque<(u64, u64)>, T = crate::traffic::Summary> {
     rate: Option<crate::core::Rate>,
-    // Wire copy of the shared deque; `apply_remote_rate` re-wraps it in
-    // an Arc. (serde has no Arc impl without its `rc` feature.)
-    samples: std::collections::VecDeque<(u64, u64)>,
+    samples: S,
     totals: (u64, u64),
-    traffic: crate::traffic::Summary,
+    traffic: T,
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct GroupsMsg {
-    groups: Option<crate::proxy::Snapshot>,
+    groups: Option<Arc<crate::proxy::Snapshot>>,
     error: Option<String>,
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProvidersMsg {
-    providers: Option<Vec<crate::proxy::Provider>>,
+    providers: Option<Arc<Vec<crate::proxy::Provider>>>,
     requested: bool,
     busy: Option<String>,
     #[serde(default)]
@@ -2241,8 +2249,8 @@ pub(crate) struct ProvidersMsg {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct RulesMsg {
-    rules: Vec<crate::routing::Rule>,
-    targets: Vec<(String, bool)>,
+    rules: Arc<Vec<crate::routing::Rule>>,
+    targets: Arc<Vec<(String, bool)>>,
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -2250,14 +2258,14 @@ pub(crate) struct RulesMsg {
 pub(crate) struct LogsMsg {
     #[serde(default)]
     heads: [u64; 2],
-    events: std::collections::VecDeque<(u64, String, String)>,
-    core_logs: std::collections::VecDeque<crate::logs::Entry>,
+    events: Arc<std::collections::VecDeque<(u64, String, String)>>,
+    core_logs: Arc<std::collections::VecDeque<crate::logs::Entry>>,
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct FlowsMsg {
-    flows: Vec<WireFlow>,
+pub(crate) struct FlowsMsg<T = Vec<WireFlow>> {
+    flows: T,
     flow_error: Option<String>,
     quiet: u8,
 }
@@ -2271,19 +2279,15 @@ pub(crate) struct FeaturesMsg {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn status_channel() -> StatusMsg {
     let mut state = state().lock().expect("session");
-    let status = (*state.status).clone();
-    let samples = (*state.status.samples).clone();
-    let totals = state.status.totals;
-    let traffic = (*state.status.traffic).clone();
     let (toast, toast_level) = match state.toast.take() {
         Some((level, text)) => (Some(text), Some(level.as_u8())),
         None => (None, None),
     };
     StatusMsg {
-        status,
-        samples,
-        totals,
-        traffic,
+        status: Arc::clone(&state.status),
+        samples: Arc::clone(&state.status.samples),
+        totals: state.status.totals,
+        traffic: Arc::clone(&state.status.traffic),
         // Toasts are one-shot: whichever send takes one must not repeat it.
         toast,
         toast_level,
@@ -2291,14 +2295,16 @@ pub(crate) fn status_channel() -> StatusMsg {
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-pub(crate) fn rate_channel() -> RateMsg {
+// Share buffers for sending. Decode into owned values so inspecting a wire
+// message does not allocate Arc headers until it is applied to the session.
+pub(crate) fn rate_channel() -> RateMsg<TrafficSamples, Arc<crate::traffic::Summary>> {
     let state = state().lock().expect("session");
     let status = &state.status;
     RateMsg {
         rate: status.rate,
-        samples: (*status.samples).clone(),
+        samples: Arc::clone(&status.samples),
         totals: status.totals,
-        traffic: (*status.traffic).clone(),
+        traffic: Arc::clone(&status.traffic),
     }
 }
 
@@ -2306,7 +2312,7 @@ pub(crate) fn rate_channel() -> RateMsg {
 pub(crate) fn groups_channel() -> GroupsMsg {
     let state = state().lock().expect("session");
     GroupsMsg {
-        groups: state.groups.as_deref().cloned(),
+        groups: state.groups.clone(),
         error: state.error.clone(),
     }
 }
@@ -2315,7 +2321,7 @@ pub(crate) fn groups_channel() -> GroupsMsg {
 pub(crate) fn providers_channel() -> ProvidersMsg {
     let state = state().lock().expect("session");
     ProvidersMsg {
-        providers: state.providers.as_deref().cloned(),
+        providers: state.providers.clone(),
         requested: state.providers_requested,
         busy: state
             .provider_progress
@@ -2332,7 +2338,7 @@ pub(crate) fn rules_channel() -> RulesMsg {
     let state = state().lock().expect("session");
     RulesMsg {
         rules: state.rules.items.clone(),
-        targets: (*state.route_targets).clone(),
+        targets: state.route_targets.clone(),
     }
 }
 
@@ -2341,24 +2347,31 @@ pub(crate) fn logs_channel() -> LogsMsg {
     let state = state().lock().expect("session");
     LogsMsg {
         heads: state.log_heads,
-        events: (*state.events).clone(),
-        core_logs: (*state.core_logs).clone(),
+        events: Arc::clone(&state.events),
+        core_logs: Arc::clone(&state.core_logs),
     }
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-pub(crate) fn flows_channel() -> FlowsMsg {
+pub(crate) struct FlowRows(Arc<Vec<Arc<Flow>>>);
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl serde::Serialize for FlowRows {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Borrow rows from one immutable snapshot after releasing the session lock.
+        serializer.collect_seq(self.0.iter().map(|flow| WireFlow {
+            flow: flow.as_ref(),
+            download_rate: flow.download_rate,
+            upload_rate: flow.upload_rate,
+        }))
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) fn flows_channel() -> FlowsMsg<FlowRows> {
     let state = state().lock().expect("session");
     FlowsMsg {
-        flows: state
-            .flows
-            .iter()
-            .map(|flow| WireFlow {
-                flow: (**flow).clone(),
-                download_rate: flow.download_rate,
-                upload_rate: flow.upload_rate,
-            })
-            .collect(),
+        flows: FlowRows(Arc::clone(&state.flows)),
         flow_error: state.flow_error.clone(),
         quiet: state.quiet,
     }
@@ -2381,16 +2394,27 @@ fn wake_ui() {
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-pub(crate) fn apply_remote_status(mut msg: StatusMsg) {
-    msg.status.samples = Arc::new(msg.samples);
-    msg.status.totals = msg.totals;
-    msg.status.traffic = Arc::new(msg.traffic);
+pub(crate) fn apply_remote_status(msg: StatusMsg) {
+    let StatusMsg {
+        status,
+        samples,
+        totals,
+        traffic,
+        toast,
+        toast_level,
+    } = msg;
+    let mut status = status;
+    // `Status` skips samples/totals/traffic when serialized, so restore
+    // them from the outer Arc fields. A freshly decoded Arc is unique,
+    // so `make_mut` reuses it instead of cloning the whole status.
+    let restored = Arc::make_mut(&mut status);
+    restored.samples = samples;
+    restored.totals = totals;
+    restored.traffic = traffic;
     let mut state = state().lock().expect("session");
-    state.status = Arc::new(msg.status);
-    if let Some(toast) = msg.toast {
-        let level = msg
-            .toast_level
-            .map_or(ToastLevel::Info, ToastLevel::from_u8);
+    state.status = status;
+    if let Some(toast) = toast {
+        let level = toast_level.map_or(ToastLevel::Info, ToastLevel::from_u8);
         state.toast = Some((level, toast));
     }
     drop(state);
@@ -2418,7 +2442,7 @@ pub(crate) fn apply_remote_rate(msg: RateMsg) {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_groups(msg: GroupsMsg) {
     let mut state = state().lock().expect("session");
-    state.groups = msg.groups.map(Arc::new);
+    state.groups = msg.groups;
     state.error = msg.error;
     drop(state);
     bump(&CH_GROUPS);
@@ -2429,7 +2453,7 @@ pub(crate) fn apply_remote_groups(msg: GroupsMsg) {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_providers(msg: ProvidersMsg) {
     let mut state = state().lock().expect("session");
-    state.providers = msg.providers.map(Arc::new);
+    state.providers = msg.providers;
     state.providers_requested = msg.requested;
     state.provider_progress = ProviderProgress {
         busy: msg
@@ -2444,10 +2468,10 @@ pub(crate) fn apply_remote_providers(msg: ProvidersMsg) {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_rules(msg: RulesMsg) {
-    let rules = Arc::new(RuleList::new(msg.rules));
+    let rules = Arc::new(RuleList::from_shared(msg.rules));
     let mut state = state().lock().expect("session");
     state.rules = rules;
-    state.route_targets = Arc::new(msg.targets);
+    state.route_targets = msg.targets;
     drop(state);
     wake_ui();
 }
@@ -2456,8 +2480,8 @@ pub(crate) fn apply_remote_rules(msg: RulesMsg) {
 pub(crate) fn apply_remote_logs(msg: LogsMsg) {
     let mut state = state().lock().expect("session");
     state.log_heads = msg.heads;
-    state.events = Arc::new(msg.events);
-    state.core_logs = Arc::new(msg.core_logs);
+    state.events = msg.events;
+    state.core_logs = msg.core_logs;
     drop(state);
     wake_ui();
 }
@@ -2494,16 +2518,25 @@ pub(crate) fn apply_remote_features(msg: FeaturesMsg) {
 #[test]
 fn remote_rate_updates_only_live_fields() {
     let yaml_before = status().yaml.clone();
+    let mut samples = std::collections::VecDeque::new();
+    samples.push_back((3, 4));
+    let traffic = crate::traffic::Summary {
+        today: (5, 6),
+        month: (7, 8),
+        days: vec![(1, 2, 3)],
+    };
     apply_remote_rate(RateMsg {
         rate: Some(crate::core::Rate { down: 10, up: 20 }),
-        samples: std::collections::VecDeque::new(),
+        samples,
         totals: (1, 2),
-        traffic: crate::traffic::Summary::default(),
+        traffic,
     });
     let rate = rate().expect("rate applied");
     assert_eq!((rate.down, rate.up), (10, 20));
     assert_eq!(status().totals, (1, 2));
     assert_eq!(status().yaml, yaml_before);
+    assert_eq!(status().samples.front(), Some(&(3, 4)));
+    assert_eq!(status().traffic.today, (5, 6));
 }
 
 #[cfg(target_os = "macos")]
@@ -2512,29 +2545,44 @@ fn remote_status_and_flows_roundtrip_skipped_fields() {
     let mut samples = std::collections::VecDeque::new();
     samples.push_back((128, 256));
     let status_msg = StatusMsg {
-        status: Status {
+        status: Arc::new(Status {
             yaml: "demo.yaml".into(),
             ..Status::default()
-        },
-        samples: samples.clone(),
+        }),
+        samples: Arc::new(samples.clone()),
         totals: (1024, 2048),
-        traffic: crate::traffic::Summary {
+        traffic: Arc::new(crate::traffic::Summary {
             today: (11, 22),
             month: (33, 44),
             days: vec![(1, 2, 3)],
-        },
+        }),
         toast: Some("ok".into()),
         toast_level: Some(ToastLevel::Success.as_u8()),
     };
     let wire_status = serde_json::to_string(&status_msg).expect("encode status");
     let decoded_status: StatusMsg = serde_json::from_str(&wire_status).expect("decode status");
     assert_eq!(decoded_status.status.yaml, "demo.yaml");
-    assert_eq!(decoded_status.samples, samples);
+    assert_eq!(*decoded_status.samples, samples);
     assert_eq!(decoded_status.totals, (1024, 2048));
     assert_eq!(decoded_status.traffic.today, (11, 22));
     assert_eq!(decoded_status.traffic.month, (33, 44));
     assert_eq!(decoded_status.traffic.days, vec![(1, 2, 3)]);
     assert_eq!(decoded_status.toast.as_deref(), Some("ok"));
+    // `Status` serde skips the live fields; only the outer fields carry them.
+    assert!(decoded_status.status.samples.is_empty());
+    assert_eq!(decoded_status.status.totals, (0, 0));
+    assert_eq!(
+        *decoded_status.status.traffic,
+        crate::traffic::Summary::default()
+    );
+    let decoded_samples = Arc::clone(&decoded_status.samples);
+    let decoded_traffic = Arc::clone(&decoded_status.traffic);
+    apply_remote_status(decoded_status);
+    assert_eq!(status().yaml, "demo.yaml");
+    assert_eq!(status().totals, (1024, 2048));
+    assert!(Arc::ptr_eq(&status().samples, &decoded_samples));
+    assert!(Arc::ptr_eq(&status().traffic, &decoded_traffic));
+    assert_eq!(take_toast_event(), Some((ToastLevel::Success, "ok".into())));
 
     let flows_msg = FlowsMsg {
         flows: vec![WireFlow {
@@ -2551,12 +2599,88 @@ fn remote_status_and_flows_roundtrip_skipped_fields() {
         flow_error: None,
         quiet: 2,
     };
+    let mut row = flows_msg.flows[0].flow.clone();
+    row.download_rate = Some(42);
+    row.upload_rate = Some(7);
+    let borrowed = FlowsMsg {
+        flows: FlowRows(Arc::new(vec![Arc::new(row)])),
+        flow_error: None,
+        quiet: 2,
+    };
+    assert_eq!(
+        serde_json::to_vec(&borrowed).unwrap(),
+        serde_json::to_vec(&flows_msg).unwrap()
+    );
     let wire_flows = serde_json::to_string(&flows_msg).expect("encode flows");
     let decoded_flows: FlowsMsg = serde_json::from_str(&wire_flows).expect("decode flows");
     assert_eq!(decoded_flows.flows.len(), 1);
     assert_eq!(decoded_flows.flows[0].flow.id, "f1");
     assert_eq!(decoded_flows.flows[0].download_rate, Some(42));
     assert_eq!(decoded_flows.flows[0].upload_rate, Some(7));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn remote_arc_messages_roundtrip_transparent_json() {
+    // Arc fields serialize like their inner values, so decoding yields
+    // equal contents in fresh Arc allocations.
+    let groups = GroupsMsg {
+        groups: Some(Arc::new(crate::proxy::Snapshot {
+            groups: vec![crate::proxy::Group {
+                name: "Auto".into(),
+                members: vec!["Node A".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })),
+        error: None,
+    };
+    let decoded_groups: GroupsMsg =
+        serde_json::from_str(&serde_json::to_string(&groups).expect("encode groups"))
+            .expect("decode groups");
+    assert_eq!(
+        decoded_groups.groups.as_deref().expect("groups").groups[0].name,
+        "Auto"
+    );
+
+    let providers = vec![crate::proxy::Provider {
+        kind: crate::proxy::ProviderKind::Proxy,
+        name: "p".into(),
+        vehicle: "FILE".into(),
+        count: 1,
+        updated: String::new(),
+    }];
+    let providers_msg = ProvidersMsg {
+        providers: Some(Arc::new(providers.clone())),
+        requested: true,
+        busy: None,
+        kind: None,
+        error: None,
+    };
+    let decoded_providers: ProvidersMsg =
+        serde_json::from_str(&serde_json::to_string(&providers_msg).expect("encode providers"))
+            .expect("decode providers");
+    assert_eq!(decoded_providers.providers.as_deref(), Some(&providers));
+
+    let mut events = std::collections::VecDeque::new();
+    events.push_back((1, "s".into(), "m".into()));
+    let mut core_logs = std::collections::VecDeque::new();
+    core_logs.push_back(crate::logs::Entry {
+        time: 1,
+        level: crate::logs::Level::Info,
+        text: "ok".into(),
+    });
+    let logs_msg = LogsMsg {
+        heads: [1, 2],
+        events: Arc::new(events.clone()),
+        core_logs: Arc::new(core_logs.clone()),
+    };
+    let decoded_logs: LogsMsg =
+        serde_json::from_str(&serde_json::to_string(&logs_msg).expect("encode logs"))
+            .expect("decode logs");
+    assert_eq!(decoded_logs.heads, [1, 2]);
+    assert_eq!(*decoded_logs.events, events);
+    assert_eq!(*decoded_logs.core_logs, core_logs);
 }
 
 #[cfg(test)]

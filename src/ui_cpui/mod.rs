@@ -324,6 +324,7 @@ impl App for CpuiApp {
                 clashlite::desktop_agent::client_visible(is_visible, self.page);
             }
             if !is_visible {
+                self.assets = components::IconCache::default();
                 crate::ui_shared::raster::clear_cache();
                 clashlite::session::release_ui_caches();
             }

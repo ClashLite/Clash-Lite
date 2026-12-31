@@ -244,12 +244,10 @@ fn legacy_providers() -> Option<Vec<Provider>> {
 }
 
 fn legacy_rules() -> Vec<Rule> {
-    super::state()
-        .lock()
-        .expect("synthetic state")
-        .rules
-        .items
-        .clone()
+    // The legacy path deep-copied the list; keep measuring that cost even
+    // though the live list now hands out its shared Arc.
+    let state = super::state().lock().expect("synthetic state");
+    (*state.rules.items).clone()
 }
 
 fn legacy_route_targets() -> Vec<(String, bool)> {
@@ -349,12 +347,38 @@ fn total(result: (usize, usize)) -> usize {
     result.0 + result.1
 }
 
+/// Warm the output buffer before counting so the result only includes the
+/// cost of building a snapshot and encoding it, independent of JSON length.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+fn measure_channel<T: serde::Serialize>(name: &str, snapshot: impl Fn() -> T) {
+    let mut buf = serde_json::to_vec(&snapshot()).expect("encode fixture");
+    let calls = 20;
+    let cost = measure(|| {
+        for _ in 0..calls {
+            buf.clear();
+            serde_json::to_writer(&mut buf, &snapshot()).expect("encode snapshot");
+            std::hint::black_box(&buf);
+        }
+    });
+    report(name, calls, cost);
+}
+
 #[test]
 fn synthetic_alloc_probe() {
     if std::env::var_os("CLASH_LITE_ALLOC_PROBE").is_none() {
         return;
     }
     seed();
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    {
+        measure_channel("ipc_status", super::status_channel);
+        measure_channel("ipc_rate", super::rate_channel);
+        measure_channel("ipc_groups", super::groups_channel);
+        measure_channel("ipc_providers", super::providers_channel);
+        measure_channel("ipc_rules", super::rules_channel);
+        measure_channel("ipc_logs", super::logs_channel);
+        measure_channel("ipc_flows", super::flows_channel);
+    }
     compare(
         "status_one_field",
         200,
