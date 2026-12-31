@@ -65,6 +65,73 @@ def repository():
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_draft_assets_match_exactly_before_publication(self):
+        import json
+
+        tag = "v1.0.1"
+        digest = "sha256:" + "a" * 64
+        apk = dict(name="test.apk", state="uploaded", size=21, digest=digest)
+        expected = {apk["name"]: (21, digest)}
+        with patch("publish.gh") as gh:
+            for assets in ([apk], [], [apk, apk], [dict(apk, state="starter")],
+                           [dict(apk, digest="")], [dict(apk, size=20)], [apk, dict(apk, name="wrong")]):
+                gh.return_value = json.dumps([[], [dict(tag_name=tag, draft=True, assets=assets)]])
+                if assets == [apk]:
+                    publish.verify_draft(tag, expected)
+                else:
+                    with self.subTest(assets=assets), self.assertRaises(ValueError):
+                        publish.verify_draft(tag, expected)
+            gh.return_value = json.dumps([[dict(tag_name=tag, draft=False, assets=[apk])]])
+            with self.assertRaises(ValueError):
+                publish.verify_draft(tag, expected)
+
+    def test_publisher_rechecks_signatures_before_mutating_git(self):
+        from release_matrix import filenames
+        from verify_release import sha256_file
+
+        with repository(), patch("publish.gh", return_value="[]") as gh:
+            git("push", "-q", "origin", "main")
+            original = git("rev-parse", "HEAD")
+            prepare("1.0.1")
+            changelog.archive("v1.0.1", DAY)
+            directory = Path("artifacts")
+            directory.mkdir()
+            sums = directory / "SHA256SUMS.txt"
+            lines = []
+            for name in filenames("1.0.1"):
+                path = directory / name
+                path.write_bytes(name.encode())
+                lines.append(f"{sha256_file(path)}  {name}")
+            sums.write_text("\n".join(lines) + "\n", encoding="utf8")
+            with patch("publish.verify_release"), patch("android_release.verify") as verify:
+                verify.side_effect = ValueError("wrong certificate")
+                with self.assertRaisesRegex(ValueError, "certificate"):
+                    publish.publish(MAIN, original, "v1.0.1", "publish", "")
+                self.assertEqual(verify.call_count, 1)
+                self.assertEqual(git("rev-parse", "HEAD"), original)
+                self.assertFalse(git("tag", "--list", "v1.0.1"))
+                self.assertTrue(all(c.args[:2] == ("release", "list") for c in gh.call_args_list))
+                verify.side_effect = None
+                assets = publish.verified_assets("v1.0.1", directory)
+                self.assertEqual(len(assets), 20)
+                self.assertEqual(assets[sums.name], (sums.stat().st_size, "sha256:" + sha256_file(sums)))
+                path.write_bytes(b"changed after preflight")
+                with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+                    publish.verified_assets("v1.0.1", directory)
+                self.assertEqual(verify.call_count, 2)
+
+    def test_missing_assets_never_reserve_a_tag(self):
+        with repository(), patch("publish.gh", return_value="[]") as gh:
+            git("push", "-q", "origin", "main")
+            original = git("rev-parse", "HEAD")
+            prepare("1.0.1")
+            changelog.archive("v1.0.1", DAY)
+            with self.assertRaises((FileNotFoundError, ValueError)):
+                publish.publish(MAIN, original, "v1.0.1", "publish", "")
+            self.assertEqual(git("rev-parse", "HEAD"), original)
+            self.assertFalse(git("tag", "--list", "v1.0.1"))
+            self.assertTrue(all(c.args[:2] == ("release", "list") for c in gh.call_args_list))
+
     def test_versions(self):
         for old, bump, channel, expected in [
             ("1.2.3", "major", "alpha", "2.0.0-alpha.1"),
@@ -254,6 +321,8 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     plan(ref, platform, mode, "continue", channel)
 
+    @patch("publish.verify_draft", new=lambda tag, expected: None)
+    @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
     def test_stable_from_main_and_stale_checkout(self, gh):
         with repository():
@@ -266,13 +335,15 @@ class ReleaseTests(unittest.TestCase):
             publish.publish(MAIN, original, "v1.0.1", "publish", "")
             self.assertIn("--latest=true", gh.call_args.args)
             self.assertIn("--prerelease=false", gh.call_args.args)
-            self.assertEqual(len(gh.call_args_list[2].args[3:-1]), 17)
+            self.assertEqual(len(gh.call_args_list[2].args[3:-1]), 20)
             self.assertEqual(git("rev-parse", "v1.0.1"), git("rev-parse", "HEAD"))
             with self.assertRaises(ValueError):
                 plan(MAIN, "all", "publish", "patch", "stable")
             with self.assertRaisesRegex(ValueError, "Branch changed"):
                 publish.publish(MAIN, original, "v1.0.2", "publish", "")
 
+    @patch("publish.verify_draft", new=lambda tag, expected: None)
+    @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
     def test_interrupted_release_and_resume(self, gh):
         with repository():
@@ -306,6 +377,8 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish.publish(FEATURE, released, tag, "publish", tag)
 
+    @patch("publish.verify_draft", new=lambda tag, expected: None)
+    @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
     def test_stable_patch_publishes_and_resumes_alongside_newer_preview(self, gh):
         with repository():
@@ -344,6 +417,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("--latest=true", gh.call_args.args)
             self.assertIn("--prerelease=false", gh.call_args.args)
 
+    @patch("publish.verify_draft", new=lambda tag, expected: None)
+    @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
     def test_stable_fix_suffix_publishes_as_latest(self, gh):
         with repository():

@@ -3,18 +3,20 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import shutil
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 
-from release_matrix import expected_suffixes
-from changelog import read_log
+from release_matrix import ANDROID_ABIS, FORMATS, TARGETS, expected_suffixes, suffix
+from changelog import VERSION, read_log
 
 EXPECTED_SUFFIXES = tuple(expected_suffixes())
 
 MAGIC_BY_EXT = {
     ".exe": b"MZ",
     ".zip": b"PK\x03\x04",
+    ".apk": b"PK\x03\x04",
     ".pkg": b"xar!",
     ".deb": b"!<arch>\n",
     ".rpm": b"\xed\xab\xee\xdb",
@@ -175,7 +177,7 @@ def expected_filenames(version):
 
 def verify_artifact_file(path, *, min_size=1024 * 1024):
     path = Path(path)
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise FileNotFoundError(f"Missing release artifact: {path.name}")
     size = path.stat().st_size
     if size < min_size:
@@ -186,12 +188,46 @@ def verify_artifact_file(path, *, min_size=1024 * 1024):
             head = f.read(len(magic))
         if head != magic:
             raise ValueError(f"Invalid file header for {path.name}: {head!r} != {magic!r}")
-    if path.suffix.lower() == ".zip":
+    if path.suffix.lower() in (".zip", ".apk"):
         with zipfile.ZipFile(path, "r") as z:
+            if path.suffix.lower() == ".apk":
+                abi = path.stem.rsplit("-android-", 1)[-1]
+                libs = {n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")}
+                if ("AndroidManifest.xml" not in z.namelist() or "classes.dex" not in z.namelist()
+                        or abi not in ANDROID_ABIS or libs != {abi}
+                        or f"lib/{abi}/libconcord_mobile.so" not in z.namelist()):
+                    raise ValueError(f"Unexpected Android package contents or ABI: {path.name}")
             bad = z.testzip()
             if bad is not None:
                 raise ValueError(f"Corrupt ZIP entry {bad} in {path.name}")
     return path
+
+
+def collect_artifacts(jobs, directory, version):
+    """Do not merge runner directories blindly. A duplicate must never replace a verified package."""
+    if not VERSION.fullmatch(version):
+        raise ValueError("Invalid package version")
+    groups = {
+        f"ClashLite-{t['platform']}-{t['arch']}": {
+            f"ClashLite-{version}-{suffix(t, fmt)}" for fmt in FORMATS[t["platform"]]
+        } for t in TARGETS
+    }
+    groups["ClashLite-android"] = {f"ClashLite-{version}-android-{abi}.apk" for abi in ANDROID_ABIS}
+    if {d.name for d in jobs.iterdir()} != set(groups):
+        raise ValueError("Missing or unexpected release jobs")
+    selected = {}
+    for job, names in groups.items():
+        folder = jobs / job
+        if folder.is_symlink() or not folder.is_dir() or {p.name for p in folder.iterdir()} != names:
+            raise ValueError(f"Missing or unexpected artifacts in {job}")
+        for name in names:
+            item = folder / name
+            if name in selected or item.is_symlink() or not item.is_file():
+                raise ValueError(f"Duplicate or unsafe release artifact: {name}")
+            selected[name] = item
+    directory.mkdir()
+    for name, item in selected.items():
+        shutil.copyfile(item, directory / name)
 
 
 def verify_release(
@@ -204,7 +240,7 @@ def verify_release(
     write_sums=None,
     min_size=1024 * 1024,
 ):
-    if not tag.startswith("v") or len(tag) < 2:
+    if not tag.startswith("v") or not VERSION.fullmatch(tag[1:]):
         raise ValueError(f"Release tag must start with 'v': {tag!r}")
     version = tag[1:]
     if check_version:
@@ -218,7 +254,11 @@ def verify_release(
     directory = Path(directory)
     files = []
     checksums = []
-    for name in expected_filenames(version):
+    expected = expected_filenames(version)
+    extras = {p.name for p in directory.iterdir()} - set(expected) - {"SHA256SUMS.txt"}
+    if extras or (directory / "SHA256SUMS.txt").is_symlink():
+        raise ValueError("Unexpected release directory entries")
+    for name in expected:
         path = verify_artifact_file(directory / name, min_size=min_size)
         files.append(path)
         checksums.append((sha256_file(path), name))
@@ -227,34 +267,44 @@ def verify_release(
         sums_path = Path(write_sums)
         content = "".join(f"{digest}  {name}\n" for digest, name in checksums)
         sums_path.write_text(content, encoding="utf-8")
-        verify_checksums_file(sums_path, directory)
+        verify_checksums_file(sums_path, directory, expected=expected)
     return files
 
 
-def verify_checksums_file(sums_path, directory):
+def verify_checksums_file(sums_path, directory, *, expected=None):
     directory = Path(directory)
-    lines = Path(sums_path).read_text(encoding="utf-8").splitlines()
-    if not lines:
-        raise ValueError(f"Empty checksum file: {sums_path}")
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Malformed checksum line: {line!r}")
-        expected, name = parts
-        actual = sha256_file(directory / name)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {name}: {actual} != {expected}")
+    path = Path(sums_path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Missing checksum file")
+    checksums = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(r"([a-f0-9]{64})  (ClashLite-[a-zA-Z0-9._-]+)", line)
+        if not match or match[2] in checksums:
+            raise ValueError(f"Malformed or duplicate checksum line: {line!r}")
+        digest, name = match.groups()
+        file = directory / name
+        if file.is_symlink() or not file.is_file() or digest != sha256_file(file):
+            raise ValueError(f"Checksum mismatch for {name}")
+        checksums[name] = digest
+    if not checksums or (expected is not None and set(checksums) != set(expected)):
+        raise ValueError("Missing or unexpected release checksums")
+    return checksums
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify Clash Lite release artifacts and generate SHA256SUMS.txt.")
     parser.add_argument("--tag", required=True, help="Release tag, e.g. v0.2.5")
     parser.add_argument("--dir", type=Path, default=Path("."), help="Directory containing release artifacts.")
+    parser.add_argument("--from-jobs", type=Path, help="Collect per-job outputs into a new --dir first.")
     parser.add_argument("--write-sums", type=Path, help="Write and verify SHA256SUMS.txt at this path.")
     parser.add_argument("--check-release-notes", action="store_true", help="Verify the archived ChangeLog.md section.")
     parser.add_argument("--skip-version-check", action="store_true", help="Skip comparing tag with Cargo.toml.")
     parser.add_argument("--min-size", type=int, default=1024 * 1024, help="Minimum expected bytes per artifact.")
     args = parser.parse_args()
+    if args.from_jobs:
+        if not args.tag.startswith("v"):
+            parser.error("Expected a version tag")
+        collect_artifacts(args.from_jobs, args.dir, args.tag[1:])
     verified = verify_release(
         args.dir,
         args.tag,

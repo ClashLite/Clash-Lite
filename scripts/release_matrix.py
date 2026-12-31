@@ -85,12 +85,20 @@ def suffix(target, fmt):
     return f"{base}.{fmt}"
 
 
-def expected_suffixes():
+ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
+
+
+def desktop_suffixes():
     return [suffix(target, fmt) for target in TARGETS for fmt in FORMATS[target["platform"]]]
 
 
-def filenames(version):
-    return [f"ClashLite-{version}-{item}" for item in expected_suffixes()]
+def expected_suffixes():
+    return desktop_suffixes() + [f"android-{abi}.apk" for abi in ANDROID_ABIS]
+
+
+def filenames(version, *, desktop_only=False):
+    items = desktop_suffixes() if desktop_only else expected_suffixes()
+    return [f"ClashLite-{version}-{item}" for item in items]
 
 
 def for_platform(platform):
@@ -155,4 +163,6 @@ def download_table(base):
                 portable=_links(base, target, PORTABLE),
             )
         )
+    for abi in ANDROID_ABIS:
+        rows.append(f"| Android 9+ · {abi} | [APK]({base}-android-{abi}.apk) | — |")
     return "\n".join(rows)

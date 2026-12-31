@@ -1,4 +1,4 @@
-name: Desktop release
+name: Release
 
 on:
   workflow_dispatch:
@@ -33,7 +33,7 @@ on:
         type: string
         default: ''
       include_android:
-        description: 额外试打 Android ARM64 Dev 包
+        description: 仅在 build 时加打 Android ARM64 Dev，草稿和发布始终包含三种正式 APK
         type: boolean
         default: false
 
@@ -73,19 +73,121 @@ jobs:
         id: plan
         env:
           PLATFORM: ${{ inputs.platforms }}
+          INCLUDE_ANDROID: ${{ inputs.include_android }}
           BUMP: ${{ inputs.bump }}
           CHANNEL: ${{ inputs.channel }}
           SUFFIX: ${{ inputs.suffix }}
         run: python scripts/release.py plan
 
   android:
-    name: Build Android APKs
+    name: Android checks or optional Dev package
     needs: validate
-    if: inputs.mode == 'build' && inputs.include_android
+    if: (inputs.mode == 'build' && inputs.include_android) || inputs.mode == 'draft' || inputs.mode == 'publish'
     uses: ./.github/workflows/android.yml
     with:
-      mode: build
-      abi: arm64-v8a
+      source: ${{ needs.validate.outputs.source }}
+      mode: ${{ inputs.mode == 'build' && 'build' || 'check' }}
+      abi: ${{ inputs.mode == 'build' && 'arm64-v8a' || 'all' }}
+
+  android-plan:
+    name: Plan Android upgrade
+    needs: validate
+    if: inputs.mode == 'draft' || inputs.mode == 'publish'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      code: ${{ steps.baseline.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.source }}
+          persist-credentials: false
+      - uses: ./.github/actions/android-toolchain
+      - id: plan
+        run: python3 scripts/android_ci.py plan --abi all >> "$GITHUB_OUTPUT"
+      - id: baseline
+        name: Verify the last Android signer and choose a newer versionCode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REPOSITORY" = 'ClashLite/Clash-Lite'
+          python3 scripts/android_release.py baseline >> "$GITHUB_OUTPUT"
+
+  android-candidate:
+    name: Unsigned Android · ${{ matrix.abi }}
+    needs: [validate, android, android-plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.android-plan.outputs.matrix) }}
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE: ${{ needs.validate.outputs.source }}
+      ANDROID_CODE: ${{ needs.android-plan.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.source }}
+          persist-credentials: false
+      - uses: ./.github/actions/android-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-release-${{ matrix.abi }}
+      - name: Prepare exact version and target
+        env:
+          TARGET: ${{ matrix.rust }}
+        run: |
+          python3 scripts/release.py prepare
+          rustup target add "$TARGET"
+      - uses: ./.github/actions/android-concord
+        with:
+          abi: ${{ matrix.abi }}
+      - name: Match the Dev core and build an unsigned APK
+        env:
+          ABI: ${{ matrix.abi }}
+        run: python3 scripts/android_release.py build --abi "$ABI" --core .local/mobile/libconcord.so --out candidate
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-android-${{ matrix.abi }}
+          path: candidate/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  android-sign:
+    name: Sign verified Android candidates
+    needs: [validate, android-plan, android-candidate, build]
+    environment: android-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.source }}
+          persist-credentials: false
+      - uses: ./.github/actions/android-toolchain
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: unsigned-android-*
+          path: candidates
+      - name: Check build records and sign with the Android 0.1.2 identity
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          SOURCE: ${{ needs.validate.outputs.source }}
+          ANDROID_CODE: ${{ needs.android-plan.outputs.code }}
+          CLASHLITE_KEYSTORE_BASE64: ${{ secrets.CLASHLITE_KEYSTORE_BASE64 }}
+          CLASHLITE_KEYSTORE_PASSWORD: ${{ secrets.CLASHLITE_KEYSTORE_PASSWORD }}
+          CLASHLITE_KEY_ALIAS: ${{ secrets.CLASHLITE_KEY_ALIAS }}
+        run: python3 scripts/android_release.py sign --dir candidates --out signed
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ClashLite-android
+          path: signed/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
   build:
     name: Build ${{ matrix.name }}
@@ -103,6 +205,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.validate.outputs.source }}
+          fetch-depth: ${{ matrix.fetch_depth }}
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -123,9 +226,10 @@ jobs:
       TAG: ${{ needs.validate.outputs.tag }}
       VERSION: ${{ needs.validate.outputs.version }}
       DAY: ${{ needs.validate.outputs.day }}
-    needs: [validate, build]
+      ANDROID_CODE: ${{ needs.android-plan.outputs.code }}
+    needs: [validate, build, android-plan, android-sign]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -133,33 +237,36 @@ jobs:
         with:
           ref: ${{ needs.validate.outputs.source }}
           fetch-depth: 0
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
+      - uses: ./.github/actions/android-toolchain
       - run: python scripts/release.py archive
       - name: Download all platform packages
         uses: actions/download-artifact@v7
         with:
           pattern: ClashLite-*
-          path: artifacts
-          merge-multiple: true
+          path: release-jobs
       - name: Verify artifacts & generate SHA256SUMS.txt
         env:
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
           python3 scripts/verify_release.py \
+            --from-jobs release-jobs \
             --tag "$TAG" \
             --dir artifacts \
             --write-sums artifacts/SHA256SUMS.txt \
             --check-release-notes
+          python3 scripts/android_release.py verify --dir artifacts
+      - name: Refuse a stale Android versionCode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(python3 scripts/android_release.py baseline)" = "code=$ANDROID_CODE"
       - name: Generate release notes and validate updater metadata
         run: |
           python scripts/changelog.py notes --tag "$TAG" > changes.md
-          python scripts/update_manifest.py --tag "$TAG" --dir artifacts --notes changes.md --output update.json
+          python scripts/update_manifest.py --unified --tag "$TAG" --dir artifacts --notes changes.md --output update.json
       - name: Upload combined release bundle
         uses: actions/upload-artifact@v6
         with:
-          name: ClashLite-${{ needs.validate.outputs.tag }}-all
+          name: release-${{ needs.validate.outputs.tag }}-${{ github.run_attempt }}-all
           path: |
             artifacts/*
             update.json
@@ -181,10 +288,9 @@ jobs:
           print(release_matrix.download_table(os.environ["BASE"]))
           PY
           )
+          heading="## 下载 Clash Lite $TAG"
           if [[ "$TAG" == *-alpha.* ]]; then
-            heading="## 推荐使用0.5正式版，本alpha仅供预览，功能实现不完全，bug未修复"
-          else
-            heading="## 下载 Clash Lite $TAG"
+            heading="$heading（Alpha 预览版）"
           fi
           cat > notes.md <<EOF
           $heading
@@ -203,16 +309,12 @@ jobs:
           - **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
           - **macOS**　打开 DMG 将左侧的 Clash Lite 拖到右侧的 Applications。应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
           - **Linux**　DEB 用于 Debian 系，RPM 用于 Fedora、RHEL 和 openSUSE。AppImage 与 TAR.GZ 不绑定发行版，解压 TAR.GZ 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。x64 与 ARM64 的文件名不同，请按本机架构选择。
+          - **Android**　Android 9 及以上。按设备架构选择 APK，主流手机使用 arm64-v8a。升级时请直接覆盖安装以保留数据。
           - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。macOS 更新器下载 DMG，打开后将新版拖入 Applications 替换。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
 
           [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)
           EOF
 
-      - name: Commit version and publish verified packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE: ${{ needs.validate.outputs.source }}
-        run: python scripts/publish.py
       - name: Check website sync token
         if: inputs.mode == 'publish'
         env:
@@ -230,10 +332,10 @@ jobs:
           ref: main
           path: clashlite-web
           token: ${{ secrets.WEB_SYNC_TOKEN }}
-      - name: Sync website update.json and release notes
+      - name: Validate merged website data before publishing
         if: inputs.mode == 'publish'
         run: |
-          python3 scripts/update_manifest.py \
+          python3 scripts/update_manifest.py --unified \
             --tag "$TAG" \
             --dir artifacts \
             --notes changes.md \
@@ -246,19 +348,28 @@ jobs:
             --log ChangeLog.md \
             --merge clashlite-web/data/notes.json \
             --output clashlite-web/data/notes.json
+      - name: Commit version and publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ needs.validate.outputs.source }}
+        run: python scripts/publish.py
+      - name: Push verified website data
+        if: inputs.mode == 'publish'
+        run: |
           if ! git -C clashlite-web diff --quiet -- update.json data/notes.json; then
             git -C clashlite-web config user.name "github-actions[bot]"
             git -C clashlite-web config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git -C clashlite-web add -- update.json data/notes.json
-            git -C clashlite-web commit -m "chore: sync website data for $TAG"
+            git -C clashlite-web commit -m "chore(web): 同步 $TAG 四端更新清单和说明"
             git -C clashlite-web push origin HEAD:main
           fi
       - name: Verify live website update.json
         if: inputs.mode == 'publish'
         run: |
-          python3 scripts/update_manifest.py \
+          python3 scripts/update_manifest.py --unified \
             --verify-live https://clashlite.github.io/ClashLite-web/update.json \
             --expected clashlite-web/update.json \
             --tag "$TAG" \
             --verify-timeout 300 \
             --verify-interval 10
+          python3 scripts/release_status.py --unified --tag "$TAG"

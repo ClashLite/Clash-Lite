@@ -7,10 +7,37 @@ import subprocess
 from changelog import VERSION, is_preview, version_key
 from release import git
 from release_matrix import filenames
+from verify_release import sha256_file, verify_checksums_file, verify_release
 
 
 def gh(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
+
+
+def verified_assets(tag, directory):
+    """Fail before reserving a tag if any runner output was lost or changed."""
+    verify_release(directory, tag, root=Path.cwd(), check_release_notes=True)
+    sums = directory / "SHA256SUMS.txt"
+    digests = verify_checksums_file(sums, directory, expected=filenames(tag[1:]))
+    # The CLI is also callable directly. Never rely on an earlier workflow step
+    # for the final signer check before the tag becomes externally visible.
+    import android_release
+    android_release.verify(directory, tag[1:], int(os.environ.get("ANDROID_CODE", "0")))
+    digests[sums.name] = sha256_file(sums)
+    return {name: ((directory / name).stat().st_size, "sha256:" + digest)
+            for name, digest in digests.items()}
+
+
+def verify_draft(tag, expected):
+    # Drafts are not visible to the public releases/tags endpoint.
+    pages = json.loads(gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"))
+    drafts = [r for page in pages for r in page if r["tag_name"] == tag and r["draft"]]
+    if len(drafts) != 1:
+        raise ValueError("Expected exactly one draft before publication")
+    assets = drafts[0]["assets"]
+    actual = {a["name"]: (a["size"], a.get("digest")) for a in assets if a["state"] == "uploaded"}
+    if len(assets) != len(actual) or expected != actual:
+        raise ValueError("Draft assets differ from the verified release. Inspect the draft before resuming.")
 
 
 def publish(ref, sha, tag, mode, resume):
@@ -44,6 +71,7 @@ def publish(ref, sha, tag, mode, resume):
         if states.get(previous, True) and "Release-Ref: " in git("log", "-1", "--format=%B", previous):
             raise ValueError(f"Finish {previous} with resume before starting another release")
 
+    assets = verified_assets(tag, Path("artifacts"))
     if not resume:
         git("config", "user.name", "github-actions[bot]")
         git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
@@ -57,6 +85,7 @@ def publish(ref, sha, tag, mode, resume):
            "--notes-file", "notes.md", *(["--prerelease"] if preview else []))
     files = [str(Path("artifacts") / name) for name in [*filenames(version), "SHA256SUMS.txt"]]
     gh("release", "upload", tag, *files, "--clobber")
+    verify_draft(tag, assets)
     if mode == "publish":
         gh("release", "edit", tag, "--draft=false", "--notes-file", "notes.md",
            "--prerelease=true" if preview else "--prerelease=false",

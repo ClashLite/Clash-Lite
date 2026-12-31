@@ -4,6 +4,10 @@ on:
     branches: [android]
   workflow_call:
     inputs:
+      source:
+        description: Exact revision when resuming a tagged release
+        type: string
+        default: ''
       mode:
         type: string
         default: check
@@ -49,6 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.source || github.sha }}
           persist-credentials: false
       - id: meta
         name: Check inputs and resolve selected targets
@@ -82,6 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.source || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/android-toolchain
       - uses: Swatinem/rust-cache@v2

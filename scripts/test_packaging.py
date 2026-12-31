@@ -991,7 +991,7 @@ class SelectivePackageTests(unittest.TestCase):
                     for name in ("name", "runner", "rust"):
                         self.assertEqual(job[name], target[name])
                     suffixes.append(release_matrix.suffix(job, fmt))
-        self.assertEqual(suffixes, release_matrix.expected_suffixes())
+        self.assertEqual(suffixes, release_matrix.desktop_suffixes())
         self.assertEqual(len(release_matrix.matrix("linux", "all", "tar.gz")["include"]), 2)
         self.assertEqual(len(release_matrix.matrix("all", "arm64")["include"]), 3)
 
@@ -1046,6 +1046,20 @@ class SelectivePackageTests(unittest.TestCase):
 
 
 class ReleaseMatrixTests(unittest.TestCase):
+    def test_android_jobs_signer_and_release_use_identical_abis_and_filenames(self):
+        import android_ci
+        import android_release
+        import update_manifest
+
+        jobs = android_ci.targets("all")
+        self.assertEqual(tuple(j["abi"] for j in jobs), release_matrix.ANDROID_ABIS)
+        for version in ("0.6.3", "0.7.0-alpha.2"):
+            expected = [name for name in release_matrix.filenames(version) if name.endswith(".apk")]
+            self.assertEqual(expected, [android_release.filename(version, j["abi"]) for j in jobs])
+            for name, job in zip(expected, jobs):
+                url = update_manifest.android_url("v" + version, job["abi"])
+                self.assertEqual(url.rsplit("/", 1)[-1], name)
+
     def test_every_concord_binary_has_one_release_target(self):
         assets = [
             line.split()[0]
@@ -1057,7 +1071,8 @@ class ReleaseMatrixTests(unittest.TestCase):
             version = (package.ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()[0]
             built.append(f"concord-{version.replace('+', '.')}-{target['rust']}{exe}")
         self.assertEqual(sorted(built), sorted(assets))
-        self.assertEqual(len(release_matrix.expected_suffixes()), 16)
+        self.assertEqual(len(release_matrix.desktop_suffixes()), 16)
+        self.assertEqual(len(release_matrix.expected_suffixes()), 19)
         self.assertFalse(any(s.startswith("macos-") and not s.endswith(".dmg") for s in release_matrix.expected_suffixes()))
         table = release_matrix.download_table("https://example/ClashLite-1.0.0")
         self.assertIn("linux-x64.AppImage", table)
@@ -1067,6 +1082,8 @@ class ReleaseMatrixTests(unittest.TestCase):
         self.assertIn("macos-x64.dmg", table)
         self.assertIn("macos-arm64.dmg", table)
         self.assertIn("linux-arm64.deb", table)
+        for abi in release_matrix.ANDROID_ABIS:
+            self.assertEqual(table.count(f"android-{abi}.apk"), 1)
 
 
 class ReleaseVerificationTests(unittest.TestCase):
@@ -1076,6 +1093,12 @@ class ReleaseVerificationTests(unittest.TestCase):
             if suffix.endswith(".zip"):
                 with zipfile.ZipFile(path, "w") as z:
                     z.writestr("dummy.txt", b"hello" * 64)
+            elif suffix.endswith(".apk"):
+                abi = suffix[len("android-"):-4]
+                with zipfile.ZipFile(path, "w") as z:
+                    z.writestr("AndroidManifest.xml", b"manifest")
+                    z.writestr("classes.dex", b"dex")
+                    z.writestr(f"lib/{abi}/libconcord_mobile.so", b"core")
             elif suffix.endswith(".exe"):
                 path.write_bytes(b"MZ" + b"\x00" * 512)
             elif suffix.endswith(".pkg"):
@@ -1120,6 +1143,65 @@ class ReleaseVerificationTests(unittest.TestCase):
             )
             self.assertEqual(len(files), len(verify_release.EXPECTED_SUFFIXES))
             self.assertEqual(len(sums.read_text(encoding="utf-8").splitlines()), len(files))
+
+    def test_job_directories_cannot_overwrite_each_other(self):
+        version = "1.2.3"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs = root / "jobs"
+            jobs.mkdir()
+            for target in release_matrix.TARGETS:
+                folder = jobs / f"ClashLite-{target['platform']}-{target['arch']}"
+                folder.mkdir()
+                for fmt in release_matrix.FORMATS[target["platform"]]:
+                    (folder / f"ClashLite-{version}-{release_matrix.suffix(target, fmt)}").write_bytes(b"x")
+            mobile = jobs / "ClashLite-android"
+            with self.assertRaises(ValueError):
+                verify_release.collect_artifacts(jobs, root / "out", version)
+            mobile.mkdir()
+            for abi in release_matrix.ANDROID_ABIS:
+                (mobile / f"ClashLite-{version}-android-{abi}.apk").write_bytes(b"a")
+            verify_release.collect_artifacts(jobs, root / "out", version)
+            self.assertCountEqual([p.name for p in (root / "out").iterdir()], release_matrix.filenames(version))
+            (mobile / next((jobs / "ClashLite-windows-x64").iterdir()).name).write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                verify_release.collect_artifacts(jobs, root / "out2", version)
+            self.assertFalse((root / "out2").exists())
+
+    def test_release_rejects_missing_wrong_and_extra_apks(self):
+        version = "1.2.3"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self._populate_release_dir(folder, version)
+            apk = folder / f"ClashLite-{version}-android-arm64-v8a.apk"
+            data = apk.read_bytes()
+            apk.unlink()
+            with self.assertRaises(FileNotFoundError):
+                verify_release.verify_release(folder, "v" + version, check_version=False, min_size=64)
+            apk.write_bytes((folder / f"ClashLite-{version}-android-x86_64.apk").read_bytes())
+            with self.assertRaisesRegex(ValueError, "ABI"):
+                verify_release.verify_release(folder, "v" + version, check_version=False, min_size=64)
+            apk.write_bytes(data)
+            (folder / "extra.apk").write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "Unexpected"):
+                verify_release.verify_release(folder, "v" + version, check_version=False, min_size=64)
+
+    def test_checksum_set_rejects_tampering_duplicates_and_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            apk = folder / "ClashLite-sample.apk"
+            apk.write_bytes(b"sample")
+            digest = verify_release.sha256_file(apk)
+            sums = folder / "SHA256SUMS.txt"
+            line = f"{digest}  {apk.name}\n"
+            for content in ["", line * 2, "0" * 64 + "  " + apk.name, f"{digest}  ../{apk.name}",
+                            f"{digest}  C:\\{apk.name}", f"{digest}  ./{apk.name}", f"{digest}  sub/{apk.name}"]:
+                sums.write_text(content, encoding="utf8")
+                with self.subTest(content=content), self.assertRaises(ValueError):
+                    verify_release.verify_checksums_file(sums, folder, expected=[apk.name])
+            sums.write_text(line, encoding="utf8")
+            with self.assertRaises(ValueError):
+                verify_release.verify_checksums_file(sums, folder, expected=[apk.name, "ClashLite-other.apk"])
 
     def test_verify_release_rejects_version_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:

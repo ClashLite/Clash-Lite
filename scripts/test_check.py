@@ -1445,6 +1445,52 @@ class WorkflowGuardTests(unittest.TestCase):
         desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
         self.assertEqual(_workflow_trigger_names(desktop), {"workflow_dispatch", "workflow_call"})
 
+    def test_release_requires_both_families_before_writing(self):
+        workflows = SCRIPTS_DIR.parent / ".github/workflows"
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        self.assertEqual(_workflow_trigger_names(release), {"workflow_dispatch"})
+        self.assertEqual(release.count("contents: write"), 1)
+        bump = release.split("\n      bump:", 1)[1].split("\n      channel:", 1)[0]
+        mode = release.split("\n      mode:", 1)[1].split("\n      resume:", 1)[0]
+        self.assertIn("default: continue", bump)
+        self.assertIn("default: preview", mode)
+        self.assertNotIn("secrets: inherit", release)
+        android = release.split("\n  android:\n", 1)[1].split("\n  android-plan:", 1)[0]
+        self.assertIn("(inputs.mode == 'build' && inputs.include_android)", android)
+        self.assertIn("|| inputs.mode == 'draft' || inputs.mode == 'publish'", android)
+        self.assertIn("source: ${{ needs.validate.outputs.source }}", android)
+        self.assertIn("'arm64-v8a' || 'all'", android)
+        self.assertIn("scripts/android_ci.py plan --abi all", release)
+        candidate = release.split("\n  android-candidate:", 1)[1].split("\n  android-sign:", 1)[0]
+        self.assertIn("needs: [validate, android, android-plan]", candidate)
+        self.assertIn("ref: ${{ needs.validate.outputs.source }}", candidate)
+        self.assertIn("android_release.py build", candidate)
+        self.assertNotIn("secrets.", candidate)
+        sign = release.split("\n  android-sign:", 1)[1].split("\n  build:", 1)[0]
+        self.assertIn("needs: [validate, android-plan, android-candidate, build]", sign)
+        self.assertIn("environment: android-release", sign)
+        self.assertIn("android_release.py sign", sign)
+        for command in ("gradlew", "cargo ", "scripts/release.py prepare", "contents: write"):
+            self.assertNotIn(command, sign)
+        for key in ("CLASHLITE_KEYSTORE_BASE64", "CLASHLITE_KEYSTORE_PASSWORD", "CLASHLITE_KEY_ALIAS"):
+            self.assertEqual(release.count("secrets." + key), 1)
+            self.assertIn("secrets." + key, sign)
+            for path in workflows.glob("*.yml"):
+                if path.name != "release.yml":
+                    self.assertNotIn(key, path.read_text(encoding="utf8"))
+        final = release.split("\n  publish:", 1)[1]
+        self.assertIn("needs: [validate, build, android-plan, android-sign]", final)
+        self.assertIn("environment: desktop-release", final)
+        self.assertIn("contents: write", final)
+        self.assertNotIn("merge-multiple: true", final)
+        self.assertEqual(final.count("update_manifest.py --unified"), 3)
+        publish = final.index("python scripts/publish.py")
+        for gate in ("--from-jobs release-jobs", "android_release.py verify",
+                     "android_release.py baseline", "--merge clashlite-web/update.json", "Check website sync token"):
+            self.assertLess(final.index(gate), publish)
+        self.assertLess(publish, final.index("git -C clashlite-web push"))
+        self.assertLess(final.index("--verify-live"), final.index("release_status.py --unified"))
+
     def test_standalone_desktop_entries_use_one_native_job_by_default(self):
         import release_matrix
         configs = {
