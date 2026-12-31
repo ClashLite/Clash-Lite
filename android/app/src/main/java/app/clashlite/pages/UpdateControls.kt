@@ -5,7 +5,6 @@ import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as tr
@@ -54,17 +53,11 @@ internal fun UpdateSettings(client: ServiceClient) {
 }
 
 @Composable
-internal fun AppUpdateDialog(client: ServiceClient) {
+internal fun AppUpdateDialog(client: ServiceClient, entry: UpdateEntry) {
     if (!officialBuild) return
-    // A new Activity launch can reuse a long-running VPN service. Do not recheck
-    // on every rotation, dialog close or return from Android settings.
-    var started by rememberSaveable { mutableStateOf(false) }
     val update = client.upgrade ?: return
-    LaunchedEffect(client.ready, started) {
-        if (client.ready && !started) {
-            if (update.automatic) client.updateAction("foreground")
-            started = true
-        }
+    LaunchedEffect(client.ready, client.generation) {
+        if (entry.consume(client.ready, update.automatic)) client.updateAction("foreground")
     }
     if (!update.prompt || !client.ready) return
     val context = LocalContext.current

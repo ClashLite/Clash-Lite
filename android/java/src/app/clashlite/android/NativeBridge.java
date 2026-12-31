@@ -25,6 +25,7 @@ public final class NativeBridge {
     }
 
     static native boolean nativeExpandGeo(String path);
+    static native String nativeBackgroundUpdate(String cacheDir, boolean preview);
     public static native void nativeUiState(boolean visible, boolean nodes);
 
     static void uiState(boolean visible, boolean nodes) {

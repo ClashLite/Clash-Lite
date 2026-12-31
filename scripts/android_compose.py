@@ -25,6 +25,7 @@ PREBUILT = ("libconcord.so", "libconcord_mobile.so", "liblite.so")
 RUNTIME = (*PREBUILT, "libenhance.so", LIB)
 JNI_SYMBOLS = (
     *SHARED_JNI_SYMBOLS,
+    "Java_app_clashlite_android_NativeBridge_nativeBackgroundUpdate",
     "Java_app_clashlite_android_RustRuntime_start",
     "Java_app_clashlite_android_RustRuntime_exchange",
     "Java_app_clashlite_android_RustRuntime_scanQr",

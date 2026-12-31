@@ -347,12 +347,15 @@ class AndroidHelperTests(unittest.TestCase):
         exported = {name for name, node in components.items() if node.get(ns + "exported") != "false"}
         self.assertEqual(exported, {".MainActivity", ".android.ClashLiteTileService"})
         for name in ("CoreService", "ClashLiteVpnService", "ClashLiteTileService",
-                     "BootCompletedReceiver", "VpnPermissionActivity"):
+                     "BootCompletedReceiver", "VpnPermissionActivity", "UpdateJobService"):
             self.assertEqual(components[".android." + name].get(ns + "process"), ":vpn", name)
         for name in ("TileEntryActivity", "NodePickerActivity"):
             entry = components[".android." + name]
             self.assertIsNone(entry.find("intent-filter"))
             self.assertEqual(entry.get(ns + "excludeFromRecents"), "true")
+        updates = components[".android.UpdateJobService"]
+        self.assertEqual(updates.get(ns + "permission"), "android.permission.BIND_JOB_SERVICE")
+        self.assertEqual(updates.get(ns + "enabled"), "${clashLiteUpdates}")
         tile = components[".android.ClashLiteTileService"]
         self.assertEqual(tile.get(ns + "permission"), "android.permission.BIND_QUICK_SETTINGS_TILE")
         self.assertEqual(tile.find("intent-filter/action").get(ns + "name"),

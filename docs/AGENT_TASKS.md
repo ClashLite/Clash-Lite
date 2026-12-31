@@ -15,6 +15,7 @@
 2. Windows 与 macOS 可按[截图指南](GUIDE.md#界面截图核对)分别运行 `python scripts/bench/screenshots.py --page Home Proxy --language zh-CN` 和 `--language en`，从 `.local/screenshots/<语言>/<页面>/` 检查 2× 输出。演示数据统一来自 [preview.rs](../src/ui/preview.rs) 的 `--preview` 路径（节点快照由预览内部以 `proxy::read_profile(..., false)` 填充），脚本只负责捕获像素，勿再向副本注入业务状态。先确认节点列表有内容。
 3. macOS 自动截图由脚本按预览进程 PID 过滤窗口编号，用 `screencapture -x -o -l<窗口编号>` 只截预览窗口，禁止全屏截图，只记录显示器实际倍率。Linux 仅原生预览手动截图。预览本身不挂载真实应用、不启服务/内核，勿把演示代码带入未启用 `ui-preview` 的客户端。
 4. 用 `cwebp -lossless -exact -metadata icc 输入.png -o 输出.webp` 或等价的无损编码保留透明边角和色彩配置。逐图核对尺寸、像素、文案和隐私，放入 `preview/{home,nodes}-{zh,en}-{light,dark}.webp`。中文首页、节点页现有参考尺寸分别为 2120×1600、2120×1120，英文为 1920×1600、1920×1120。深色图用 `prefers-color-scheme: dark`，浅色图作回退。
+5. Android 首页按语言和主题分别存为 `preview/android-{zh,en}-{light,dark}.webp`。仅保留应用窗口，排除系统状态栏、通知、节点和地址信息。中英文 README 的桌面端与手机端共用主题匹配条件，变更尺寸后检查窄屏并排布局。
 
 ### 更新平台表和内存图
 

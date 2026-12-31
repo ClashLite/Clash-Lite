@@ -2,12 +2,29 @@ package app.clashlite.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.lifecycle.ViewModel
 import app.clashlite.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal val officialBuild get() = BuildConfig.APPLICATION_ID == "app.clashlite" && !BuildConfig.DEBUG
+
+// One attempt per actual foreground entry, even if the service reconnects.
+// A rotation retains the ticket; process death starts with a fresh one.
+internal class UpdateEntry : ViewModel() {
+    private var pending = true
+
+    fun consume(ready: Boolean, automatic: Boolean): Boolean {
+        if (!pending || !ready) return false
+        pending = false
+        return automatic
+    }
+
+    fun stopped(changingConfiguration: Boolean) {
+        if (!changingConfiguration) pending = true
+    }
+}
 
 // Snapshot omits the archive path, URL, digest and potentially long release notes.
 internal data class ClientUpdate(
