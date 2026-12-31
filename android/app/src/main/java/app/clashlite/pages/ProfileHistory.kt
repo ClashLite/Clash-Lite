@@ -8,7 +8,6 @@ import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.clashlite.R
 import app.clashlite.android.*
@@ -23,20 +22,22 @@ internal data class RemovedProfile(val name: String, val ticket: Long) {
     fun matches(current: Long) = name.isNotBlank() && ticket > 0L && current == ticket
 }
 
+// 只接受本次打开页面后主动删除产生的新凭据，历史记录和迟到的回包都不弹提示。
+internal fun removalForPage(requestedAt: Long?, name: String, ticket: Long): RemovedProfile? =
+    RemovedProfile(name, ticket).takeIf { requestedAt != null && requestedAt != ticket && it.matches(ticket) }
+
 @Composable
-internal fun UndoRemoval(client: ServiceClient, item: RemovedProfile, busy: Boolean) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(tr(R.string.mobile_removed, item.name), Modifier.weight(1f), maxLines = 1,
-            overflow = TextOverflow.Ellipsis, color = palette.onSurfaceVariant, fontSize = 14.sp)
-        LiteTool({ client.send("undo_remove", "ticket" to item.ticket) }, enabled = !busy, tone = Tone.Accent) {
-            Text(tr(R.string.undo))
-        }
-        IconTool(R.drawable.ic_cancel_01, tr(R.string.mobile_undo_dismiss), !busy) {
-            // Keep the action available until the service confirms persistence.
-            client.send("dismiss_removal", "ticket" to item.ticket)
+internal fun ProfileUndo(client: ServiceClient, item: RemovedProfile, bottom: Dp, clear: () -> Unit) {
+    fun submit(operation: String) {
+        if (item.matches(client.state.removalTicket) && client.ready && !client.state.busy) {
+            client.send(operation, "ticket" to item.ticket)
         }
     }
+    UndoOverlay(item.ticket, tr(R.string.mobile_removed, item.name), client.ready && !client.state.busy,
+        bottom, onDismiss = {
+            clear()
+            submit("dismiss_removal")
+        }) { submit("undo_remove") }
 }
 
 @Composable

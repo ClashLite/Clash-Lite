@@ -1,5 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOC: clashlite::platform::macos_alloc::RustZoneAllocator =
+    clashlite::platform::macos_alloc::RustZoneAllocator;
+
 use clashlite::{cli, delay_cache, features, network, platform, portable, service, session};
 
 mod ui;

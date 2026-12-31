@@ -1,7 +1,7 @@
 """Measure packaged bytes and compare required ELF imports against NDK stubs.
 
 Static checks cannot verify dynamic lookups, Android framework calls or device behavior.
-Run with a single-ABI APK from scripts/android.py or a Compose APK with --compose.
+Run with a single-ABI APK from Gradle with --compose.
 """
 import argparse
 import json

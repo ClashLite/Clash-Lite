@@ -247,10 +247,11 @@ fun LiteField(
     keyboard: KeyboardType = KeyboardType.Text,
     onCanvas: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
+    inlineHint: Boolean = false,
     update: (String) -> Unit
 ) {
     FieldBody(value, label, error, search, minLines, maxLines, secret, icon, keyboard,
-        onCanvas, trailing, update = update)
+        onCanvas, trailing, inlineHint = inlineHint, update = update)
 }
 
 // The same input skin with an explicit UTF-16 selection for document search.
@@ -272,6 +273,7 @@ private fun FieldBody(
     onCanvas: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     editor: CodeCursor? = null,
+    inlineHint: Boolean = false,
     update: (String) -> Unit
 ) {
     val source = remember { MutableInteractionSource() }
@@ -308,7 +310,10 @@ private fun FieldBody(
                 source, active = focused, error = error) {
                 clip(shape).background(fill).border(1.25.dp, edge, shape)
             }
-            .semantics { if (error) this.error(hint) }
+            .semantics {
+                if (error) this.error(hint)
+                if (inlineHint && value.isNotEmpty()) contentDescription = label
+            }
     val decoration: @Composable (@Composable () -> Unit) -> Unit = { input ->
         if (search) {
             Row(
@@ -338,16 +343,22 @@ private fun FieldBody(
                 trailing?.invoke(this)
             }
         } else {
+            // Give the leading symbol the same space as the trailing icon action.
+            val paired = inlineHint && icon != null && trailing != null
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = if (paired) 4.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (icon != null) {
-                    Glyph(icon, size = 18.dp)
-                    Spacer(Modifier.width(10.dp))
+                    if (paired) Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+                        Glyph(icon, size = 18.dp)
+                    } else {
+                        Glyph(icon, size = 18.dp)
+                        Spacer(Modifier.width(10.dp))
+                    }
                 }
                 Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
-                    val floating = focused || value.isNotEmpty()
+                    val floating = !inlineHint && (focused || value.isNotEmpty())
                     if (floating) Text(
                         label, color = when {
                             error -> readableInk(c.error, fill)
@@ -356,8 +367,15 @@ private fun FieldBody(
                         },
                         fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium
                     )
-                    Box {
-                        if (!floating && value.isEmpty()) Text(
+                    Box(if (inlineHint) Modifier.fillMaxWidth() else Modifier) {
+                        if (inlineHint && value.isEmpty()) {
+                            // Share the first line's origin with the editor, including while focused.
+                            BasicText(label,
+                                style = style.copy(color = c.onSurfaceVariant, fontFamily = FontFamily.Default,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Start),
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                                autoSize = TextAutoSize.StepBased(12.sp, style.fontSize, .5.sp))
+                        } else if (!floating && value.isEmpty()) Text(
                             label, color = c.onSurfaceVariant, fontSize = 15.sp, lineHeight = 21.sp
                         )
                         input()

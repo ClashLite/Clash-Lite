@@ -57,6 +57,11 @@ internal class DraftWorkspace(
     val active get() = meta?.text("profile").orEmpty()
     val running get() = rows?.optJSONObject("batch")?.text("status") == "running"
     private var refresh by mutableIntStateOf(0)
+    private var deleting = false
+    var undoRevision by mutableLongStateOf(0L)
+        private set
+
+    fun closeUndo() { undoRevision = 0L }
 
     private suspend fun send(action: String, vararg fields: Pair<String, Any?>): JSONObject? {
         if (generation != client.generation) return null
@@ -101,6 +106,7 @@ internal class DraftWorkspace(
     }
 
     fun navigate(next: DraftPage) {
+        if (next != page) closeUndo()
         page = next
         search("")
     }
@@ -176,8 +182,11 @@ internal class DraftWorkspace(
     suspend fun options(view: String, key: String?, offset: Int, search: String) =
         send("panel", "view" to view, "key" to key, "offset" to offset, "query" to search)
 
-    fun plan(kind: String, vararg fields: Pair<String, Any?>) =
+    fun plan(kind: String, vararg fields: Pair<String, Any?>) {
+        if (locked) return
+        deleting = kind == "delete" || kind == "group_delete"
         submit("preview", "change" to draftData(*fields).put("kind", kind))
+    }
 
     fun review(accept: Boolean) {
         val ticket = preview?.optLong("preview") ?: return
@@ -238,6 +247,12 @@ internal class DraftWorkspace(
                         "probe", "stop_probe" -> refresh++
                         else -> move(window)
                     }
+                    // 后台会保留最近一次删除。只有本次确认删除才展示，不因查询或重开编辑器重放。
+                    if (action == "confirm" && deleting && !meta?.text("undo").isNullOrBlank()) {
+                        undoRevision = meta?.optLong("revision") ?: 0L
+                        return@launch
+                    }
+                    if (action == "undo") closeUndo()
                     val notice = when (action) {
                         "import" -> R.string.editor_created
                         "select" -> R.string.editor_selected

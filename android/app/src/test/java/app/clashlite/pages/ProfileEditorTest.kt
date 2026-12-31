@@ -27,6 +27,16 @@ class ProfileEditorTest {
         assertFalse(RemovedProfile(" ", 1002).matches(1002))
     }
 
+    @Test fun undoRequiresANewDeletionOnThisVisitEvenIfTheServiceKeepsTheRecord() {
+        assertNull(removalForPage(null, "QA", 71))
+        assertNull(removalForPage(71, "QA", 71))
+        assertNull(removalForPage(0, "QA", 0))
+        assertNull(removalForPage(0, "", 71))
+        assertEquals(RemovedProfile("QA", 71), removalForPage(0, "QA", 71))
+        assertEquals(RemovedProfile("QA", 72), removalForPage(71, "QA", 72))
+        assertNull(removalForPage(null, "QA", 72))
+    }
+
     @Test fun batchKeepsSelectionOnlyWhileItsCatalogIsCurrent() {
         val batch = BatchSelection()
         assertFalse(batch.moveTo(8))

@@ -453,7 +453,7 @@ pub(in crate::ui) fn site_columns(width: usize) -> usize {
     // standard desktop panes keeps the 4x2 keycap grid balanced without orphans.
     if width >= 580 {
         4
-    } else if width >= 360 || (cfg!(target_os = "android") && width >= 288) {
+    } else if width >= 360 {
         2
     } else {
         1
@@ -514,10 +514,6 @@ fn tool_row(
 }
 
 pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
-    probe_page(i, page, cfg!(target_os = "android"))
-}
-
-fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
     let s = session::status();
     let checks = i.checks;
     let busy = checks.busy.get();
@@ -542,11 +538,8 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
         None => p.route_unavailable,
     };
 
-    let can_cancel = mobile && any_busy;
-    let run_all_enabled = can_cancel || (ready && !any_busy);
-    let run_all_label = if can_cancel {
-        t().common.cancel
-    } else if any_busy {
+    let run_all_enabled = ready && !any_busy;
+    let run_all_label = if any_busy {
         p.testing
     } else if done_count > 0 {
         p.retest_all
@@ -582,11 +575,7 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
         })
         .when(!run_all_enabled, |b| b.opacity(DISABLED_OPACITY))
         .on_press(move || {
-            if can_cancel {
-                checks.cancel_sites();
-            } else {
-                checks.run_all();
-            }
+            checks.run_all();
         })
         .when(!any_busy, |b| {
             b.child(symbol(run_all_icon, 14., run_all_fg))
@@ -600,7 +589,7 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
 
     let title = text(p.sites)
         .font_weight(crate::ui::components::weight_semibold())
-        .text_size(px(if mobile { TEXT_BODY } else { TEXT_PAGE }))
+        .text_size(px(TEXT_PAGE))
         .text_color(ink())
         .number_of_lines(1);
     let scope = text(scope_label)
@@ -615,23 +604,12 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
         .pt_3()
         .pb_2()
         .min_h(px(52.));
-    let header = if mobile {
-        header.child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .gap_1()
-                .child(title)
-                .child(scope),
-        )
-    } else {
-        header
-            .child(title)
-            .child(view().w(px(1.)).h(px(14.)).bg(edge()))
-            .child(scope)
-            .child(view().flex_1().min_w(px(0.)))
-    }
-    .child(run_all_btn);
+    let header = header
+        .child(title)
+        .child(view().w(px(1.)).h(px(14.)).bg(edge()))
+        .child(scope)
+        .child(view().flex_1().min_w(px(0.)))
+        .child(run_all_btn);
 
     // Thin segmented status strip across the full content width.
     let mut strip = view()
@@ -769,7 +747,7 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
             _ => p.tile_tip(host),
         };
         let logo = if let Some(src) = site_icons::lookup_adaptive(host, is_dark) {
-            let size = if mobile { 23. } else { 31. };
+            let size = 31.;
             image(src).w(px(size)).h(px(size)).into_element()
         } else {
             text(&name[..name.len().min(2)])
@@ -780,8 +758,8 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
         };
         let brand = view()
             .w(px(34.))
-            .h(px(if mobile { 25. } else { 34. }))
-            .mb(px(if mobile { 0. } else { 4. }))
+            .h(px(34.))
+            .mb(px(4.))
             .items_center()
             .justify_center()
             .child(logo)
@@ -807,7 +785,7 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
         let cap_face = button()
             .test_id(&format!("site-tile-{index}"))
             .w_full()
-            .h(px(if mobile { 88. } else { 117. }))
+            .h(px(117.))
             .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(border_color)
@@ -845,7 +823,7 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
 
         tiles.push(
             site_tile_slot()
-                .h(px(if mobile { 91. } else { 120. }))
+                .h(px(120.))
                 // Bottom ~2px solid keycap thickness layer underneath the cap face.
                 .child(
                     view()
@@ -1263,53 +1241,6 @@ fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
         })
         .child(grid)
         .child(tools)
-}
-#[test]
-fn mobile_cancel_stops_site_workers_and_route_change_stops_media() {
-    let _guard = crate::ui::tests::preview_session();
-    crate::ui::tests::install_demo_session();
-    #[component]
-    fn MobileChecks() -> impl IntoElement {
-        let i = Inputs::new();
-        let page = signal(Page::Home);
-        let checks = i.checks;
-        checks.busy.set([true; SITES.len()]);
-        checks.all.set(true);
-        let site = checks.sites_cancel.get_untracked();
-        let media = checks.media_cancel.get_untracked();
-        view()
-            .w_full()
-            .h_full()
-            .child(action("change route", true, move || checks.clear_probes()))
-            .child(dynamic(move || {
-                let busy = checks.busy.get();
-                let fresh = checks.sites_cancel.get();
-                let _ = checks.media_cancel.get();
-                if !busy.contains(&true) {
-                    assert!(site.load(Ordering::Relaxed));
-                    assert!(!checks.all.get_untracked());
-                    assert!(!fresh.load(Ordering::Relaxed));
-                    return text(if media.load(Ordering::Relaxed) {
-                        "route cleared"
-                    } else {
-                        "sites cancelled"
-                    })
-                    .into_element();
-                }
-                probe_page(i, page, true).into_element()
-            }))
-    }
-    let config = nsh_engine::EngineConfig {
-        viewport: nsh_core::Size::new(px(360.), px(800.)),
-        ui_sets: vec![crate::ui::widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileChecks>())
-    };
-    let mut app = nsh_testing::Headless::start(config).unwrap();
-    app.wait_for(t().common.cancel).unwrap();
-    app.press("id:probes-run-all").unwrap();
-    app.wait_for("sites cancelled").unwrap();
-    app.press("change route").unwrap();
-    app.wait_for("route cleared").unwrap();
 }
 
 #[test]

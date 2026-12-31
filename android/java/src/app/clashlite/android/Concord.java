@@ -82,8 +82,8 @@ final class Concord {
 
     private void startTunnel(ParcelFileDescriptor iface, int mtu, boolean ipv6) throws Exception {
         try (ParcelFileDescriptor dup = ParcelFileDescriptor.dup(iface.getFileDescriptor())) {
-            JSONArray addresses = new JSONArray().put("172.19.0.1/30");
-            if (ipv6) addresses.put("fdfe:dcba:9876::1/126");
+            JSONArray addresses = new JSONArray().put(VpnAddresses.V4 + "/" + VpnAddresses.V4_PREFIX);
+            if (ipv6) addresses.put(VpnAddresses.V6 + "/" + VpnAddresses.V6_PREFIX);
             long handle = adopt(dup.detachFd());
             if (handle == 0) throw new IllegalStateException("adopt");
             call("tun.start", obj("source", obj("kind", "inherited", "handle", handle),
@@ -169,8 +169,12 @@ final class Concord {
             if (!send(session, request.toString().getBytes(StandardCharsets.UTF_8)))
                 throw new IllegalStateException(method);
             JSONObject reply = pending.get(15, TimeUnit.SECONDS);
-            if (reply.has("error")) throw new IllegalStateException(method + " " +
-                    reply.getJSONObject("error").optInt("code"));
+            if (reply.has("error")) {
+                int code = reply.getJSONObject("error").optInt("code");
+                // The RPC method is internal. Never log parameters or error bodies.
+                Log.w("ClashLite", "Concord " + method + " failed (" + code + ")");
+                throw new IllegalStateException(method + " " + code);
+            }
             return reply.getJSONObject("result");
         } finally {
             replies.remove(id);
@@ -186,8 +190,23 @@ final class Concord {
         JSONObject host = obj("externalController", address, "secret", secret);
         JSONObject result = call("config.apply", obj("source", obj("whole",
                 obj("path", profile, "host", host))));
-        if (!result.has("digest")) throw new IllegalStateException("profile rejected");
+        // +5 removed the optional digest. A successful RPC alone is not proof
+        // that the requested profile, rather than the empty fallback, is live.
+        JSONObject active = call("config.general", obj());
+        if (result.optJSONArray("warnings") == null
+                || !AppliedProfile.accepts(active.opt("seq"), active.opt("ipv6"), active.opt("fellBack"))) {
+            throw new IllegalStateException("profile rejected");
+        }
         call("engine.start", obj());
+    }
+
+    // Keep the wire checks independent from the Android JSON and JNI runtime.
+    static final class AppliedProfile {
+        static boolean accepts(Object seq, Object ipv6, Object fellBack) {
+            // Concord omits fellBack when false. JSON null is a separate sentinel.
+            return (seq instanceof Long || seq instanceof Integer) && ((Number) seq).longValue() >= 0
+                    && ipv6 instanceof Boolean && (fellBack == null || Boolean.FALSE.equals(fellBack));
+        }
     }
 
     void close() {

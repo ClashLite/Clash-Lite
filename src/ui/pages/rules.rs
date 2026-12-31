@@ -1,11 +1,7 @@
 use super::*;
 mod smart;
-fn route_is_site(manual: bool, android: bool, site: bool, name: &str) -> bool {
-    if manual && !android {
-        is_website(name)
-    } else {
-        site
-    }
+fn route_is_site(manual: bool, site: bool, name: &str) -> bool {
+    if manual { is_website(name) } else { site }
 }
 
 fn is_website(name: &str) -> bool {
@@ -56,48 +52,10 @@ fn app_mark(i: Inputs, exe: &str, path: &str) -> impl IntoElement {
         .justify_center()
         .child(icons::mark(i, exe, path, "", 20.))
 }
-#[cfg(any(target_os = "android", test))]
-fn route_warning(
-    shared_uid: Option<bool>,
-    enabled: bool,
-    allowlist: bool,
-    listed: bool,
-) -> Option<&'static str> {
-    clashlite::routing::app_warning(shared_uid, enabled, allowlist, listed)
-        .map(|warning| warning.message())
-}
-
-#[test]
-fn android_assignment_cannot_claim_a_missing_shared_or_excluded_package() {
-    let r = &t().rules;
-    for allowlist in [false, true] {
-        for listed in [false, true] {
-            assert_eq!(
-                route_warning(None, true, allowlist, listed),
-                Some(r.package_unknown)
-            );
-            assert_eq!(
-                route_warning(Some(true), true, allowlist, listed),
-                Some(r.shared_uid)
-            );
-            assert_eq!(
-                route_warning(Some(false), true, allowlist, listed),
-                (allowlist != listed).then_some(r.vpn_bypass)
-            );
-            assert_eq!(route_warning(Some(false), false, allowlist, listed), None);
-        }
-    }
-}
 
 fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
     let exe = app.exe.clone();
     let label = app_name(app);
-    #[cfg(target_os = "android")]
-    let label = if app.shared_uid == Some(true) {
-        format!("{} · {label}", t().rules.shared_uid)
-    } else {
-        label
-    };
     view()
         .flex_row()
         .gap_2()
@@ -105,18 +63,16 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
         .items_center()
         .child(app_mark(i, &exe, &app.shortcut))
         .child(text(label).min_w(px(0.)).flex_1().number_of_lines(2))
-        .when(!cfg!(target_os = "android"), |v| {
-            v.child(status_badge(
-                if app.running {
-                    t().rules.running
-                } else {
-                    t().rules.installed
-                }
-                .into(),
-                if app.running { accent() } else { muted() },
-                app.running,
-            ))
-        })
+        .child(status_badge(
+            if app.running {
+                t().rules.running
+            } else {
+                t().rules.installed
+            }
+            .into(),
+            if app.running { accent() } else { muted() },
+            app.running,
+        ))
         .child(compact(t().rules.set_route, true, move || {
             i.edit_app(&exe);
             i.site.set(false);
@@ -125,6 +81,7 @@ fn app_row(i: Inputs, app: &apps::Application) -> impl IntoElement {
 }
 use clashlite::routing::SiteCorrection;
 
+#[cfg(test)]
 fn site_correction(
     routes: &clashlite::routing::Routes,
     catalog: &[apps::Application],
@@ -440,8 +397,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     }
     let ready = !s.library.busy;
     let shown = i.rules_view.get();
-    let tabs = view().flex_row().child(page_tabs(
-        i,
+    let tabs = view().flex_row().child(sliding_segmented(
         "rules-tabs",
         [
             (0, t().rules.title),
@@ -548,67 +504,33 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             parents = parents.child(action(parent, ready, move || i.edit_app(&exe)));
         }
     }
-    let correction =
-        if cfg!(target_os = "android") && site && !i.manual_route.get() && i.route_open.get() {
-            site_correction(&routes, &i.catalog.get(), &i.process.get())
-        } else {
-            None
-        };
+    let correction = None;
     let editor = view()
         .gap_3()
         .when_some(editing.clone(), |v, rule| {
             v.child(title(r.retarget_title)).child(subtle(rule.line))
         })
         .when(editing.is_none(), |v| v.child(title(r.editor_title)))
-        .when(cfg!(target_os = "android") && i.manual_route.get(), |v| {
-            v.child(sliding_segmented(
-                "android-rule-type",
-                vec![
-                    SegmentSpec::new(r.kind_app, !site, ready, move || i.site.set(false)),
-                    SegmentSpec::new(r.kind_site, site, ready, move || i.site.set(true)),
-                ],
-            ))
-        })
         .child(
             view()
-                .when(cfg!(target_os = "android"), |v| {
-                    v.w_full().flex_col().items_stretch()
-                })
-                .when(!cfg!(target_os = "android"), |v| {
-                    v.flex_row().items_center().flex_wrap()
-                })
+                .flex_row()
+                .items_center()
+                .flex_wrap()
                 .gap_2()
                 .when(editing.is_none(), |v| {
                     let process_shake = feedback::field_shake_motion(i.feedback, "rules-process");
-                    v.child(
-                        view()
-                            .when(cfg!(target_os = "android"), |v| v.w_full().flex_row())
-                            .bind_motion(&process_shake)
-                            .child(field(
-                                i.process,
-                                if i.manual_route.get() && !cfg!(target_os = "android") {
-                                    r.process_or_site
-                                } else if site {
-                                    r.site
-                                } else if cfg!(target_os = "android") {
-                                    r.package_name
-                                } else {
-                                    r.process
-                                },
-                            )),
-                    )
+                    v.child(view().bind_motion(&process_shake).child(field(
+                        i.process,
+                        if i.manual_route.get() {
+                            r.process_or_site
+                        } else if site {
+                            r.site
+                        } else {
+                            r.process
+                        },
+                    )))
                 })
-                .child(if cfg!(target_os = "android") {
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .min_w(px(0.))
-                        .h(px(BTN_H))
-                        .child(targets)
-                        .into_element()
-                } else {
-                    targets.into_element()
-                })
+                .child(targets.into_element())
                 .child(primary_action(r.save, ready, move || {
                     let mut name = i.process.get_untracked().trim().to_string();
                     let target = i.target.get_untracked().trim().to_string();
@@ -634,7 +556,6 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                     }
                     let site = route_is_site(
                         i.manual_route.get_untracked(),
-                        cfg!(target_os = "android"),
                         i.site.get_untracked(),
                         &name,
                     );
@@ -676,15 +597,11 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             }))
         })
         .child(parents)
-        .child(subtle(
-            if cfg!(target_os = "android") && !site && editing.is_none() {
-                r.package_pending
-            } else if s.phase == Phase::Running {
-                r.hint_running
-            } else {
-                r.hint_idle
-            },
-        ))
+        .child(subtle(if s.phase == Phase::Running {
+            r.hint_running
+        } else {
+            r.hint_idle
+        }))
         .when(!i.notice.get().is_empty(), |v| {
             v.child(warning(i.notice.get()))
         });
@@ -710,11 +627,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         r.running,
         r.not_running,
     ];
-    let count = if cfg!(target_os = "android") {
-        3
-    } else {
-        labels.len()
-    };
+    let count = labels.len();
     let filter = f.tab.get().min(count - 1);
     let filters = view()
         .flex_row()
@@ -754,18 +667,16 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 session::send(Message::ReadRules);
             },
         ))
-        .when(!cfg!(target_os = "android"), |v| {
-            v.child(compact(r.pick_app, ready, move || {
-                run_task(i.owner, async move {
-                    if let Ok(Some(path)) =
-                        crate::ui::platform_io::open_file(Some(r.pick_app_title)).await
-                        && let Some(name) = path.file_name().and_then(|s| s.to_str())
-                    {
-                        i.edit_app(name);
-                    }
-                });
-            }))
-        });
+        .child(compact(r.pick_app, ready, move || {
+            run_task(i.owner, async move {
+                if let Ok(Some(path)) =
+                    crate::ui::platform_io::open_file(Some(r.pick_app_title)).await
+                    && let Some(name) = path.file_name().and_then(|s| s.to_str())
+                {
+                    i.edit_app(name);
+                }
+            });
+        }));
     out = out
         .p_5()
         .rounded(px(CARD_RADIUS))
@@ -807,8 +718,6 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let q = f.query.get().trim().to_lowercase();
         let mut list = view();
         let catalog = i.catalog.get();
-        #[cfg(target_os = "android")]
-        let catalog = apps::with_exact_package(catalog, f.query.get_untracked().trim());
         let by_name: std::collections::HashMap<_, _> =
             catalog.iter().map(|a| (a.exe.to_lowercase(), a)).collect();
         let lookup = |name: &str| {
@@ -854,26 +763,7 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         if !list_empty {
             list = list.child(subtle(r.assigned));
         }
-        #[cfg(target_os = "android")]
-        let vpn = i.android_vpn.get();
         for (website, key, dest, rule) in rows {
-            #[cfg(target_os = "android")]
-            let warning = if website || key.is_empty() {
-                None
-            } else {
-                let shared = lookup(key)
-                    .filter(|app| app.exe == key)
-                    .and_then(|app| app.shared_uid);
-                route_warning(
-                    shared,
-                    vpn.per_app_enable,
-                    vpn.per_app_whitelist,
-                    vpn.per_app_packages
-                        .binary_search_by(|name| name.as_str().cmp(key))
-                        .is_ok(),
-                )
-            };
-            #[cfg(not(target_os = "android"))]
             let warning: Option<&str> = None;
             let exe = key.rsplit(['/', '\\']).next().unwrap_or(key);
             let path = if key != exe {
@@ -884,14 +774,13 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let arrow = || symbol(ARROW_RIGHT, 14., muted());
             let name_text = |v: &str| {
                 text(v.to_owned())
-                    .number_of_lines(if cfg!(target_os = "android") { 2 } else { 1 })
+                    .number_of_lines(1)
                     .flex_shrink(1.)
                     .text_size(px(TEXT_SMALL))
             };
             let mut content = view()
                 .flex_row()
-                .when(!cfg!(target_os = "android"), |v| v.flex_1())
-                .when(cfg!(target_os = "android"), |v| v.w_full())
+                .flex_1()
                 .min_w(px(0.))
                 .items_center()
                 .gap_2();
@@ -945,15 +834,6 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 let key = name.clone();
                 actions = actions
                     .child(compact(t().common.edit, ready, move || {
-                        #[cfg(target_os = "android")]
-                        if website {
-                            // An old site can be a package hidden from the bulk catalog.
-                            let catalog = i.catalog.get_untracked();
-                            let updated = apps::with_exact_package(catalog.clone(), &key);
-                            if !std::rc::Rc::ptr_eq(&catalog, &updated) {
-                                i.catalog.set(updated);
-                            }
-                        }
                         i.edit_app(&key);
                         i.site.set(website);
                         i.target.set(dest.clone());
@@ -977,10 +857,8 @@ pub(in crate::ui) fn rules(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             let row = view()
                 .gap_2()
                 .py(px(6.))
-                .when(cfg!(target_os = "android"), |v| v.flex_col().w_full())
-                .when(!cfg!(target_os = "android"), |v| {
-                    v.flex_row().items_center()
-                })
+                .flex_row()
+                .items_center()
                 .child(content)
                 .when_some(warning, |v, reason| v.child(subtle(reason)))
                 .child(actions);
@@ -1104,7 +982,6 @@ mod tests {
                 parents: vec![],
                 shortcut: String::new(),
                 running: false,
-                shared_uid: None,
                 search: String::new(),
             }],
         )
@@ -1167,10 +1044,10 @@ mod tests {
     }
 
     #[test]
-    fn android_explicit_rule_types_survive_reload() {
+    fn explicit_rule_types_survive_reload() {
         let mut routes = clashlite::routing::Routes::default();
         for (name, site) in [("com.xingin.xhs", false), ("example.org", true)] {
-            let map = if route_is_site(true, true, site, name) {
+            let map = if route_is_site(false, site, name) {
                 &mut routes.sites
             } else {
                 &mut routes.apps
@@ -1181,8 +1058,8 @@ mod tests {
         let restored: clashlite::routing::Routes = serde_json::from_slice(&saved).unwrap();
         assert_eq!(restored.apps["com.xingin.xhs"], "DIRECT");
         assert_eq!(restored.sites["example.org"], "DIRECT");
-        assert!(!route_is_site(false, true, false, "com.xingin.xhs"));
-        assert!(route_is_site(true, false, false, "example.org"));
+        assert!(!route_is_site(false, false, "com.xingin.xhs"));
+        assert!(route_is_site(true, false, "example.org"));
     }
 
     #[test]
@@ -1194,7 +1071,6 @@ mod tests {
             shortcut: String::new(),
             parents: vec![],
             running: false,
-            shared_uid: None,
         };
         let catalog = [app("Player.exe"), app("player.exe"), app("Mail.exe")];
         assert_eq!(app_name(&catalog[0]), "Player.exe");

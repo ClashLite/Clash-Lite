@@ -5,6 +5,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -114,6 +115,35 @@ impl Node {
     pub fn is_internal_policy(&self) -> bool {
         matches!(self.kind.as_str(), "Compatible" | "PassRule")
     }
+
+    /// A concrete proxy, excluding controller policies and group aliases.
+    pub fn is_endpoint(&self) -> bool {
+        !self.is_internal_policy()
+            && !matches!(
+                self.kind.as_str(),
+                "Direct"
+                    | "Reject"
+                    | "RejectDrop"
+                    | "Reject-Drop"
+                    | "—"
+                    | "Pass"
+                    | "Selector"
+                    | "Fallback"
+                    | "URLTest"
+                    | "LoadBalance"
+                    | "Relay"
+                    | "direct"
+                    | "reject"
+                    | "reject-drop"
+                    | "pass"
+                    | "select"
+                    | "fallback"
+                    | "url-test"
+                    | "load-balance"
+                    | "relay"
+                    | ""
+            )
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -137,7 +167,7 @@ impl Group {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rules: Option<Vec<crate::routing::Rule>>,
+    pub rules: Option<Arc<Vec<crate::routing::Rule>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<Vec<Provider>>,
     // Service-only metadata. A failed provider operation must never be
@@ -147,6 +177,9 @@ pub struct Snapshot {
     #[serde(skip)]
     pub provider_update: bool,
     pub groups: Vec<Group>,
+    /// Offline-only expansions. Never serialized or applied as a manual configuration.
+    #[serde(skip)]
+    pub local_groups: BTreeMap<String, members::LocalGroup>,
     /// The controller may keep a manual pin while routing through a healthy
     /// fallback. Keep the preference distinct from Group::now (live traffic).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -282,25 +315,7 @@ fn global_binding<'a>(
         // A missing explicit choice must never silently turn into DIRECT.
         return member(saved).map(|n| (global, n.as_str()));
     }
-    let available = |name: &str| {
-        snapshot.nodes.get(name).is_some_and(|n| {
-            !n.is_internal_policy()
-                && !matches!(
-                    n.kind.as_str(),
-                    "Direct"
-                        | "Reject"
-                        | "RejectDrop"
-                        | "Reject-Drop"
-                        | "—"
-                        | "Pass"
-                        | "Selector"
-                        | "Fallback"
-                        | "URLTest"
-                        | "LoadBalance"
-                        | "Relay"
-                )
-        })
-    };
+    let available = |name: &str| snapshot.nodes.get(name).is_some_and(Node::is_endpoint);
     let usable = |g: &&Group| {
         g.name != GLOBAL
             && member(&g.name).is_some()
@@ -445,10 +460,20 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
     if buf.len() > 8388608 {
         return Err(crate::i18n::t().proxy.too_large.into());
     }
-    let value: Value =
-        serde_yaml::from_slice(&buf).map_err(|_| crate::i18n::t().proxy.parse_failed)?;
+    // Resolve inherited fields exactly like the core. Preserve the single-pass
+    // JSON projection for ordinary files with no YAML merge keys.
+    let parse_error = || crate::i18n::t().proxy.parse_failed;
+    let mut value: Value = if buf.windows(2).any(|key| key == b"<<") {
+        let text = std::str::from_utf8(&buf).map_err(|_| parse_error())?;
+        let merged = crate::core::merged_profile(text).map_err(|_| parse_error())?;
+        serde_json::to_value(merged).map_err(|_| parse_error())?
+    } else {
+        serde_yaml::from_slice(&buf).map_err(|_| parse_error())?
+    };
+    drop(buf);
+    let mut local_names = None;
     let mut data = Snapshot {
-        rules: rules.then(|| crate::routing::imported(&value)),
+        rules: rules.then(|| Arc::new(crate::routing::imported_owned(&mut value))),
         mode: value["mode"]
             .as_str()
             .and_then(ProxyMode::parse)
@@ -470,6 +495,22 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
                 },
             );
             if key == "proxy-groups" {
+                if !rules && (p["include-all"] == true || p["include-all-proxies"] == true) {
+                    let names = local_names.get_or_insert_with(|| {
+                        value["proxies"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|proxy| proxy["name"].as_str())
+                            .filter(|name| data.nodes.get(*name).is_some_and(Node::is_endpoint))
+                            .map(str::to_owned)
+                            .collect::<std::sync::Arc<[String]>>()
+                    });
+                    if !names.is_empty() {
+                        data.local_groups
+                            .insert(name.to_owned(), members::LocalGroup::new(p, names));
+                    }
+                }
                 data.groups.push(Group {
                     name: name.to_owned(),
                     kind,
@@ -1577,6 +1618,52 @@ rules:
         assert!(preview(f.path()).unwrap().rules.is_none());
         let data = read_profile(f.path(), true).unwrap();
         assert_eq!(data.rules.as_ref().unwrap().len(), 2);
+        assert!(
+            !serde_json::to_string(&data)
+                .unwrap()
+                .contains("private-token")
+        );
+    }
+    #[test]
+    fn snapshot_rules_serde_keeps_the_array_wire_shape() {
+        // The pre-Arc wire format was a JSON array; with serde's `rc`
+        // feature Arc<T> is transparent, so old payloads still decode
+        // and new ones encode in the same shape.
+        let old = r#"{"rules":[{"scope":"","index":1,"line":"MATCH,DIRECT","category":0}],"groups":[],"nodes":{},"mode":"rule"}"#;
+        let snap: Snapshot = serde_json::from_str(old).unwrap();
+        let rules = snap.rules.as_ref().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].line, "MATCH,DIRECT");
+        let encoded = serde_json::to_string(&snap).unwrap();
+        assert!(encoded.contains("\"rules\":[{\"scope\":\"\""), "{encoded}");
+    }
+    #[test]
+    fn owned_rules_keep_mode_nodes_and_groups() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            f.path(),
+            "mode: global\nproxies: [{name: A, type: ss, udp: true}, {name: B, type: vmess}]\nproxy-groups: [{name: G, type: select, proxies: [A, 7, B]}]\nrules: ['  DOMAIN,example.org,DIRECT  ', 7, 'MATCH,G']\nsub-rules: {S: [' PROCESS-NAME, app.exe,DIRECT ']}\nsecret: private-token",
+        )
+        .unwrap();
+        let data = read_profile(f.path(), true).unwrap();
+        assert_eq!(data.mode, ProxyMode::Global);
+        assert_eq!(data.nodes["A"].kind, "ss");
+        assert!(data.nodes["A"].udp);
+        assert_eq!(data.nodes["B"].kind, "vmess");
+        assert_eq!(data.groups.len(), 1);
+        assert_eq!(data.groups[0].name, "G");
+        assert_eq!(data.groups[0].members, ["A", "B"]);
+        let rules = data.rules.as_ref().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].line, "DOMAIN,example.org,DIRECT");
+        assert_eq!(rules[0].index, 1);
+        // The non-string entry still occupies index 2.
+        assert_eq!(rules[1].line, "MATCH,G");
+        assert_eq!(rules[1].index, 3);
+        assert_eq!(rules[2].scope, "S");
+        assert_eq!(rules[2].index, 1);
+        assert_eq!(rules[2].line, "PROCESS-NAME, app.exe,DIRECT");
+        assert_eq!(rules[2].process(), Some("app.exe"));
         assert!(
             !serde_json::to_string(&data)
                 .unwrap()

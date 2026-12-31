@@ -26,7 +26,7 @@ class ManifestTests(unittest.TestCase):
     def release(self, tag):
         version = tag[1:]
         lines = []
-        for i, name in enumerate(filenames(version)):
+        for i, name in enumerate(filenames(version, desktop_only=True)):
             (self.dir / name).write_bytes(b"x" * (100 + i))
             lines.append(f"{i:064x}  {name}")
         (self.dir / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -38,13 +38,83 @@ class ManifestTests(unittest.TestCase):
         assets = [
             dict(name=name, size=100 + i, state="uploaded", digest=f"sha256:{i:064x}",
                  browser_download_url=f"{update_manifest.REPOSITORY}/releases/download/{tag}/{name}")
-            for i, name in enumerate(filenames(tag[1:]))
+            for i, name in enumerate(filenames(tag[1:], desktop_only=True))
         ]
         assets.append(dict(name="SHA256SUMS.txt", size=101, state="uploaded"))
         if apk:
             assets.append(dict(name=apk["url"].split("/")[-1], state="uploaded", size=apk["size"],
                                digest="sha256:" + apk["sha256"], browser_download_url=apk["url"]))
         return dict(tag_name=tag, assets=assets, prerelease=False, draft=False)
+
+    def unified(self, tag, *, omit=None, wrong=None):
+        folder = self.dir / tag
+        folder.mkdir(exist_ok=True)
+        lines = []
+        assets = []
+        for i, name in enumerate(filenames(tag[1:])):
+            if name == omit:
+                continue
+            data = b"sample" * (100 + i)
+            digest = hashlib.sha256(data).hexdigest()
+            (folder / name).write_bytes(b"tampered" if name == wrong else data)
+            lines.append(f"{digest}  {name}")
+            assets.append(dict(name=name, size=len(data), state="uploaded", digest="sha256:" + digest,
+                               browser_download_url=f"{update_manifest.REPOSITORY}/releases/download/{tag}/{name}"))
+        sums = folder / "SHA256SUMS.txt"
+        sums.write_text("\n".join(lines) + "\n", encoding="utf8")
+        assets.append(dict(name=sums.name, size=sums.stat().st_size, state="uploaded",
+                           digest="sha256:" + hashlib.sha256(sums.read_bytes()).hexdigest(),
+                           browser_download_url=f"{update_manifest.REPOSITORY}/releases/download/{tag}/{sums.name}"))
+        manifest = self.dir / "update.json"
+        argv = ["update_manifest.py", "--tag", tag, "--unified", "--dir", str(folder), "--output", str(manifest)]
+        if manifest.exists():
+            argv.extend(["--merge", str(manifest)])
+        with patch.object(sys, "argv", argv):
+            update_manifest.main()
+        return (dict(tag_name=tag, draft=False, prerelease="beta" in tag, assets=assets),
+                json.loads(manifest.read_text(encoding="utf8")))
+
+    def test_unified_release_keeps_legacy_and_advances_both_families(self):
+        old = update_manifest.android_entry("v0.6.2", "arm64-v8a", 4096, "de" * 32)
+        legacy = dict(old, url=update_manifest.HANDOFF_URL)
+        (self.dir / "update.json").write_text(json.dumps([old, legacy]), encoding="utf8")
+        for tag in ("v0.6.3", "v0.6.4-beta.1", "v0.6.4"):
+            release, rows = self.unified(tag)
+            self.assertIn(legacy, rows)
+            self.assertNotIn(old, rows)
+            self.assertIn("19 packages", release_status.check(release, rows, tag, unified=True))
+            self.assertEqual(update_manifest.verify_live_manifest(
+                "url", rows, tag=tag, unified=True, fetcher=lambda url: rows, timeout=0), rows)
+            keep = {"0.6.2", tag[1:]}
+            if release["prerelease"]:
+                keep.add("0.6.3")
+            self.assertEqual({r["version"] for r in rows}, keep)
+            current = [r for r in rows if r["version"] == tag[1:]]
+            self.assertCountEqual([r["abis"][0] for r in current if r["platform"] == "android"],
+                                  update_manifest.ANDROID_ABIS)
+            for row in current:
+                bad = [r for r in rows if r != row]
+                with self.subTest(url=row["url"]), self.assertRaises(ValueError):
+                    release_status.check(release, bad, tag, unified=True)
+            self.assertEqual(self.unified(tag)[1], rows)
+
+    def test_unified_rejects_missing_abi_tampering_and_duplicate_assets(self):
+        tag = "v1.2.3"
+        for kw in ({"omit": "ClashLite-1.2.3-android-armeabi-v7a.apk"},
+                   {"wrong": "ClashLite-1.2.3-android-x86_64.apk"},
+                   {"wrong": "ClashLite-1.2.3-macos-arm64.dmg"}):
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                self.unified(tag, **kw)
+            self.assertFalse((self.dir / "update.json").exists())
+        release, rows = self.unified(tag)
+        assets = release["assets"]
+        for items in (assets[:-2] + assets[-1:], assets + assets[:1], assets[:-1] + [dict(assets[-1], digest="")]):
+            with self.assertRaises(ValueError):
+                release_status.check(dict(release, assets=items), rows, tag, unified=True)
+        apk = next(r for r in rows if r["platform"] == "android")
+        for changed in (rows + [apk], [dict(r, abis=["arm64-v8a"]) if r["platform"] == "android" else r for r in rows]):
+            with self.assertRaises(ValueError):
+                update_manifest.validate_unified(changed, tag)
 
     def test_public_release_matches_only_the_requested_channel(self):
         tag = "v1.2.0"

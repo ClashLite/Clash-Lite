@@ -6,6 +6,7 @@
 //! `ClassLoader` so background Rust threads never hit `FindClass` failures.
 
 mod apps;
+pub mod progress;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -77,12 +78,14 @@ pub(crate) fn request(
     user_agent: &str,
     timeout: u32,
     limit: usize,
+    transfer: Option<progress::Kind>,
 ) -> Result<HttpResponse, &'static str> {
     let dir = data_dir().ok_or(crate::i18n::t().subscription.io)?;
     let temp =
         || tempfile::NamedTempFile::new_in(dir).map_err(|_| crate::i18n::t().subscription.io);
     let body = temp()?;
     let headers = temp()?;
+    let _watch = transfer.map(|kind| progress::watch(kind, body.path(), headers.path(), limit));
     let status = http_get(
         url,
         proxy_port,
@@ -592,6 +595,7 @@ fn exact_label_and_uid_require_the_requested_package() {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VpnConfig {
     pub mixed_port: u16,
+    pub ipv6: bool,
     pub mtu: u16,
     pub per_app_enable: bool,
     pub per_app_whitelist: bool,
@@ -608,12 +612,16 @@ impl VpnConfig {
     pub fn tproxy_yaml(&self) -> String {
         let mtu = self.clamped_mtu();
         let port = self.mixed_port;
+        let ipv6 = if self.ipv6 {
+            "  ipv6: 'fdfe:dcba:9876::1'\n"
+        } else {
+            ""
+        };
         format!(
             "tunnel:\n\
              \x20 mtu: {mtu}\n\
              \x20 ipv4: 172.19.0.1\n\
-             \x20 ipv6: 'fdfe:dcba:9876::1'\n\
-             socks5:\n\
+             {ipv6}socks5:\n\
              \x20 port: {port}\n\
              \x20 address: 127.0.0.1\n\
              \x20 udp: 'udp'\n\
@@ -1050,12 +1058,13 @@ mod jni_bridge {
             env.call_static_method(
                 cls,
                 "startVpnService",
-                "(Landroid/content/Context;JIIZZ[Ljava/lang/String;)V",
+                "(Landroid/content/Context;JIIZZZ[Ljava/lang/String;)V",
                 &[
                     JValue::Object(ctx),
                     JValue::Long(generation as i64),
                     JValue::Int(i32::from(cfg.mixed_port)),
                     JValue::Int(i32::from(cfg.clamped_mtu())),
+                    JValue::Bool(u8::from(cfg.ipv6)),
                     JValue::Bool(u8::from(cfg.per_app_enable)),
                     JValue::Bool(u8::from(cfg.per_app_whitelist)),
                     JValue::Object(&arr_obj),
@@ -1693,6 +1702,7 @@ mod tests {
     fn vpn_config_clamps_mtu_and_formats_tproxy_yaml() {
         let low = VpnConfig {
             mixed_port: 7890,
+            ipv6: false,
             mtu: 500,
             per_app_enable: false,
             per_app_whitelist: false,
@@ -1705,7 +1715,16 @@ mod tests {
         assert!(yaml.contains("address: 127.0.0.1\n"));
         assert!(yaml.contains("udp: 'udp'\n"));
 
-        let high = VpnConfig { mtu: 12000, ..low };
+        assert!(!yaml.contains("ipv6:"));
+        let high = VpnConfig {
+            mtu: 12000,
+            ipv6: true,
+            ..low
+        };
+        assert!(
+            high.tproxy_yaml()
+                .contains("  ipv6: 'fdfe:dcba:9876::1'\nsocks5:")
+        );
         assert_eq!(high.clamped_mtu(), 9000);
     }
 

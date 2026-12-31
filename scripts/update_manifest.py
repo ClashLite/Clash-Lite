@@ -19,10 +19,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from changelog import VERSION, is_preview
-from release_matrix import FORMATS, TARGETS, suffix
+from release_matrix import ANDROID_ABIS, FORMATS, TARGETS, filenames, suffix
+from verify_release import verify_checksums_file
 
 REPOSITORY = "https://github.com/ClashLite/Clash-Lite"
-ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
 # The published 0.1.x clients only recognize this repository and file name.
 HANDOFF_TAG = "v0.6.2"
 HANDOFF_URL = ("https://github.com/ClashLite/ClashLite-Android/releases/download/"
@@ -291,12 +291,39 @@ def _manifest_summary(items):
     return f"{len(items)} entries ({'; '.join(parts) or 'empty'})"
 
 
+def validate_unified(items, tag):
+    """The website must describe every updatable package of this four-platform release exactly once."""
+    if not tag or not tag.startswith("v") or not VERSION.fullmatch(tag[1:]):
+        raise ValueError("Unified verification needs a release tag")
+    version = tag[1:]
+    validate_platforms(items, tag=tag)
+    expected = {}
+    for target in TARGETS:
+        for fmt in FORMATS[target["platform"]]:
+            if fmt in UPDATABLE:
+                url = f"{REPOSITORY}/releases/download/{tag}/ClashLite-{version}-{suffix(target, fmt)}"
+                expected[url] = target["platform"], ABIS[target["arch"]], PACKAGE_KIND.get(fmt, ["*"])
+    for abi in ANDROID_ABIS:
+        expected[android_url(tag, abi)] = "android", [abi], ["*"]
+    for entry in items:
+        if entry.get("version") != version:
+            continue
+        fields = entry.get("platform"), entry.get("abis"), entry.get("channels")
+        if (expected.pop(entry.get("url"), None) != fields or not isinstance(entry.get("size"), int)
+                or entry["size"] <= 0 or not re.fullmatch(r"[a-f0-9]{64}", entry.get("sha256", ""))
+                or entry.get("version_channel") != release_channels(version)):
+            raise ValueError(f"Unexpected or duplicate update entry for {tag}")
+    if expected:
+        raise ValueError(f"Missing {len(expected)} update entries for {tag}")
+
+
 def verify_live_manifest(
     url,
     expected,
     *,
     tag=None,
     android=False,
+    unified=False,
     handoff_only=False,
     timeout=300,
     interval=10,
@@ -305,7 +332,9 @@ def verify_live_manifest(
     clock=time.monotonic,
 ):
     """Poll the published manifest URL until it matches the expected manifest."""
-    if handoff_only:
+    if unified:
+        validate_unified(expected, tag)
+    elif handoff_only:
         mobile = [e for e in expected if e.get("platform") == "android"]
         if not android or tag != HANDOFF_TAG or len(mobile) != 1:
             raise ValueError("Expected exactly one legacy Android handoff")
@@ -385,7 +414,9 @@ def merge(existing, fresh):
 
 def main():
     parser = argparse.ArgumentParser(description="Write and verify update.json for the ClashLite-web site.")
-    parser.add_argument("--android", action="store_true", help="Generate Android entries instead of desktop entries.")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--android", action="store_true", help="Generate Android entries instead of desktop entries.")
+    scope.add_argument("--unified", action="store_true", help="Require all desktop and Android packages.")
     parser.add_argument("--legacy-apk", type=Path, help="Also verify the old repository's final ARM64 download.")
     parser.add_argument("--android9-handoff", action="store_true",
                         help="Allow the dual-host API 28 release of 0.6.2. Android 8 cannot install it.")
@@ -425,14 +456,16 @@ def main():
             parser.error("--handoff-only generation requires --legacy-apk and --merge")
     if args.legacy_apk is not None and not (args.android and args.output):
         parser.error("--legacy-apk requires --android and --output")
-    if args.android and args.merge and not args.merge.is_file():
+    if (args.android or args.unified) and args.merge and not args.merge.is_file():
         parser.error("Refusing to replace a missing website manifest")
 
     manifest = None
     if args.output is not None:
         if not args.tag or args.dir is None:
             parser.error("--output requires --tag and --dir")
-        sums = read_sums(args.sums or args.dir / "SHA256SUMS.txt")
+        sums_path = args.sums or args.dir / "SHA256SUMS.txt"
+        sums = (verify_checksums_file(sums_path, args.dir, expected=filenames(args.tag[1:]))
+                if args.unified else read_sums(sums_path))
         if args.android:
             fresh = android_entries(args.tag, args.dir, sums, read_notes(args.notes), args.legacy_apk,
                                     handoff_only=args.handoff_only)
@@ -466,6 +499,10 @@ def main():
                 )
         # The legacy handoff must not reorder or modify any existing desktop records.
         manifest = kept + fresh if args.handoff_only else merge(kept, fresh)
+        if args.unified:
+            mobile = android_entries(args.tag, args.dir, sums, read_notes(args.notes))
+            manifest = merge(manifest, mobile)
+            validate_unified(manifest, args.tag)
         if args.legacy_apk:
             check_legacy_minimum(args.legacy_apk, android9_handoff=args.android9_handoff)
         args.output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -482,6 +519,7 @@ def main():
             manifest,
             tag=args.tag,
             android=args.android,
+            unified=args.unified,
             handoff_only=args.handoff_only,
             timeout=args.verify_timeout,
             interval=args.verify_interval,

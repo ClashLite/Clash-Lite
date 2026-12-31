@@ -477,10 +477,8 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             .child(panel(l.up_speed, |r| r.up, mint_hex(), |s| s.1))
     };
     let search = f.search(t().links.search);
-    #[cfg(target_os = "android")]
-    let search = view().w_full().flex_row().child(search);
     let tools = view()
-        .when(!cfg!(target_os = "android"), |v| v.flex_row())
+        .flex_row()
         .items_center()
         .gap_2()
         .child(search)
@@ -517,7 +515,7 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             420.,
             view()
                 .gap_3()
-                .child(dialog_title(t().links.close_all, close))
+                .child(title(t().links.close_all))
                 .child(dynamic(move || {
                     let (_, total) = i.links_counts.get();
                     subtle(t().links.count(total))
@@ -671,15 +669,6 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .bg(surface())
                 .overflow_hidden()
                 .child(head);
-            // Only the empty state needs clearance. Live rows scroll under the dock.
-            #[cfg(target_os = "android")]
-            let table = table.mb(move || {
-                px(if !running || data.with(|d| d.0.is_empty()) {
-                    (crate::ui::shell_mobile::dock_space() - 20.).max(0.)
-                } else {
-                    0.
-                })
-            });
             let message = dynamic(move || {
                 data.with(|(flows, error, total)| {
                     let mut message = view();
@@ -887,8 +876,6 @@ pub(in crate::ui) fn links(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .scrollbar(true)
                 .w_full()
                 .flex_1();
-                #[cfg(target_os = "android")]
-                let rows = rows.footer(view().h(move || px(crate::ui::shell_mobile::dock_space())));
                 body = body.child(rows);
             }
             table.child(body.child(message))

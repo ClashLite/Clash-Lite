@@ -2,9 +2,7 @@ package app.clashlite.pages
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -45,7 +43,12 @@ internal data class AppScope(val mode: CaptureMode, val packages: Set<String>) {
         CaptureMode.Exclude -> names.none(packages::contains)
     }
 
-    val valid get() = packages.size <= 1024 && (mode != CaptureMode.Include || packages.isNotEmpty())
+    val saveError: Int? get() = when {
+        packages.size > 1024 -> R.string.mobile_scope_limit
+        mode == CaptureMode.Include && packages.isEmpty() -> R.string.mobile_empty_allowlist
+        else -> null
+    }
+    val valid get() = saveError == null
 
     // Only suggest a search. A user may intentionally route the two separately.
     val suggestPlayServices get() = captures("com.android.vending") && !captures(PLAY_SERVICES)
@@ -67,7 +70,7 @@ internal class AppScopeState {
     fun edit(mode: CaptureMode) {
         if (saving) return
         val next = current?.copy(mode = mode) ?: return
-        draft = next.takeUnless { it.mode == CaptureMode.All && it == saved }
+        draft = next.takeUnless { it.mode == CaptureMode.All && it == saved && !repair }
     }
 }
 
@@ -86,6 +89,7 @@ internal fun rememberAppScope(client: ServiceClient): AppScopeState {
             return@LaunchedEffect
         }
         if (model.revision != data.revision) model.draft = null
+        if (data.repair && !model.repair) client.problem(context.getString(R.string.mobile_scope_damaged))
         model.repair = data.repair
         model.revision = data.revision
         model.saved = data.scope
@@ -108,10 +112,18 @@ internal fun ScopeSelector(client: ServiceClient, model: AppScopeState) {
     val purpose = tr(R.string.mobile_scope_edit)
     var expanded by remember(client.state.scopeLocked, model) { mutableStateOf(false) }
     val label = tr(selection?.mode?.title ?: if (model.failed) R.string.mobile_retry else R.string.mobile_loading)
-    Box(Modifier.widthIn(max = 184.dp)) {
-        SelectTrigger(label, expanded, onCanvas = true, enabled = !model.saving && (selection != null || model.failed),
+    val draft = model.draft
+    val shortLabel = when (draft?.mode) {
+        CaptureMode.Include -> tr(R.string.mobile_scope_include_count, draft.packages.size)
+        CaptureMode.Exclude -> tr(R.string.mobile_scope_exclude_count, draft.packages.size)
+        else -> label
+    }
+    // 编辑时复用标题栏的操作区，筛选栏、搜索框和应用列表不增加行。
+    Box(Modifier.widthIn(max = if (draft == null) 184.dp else 112.dp)) {
+        SelectTrigger(shortLabel, expanded, onCanvas = true, maxLines = 1,
+            enabled = !model.saving && (selection != null || model.failed),
             modifier = Modifier.semantics { contentDescription = "$purpose · $label" },
-            mark = ChoiceMark.Icon(R.drawable.ic_shield, monochrome = true)) {
+            mark = if (draft == null) ChoiceMark.Icon(R.drawable.ic_shield, monochrome = true) else null) {
             when {
                 model.failed -> model.reload++
                 client.state.scopeLocked -> client.say(context.getString(R.string.mobile_scope_hint))
@@ -130,46 +142,44 @@ internal fun ScopeSelector(client: ServiceClient, model: AppScopeState) {
             }
         }
     }
+    if (draft != null) {
+        IconTool(R.drawable.ic_cancel_01, tr(R.string.cancel),
+            enabled = !model.saving, compact = true) { model.draft = null }
+        SaveScope(client, model, draft)
+    }
 }
 
 @Composable
-internal fun ScopeActions(client: ServiceClient, model: AppScopeState, draft: AppScope) {
+private fun SaveScope(client: ServiceClient, model: AppScopeState, draft: AppScope) {
     val scope = rememberCoroutineScope()
-    val saved = tr(R.string.mobile_scope_applied)
     val context = LocalContext.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.weight(1f)) {
-            if (draft.packages.size > 1024) Caption(tr(R.string.mobile_scope_limit), palette.error)
-            else if (!draft.valid) Caption(tr(R.string.mobile_empty_allowlist), palette.error)
-            else StatusTag(if (draft.mode == CaptureMode.All) tr(R.string.mobile_vpn_all)
-                else quantityText(R.plurals.mobile_selection, draft.packages.size))
+    // 空白名单是选择过程中的正常状态，只在用户明确保存时校验。
+    IconTool(R.drawable.ic_tick_02, tr(R.string.save), compact = true, loading = model.saving,
+        enabled = client.ready && !model.saving && (draft != model.saved || model.repair)) {
+        if (client.state.scopeLocked) {
+            client.say(context.getString(R.string.mobile_scope_hint))
+            return@IconTool
         }
-        DialogButtons {
-            DialogAction({ model.draft = null }, enabled = !model.saving, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            DialogAction({
-                if (client.state.scopeLocked) {
-                    client.say(context.getString(R.string.mobile_scope_hint))
-                } else if (!model.saving) {
-                    model.saving = true
-                    scope.launch {
-                        try {
-                            val revision = client.writeScope(draft, model.revision, model.repair)
-                            if (revision != null) {
-                                model.repair = false
-                                model.revision = revision
-                                model.saved = draft
-                                model.draft = null
-                                client.success(saved)
-                            } else {
-                                // Re-read the committed scope. Never show a partial write as persisted.
-                                model.reload++
-                            }
-                        } finally { model.saving = false }
-                    }
+        draft.saveError?.let {
+            client.problem(context.getString(it))
+            return@IconTool
+        }
+        if (model.saving || draft != model.draft) return@IconTool
+        model.saving = true
+        scope.launch {
+            try {
+                val revision = client.writeScope(draft, model.revision, model.repair)
+                if (revision != null) {
+                    model.repair = false
+                    model.revision = revision
+                    model.saved = draft
+                    model.draft = null
+                    client.success(context.getString(R.string.mobile_scope_applied))
+                } else {
+                    // Re-read the committed scope. Never present a partial write as saved.
+                    model.reload++
                 }
-            }, enabled = draft.valid && draft != model.saved && client.ready && !client.state.scopeLocked &&
-                !model.saving) { Text(tr(R.string.save)) }
+            } finally { model.saving = false }
         }
     }
 }

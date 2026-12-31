@@ -322,6 +322,13 @@ pub enum Message {
     /// to the service queue, even if another request changes profiles first.
     #[serde(skip)]
     ProfileProxy(u64, crate::proxy::Request),
+    /// An automatic probe is valid only for the originating VPN connection.
+    #[serde(skip)]
+    MobileExitDelay {
+        profile: u64,
+        core_generation: u64,
+        node: String,
+    },
     Proxy(crate::proxy::Request),
     Run(Action),
     Pick(PathBuf),

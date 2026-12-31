@@ -66,6 +66,7 @@ internal suspend fun readMembers(
         val page = client.request("nodes", "group" to group, "search" to text,
             "offset" to at, "sort" to sorted, "hide" to hidden, "pinned" to pinned,
             "favorites_only" to favoritesOnly, "country" to country) ?: return null
+        if (page.optBoolean("pending")) return null
         val revision = page.optLong("revision")
         val groups = if (at != 0) emptyList() else {
             val first = page.array("groups").objects().map { Group(it.text("name"), it.text("kind")) }

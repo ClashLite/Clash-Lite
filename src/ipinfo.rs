@@ -156,6 +156,7 @@ pub fn lookup(route: Route) -> Result<IpInfo, String> {
         "ClashLite",
         8,
         65536,
+        None,
     )
     .map_err(|_| errors.connect_failed)?;
     match response.status {

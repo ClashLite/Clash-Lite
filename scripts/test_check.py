@@ -94,6 +94,7 @@ class CheckScriptTests(unittest.TestCase):
             (
                 "test_android.py",
                 "test_android_compact.py",
+                "test_android_release.py",
                 "test_android_metrics.py",
                 "test_android_routes.py",
                 "test_changelog.py",
@@ -583,6 +584,22 @@ class CheckChangesTests(unittest.TestCase):
         plan = self._plan([check_changes.Change("M", "scripts/test_changelog.py")])
         self.assertEqual(plan.script_tests, ("test_changelog.py",))
 
+    def test_platform_build_scripts_select_their_owning_suites(self):
+        for script, target in (
+            ("installer", "test_packaging.py"),
+            ("desktop_ci", "test_packaging.py"),
+            ("android_ci", "test_android.py"),
+            ("android_release", "test_android_release.py"),
+            ("ci_targets", "test_check.py"),
+        ):
+            with self.subTest(script=script):
+                changes = [check_changes.Change("M", f"scripts/{script}.py")]
+                plan = self._plan(changes)
+                self.assertEqual(plan.mode, "targeted")
+                self.assertEqual(plan.script_tests, (target,))
+                # An unavailable suite must fall back to the full check.
+                self.assertEqual(check_changes.plan_changes(changes, script_tests=()).mode, "full")
+
     def test_companion_files_select_owning_suites_once(self):
         plan = self._plan([check_changes.Change("M", path) for path in (
             "ChangeLog.md", "locales/en.json", "locales/zh-CN.json",
@@ -610,7 +627,7 @@ class CheckChangesTests(unittest.TestCase):
             [check_changes.Change("M", "src/session.rs")],  # shared top-level module
             [check_changes.Change("M", "src/features/nodes/mod.rs")],  # wiring
             [check_changes.Change("M", "docs/GUIDE.md")],  # unknown
-            [check_changes.Change("M", "scripts/installer.py")],  # zero-match
+            [check_changes.Change("M", "scripts/unmapped.py")],  # zero-match
             [check_changes.Change("D", "scripts/check.py")],  # deletion
             [check_changes.Change("R", "src/features/nodes/regions.rs", "src/features/nodes/old.rs")],
             [check_changes.Change("M", "src/features/nodes/other.rs")],  # no tests found
@@ -1240,7 +1257,117 @@ def _workflow_trigger_names(text):
     return names
 
 
+class CiTargetsTests(unittest.TestCase):
+    def test_push_unions_changes_and_never_builds(self):
+        import ci_targets as ci
+        cases = [
+            (["android/app/build.gradle.kts", "src/platform/android/apps.rs"], {"android"}),
+            (["crates/clashlite-android-ffi/src/lib.rs", "src/network/android.rs"], {"android"}),
+            (["src/ui/pages/nodes.rs", "README.md"], ci.DESKTOP),
+            (["src/platform/windows.rs", "android/tests/a.py"], {"windows", "android"}),
+            (["src/platform/macos_tun.rs", ".github/workflows/linux.yml"], {"macos", "linux"}),
+            (["scripts/android_ci.py", "docs/ANDROID.md"], {"android"}),
+            ([".github/actions/desktop-build/action.yml"], ci.DESKTOP),
+            (["scripts/concord.lock"], ci.ALL),
+            (["src/network/windows.rs", "src/ui/windows_icons.rs"], {"windows"}),
+            (["src/network/kde.rs", "src/network/linux.rs"], {"linux"}),
+            (["src/network/macos.rs", "src/network/macos.m", "src/network/macos_proxy_helper.m",
+              "src/network/macos_proxy_rules.h", "src/ui/macos_icon.rs", "src/ui/macos.m"], {"macos"}),
+            (["src/network/macos.rs", "android/app/build.gradle.kts"], {"macos", "android"}),
+            (["src/network.rs", "src/network/windows.rs"], ci.ALL),
+            (["scripts/concord-android.lock"], {"android"}),
+            (["README.md", "docs/GUIDE.md", "ChangeLog.md"], set()),
+            ([], ci.ALL),
+        ]
+        for name in ["src/service.rs", "src/service/session.rs", "src/rules.rs", "src/subscriptions/a.rs",
+                     "Cargo.toml", "Cargo.lock", "assets/geo/example.dat", "crates/clashlite-nodes/src/lib.rs",
+                     ".github/workflows/ci.yml", "unknown", "scripts/release_matrix.py"]:
+            cases.append(([name], ci.ALL))
+        for paths, expected in cases:
+            with self.subTest(paths=paths):
+                result = ci.route("push", "full", "all", "all", set(), paths)
+                self.assertEqual({p for p in ci.ALL if result[p] == "true"}, expected)
+                self.assertEqual((result["mode"], result["android_mode"]), ("check", "check"))
+                self.assertEqual(result["abi"], "arm64-v8a")
+
+    def test_rename_deletion_and_unknown_history(self):
+        import ci_targets as ci
+        base, head = "1" * 40, "2" * 40
+        with patch.object(ci.subprocess, "check_output", return_value=b"src/ui/old.rs\0android/new.kt\0") as git:
+            paths = ci.changed_paths(base, head)
+            self.assertIn("--no-renames", git.call_args.args[0])
+            self.assertIn("-z", git.call_args.args[0])
+            self.assertEqual(paths, ["src/ui/old.rs", "android/new.kt"])
+            self.assertEqual(ci.changed_paths("0" * 40, head), [])
+            self.assertEqual(ci.changed_paths("--help", head), [])
+            git.assert_called_once()
+            git.side_effect = ci.subprocess.CalledProcessError(128, "git")
+            self.assertEqual(ci.changed_paths(base, head), [])
+
+    def test_manual_combinations_defaults_and_invalid_inputs(self):
+        import ci_targets as ci
+        def plan(mode="build", scope="custom", custom=(), coverage="default"):
+            return ci.route("workflow_dispatch", mode, scope, coverage, custom, [])
+        for count in range(1, 16):
+            selected = {p for i, p in enumerate(sorted(ci.ALL)) if count & (1 << i)}
+            result = plan(custom=selected)
+            self.assertEqual({p for p in ci.ALL if result[p] == "true"}, selected)
+        self.assertEqual(plan(scope="desktop")["android"], "false")
+        self.assertEqual(plan(scope="windows")["windows_format"], "exe")
+        self.assertEqual(plan(scope="macos")["macos_arch"], "arm64")
+        self.assertEqual(plan(scope="android")["abi"], "arm64-v8a")
+        self.assertEqual(plan(scope="linux")["linux_format"], "deb")
+        result = plan("full", "all")
+        self.assertEqual((result["mode"], result["android_mode"]), ("full", "build"))
+        for k in ("abi", "windows_arch", "windows_format", "macos_arch", "linux_arch", "linux_format"):
+            self.assertEqual(result[k], "all")
+        for args in [(), ("build", "custom", ["bad"]), ("full", "android"), ("check", "bad"),
+                     ("publish", "all"), ("check", "all", [], "unknown")]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                plan(*args)
+        with self.assertRaises(ValueError):
+            ci.route("schedule", "check", "all", "all", set(), [])
+
+    def test_dispatch_routes_outputs_without_passing_paths_to_the_shell(self):
+        import ci_targets as ci
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary"
+            env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_SHA="b" * 40,
+                       MODE="build", SCOPE="custom", RUN_MACOS="true", RUN_ANDROID="true",
+                       COVERAGE="default", GITHUB_STEP_SUMMARY=str(summary))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                ci.main(env)
+            values = dict(line.split("=", 1) for line in out.getvalue().splitlines())
+            self.assertEqual(values["windows"], "false")
+            self.assertEqual(values["macos"], "true")
+            self.assertEqual(values["android_mode"], "build")
+            self.assertIn("android, macos", summary.read_text(encoding="utf8"))
+
+
 class WorkflowGuardTests(unittest.TestCase):
+    def test_ci_routes_pushes_through_one_read_only_entry(self):
+        workflows = SCRIPTS_DIR.parent / ".github/workflows"
+        ci = (workflows / "ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(_workflow_trigger_names(ci), {"workflow_dispatch", "push"})
+        self.assertRegex(ci, r"(?m)^    branches: \[main, Dev\]$")
+        self.assertIn("scripts/ci_targets.py", ci)
+        self.assertIn("fetch-depth: 0", ci)
+        self.assertIn("contents: read", ci)
+        self.assertNotIn("write", ci)
+        self.assertNotIn("secrets.", ci)
+        self.assertNotIn("release.yml", ci)
+        for platform in ("windows", "macos", "linux", "android"):
+            self.assertIn(f"if: needs.plan.outputs.{platform} == 'true'", ci)
+            self.assertIn(f"uses: ./.github/workflows/{platform}.yml", ci)
+        self.assertIn("github.event_name == 'workflow_dispatch' && needs.plan.outputs.mode == 'full'", ci)
+        self.assertIn("commit: ${{ github.sha }}", ci)
+        self.assertIn("branch: ${{ github.ref_name }}", ci)
+        acceptance = (workflows / "integration-acceptance.yml").read_text(encoding="utf-8")
+        self.assertEqual(_workflow_trigger_names(acceptance), {"workflow_dispatch", "workflow_call"})
+        for path in workflows.glob("*.yml"):
+            if path.name not in ("android.yml", "ci.yml"):
+                self.assertNotIn("push", _workflow_trigger_names(path.read_text(encoding="utf-8")))
+
     def test_trigger_parser_covers_single_line_array_and_block_forms(self):
         positives = {
             "scalar": "on: pull_request\njobs: {}\n",
@@ -1298,29 +1425,121 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn("禁止恢复或新增 PR 自动检查", agents_text)
         self.assertIn("禁止 Agent 在 PR 事件上或代 PR 自动调用检查工作流", agents_text)
 
-    def test_android_push_only_builds_isolated_android_artifacts(self):
+    def test_android_push_is_read_only_and_builds_require_explicit_mode(self):
         workflows = SCRIPTS_DIR.parent / ".github/workflows"
         android = (workflows / "android.yml").read_text(encoding="utf-8")
         self.assertEqual(_workflow_trigger_names(android), {"push", "workflow_dispatch", "workflow_call"})
         self.assertRegex(android, r"(?m)^  push:\n    branches: \[android\]$")
         self.assertIn("contents: read", android)
         self.assertNotIn("contents: write", android)
-        # Push events have no workflow inputs. They still need to build the APK matrix.
         package = android.split("\n  package-apk:", 1)[1].split("\n    steps:", 1)[0]
-        self.assertIn("if: github.event_name == 'push' || inputs.build_apk", package)
-        self.assertIn("inputs.abi || 'all'", android)
+        self.assertIn("if: inputs.mode == 'build'", package)
+        self.assertNotIn("github.event_name == 'push'", package)
+        self.assertEqual(android.count("default: arm64-v8a"), 2)
+        self.assertIn("inputs.abi || 'arm64-v8a'", android)
+        self.assertNotIn("default: all", android)
+        self.assertNotIn("secrets.", android)
         release = (workflows / "release.yml").read_text(encoding="utf-8")
         self.assertEqual(_workflow_trigger_names(release), {"workflow_dispatch"})
+        self.assertIn("default: false", release.split("include_android:", 1)[1].split("concurrency:", 1)[0])
         desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
-        self.assertRegex(desktop, r"(?m)^    branches: \[main, Dev\]$")
+        self.assertEqual(_workflow_trigger_names(desktop), {"workflow_dispatch", "workflow_call"})
+
+    def test_release_requires_both_families_before_writing(self):
+        workflows = SCRIPTS_DIR.parent / ".github/workflows"
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        self.assertEqual(_workflow_trigger_names(release), {"workflow_dispatch"})
+        self.assertEqual(release.count("contents: write"), 1)
+        bump = release.split("\n      bump:", 1)[1].split("\n      channel:", 1)[0]
+        mode = release.split("\n      mode:", 1)[1].split("\n      resume:", 1)[0]
+        self.assertIn("default: continue", bump)
+        self.assertIn("default: preview", mode)
+        self.assertNotIn("secrets: inherit", release)
+        android = release.split("\n  android:\n", 1)[1].split("\n  android-plan:", 1)[0]
+        self.assertIn("(inputs.mode == 'build' && inputs.include_android)", android)
+        self.assertIn("|| inputs.mode == 'draft' || inputs.mode == 'publish'", android)
+        self.assertIn("source: ${{ needs.validate.outputs.source }}", android)
+        self.assertIn("'arm64-v8a' || 'all'", android)
+        self.assertIn("scripts/android_ci.py plan --abi all", release)
+        candidate = release.split("\n  android-candidate:", 1)[1].split("\n  android-sign:", 1)[0]
+        self.assertIn("needs: [validate, android, android-plan]", candidate)
+        self.assertIn("ref: ${{ needs.validate.outputs.source }}", candidate)
+        self.assertIn("android_release.py build", candidate)
+        self.assertNotIn("secrets.", candidate)
+        sign = release.split("\n  android-sign:", 1)[1].split("\n  build:", 1)[0]
+        self.assertIn("needs: [validate, android-plan, android-candidate, build]", sign)
+        self.assertIn("environment: android-release", sign)
+        self.assertIn("android_release.py sign", sign)
+        for command in ("gradlew", "cargo ", "scripts/release.py prepare", "contents: write"):
+            self.assertNotIn(command, sign)
+        for key in ("CLASHLITE_KEYSTORE_BASE64", "CLASHLITE_KEYSTORE_PASSWORD", "CLASHLITE_KEY_ALIAS"):
+            self.assertEqual(release.count("secrets." + key), 1)
+            self.assertIn("secrets." + key, sign)
+            for path in workflows.glob("*.yml"):
+                if path.name != "release.yml":
+                    self.assertNotIn(key, path.read_text(encoding="utf8"))
+        final = release.split("\n  publish:", 1)[1]
+        self.assertIn("needs: [validate, build, android-plan, android-sign]", final)
+        self.assertIn("environment: desktop-release", final)
+        self.assertIn("contents: write", final)
+        self.assertNotIn("merge-multiple: true", final)
+        self.assertEqual(final.count("update_manifest.py --unified"), 3)
+        publish = final.index("python scripts/publish.py")
+        for gate in ("--from-jobs release-jobs", "android_release.py verify",
+                     "android_release.py baseline", "--merge clashlite-web/update.json", "Check website sync token"):
+            self.assertLess(final.index(gate), publish)
+        self.assertLess(publish, final.index("git -C clashlite-web push"))
+        self.assertLess(final.index("--verify-live"), final.index("release_status.py --unified"))
+
+    def test_standalone_desktop_entries_use_one_native_job_by_default(self):
+        import release_matrix
+        configs = {
+            "windows": ("x64", "exe"),
+            "linux": ("x64", "deb"),
+            "macos": ("arm64", "dmg"),
+        }
+        repo = SCRIPTS_DIR.parent
+        workflows = repo / ".github/workflows"
+        for platform, (arch, fmt) in configs.items():
+            with self.subTest(platform=platform):
+                text = (workflows / f"{platform}.yml").read_text(encoding="utf-8")
+                self.assertEqual(_workflow_trigger_names(text), {"workflow_call", "workflow_dispatch"})
+                self.assertIn("uses: ./.github/workflows/desktop.yml", text)
+                self.assertIn("options: [check, build]", text)
+                self.assertIn(f"platform: {platform}", text)
+                self.assertIn("contents: read", text)
+                self.assertNotIn("write", text)
+                self.assertNotIn("secrets", text)
+                self.assertEqual(text.count(f"default: {arch}"), 2)
+                if platform == "macos":
+                    self.assertIn("format: dmg", text)
+                else:
+                    self.assertEqual(text.count(f"default: {fmt}"), 2)
+                    choices = ", ".join([*release_matrix.FORMATS[platform], "all"])
+                    self.assertIn(f"options: [{choices}]", text)
+                job, = release_matrix.matrix(platform, arch, fmt)["include"]
+                self.assertEqual(job["formats"], [fmt])
+        for file in ("desktop.yml", "release.yml"):
+            text = (workflows / file).read_text(encoding="utf-8")
+            self.assertIn("uses: ./.github/actions/desktop-build", text)
+            self.assertIn("format: ${{ matrix.format }}", text)
+        desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
+        self.assertIn("if: inputs.mode == 'build' || inputs.mode == 'full'", desktop)
+        self.assertIn("CLASHLITE_OFFICIAL_RELEASE: '0'", desktop)
+        self.assertNotIn("secrets.", desktop)
+        action = (repo / ".github/actions/desktop-build/action.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/desktop_ci.py build", action)
+        self.assertIn("inputs.format == 'exe' || inputs.format == 'all'", action)
+        self.assertIn("inputs.format == 'AppImage' || inputs.format == 'all'", action)
+        self.assertIn("path: verified/", action)
+        self.assertNotIn("path: target/", action)
+        self.assertNotIn("secrets.", action)
 
     def test_pr_checks_use_read_only_checkout_and_no_release_trigger(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
         desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
-        # Desktop checks stay available via push to main/Dev and manual
-        # dispatch only; there is no PR trigger (see AGENTS.md).
         self.assertIn("workflow_dispatch:", desktop)
-        self.assertRegex(desktop, r"(?m)^\s+branches:\s*\[main,\s*Dev\]")
+        self.assertIn("workflow_call:", desktop)
         self.assertIn("contents: read", desktop)
         self.assertIn("persist-credentials: false", desktop)
         self.assertIn("python scripts/check_docs.py", desktop)
@@ -1341,11 +1560,10 @@ class WorkflowGuardTests(unittest.TestCase):
                 msg=f"{wf.name} contains a falsy GitHub Actions ternary expression",
             )
         desktop = (workflows_dir / "desktop.yml").read_text(encoding="utf-8")
-        self.assertRegex(
-            desktop,
-            r"name:\s*linux\s*\n\s*fetch_depth:\s*0\b",
-            msg="desktop.yml Linux job must fetch full git history (fetch_depth: 0) for changelog check",
-        )
+        import release_matrix
+        for item in release_matrix.matrix()["include"]:
+            self.assertEqual(item["fetch_depth"], 0 if item["platform"] == "linux" else 1)
+        self.assertIn("python3 scripts/desktop_ci.py plan", desktop)
         self.assertIn("fetch-depth: ${{ matrix.fetch_depth }}", desktop)
 
 

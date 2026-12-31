@@ -153,38 +153,48 @@ private fun Connections(client: ServiceClient, bottom: Dp, owner: ConnectionSess
             delay(1200)
         }
     }
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            LiteField(query, tr(R.string.search), search = true, onCanvas = true) { query = it }
-        }
-        Spacer(Modifier.width(8.dp))
-        FlowOrdering(order) { order = it }
-        LiteTool({ pause(!paused) }, enabled = client.ready && owner.core > 0L && !toggling) {
-            Text(tr(if (paused) R.string.mobile_resume else R.string.mobile_pause))
-        }
-    }
-    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.weight(1f)) {
-            ChoiceMenu("", labels.map { tr(it) }, filter, onCanvas = true) { filter = it }
-        }
-        Caption(if (total == count) count.toString() else "$count / $total")
-        if (rows.isNotEmpty()) {
-            LiteTool({ disconnectAll = true }, enabled = !failed && !paused, tone = Tone.Danger) {
-                Text(tr(R.string.close_all))
+    Feed(bottom, floatingBar = {
+        Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                LiteField(query, tr(R.string.search), search = true, onCanvas = true) { query = it }
+            }
+            Spacer(Modifier.width(8.dp))
+            FlowOrdering(order) { order = it }
+            LiteTool({ pause(!paused) }, enabled = client.ready && owner.core > 0L && !toggling) {
+                Text(tr(if (paused) R.string.mobile_resume else R.string.mobile_pause))
             }
         }
-    }
-    if (failed) EmptyHint(tr(R.string.mobile_connection_error),
-        Modifier.fillMaxSize().padding(bottom = bottom)) {
-        LiteTool({ if (paused) pause(false) else refresh++ }) { Text(tr(R.string.mobile_retry)) }
-    }
-    else if (rows.isEmpty()) EmptyHint(tr(when {
-        processing -> R.string.mobile_loading
-        query.isNotEmpty() || filter > 0 -> R.string.mobile_none
-        else -> R.string.mobile_no_connections
-    }), Modifier.fillMaxSize().padding(bottom = bottom))
-    else Feed(bottom) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.weight(1f)) {
+                ChoiceMenu("", labels.map { tr(it) }, filter, onCanvas = true) { filter = it }
+            }
+            Caption(if (total == count) count.toString() else "$count / $total")
+            if (rows.isNotEmpty()) {
+                LiteTool({ disconnectAll = true }, enabled = !failed && !paused, tone = Tone.Danger) {
+                    Text(tr(R.string.close_all))
+                }
+            }
+        }
+    }) {
+        if (failed) {
+            item("failure") {
+                EmptyHint(tr(R.string.mobile_connection_error), Modifier.fillParentMaxHeight()) {
+                    LiteTool({ if (paused) pause(false) else refresh++ }) { Text(tr(R.string.mobile_retry)) }
+                }
+            }
+            return@Feed
+        }
+        if (rows.isEmpty()) {
+            item("empty") {
+                EmptyHint(tr(when {
+                    processing -> R.string.mobile_loading
+                    query.isNotEmpty() || filter > 0 -> R.string.mobile_none
+                    else -> R.string.mobile_no_connections
+                }), Modifier.fillParentMaxHeight())
+            }
+            return@Feed
+        }
         items(rows, key = ConnectionRow::key) { row ->
             Panel(contentPadding = PaddingValues(14.dp), contentSpacing = CardContentGap) {
                 Column(Modifier.fillMaxWidth().clickable(onClickLabel = tr(R.string.connection_heading)) {

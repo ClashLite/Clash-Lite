@@ -120,32 +120,10 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
             delay(1200)
         }
     }
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        LiteSegments(listOf(tr(R.string.mobile_app), tr(R.string.mobile_kernel)), if (core) 1 else 0,
-            Modifier.weight(1f), compact = true, onCanvas = true) { core = it == 1 }
-        Spacer(Modifier.width(8.dp))
-        IconTool(R.drawable.ic_sliders_horizontal, tr(R.string.log_options)) { showActions = true }
-    }
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            LiteField(search, tr(R.string.search), search = true, onCanvas = true) { search = it }
-        }
-        Spacer(Modifier.width(8.dp))
-        LiteTool({ paused = if (paused != null) null else snapshot?.frame },
-            enabled = paused != null || snapshot != null) {
-            Text(tr(if (paused != null) R.string.mobile_resume else R.string.mobile_pause))
-        }
-    }
     val labels = listOf(R.string.mobile_all_logs, R.string.mobile_log_debug, R.string.mobile_log_info,
         R.string.mobile_log_warn, R.string.mobile_log_error)
     val single = if (mask.countOneBits() == 1) mask.countTrailingZeroBits() + 1 else 0
     val label = if (single > 0 || mask == LogAll) tr(labels[single]) else quantityText(R.plurals.log_n_levels, mask.countOneBits())
-    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { ChoiceAnchor("", label, showLevels, { showLevels = true }, onCanvas = true) {} }
-        IconTool(if (ascending) R.drawable.ic_arrow_up_01 else R.drawable.ic_arrow_down_01,
-            tr(if (ascending) R.string.log_order_new else R.string.log_order_old)) { ascending = !ascending }
-        Caption(quantityText(R.plurals.log_count, snapshot?.total ?: 0))
-    }
     fun openLine(item: LogItem, copy: Boolean) {
         if (snapshot == null) return
         scope.launch {
@@ -154,15 +132,48 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
             if (copy) copySensitiveText(context, client, line) else detail = line
         }
     }
-    if (failed) EmptyHint(tr(R.string.mobile_service_failed), Modifier.fillMaxSize().padding(bottom = bottom)) {
-        LiteTool({ paused = null; refresh++ }) { Text(tr(R.string.mobile_retry)) }
-    }
-    else if (snapshot == null || snapshot.items.isEmpty()) EmptyHint(tr(when {
-        snapshot == null -> R.string.mobile_loading
-        query.search.isNotEmpty() || mask != LogAll && mask != LogDefaultCore -> R.string.mobile_none
-        else -> R.string.mobile_no_logs
-    }), Modifier.fillMaxSize().padding(bottom = bottom))
-    else Feed(bottom) {
+    Feed(bottom, floatingBar = {
+        Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            LiteSegments(listOf(tr(R.string.mobile_app), tr(R.string.mobile_kernel)), if (core) 1 else 0,
+                Modifier.weight(1f), compact = true, onCanvas = true) { core = it == 1 }
+            Spacer(Modifier.width(8.dp))
+            IconTool(R.drawable.ic_sliders_horizontal, tr(R.string.log_options)) { showActions = true }
+        }
+        Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                LiteField(search, tr(R.string.search), search = true, onCanvas = true) { search = it }
+            }
+            Spacer(Modifier.width(8.dp))
+            LiteTool({ paused = if (paused != null) null else snapshot?.frame },
+                enabled = paused != null || snapshot != null) {
+                Text(tr(if (paused != null) R.string.mobile_resume else R.string.mobile_pause))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { ChoiceAnchor("", label, showLevels, { showLevels = true }, onCanvas = true) {} }
+            IconTool(if (ascending) R.drawable.ic_arrow_up_01 else R.drawable.ic_arrow_down_01,
+                tr(if (ascending) R.string.log_order_new else R.string.log_order_old)) { ascending = !ascending }
+            Caption(quantityText(R.plurals.log_count, snapshot?.total ?: 0))
+        }
+    }) {
+        if (failed) {
+            item("failure") {
+                EmptyHint(tr(R.string.mobile_service_failed), Modifier.fillParentMaxHeight()) {
+                    LiteTool({ paused = null; refresh++ }) { Text(tr(R.string.mobile_retry)) }
+                }
+            }
+            return@Feed
+        }
+        if (snapshot == null || snapshot.items.isEmpty()) {
+            item("empty") {
+                EmptyHint(tr(when {
+                    snapshot == null -> R.string.mobile_loading
+                    query.search.isNotEmpty() || mask != LogAll && mask != LogDefaultCore -> R.string.mobile_none
+                    else -> R.string.mobile_no_logs
+                }), Modifier.fillParentMaxHeight())
+            }
+            return@Feed
+        }
         items(snapshot.items, key = LogItem::key) { item ->
             Panel(contentPadding = PaddingValues(14.dp), contentSpacing = CardContentGap) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

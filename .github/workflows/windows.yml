@@ -1,0 +1,43 @@
+name: Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 单独检查或打包验证
+        type: choice
+        options: [check, build]
+        default: build
+      arch:
+        description: 处理器架构
+        type: choice
+        options: [x64, arm64, all]
+        default: x64
+      format:
+        description: 包格式
+        type: choice
+        options: [exe, zip, all]
+        default: exe
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: check
+      arch:
+        type: string
+        default: x64
+      format:
+        type: string
+        default: exe
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: windows
+      mode: ${{ inputs.mode }}
+      arch: ${{ inputs.arch }}
+      format: ${{ inputs.format }}

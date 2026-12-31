@@ -68,6 +68,20 @@ class AppScopeTest {
         assertNull(model.draft)
     }
 
+    @Test fun emptySelectionIsEditableAndValidationNeverMutatesTheSavedScope() {
+        val model = AppScopeState()
+        model.saved = AppScope(CaptureMode.All, emptySet())
+        model.edit(CaptureMode.Include)
+        assertEquals(app.clashlite.R.string.mobile_empty_allowlist, model.draft?.saveError)
+        model.draft = model.draft?.toggle("test.local")
+        assertNull(model.draft?.saveError)
+        assertEquals(CaptureMode.All, model.saved?.mode)
+        assertEquals(app.clashlite.R.string.mobile_scope_limit,
+            AppScope(CaptureMode.Exclude, (0..1024).map { "test.$it" }.toSet()).saveError)
+        model.draft = null
+        assertEquals(model.saved, model.current)
+    }
+
     @Test fun onlyVpnActivityLocksScopeEdits() {
         val core = Overview(phase = "running")
         assertFalse(core.scopeLocked)

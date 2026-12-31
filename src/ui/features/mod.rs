@@ -16,8 +16,7 @@ pub(super) enum Tab {
     Migration,
 }
 
-// Android can deliver Back through the modal or the root listener while
-// the native modal is being attached. Both must respect pending edits.
+// Respect pending edits when the modal closes or the user navigates back.
 pub(super) fn back(selected: Signal<Option<Tab>>) -> bool {
     let Some(tab) = selected.get_untracked() else {
         return false;
@@ -83,16 +82,11 @@ pub(super) fn section(
         };
         modal_shell(
             860.,
-            if cfg!(target_os = "android") {
-                None
-            } else {
-                Some(0.88)
-            },
+            Some(0.88),
             true,
             close,
             view()
-                .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
-                .when(!cfg!(target_os = "android"), |v| v.flex_1())
+                .flex_1()
                 .gap_3()
                 .child(
                     view()
@@ -106,21 +100,10 @@ pub(super) fn section(
                                 .font_weight(crate::ui::components::weight_semibold())
                                 .text_color(ink()),
                         )
-                        .when(cfg!(target_os = "android"), |v| {
-                            v.child(crate::ui::components::modal_close(close))
-                        })
-                        .when(!cfg!(target_os = "android"), |v| {
-                            v.child(action(t().studio.back, true, close))
-                        }),
+                        .child(action(t().studio.back, true, close)),
                 )
                 .child(divider())
-                .child(
-                    scroll()
-                        .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
-                        .when(!cfg!(target_os = "android"), |v| v.flex_1())
-                        .scrollbar(true)
-                        .child(body),
-                ),
+                .child(scroll().flex_1().scrollbar(true).child(body)),
         )
         .into_element()
     });

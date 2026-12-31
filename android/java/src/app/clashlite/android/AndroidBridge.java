@@ -216,11 +216,12 @@ public final class AndroidBridge {
             long generation,
             int port,
             int mtu,
+            boolean ipv6,
             boolean perAppEnable,
             boolean perAppWhitelist,
             String[] packages) {
         ClashLiteVpnService.dispatchStart(
-                context, generation, port, mtu, perAppEnable, perAppWhitelist, packages);
+                context, generation, port, mtu, ipv6, perAppEnable, perAppWhitelist, packages);
     }
 
     public static int vpnDiagnostic() {

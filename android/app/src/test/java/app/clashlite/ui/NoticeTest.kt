@@ -16,6 +16,28 @@ class NoticeTest {
     private val idle = Overview(phase = "idle")
     private val live = Overview(phase = "running", connected = true)
 
+    @Test fun undoHasOneMinutePerDeletionEvenAfterRebindOrSameName() {
+        val first = UndoWindow().observe(41, 500L)
+        assertEquals(60_000L, first.remaining(500L))
+        assertEquals(1L, first.observe(41, 45_000L).remaining(60_499L))
+        assertEquals(0L, first.remaining(60_500L))
+        val second = first.observe(42, 60_000L)
+        assertEquals(60_000L, second.remaining(60_000L))
+        assertEquals(second, second.close(41))
+        assertEquals(0L, second.close(42).observe(42, 60_001L).remaining(60_001L))
+        assertEquals(first, first.observe(0, 18_000L))
+    }
+
+    @Test fun actionsFloatAboveTheDockOrTheBottomOfTheActiveSheet() {
+        val safe = IntRect(0, 140, 1120, 2376)
+        val popup = IntSize(1000, 144)
+        assertEquals(IntOffset(60, 1968), noticePosition(safe, IntOffset.Zero, popup, 264, true))
+        val sheet = IntOffset(0, 970)
+        assertEquals(IntOffset(60, 2196), sheet + noticePosition(safe, sheet, popup, 36, true))
+        val short = IntRect(0, 140, 1120, 290)
+        assertEquals(IntOffset(60, 140), noticePosition(short, IntOffset.Zero, popup, 264, true))
+    }
+
     @Test fun dialogSheetAndActivityShareTheSameSafeTop() {
         val safe = IntRect(0, 140, 1120, 2376)
         val popup = IntSize(920, 162)

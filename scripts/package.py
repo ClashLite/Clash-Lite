@@ -350,6 +350,7 @@ def mac_bundle(folder, core, tmp, *, core_signed_sha=None):
         NSHumanReadableCopyright="PolyForm Noncommercial 1.0.0",
         NSHighResolutionCapable=True,
         LSUIElement=True,
+        LSEnvironment=dict(MallocMaxMagazines="2"),
     )
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)

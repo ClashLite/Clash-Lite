@@ -1,31 +1,50 @@
 name: Desktop checks
 on:
   workflow_dispatch:
-  push:
-    branches: [main, Dev]
-    paths: ['src/**', 'tests/**', 'crates/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', 'CONTRIBUTING.md', 'AGENTS.md', 'docs/GUIDE.md', 'docs/AGENT_TASKS.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+      format:
+        type: string
+        required: true
+      mode:
+        type: string
+        default: check
 permissions:
   contents: read
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve native runners and package formats
+        id: select
+        env:
+          MODE: ${{ inputs.mode || 'check' }}
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          ARCH: ${{ inputs.arch || 'default' }}
+          FORMAT: ${{ inputs.format || 'all' }}
+        run: |
+          python3 scripts/desktop_ci.py plan --mode "$MODE" --platform "$PLATFORM" --arch "$ARCH" --format "$FORMAT" >> "$GITHUB_OUTPUT"
+          if [[ "$MODE" == build ]]; then python3 scripts/check.py --scripts-only; fi
   check:
+    if: inputs.mode != 'build'
+    needs: plan
     name: check (${{ matrix.name }})
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            name: linux
-            fetch_depth: 0
-          - os: macos-15
-            name: macos-arm64
-            fetch_depth: 1
-          - os: windows-latest
-            name: windows
-            fetch_depth: 1
-    runs-on: ${{ matrix.os }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -39,10 +58,8 @@ jobs:
           python-version: '3.12'
       - run: python scripts/check.py --scripts-only
       - name: Check release entries
-        if: runner.os == 'Linux'
-        env:
-          BASE: ${{ github.event.before || '' }}
-        run: python scripts/changelog.py check --base "$BASE"
+        if: runner.os == 'Linux' && github.event_name != 'push'
+        run: python scripts/changelog.py check
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - name: Install Linux build & test dependencies
@@ -166,3 +183,29 @@ jobs:
         run: |
           python3 scripts/package.py --prepare "$RUNNER_TEMP/lite-core"
           CLASHLITE_TEST_EXE="$RUNNER_TEMP/lite-core/concord" cargo test --lib --locked -- --ignored --exact core::tests::live_connections
+
+  package:
+    if: inputs.mode == 'build' || inputs.mode == 'full'
+    needs: plan
+    name: package (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      CLASHLITE_OFFICIAL_RELEASE: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/desktop-build
+        with:
+          platform: ${{ matrix.platform }}
+          arch: ${{ matrix.arch }}
+          rust: ${{ matrix.rust }}
+          format: ${{ matrix.format }}

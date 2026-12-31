@@ -1803,6 +1803,7 @@
     "limited": "The Geo source is rate limiting requests. Try again later.",
     "download": "Downloading Geo data failed. Check the network or the sources.",
     "updated_ok": "Geo data updated. A running core restarts automatically to use it.",
+    "updated_next": "Geo data updated. It will take effect on your next connection.",
     "reset_ok": "Restored the bundled Geo data.",
     "title": "Geo data",
     "hint": "The GeoSite and GeoIP databases back GEOSITE and GEOIP rules. Updates download through the running proxy and are test-loaded by the core first; on failure they roll back. The bundled data always stays as a fallback.",

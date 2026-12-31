@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from changelog import VERSION, archive, changes, is_preview, read_log, render, version_key
-from release_matrix import matrix
+from release_matrix import ANDROID_ABIS, matrix
 from verify_release import (
     check_workspace_versions,
     replace_section_version,
@@ -124,13 +124,17 @@ if __name__ == "__main__":
     if args.command == "plan":
         data, notes = plan(env["GITHUB_REF"], env["PLATFORM"], env["MODE"],
                            env["BUMP"], env["CHANNEL"], env["RESUME"],
-                           env.get("SUFFIX", ""))
+                           "" if env.get("SUFFIX") == "none" else env.get("SUFFIX", ""))
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             for key, value in data.items():
                 print(f"{key}={json.dumps(value) if isinstance(value, dict) else value}", file=output)
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             print(f"### {env['MODE']} · {data['previous']} → {data['tag']}", file=summary)
             print(", ".join(t["name"] for t in data["matrix"]["include"]), file=summary)
+            if env["MODE"] in {"draft", "publish"} or (env["MODE"] == "preview" and env["PLATFORM"] == "all"):
+                print("\nAndroid · " + ", ".join(ANDROID_ABIS) + " · 正式签名", file=summary)
+            elif env["MODE"] == "build" and env.get("INCLUDE_ANDROID") == "true":
+                print("\nAndroid · arm64-v8a · Dev", file=summary)
             print(f"\n{data['entries']} 条更新\n\n{notes}", file=summary)
     else:
         prepare(env["VERSION"])

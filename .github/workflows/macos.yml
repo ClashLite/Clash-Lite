@@ -1,0 +1,35 @@
+name: macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 单独检查或打包验证
+        type: choice
+        options: [check, build]
+        default: build
+      arch:
+        description: 处理器架构
+        type: choice
+        options: [arm64, x64, all]
+        default: arm64
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: check
+      arch:
+        type: string
+        default: arm64
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: macos
+      mode: ${{ inputs.mode }}
+      arch: ${{ inputs.arch }}
+      format: dmg

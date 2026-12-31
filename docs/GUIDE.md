@@ -2,7 +2,7 @@
 
 [返回首页](../README.md)
 
-Clash Lite 支持 Windows、macOS、Linux 和 Android。桌面端用 Rust 管理托盘、窗口和网络，界面用 [NSH](https://nsh.dev/) 绘制，随包提供的 [Concord v0.1.1+3](https://github.com/concord-net/concord/releases/tag/v0.1.1%2B3) 负责转发。关闭窗口后，代理仍可继续工作。
+Clash Lite 支持 Windows、macOS、Linux 和 Android。桌面端用 Rust 管理托盘、窗口和网络，界面用 [NSH](https://nsh.dev/) 绘制，随包提供的 [Concord v0.1.1+5](https://github.com/ClashLite/concord/releases/tag/v0.1.1%2B5) 负责转发。关闭窗口后，代理仍可继续工作。
 
 [构建与启动](#构建与启动) · [架构与 UI 实现](ARCHITECTURE.md) · [贡献指南](../CONTRIBUTING.md) · [非商业许可](../LICENSE)
 
@@ -81,9 +81,11 @@ Windows 优先下载同架构的 EXE 安装包。下载完成后可选「稍后�
 
 macOS 下载 DMG，退出旧版后将新版应用拖入「应用程序」替换。Linux 和缺少对应安装程序的版本使用 ZIP，校验后退出旧版并解压到新目录。
 
-本地打包先运行 `python scripts/package.py` 生成并校验 ZIP（可用 `--verify` 单独校验已有 ZIP，`--skip-build` 复用已编译二进制，`--output-dir` 指定输出目录），再运行 `python scripts/installer.py` 生成当前平台的全部安装包（可用 `--formats` 选择子集，如 `deb,tar.gz` 或 `dmg`）。产物默认都在 `target/`。Windows 需要 Inno Setup 6，macOS 使用系统提供的 `sips`、`iconutil`、`hdiutil`、`pkgbuild` 和 `productbuild`，Linux 需要 `dpkg-deb`（DEB）、`rpmbuild`（RPM）和 `appimagetool`（AppImage），`TAR.GZ` 仅需 Python 标准库。运行 `python3 -m unittest scripts/test_packaging.py -v` 可离线验证打包与发布校验脚本。
+要验证单个包，可直接选择[平台、架构与格式](../CONTRIBUTING.md#单包验证)。Android 默认生成 ARM64 Dev APK，详见[编译和复测](ANDROID.md#编译和复测)。
 
-维护者通过 [Desktop release](../.github/workflows/release.yml) 手动发版，流程见[贡献指南](../CONTRIBUTING.md#手动发布)。三端一起发布。Alpha、Beta、RC 可从其他分支发布，使用本次增量说明；RC 用于代码冻结后的候选发布验收。正式版只从 main 发布，汇总上个正式版以来已合入的更新。详见[更新日志](../ChangeLog.md)。
+桌面端本地打包先运行 `python scripts/package.py` 生成并校验 ZIP（可用 `--verify` 单独校验已有 ZIP，`--skip-build` 复用已编译二进制，`--output-dir` 指定输出目录），再运行 `python scripts/installer.py` 生成当前平台的全部安装包（可用 `--formats` 选择子集，如 `deb,tar.gz` 或 `dmg`）。产物默认都在 `target/`。Windows 需要 Inno Setup 6，macOS 使用系统提供的 `sips`、`iconutil`、`hdiutil`、`pkgbuild` 和 `productbuild`，Linux 需要 `dpkg-deb`（DEB）、`rpmbuild`（RPM）和 `appimagetool`（AppImage），`TAR.GZ` 仅需 Python 标准库。运行 `python3 -m unittest scripts/test_packaging.py -v` 可离线验证打包与发布校验脚本。
+
+维护者通过 [Release](../.github/workflows/release.yml) 手动发版，流程见[贡献指南](../CONTRIBUTING.md#手动发布)。Windows、macOS、Linux 和 Android 在同一版本下发布。Alpha、Beta 和 RC 可从其他分支发布，使用本次增量说明。RC 用于代码冻结后的候选验收。正式版只从 `main` 发布，汇总上个正式版以来已合入的更新。详见[更新日志](../ChangeLog.md)。
 
 ## 实时开发
 

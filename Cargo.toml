@@ -16,7 +16,6 @@ members = [
     "crates/clashlite-enhance",
     "crates/clashlite-nodes",
     "crates/clashlite-migration",
-    "crates/clashlite-android",
     "crates/clashlite-android-ffi",
 ]
 
@@ -55,7 +54,7 @@ dirs = "7"
 nsh-core = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", features = ["svg"], optional = true }
 nsh-base = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", default-features = false, features = ["editor"], optional = true }
 async-channel = "2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
 socket2 = { version = "0.6", features = ["all"] }
@@ -89,7 +88,6 @@ ui = [
     "dep:gtk4",
     "dep:nsh-platform-macos",
     "dep:nsh-platform-windows",
-    "dep:nsh-platform-android",
 ]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -99,7 +97,6 @@ arboard = { version = "3", default-features = false, features = ["image-data", "
 # Android has no curl executable. Exercise the same DAV transport on the host.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 base64 = "0.23"
-nsh-platform-android = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", default-features = false, features = ["editor", "svg"], optional = true }
 jni = "0.21"
 ndk-context = "0.1.1"
 
@@ -122,7 +119,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["b
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", default-features = false, optional = true }
 windows = { version = "0.101", features = ["Win32_Graphics_Imaging","Win32_UI_WindowsAndMessaging","Win32_System_Diagnostics_ToolHelp","Win32_System_Com","Win32_Storage_FileSystem","Win32_UI_Shell"] }
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time","Win32_System_Registry", "Win32_Security","Win32_Security_Cryptography"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_Networking_WinInet","Win32_UI_Shell","Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Time","Win32_System_Registry", "Win32_Security","Win32_Security_Cryptography"] }
 
 [build-dependencies]
 flate2.workspace = true

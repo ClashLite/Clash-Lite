@@ -7,6 +7,44 @@ internal enum class NoticeKind { Normal, Success, Failure }
 // Repeating the same message is a new event and must restart the display timer.
 internal class Notice(val message: String, val kind: NoticeKind)
 
+internal data class TaskProgress(val title: Int, val done: Long = 0, val total: Long = 0,
+    val download: Boolean = false, val completed: Boolean = false) {
+    // Unknown length, compressed streams and invalid readings stay indeterminate.
+    val fraction: Float? get() = if (total > 0 && done in 0..total)
+        (done.toDouble() / total).toFloat() else null
+    val percent: Int? get() = fraction?.let { (100.0 * done / total).toInt() }
+}
+
+internal fun Overview.currentTask(kind: String, done: Long, total: Long): TaskProgress? = when {
+    needsLegacyRetry -> null
+    migrating -> TaskProgress(R.string.task_migration, done, total)
+    phase == "starting" || authorizing -> TaskProgress(R.string.mobile_connecting)
+    geo.busy && kind == "geo_site" -> TaskProgress(R.string.task_geo_site, done, total, true)
+    geo.busy && kind == "geo_ip" -> TaskProgress(R.string.task_geo_ip, done, total, true)
+    busy && kind == "smart" -> TaskProgress(R.string.task_smart, done, total, true)
+    busy && kind == "profile" -> TaskProgress(R.string.task_subscription, done, total, true)
+    geo.busy -> TaskProgress(R.string.task_geo)
+    busy -> TaskProgress(if (automatic) R.string.task_refresh else R.string.task_catalog)
+    else -> null
+}
+
+internal fun TaskProgress.finish(task: String): TaskProgress? {
+    if (completed) return null
+    if ((task == "geo" || task == "geo_next") && title != R.string.task_geo &&
+        title != R.string.task_geo_site && title != R.string.task_geo_ip) return null
+    val label = when (task) {
+        "geo_next" -> R.string.task_geo_next
+        "geo" -> R.string.task_geo_done
+        "catalog" -> when (title) {
+            R.string.task_smart -> R.string.task_smart_done
+            R.string.task_subscription, R.string.task_refresh -> R.string.task_profile_done
+            else -> return null
+        }
+        else -> return null
+    }
+    return TaskProgress(label, 1, 1, completed = true)
+}
+
 /** A single sample can report a failed operation and a VPN disconnect together.
  * Keep the actionable error visible instead of replacing it with a success message. */
 internal fun statusNotice(

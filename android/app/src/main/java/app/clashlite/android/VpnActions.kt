@@ -16,7 +16,7 @@ import app.clashlite.R
 // profile uses the power button's existing message and subscription entry.
 internal fun Overview.canStartFromTile(request: Long, now: Long) =
     request > 0 && now >= request && now - request <= 30_000 &&
-        available && phase != "starting" && !connected && !authorizing && !busy
+        canRequestVpn && !connected
 
 /** 授权窗口可能导致 Activity 解绑。只有原订阅仍然有效才继续执行。 */
 @Composable

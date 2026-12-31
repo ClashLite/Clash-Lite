@@ -93,9 +93,9 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(bars, bars)
             }
             LiteTheme(dark,accent) {
-                CompositionLocalProvider(LocalNotice provides client.notices) {
+                CompositionLocalProvider(LocalNotice provides client.notices, LocalProgress provides client.progress) {
                     NoticeTimeout(client.notices)
-                    NoticeOverlay()
+                    NoticeOverlay(inHeader = true)
                     AppUpdateDialog(client, updateEntry)
                     Workspace(client, share, { share = null }, showNodes, { showNodes = false },
                         tileStart, { tileStart = 0L }) {

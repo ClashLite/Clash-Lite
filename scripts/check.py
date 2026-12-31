@@ -128,6 +128,7 @@ def parse_test_counts(output):
 OFFLINE_SCRIPT_TESTS = (
     "test_android.py",
     "test_android_compact.py",
+    "test_android_release.py",
     "test_android_metrics.py",
     "test_android_routes.py",
     "test_changelog.py",

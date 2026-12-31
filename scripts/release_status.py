@@ -1,4 +1,4 @@
-"""Read-only check of public GitHub assets and the live desktop updater."""
+"""Read-only check of public GitHub assets and the live update manifest."""
 import argparse
 import re
 import sys
@@ -6,9 +6,9 @@ import time
 from urllib.error import HTTPError
 
 from changelog import is_preview
-from release_matrix import FORMATS, TARGETS, suffix
+from release_matrix import FORMATS, TARGETS, filenames, suffix
 from update_manifest import (
-    ABIS, ANDROID_ABIS, HANDOFF_TAG, HANDOFF_URL, LIVE_MANIFEST_URL, PACKAGE_KIND,
+    validate_unified, ABIS, ANDROID_ABIS, HANDOFF_TAG, HANDOFF_URL, LIVE_MANIFEST_URL, PACKAGE_KIND,
     REPOSITORY, UPDATABLE, android_entry, android_url, fetch_json, is_main_arm64, validate_handoff, version_key,
 )
 
@@ -32,7 +32,7 @@ def check_handoff(row, fetcher):
         raise ValueError("Android handoff differs from the verified legacy release")
 
 
-def check(release, manifest, tag=None, *, handoff_fetcher=None):
+def check(release, manifest, tag=None, *, handoff_fetcher=None, unified=False):
     actual = release["tag_name"]
     if not re.fullmatch(TAG, actual) or (tag and actual != tag) or release["draft"]:
         raise ValueError("Unexpected release tag or draft")
@@ -43,6 +43,14 @@ def check(release, manifest, tag=None, *, handoff_fetcher=None):
     assets = {a["name"]: a for a in release["assets"] if a["state"] == "uploaded" and a["size"] > 0}
     if "SHA256SUMS.txt" not in assets:
         raise ValueError("Missing SHA256SUMS.txt")
+    if unified:
+        validate_unified(manifest, actual)
+        if len(release["assets"]) != len(assets) or set(assets) != {*filenames(version), "SHA256SUMS.txt"}:
+            raise ValueError("Expected all desktop and Android assets and a single checksum file")
+        for name, asset in assets.items():
+            if (asset.get("browser_download_url") != f"{REPOSITORY}/releases/download/{actual}/{name}"
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or "")):
+                raise ValueError(f"Missing or invalid asset URL or digest for {name}")
     rows = [row for row in manifest if row["version"] == version]
     by_url = {row["url"]: row for row in rows}
     if len(by_url) != len(rows):
@@ -114,12 +122,14 @@ def check(release, manifest, tag=None, *, handoff_fetcher=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="Check a specific published tag instead of the latest stable")
-    tag = parser.parse_args(argv).tag
+    parser.add_argument("--unified", action="store_true", help="Expect all desktop and Android assets")
+    args = parser.parse_args(argv)
+    tag = args.tag
     if tag and not re.fullmatch(TAG, tag):
         parser.error("Expected a tag like v1.2.3")
     try:
         release = fetch_json(API + ("tags/" + tag if tag else "latest"))
-        print(check(release, fetch_json(LIVE_MANIFEST_URL), tag, handoff_fetcher=fetch_json))
+        print(check(release, fetch_json(LIVE_MANIFEST_URL), tag, handoff_fetcher=fetch_json, unified=args.unified))
     except HTTPError as exc:
         headers = exc.headers or {}
         if exc.code == 429 or (exc.code == 403 and (

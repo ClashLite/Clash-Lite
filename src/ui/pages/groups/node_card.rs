@@ -12,11 +12,7 @@ pub(super) fn ctx_menu_item(
         .test_id(id)
         .disabled(!enabled)
         .on_select(on_select)
-        .h(px(if cfg!(target_os = "android") {
-            44.
-        } else {
-            30.
-        }))
+        .h(px(30.))
         .px_2()
         .rounded(px(CHIP_RADIUS))
         .flex_row()
@@ -324,34 +320,11 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
 }
 
 pub(super) fn providers_card() -> Option<AnyElement> {
-    provider_panel(&session::providers()?, false, session::update_provider)
-}
-
-pub(super) fn mobile_provider_list(content: View, running: bool) -> View {
-    let Some(list) = running.then(session::providers).flatten() else {
-        return content;
-    };
-    with_providers(content, &list, session::update_provider)
-}
-
-fn with_providers(
-    content: View,
-    list: &[clashlite::proxy::Provider],
-    update: impl Fn(clashlite::proxy::ProviderKind, String) + Copy + 'static,
-) -> View {
-    let Some(panel) = provider_panel(list, true, update) else {
-        return content;
-    };
-    if list.iter().any(clashlite::proxy::Provider::empty_remote) {
-        view().w_full().gap_2().child(panel).child(content)
-    } else {
-        content.child(panel)
-    }
+    provider_panel(&session::providers()?, session::update_provider)
 }
 
 fn provider_panel(
     list: &[clashlite::proxy::Provider],
-    mobile: bool,
     update: impl Fn(clashlite::proxy::ProviderKind, String) + Copy + 'static,
 ) -> Option<AnyElement> {
     use clashlite::proxy::ProviderKind;
@@ -376,12 +349,7 @@ fn provider_panel(
     if let Some(notice) = clashlite::proxy::Provider::warning(list) {
         body = body.child(warning(notice));
     }
-    // Keep empty remote sources reachable even when the node grid is long.
-    for p in list
-        .iter()
-        .filter(|p| mobile && p.empty_remote())
-        .chain(list.iter().filter(|p| !mobile || !p.empty_remote()))
-    {
+    for p in list {
         let kind = match p.kind {
             ProviderKind::Proxy => gt.proxy_provider,
             ProviderKind::Rule => gt.rule_provider,
@@ -400,64 +368,25 @@ fn provider_panel(
             .is_some_and(|(kind, name)| *kind == p.kind && *name == p.name);
         let remote = p.vehicle == "HTTP";
         let (k, name) = (p.kind, p.name.clone());
-        if mobile {
-            let update_name = name.clone();
-            body = body.child(divider()).child(
-                view()
-                    .w_full()
-                    .gap_1()
-                    .py_1()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(subtle(kind))
-                            .child(text(name).number_of_lines(1).flex_1().min_w(px(0.)))
-                            .when(remote, |v| {
-                                v.child(task_action(
-                                    if p.empty_remote() {
-                                        gt.retry_provider
-                                    } else {
-                                        t().common.update
-                                    },
-                                    busy.is_none(),
-                                    updating,
-                                    false,
-                                    move || update(k, update_name.clone()),
-                                ))
-                            }),
-                    )
-                    .child(if p.empty_remote() {
-                        text(t().proxy.provider_empty(kind))
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(warn_color())
-                            .into_element()
-                    } else {
-                        subtle(format!("{count}  /  {updated}")).into_element()
-                    }),
-            );
-        } else {
-            body = body.child(divider()).child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .py_1()
-                    .child(subtle(kind))
-                    .child(text(p.name.clone()).number_of_lines(1).flex_1())
-                    .child(subtle(format!("{count}  ·  {updated}")))
-                    .when(remote, |v| {
-                        v.child(task_action(
-                            t().common.update,
-                            busy.is_none(),
-                            updating,
-                            false,
-                            move || update(k, name.clone()),
-                        ))
-                    }),
-            );
-        }
+        body = body.child(divider()).child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .py_1()
+                .child(subtle(kind))
+                .child(text(p.name.clone()).number_of_lines(1).flex_1())
+                .child(subtle(format!("{count}  ·  {updated}")))
+                .when(remote, |v| {
+                    v.child(task_action(
+                        t().common.update,
+                        busy.is_none(),
+                        updating,
+                        false,
+                        move || update(k, name.clone()),
+                    ))
+                }),
+        );
     }
     Some(card(body).into_element())
 }
@@ -475,7 +404,7 @@ pub(super) const DELAY_BADGE_PAD_X: f32 = 6.;
 pub(super) const FAV_BUTTON_WIDTH: f32 = 22.;
 
 #[test]
-fn mobile_empty_provider_can_retry_without_nodes_and_moves_below_after_recovery() {
+fn empty_remote_provider_can_retry_from_the_desktop_panel() {
     use clashlite::proxy::{Provider, ProviderKind};
     #[component]
     fn ProviderPreview() -> impl IntoElement {
@@ -488,20 +417,16 @@ fn mobile_empty_provider_can_retry_without_nodes_and_moves_below_after_recovery(
                 count: usize::from(ready.get()),
                 updated: String::new(),
             }];
-            let grid = view()
-                .w_full()
-                .test_id("stub-grid")
-                .child(text(if ready.get() {
-                    "node list"
-                } else {
-                    t().groups.none
-                }));
-            with_providers(grid, &list, move |kind, name| {
-                assert_eq!(kind, ProviderKind::Rule);
-                assert_eq!(name, "sample");
-                ready.set(true);
-            })
-            .into_element()
+            view()
+                .child(
+                    provider_panel(&list, move |kind, name| {
+                        assert_eq!(kind, ProviderKind::Rule);
+                        assert_eq!(name, "sample");
+                        ready.set(true);
+                    })
+                    .unwrap(),
+                )
+                .when(ready.get(), |v| v.child(text("node list")))
         }))
     }
     let _guard = crate::ui::tests::preview_session();
@@ -510,26 +435,14 @@ fn mobile_empty_provider_can_retry_without_nodes_and_moves_below_after_recovery(
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProviderPreview>())
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
-    app.set_viewport(nsh_core::Size::new(px(320.), px(640.)))
+    app.set_viewport(nsh_core::Size::new(px(860.), px(640.)))
         .unwrap();
-    let retry = t().groups.retry_provider;
+    let retry = t().common.update;
     app.wait_for(retry).unwrap();
-    app.wait_for(&t().proxy.provider_empty(t().groups.rule_provider))
-        .unwrap();
-    let bounds = app.screen().layout(retry).unwrap().unwrap().bounds;
-    let grid = app.screen().layout("id:stub-grid").unwrap().unwrap().bounds;
-    assert!(bounds.origin.x.0 + bounds.size.width.0 <= 304. && bounds.origin.y.0 < grid.origin.y.0);
+    app.wait_for(t().groups.empty_rule_notice).unwrap();
     app.press(retry).unwrap();
     app.wait_for("node list").unwrap();
-    let update = app
-        .screen()
-        .layout(t().common.update)
-        .unwrap()
-        .unwrap()
-        .bounds;
-    let grid = app.screen().layout("id:stub-grid").unwrap().unwrap().bounds;
-    assert!(update.origin.y.0 > grid.origin.y.0);
-    assert!(app.screen().layout(retry).unwrap().is_none());
+    assert!(!app.shows(t().groups.empty_rule_notice));
 }
 
 /// Show the spinner while a single-node probe is active, or while a group
@@ -705,7 +618,6 @@ pub(super) fn node(
     running: bool,
     status: &clashlite::service::Status,
     is_chain: bool,
-    compact_grid: bool,
     delay_snap: Signal<Arc<Snapshot>>,
     delay_flags: Signal<(Option<String>, Option<String>)>,
 ) -> impl IntoElement {
@@ -733,7 +645,7 @@ pub(super) fn node(
             text(shown.to_string())
                 .text_size(px(TEXT_SMALL))
                 .font_weight(crate::ui::components::weight_bold())
-                .number_of_lines(if compact_grid { 2 } else { 1 })
+                .number_of_lines(1)
                 .min_w(px(0.))
                 .flex_1(),
         );
@@ -749,7 +661,7 @@ pub(super) fn node(
                 .text_color(muted()),
         )
         .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
-        .when(!compact_grid && meta.is_some_and(|v| v.udp), |v| {
+        .when(meta.is_some_and(|v| v.udp), |v| {
             v.child(
                 text("UDP")
                     .number_of_lines(1)
@@ -805,7 +717,7 @@ pub(super) fn node(
             view()
                 .flex_row()
                 .items_center()
-                .h(px(if compact_grid { 78. } else { 60. }))
+                .h(px(60.))
                 .when(selected, |v| {
                     v.child(
                         view()
@@ -822,11 +734,10 @@ pub(super) fn node(
                         .min_w(px(0.))
                         .h_full()
                         .justify_center()
-                        .px(px(if compact_grid { 8. } else { 12. }))
+                        .px(px(12.))
                         .gap(px(4.))
                         .child(
                             button()
-                                .when(compact_grid, |b| b.h(px(36.)).justify_center())
                                 .w_full()
                                 .text_color(ink())
                                 .disabled(!enabled)
@@ -843,7 +754,7 @@ pub(super) fn node(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(if compact_grid { 3. } else { 8. }))
+                                .gap(px(8.))
                                 .child(
                                     button()
                                         .flex_1()

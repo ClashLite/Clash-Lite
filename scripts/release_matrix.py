@@ -85,12 +85,20 @@ def suffix(target, fmt):
     return f"{base}.{fmt}"
 
 
-def expected_suffixes():
+ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
+
+
+def desktop_suffixes():
     return [suffix(target, fmt) for target in TARGETS for fmt in FORMATS[target["platform"]]]
 
 
-def filenames(version):
-    return [f"ClashLite-{version}-{item}" for item in expected_suffixes()]
+def expected_suffixes():
+    return desktop_suffixes() + [f"android-{abi}.apk" for abi in ANDROID_ABIS]
+
+
+def filenames(version, *, desktop_only=False):
+    items = desktop_suffixes() if desktop_only else expected_suffixes()
+    return [f"ClashLite-{version}-{item}" for item in items]
 
 
 def for_platform(platform):
@@ -99,21 +107,38 @@ def for_platform(platform):
     return [target for target in TARGETS if target["platform"] == platform]
 
 
-def matrix(platform="all"):
-    selected = for_platform(platform)
-    if not selected:
-        raise ValueError(f"Unknown platform {platform!r}")
-    return {
-        "include": [
-            {
-                "platform": target["platform"],
-                "name": target["name"],
-                "runner": target["runner"],
-                "rust": target["rust"],
-            }
-            for target in selected
-        ]
-    }
+def selected_formats(platform, fmt):
+    formats = FORMATS.get(platform)
+    if not formats:
+        raise ValueError(f"Unknown desktop platform {platform!r}")
+    if fmt == "all":
+        return list(formats)
+    if fmt not in formats:
+        raise ValueError(f"Unsupported {platform} format: {fmt!r}")
+    return [fmt]
+
+
+def matrix(platform="all", arch="all", fmt="all"):
+    if platform == "all" and fmt != "all":
+        raise ValueError("Select a single platform before choosing a format")
+    if platform not in (*FORMATS, "all") or arch not in ("x64", "arm64", "all", "default"):
+        raise ValueError(f"Unknown desktop target {platform!r}/{arch!r}")
+    jobs = []
+    for target in for_platform(platform):
+        # The first target for each platform is its normal CI runner.
+        if arch == "default" and target != for_platform(target["platform"])[0]:
+            continue
+        if arch not in (target["arch"], "all", "default"):
+            continue
+        jobs.append({
+            **{key: target[key] for key in ("platform", "name", "runner", "rust", "arch")},
+            "fetch_depth": 0 if target["platform"] == "linux" else 1,
+            "format": fmt,
+            "formats": selected_formats(target["platform"], fmt),
+        })
+    if not jobs:
+        raise ValueError(f"No targets for {platform}/{arch}")
+    return {"include": jobs}
 
 
 def _links(base, target, labels):
@@ -138,4 +163,6 @@ def download_table(base):
                 portable=_links(base, target, PORTABLE),
             )
         )
+    for abi in ANDROID_ABIS:
+        rows.append(f"| Android 9+ · {abi} | [APK]({base}-android-{abi}.apk) | — |")
     return "\n".join(rows)

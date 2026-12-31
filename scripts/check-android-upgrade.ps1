@@ -32,10 +32,13 @@ if ($ApkOnly) {
 
 function Read-ClashLiteReleaseInfo([string]$Path) {
     $apk = (Resolve-Path -LiteralPath $Path).Path
-    $signers = & "$BuildTools\apksigner.bat" verify --print-certs $apk
+    $signers = & "$BuildTools\apksigner.bat" verify --verbose --print-certs $apk
     if ($LASTEXITCODE -ne 0) { throw 'Invalid APK signature.' }
-    $digests = @($signers | Where-Object { $_ -match '^Signer #\d+ certificate SHA-256 digest:' })
-    if ($digests.Count -ne 1 -or $digests[0] -ne "Signer #1 certificate SHA-256 digest: $expected") {
+    $counts = @($signers | Where-Object { $_ -match '^Number of signers:' })
+    # Build Tools 37 changed the prefix of a v3 certificate line.
+    $digests = @($signers | Where-Object { $_ -match 'certificate SHA-256 digest:' })
+    if ($counts.Count -ne 1 -or $counts[0] -ne 'Number of signers: 1' -or
+        $digests.Count -ne 1 -or $digests[0] -notmatch "certificate SHA-256 digest: $expected$") {
         throw 'APK signer differs from Android v0.1.2.'
     }
     $info = & "$BuildTools\aapt.exe" dump badging $apk

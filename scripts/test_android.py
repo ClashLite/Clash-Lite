@@ -16,6 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import android
 import android_abi
+import android_ci
 import android_audit
 import android_compose
 import android_recheck
@@ -253,7 +254,113 @@ class AndroidAbiTests(unittest.TestCase):
                     android_abi.inspect(apk, elf)
 
 
+class AndroidWorkflowTests(unittest.TestCase):
+    def test_concord_pin_rejects_floating_and_mismatched_sources(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(android_ci, "ROOT", Path(tmp)):
+            directory = Path(tmp) / "scripts"
+            directory.mkdir()
+            (directory / "concord.lock").write_text("v1.0.0")
+            for lock in ("", "v1.0.0", "v1.0.0\ncommit main", "v1.0.1\ncommit " + "a" * 40):
+                (directory / "concord-android.lock").write_text(lock)
+                with self.assertRaises(ValueError):
+                    android_ci.concord_commit()
+
+    def test_single_abi_plan_never_installs_or_checks_the_other_targets(self):
+        self.assertRegex(android_ci.concord_commit(), r"^[a-f0-9]{40}$")
+        for selection in (*android.ABI_TARGETS, "all"):
+            wanted = list(android.ABI_TARGETS) if selection == "all" else [selection]
+            with self.subTest(abi=selection), \
+                    mock.patch.object(android, "resolve_sdk_and_ndk", return_value=(Path("sdk"), Path("ndk"))), \
+                    mock.patch.object(android, "find_readelf", return_value=Path("ndk/bin/llvm-readelf")), \
+                    mock.patch.object(android_ci.subprocess, "run") as run:
+                android_ci.check(selection, install=True)
+                rust = [android.ABI_TARGETS[key][0] for key in wanted]
+                self.assertEqual([row["rust"] for row in android_ci.targets(selection)], rust)
+                install, *checks = run.call_args_list
+                self.assertEqual(install.args[0], ["rustup", "target", "add", *rust])
+                self.assertEqual(len(checks), len(wanted) * 2)
+                for idx, call in enumerate(checks):
+                    target, cc = android.ABI_TARGETS[wanted[idx // 2]]
+                    args = call.args[0]
+                    self.assertEqual(args[:5], ["cargo", "check", "--locked", "--target", target])
+                    self.assertEqual(args[5:], ["-p", "clashlite-android-ffi"] if idx % 2
+                                     else ["-p", "clashlite", "--no-default-features", "--lib"])
+                    env = call.kwargs["env"]
+                    self.assertIn(cc + "28-clang", env["CC_" + target.replace("-", "_")])
+                    self.assertEqual(env["CLASHLITE_OFFICIAL_RELEASE"], "0")
+                    self.assertNotIn("CLASHLITE_CONCORD_SHA256", env)
+        with self.assertRaises(ValueError):
+            android_ci.check("arm64;echo", install=True)
+
+    def test_arm64_size_notice_only_applies_above_the_minified_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk, log = root / "test.apk", root / "summary"
+            for abi, variant, size, warn in [
+                ("arm64-v8a", "dev", 30_000_000, False), ("arm64-v8a", "dev", 30_000_001, True),
+                ("arm64-v8a", "debug", 75_000_000, False), ("x86_64", "dev", 35_000_000, False),
+            ]:
+                with apk.open("wb") as stream:
+                    stream.truncate(size)
+                log.write_text("", encoding="utf8")
+                with mock.patch.object(android_ci.os, "environ", {"GITHUB_STEP_SUMMARY": str(log)}):
+                    android_ci.report_package(apk, "a" * 64, abi, variant)
+                text = log.read_text(encoding="utf8")
+                self.assertIn(f"{size} bytes", text)
+                self.assertIn("a" * 64, text)
+                self.assertEqual("30 MB" in text, warn)
+
+    def test_only_selected_variant_is_built_and_failed_audit_cannot_issue_a_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for abi in android.ABI_TARGETS:
+                for variant, kind in (("debug", "debug"), ("dev", "measure")):
+                    work = root if abi == "arm64-v8a" else root / "abi" / abi
+                    apk = work / f"outputs/apk/{kind}/app-{kind}.apk"
+                    apk.parent.mkdir(parents=True)
+                    apk.write_bytes((variant + abi).encode())
+                    output = root / f"verified-{variant}-{abi}"
+                    with self.subTest(abi=abi, variant=variant), \
+                            mock.patch.object(android_ci, "BUILD", root), \
+                            mock.patch.object(android_ci, "gradle") as build, \
+                            mock.patch.object(android_compose, "verify_packaged") as verify, \
+                            mock.patch.object(android_ci, "audit") as audit, \
+                            mock.patch("builtins.print"), \
+                            mock.patch.object(android_ci.os, "environ", {"GITHUB_STEP_SUMMARY": ""}):
+                        staged = android_ci.build_dev(abi, variant, root, output)
+                        self.assertEqual(list(output.glob("*.apk")), [staged])
+                        self.assertEqual(staged.read_bytes(), apk.read_bytes())
+                        self.assertIn(f"-{variant}-android-{abi}-api28.apk", staged.name)
+                        self.assertEqual(build.call_args.args[2:], (":app:assembleDebug",) if variant == "debug"
+                                         else ("-PclashLiteMeasureDev=true", ":app:assembleMeasure"))
+                        self.assertEqual(verify.call_args.args, (work / "generated/engine", staged, abi))
+                        self.assertEqual(verify.call_args.kwargs["minified"], variant == "dev")
+                        audit.assert_called_once()
+                        self.assertEqual((output / "SHA256SUMS.txt").read_text().split(),
+                                         [android.sha256_file(apk), staged.name])
+                        with self.assertRaises(FileExistsError):
+                            android_ci.build_dev(abi, variant, root, output)
+                        audit.side_effect = RuntimeError("wrong signature")
+                        with self.assertRaises(RuntimeError):
+                            android_ci.build_dev(abi, variant, root, output / "invalid")
+                        self.assertFalse((output / "invalid/SHA256SUMS.txt").exists())
+            for abi, variant in (("all", "dev"), ("x86", "dev"), ("arm64-v8a", "release")):
+                with self.assertRaises(ValueError):
+                    android_ci.build_dev(abi, variant, root, root)
+
+
 class AndroidHelperTests(unittest.TestCase):
+    def test_workspace_only_builds_the_compose_android_entry(self):
+        manifest = (android.ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn('"crates/clashlite-android-ffi"', manifest)
+        self.assertNotIn('"crates/clashlite-android"', manifest)
+        self.assertNotIn('nsh-platform-android', manifest)
+        self.assertFalse((android.ROOT / 'nsh.json').exists())
+        for command in ("build", "inspect"):
+            with self.subTest(command=command), mock.patch("sys.stderr"), self.assertRaises(SystemExit) as err:
+                android.main([command, "--help"])
+            self.assertEqual(err.exception.code, 2)
+
     def test_compose_shared_upgrade_requires_the_measured_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
@@ -334,7 +441,7 @@ class AndroidHelperTests(unittest.TestCase):
 
     def test_android_battery_settings_require_no_privileged_request(self):
         special = "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
-        for path in ("nsh.json", "android/app/src/main/AndroidManifest.xml",
+        for path in ("android/app/src/main/AndroidManifest.xml",
                      "android/java/src/app/clashlite/android/AndroidBridge.java"):
             with self.subTest(path=path):
                 self.assertFalse(special in (android.ROOT / path).read_text(encoding="utf8"))
@@ -378,14 +485,13 @@ class AndroidHelperTests(unittest.TestCase):
     def test_compose_prepare_does_not_fetch_the_api_29_relay(self):
         with mock.patch.object(android, "resolve_sdk_and_ndk", return_value=(Path("."), Path("."))), \
              mock.patch.object(android, "compile_vpn_jar") as jar, \
-             mock.patch.object(android, "ensure_hev_aar") as hev, \
+             mock.patch.object(android, "download_file") as download, \
              mock.patch.object(android, "stage_geodata") as geo:
             android.main(["prepare", "--compose", "--allow-missing-concord"])
             jar.assert_called_once()
             geo.assert_called_once()
-            hev.assert_not_called()
             android.main(["prepare", "--allow-missing-concord"])
-            hev.assert_called_once()
+            download.assert_not_called()
 
     def test_compose_only_an_explicit_upgrade_enables_release_checks(self):
         inherited = {"CLASHLITE_OFFICIAL_RELEASE": "1"}
@@ -489,23 +595,36 @@ class AndroidHelperTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     android_compose.verify_packaged(base, apk, min_api=26)
 
-    def test_isolated_concord_build_never_replaces_the_prepared_aar(self):
+    def test_build_concord_uses_android_adapter_for_both_output_modes(self):
+        import android_compact
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "Cargo.toml").touch()
             target = "x86_64-linux-android"
+
+            def compile_shared(source, out, abi):
+                self.assertEqual((source, abi), (root, "x86_64"))
+                self.assertFalse(out.is_relative_to(root))
+                out.mkdir()
+                (out / "concord").write_bytes(b"cli")
+                (out / "libconcord.so").write_bytes(b"mobile")
+
             with mock.patch.object(android, "resolve_sdk_and_ndk", return_value=(root, root)), \
                     mock.patch.object(android.shutil, "which", return_value="tool"), \
-                    mock.patch.object(android, "ensure_concord_ca_bundle"), \
-                    mock.patch.object(android, "build_concord_env", return_value=(target, {})), \
-                    mock.patch.object(android.subprocess, "check_call") as build, \
-                    mock.patch.object(android, "verify_concord_binary", return_value="sha") as verify, \
+                    mock.patch.object(android_compact, "build", side_effect=compile_shared) as build, \
+                    mock.patch.object(android, "verify_concord_binary", return_value="sha"), \
                     mock.patch.object(android, "package_runtime") as package:
-                android.cmd_build_concord(mock.Mock(abi="x86_64", source=root, runtime_dir=root / "staged"))
-                self.assertEqual(Path(build.call_args.kwargs["env"]["CARGO_TARGET_DIR"]), root / "staged")
-                self.assertEqual([a.args[0] for a in verify.call_args_list],
-                                 [root / "staged" / target / "release" / lib for lib in ("concord","libconcord.so")])
+                stage = root / "staged"
+                android.cmd_build_concord(mock.Mock(abi="x86_64", source=root, runtime_dir=stage))
+                self.assertEqual((stage / target / "release/concord").read_bytes(), b"cli")
+                self.assertEqual((stage / target / "release/libconcord.so").read_bytes(), b"mobile")
                 package.assert_not_called()
+                android.cmd_build_concord(mock.Mock(abi="x86_64", source=root, runtime_dir=None))
+                self.assertEqual(package.call_count, 1)
+                self.assertEqual(package.call_args.args[1:], ("x86_64", root))
+                self.assertEqual(build.call_count, 2)
+                self.assertFalse((root / "target").exists())
 
     def test_compose_cargo_and_ndk_follow_the_requested_abi(self):
         for abi, (target, prefix) in android.ABI_TARGETS.items():
@@ -558,44 +677,6 @@ class AndroidHelperTests(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         android_compose.verify_packaged(root, apk, abi, 29)
 
-    def test_dev_and_upgrade_identity_are_isolated(self):
-        cfg = json.loads((android.ROOT / "nsh.json").read_text(encoding="utf-8"))
-        before = json.dumps(cfg)
-        android.configure_identity(cfg, None)
-        self.assertEqual(json.dumps(cfg), before)
-        for code in (0, 7, 2_100_000_001):
-            with self.assertRaises(SystemExit):
-                android.configure_identity(cfg, code)
-        android.configure_identity(cfg, 8)
-        self.assertEqual((cfg["id"], cfg["build"]), ("app.clashlite", 8))
-        manifest = "".join(cfg["android"]["application"])
-        self.assertIn("app.clashlite.android.ClashLiteVpnService", manifest)
-        picker = next(item for item in cfg["android"]["application"] if "NodePickerActivity" in item)
-        self.assertIn('android:exported="false"', picker)
-        self.assertIn('android:excludeFromRecents="true"', picker)
-        self.assertIn("app.clashlite.permission.AUTOMATION", manifest)
-        provider = next(item for item in cfg["android"]["application"] if "UpdateProvider" in item)
-        self.assertIn('android:authorities="app.clashlite.updates"', provider)
-        self.assertIn('android:exported="false"', provider)
-        self.assertIn('android:grantUriPermissions="true"', provider)
-        self.assertNotIn("app.clashlite.android.permission.AUTOMATION", manifest)
-        with self.assertRaises(SystemExit):
-            android.configure_identity(cfg, None)
-
-    def test_launcher_is_single_task_and_uses_its_own_scheme(self):
-        xml = """E: activity (line=7)
-            A: android:name(0x01010003)="com.longbridge.nsh.AppActivity"
-            A: android:launchMode(0x0101001d)=0x2
-            E: intent-filter
-              E: data
-                A: android:scheme(0x01010027)="app.clashlite.android"
-        """
-        android.check_launcher(xml, android.DEV_PACKAGE)
-        android.check_launcher(xml.replace("=0x2", "=2"), android.DEV_PACKAGE)
-        for bad in (xml.replace("=0x2", "=0x0"), xml + xml, xml.replace(android.DEV_PACKAGE, android.UPGRADE_PACKAGE)):
-            with self.assertRaises(SystemExit):
-                android.check_launcher(bad, android.DEV_PACKAGE)
-
     def test_compose_manifest_distinguishes_dev_and_upgrade_even_for_the_same_version(self):
         dev = """package: name='app.clashlite.android' versionCode='5' versionName='0.6.2' other='1'
 sdkVersion:'28'
@@ -644,54 +725,31 @@ native-code: 'arm64-v8a'
 
     def test_compose_workflow_uses_pinned_sources_and_only_stages_verified_dev_artifacts(self):
         workflow = (SCRIPTS_DIR.parent / ".github/workflows/android.yml").read_text(encoding="utf-8")
+        setup = (android.ROOT / ".github/actions/android-toolchain/action.yml").read_text(encoding="utf8")
+        concord = (android.ROOT / ".github/actions/android-concord/action.yml").read_text(encoding="utf8")
         for required in ("android/gradlew", ":app:testDebugUnitTest", ":app:lintDebug",
-                         "clashlite-android-ffi", "-PclashLiteMeasureDev=true", ":app:assembleMeasure",
-                         "scripts/android_compact.py", "scripts/concord-android.lock",
-                         "prepare --compose", "min_api", "scripts/android_audit.py",
-                         "--declared-range", "apksigner", "zipalign", "SHA256SUMS.txt"):
+                         "scripts/android_ci.py check", "scripts/android_ci.py build",
+                         "cargo test --locked --lib --no-default-features --features clashlite/qr",
+                         "prepare --compose", "matrix.abi", "actions/upload-artifact"):
             self.assertIn(required, workflow)
+        self.assertIn("repository: ClashLite/concord", concord)
+        self.assertIn("scripts/android_compact.py", concord)
+        self.assertIn("rustup show active-toolchain", concord)
+        self.assertIn("export RUSTUP_TOOLCHAIN=", concord)
+        self.assertIn("git -C .local/concord-src rev-parse HEAD", concord)
+        self.assertIn("persist-credentials: false", concord)
         for forbidden in ("nsh package", "NSH_BIN", ".nsh/out", "nsh-cli", "clashLiteUpgradeCode",
-                          "secrets.", "release upload", "contents: write"):
-            self.assertNotIn(forbidden, workflow)
-        self.assertNotIn('REQ="$' + '{{', workflow)
-        self.assertEqual(workflow.count(":app:assembleMeasure"), 1)
-        self.assertNotIn("for API in", workflow)
-        self.assertNotIn("android26-clang", workflow)
-        self.assertIn("api$ANDROID_MIN_API.apk", workflow)
-        self.assertIn("from scripts.android import MIN_API", workflow)
+                          "secrets.", "release upload", "contents: write", "android26-clang"):
+            self.assertNotIn(forbidden, workflow + setup + concord)
+        self.assertNotIn("rustup target add aarch64", workflow)
         self.assertIn("clashLiteMinApi=28", (SCRIPTS_DIR.parent / "android/gradle.properties").read_text(encoding="utf-8"))
         gradle = (SCRIPTS_DIR.parent / "android/app/build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn('gradleProperty("clashLiteMinApi")', gradle)
         self.assertNotIn("hev-socks5-tunnel.aar", gradle)
 
-    def test_hev_download_and_cached_inputs_are_pinned_before_use(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            file = folder / "hev.aar"
-            with zipfile.ZipFile(file, "w") as archive:
-                archive.writestr("classes.jar", b"fixture")
-                archive.writestr("jni/arm64-v8a/libhev-socks5-tunnel.so", b"fixture")
-            with mock.patch.object(android, "HEV_AAR", file), mock.patch.object(android, "ROOT", folder), \
-                    mock.patch.object(android, "ANDROID_LIBS_DIR", folder):
-                with self.assertRaisesRegex(SystemExit, "digest"):
-                    android.ensure_hev_aar()
-                with mock.patch.object(android, "HEV_SHA256", android.sha256_file(file)):
-                    android.ensure_hev_aar()
-                data = file.read_bytes()
-                file.unlink()
-                with mock.patch.object(android, "download_file", side_effect=lambda url, dest, **kw: dest.write_bytes(data)):
-                    with self.assertRaisesRegex(SystemExit, "digest"):
-                        android.ensure_hev_aar()
-                self.assertFalse(list(folder.iterdir()))
-
-    def test_workflow_abis_match_every_command(self):
-        workflow = (SCRIPTS_DIR.parent / ".github/workflows/android.yml").read_text(encoding="utf-8")
-        matrix = json.loads(re.search(r"abis=(\[.*?\])", workflow).group(1))
-        self.assertCountEqual(matrix, android.ABI_TARGETS)
-        for abi in matrix:
-            target, _ = android.ABI_TARGETS[abi]
-            self.assertIn(f'{abi}) echo "rust_target={target}"', workflow)
-            for command in ("prepare", "build-concord", "build", "inspect"):
+    def test_preparation_commands_accept_every_abi(self):
+        for abi in android.ABI_TARGETS:
+            for command in ("prepare", "build-concord"):
                 with self.subTest(abi=abi, command=command):
                     args = [command, "--abi", abi]
                     if command == "build-concord":
@@ -699,39 +757,6 @@ native-code: 'arm64-v8a'
                     with mock.patch.object(android, "cmd_" + command.replace("-", "_")) as run:
                         android.main(args)
                         self.assertEqual(run.call_args.args[0].abi, abi)
-
-    def test_apk_selection_rejects_stale_or_ambiguous_outputs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            old = root / "z-old.apk"
-            old.touch()
-            previous = {old: old.stat().st_mtime_ns}
-            with self.assertRaises(SystemExit):
-                android.single_apk(root, previous)
-            new = root / "a-new.apk"
-            new.touch()
-            self.assertEqual(android.single_apk(root, previous), new)
-            with self.assertRaises(SystemExit):
-                android.single_apk(root)
-
-    def test_upgrade_changes_only_permission_names_in_aar(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake = root / "test.so"
-            fake.write_bytes(b"ELF")
-            dev, upgrade = root / "dev.aar", root / "candidate.aar"
-            android.package_concord_aar(fake, "arm64-v8a", dev, fake, fake, fake)
-            with zipfile.ZipFile(dev) as zf:
-                self.assertIn("res/drawable/ic_qs_tile.xml", zf.namelist())
-                self.assertIn(b"int drawable ic_qs_tile ", zf.read("R.txt"))
-            original = dev.read_bytes()
-            android.upgrade_aar(dev, upgrade)
-            self.assertEqual(dev.read_bytes(), original)
-            with zipfile.ZipFile(upgrade) as zf:
-                self.assertEqual(zf.read("AndroidManifest.xml").count(b"app.clashlite.permission.AUTOMATION"), 2)
-                self.assertEqual(zf.read("jni/arm64-v8a/libconcord_mobile.so"), b"ELF")
-            with self.assertRaises(SystemExit):
-                android.upgrade_aar(upgrade, root / "bad.aar")
 
     def test_validate_android_concord_elf_accepts_bionic_and_rejects_musl(self):
         bionic_out = (
@@ -775,28 +800,18 @@ native-code: 'arm64-v8a'
             bridge = root / "liblite.so"
             runtime.write_bytes(b"android runtime")
             bridge.write_bytes(b"jni")
-            android.package_concord_aar(fake_bin, "arm64-v8a", out_aar, runtime, bridge, fake_bin)
+            android.package_concord_aar(fake_bin, "arm64-v8a", out_aar, runtime, bridge)
             with zipfile.ZipFile(out_aar, "r") as zf:
                 names = set(zf.namelist())
                 self.assertIn("AndroidManifest.xml", names)
                 self.assertIn("classes.jar", names)
                 self.assertIn("jni/arm64-v8a/libconcord.so", names)
-                self.assertIn("jni/arm64-v8a/libenhance.so", names)
+                self.assertNotIn("jni/arm64-v8a/libenhance.so", names)
                 self.assertEqual(zf.read("jni/arm64-v8a/libconcord_mobile.so"), b"android runtime")
                 self.assertEqual(zf.read("jni/arm64-v8a/liblite.so"), b"jni")
-                self.assertIn("res/drawable/ic_qs_tile.xml", names)
                 self.assertEqual(zf.read("jni/arm64-v8a/libconcord.so"), b"\x7fELFfake")
                 manifest_xml = zf.read("AndroidManifest.xml").decode("utf-8")
-                self.assertIn("com.android.permission.GET_INSTALLED_APPS", manifest_xml)
-                self.assertIn("app.clashlite.android.permission.AUTOMATION", manifest_xml)
-
-    def test_verify_hev_aar_rejects_incomplete_archive(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            bad = Path(tmp) / "bad.aar"
-            with zipfile.ZipFile(bad, "w") as zf:
-                zf.writestr("classes.jar", b"")
-            with self.assertRaises(SystemExit):
-                android.verify_hev_aar(bad)
+                self.assertNotIn("permission", manifest_xml)
 
     @unittest.skipUnless(importlib.util.find_spec("brotli"), "optional compact Geo encoder")
     def test_compact_geodata_frame(self):
@@ -880,19 +895,13 @@ native-code: 'arm64-v8a'
                 self.assertIn("/lib/clang/18/include", env["BINDGEN_EXTRA_CLANG_ARGS_" + key])
                 self.assertNotIn(chr(92), toolchain.read_text(encoding="utf-8"))
 
-    def test_validate_libnsh_jni_symbols_requires_entry_and_callbacks(self):
-        ok_dynsym = "\n".join(
-            f"   {idx}: 000000000001000{idx}    16 FUNC    GLOBAL DEFAULT   14 {sym}"
-            for idx, sym in enumerate(android.REQUIRED_JNI_SYMBOLS, 1)
-        )
-        android.validate_libnsh_jni_symbols(ok_dynsym)
-        with self.assertRaisesRegex(SystemExit, "Native_runRust"):
-            android.validate_libnsh_jni_symbols(ok_dynsym.replace("Native_runRust", "Native_missing"))
-
-        missing_one = "\n".join(ok_dynsym.splitlines()[:-1])
-        with self.assertRaises(SystemExit) as ctx:
-            android.validate_libnsh_jni_symbols(missing_one)
-        self.assertIn("nativeOnFilePickerResult", str(ctx.exception))
+    def test_compose_requires_all_jni_exports_and_rejects_undefined_references(self):
+        symbols = [f"1: 0000000000010000 16 FUNC GLOBAL DEFAULT 14 {sym}"
+                   for sym in android_compose.JNI_SYMBOLS]
+        android_compose.check_runtime_symbols("\n".join(symbols))
+        for row in symbols:
+            with self.subTest(symbol=row), self.assertRaisesRegex(SystemExit, row.split()[-1]):
+                android_compose.check_runtime_symbols("\n".join(symbols).replace(row, row.replace(" 14 ", " UND ")))
 
 
 if __name__ == "__main__":

@@ -87,30 +87,61 @@ cargo dev
 
 - **逐条记录，不做大段汇总**：一次提交或一个大改版包含多个具体变更点时，应拆成多条独立条目，不要用「XX优化」「XX改版」把多件事揉成一整段。单条标题不超过 24 字（适配客户端更新弹窗标题解析），整行不超过 512 字（避免客户端截断），说明保持简明单点。
 - **新增独立条目优先，仅修订同一条时沿用原题**：同一模块下新增另一项修复或子功能时，直接新增一行独立条目。只有修正或覆盖同一条具体变更本身时，才在待发布区内直接修改或删除原行；若该条已经预发布，则沿用原题写出最新结果。撤销仅在本周期预发布过的条目时写 `- **撤销·原标题**：说明`，预发布会展示撤销，正式版会排除该项。移除上个正式版已有的功能应单独写明移除行为。不要手动改写已归档版本。
-- `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并对疑似多条合并的长汇总条目发出提醒；Desktop checks（仅 `main`/`Dev` push 与手动触发，见[发起 Pull Request](#4-发起-pull-request)）还会结合提交差异检查是否遗漏更新日志。
+- `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并提醒疑似合并多条变化的长条目。[CI](.github/workflows/ci.yml) 在 `main` 和 `Dev` 推送后结合提交差异检查是否遗漏更新日志。
 - `python3 scripts/changelog.py audit` 列出自上次归档版本以来的代码/资源提交并对照 `## Unreleased` 条目数，方便逐条核对是否遗漏。
 - `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化逐条写进待发布区。
 - 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
 - Alpha、Beta、RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
 
+### 组合检查
+
+[CI](.github/workflows/ci.yml) 在 `main`、`Dev` 推送后按差异决定检查范围。只改 Android 或某一桌面平台时仅检查该端。桌面界面改动覆盖三种桌面平台，共享核心、通用依赖、未知路径或缺少基线时覆盖四端。纯文档改动只检查工作流规则和更新日志。推送不会打包或发布。
+
+手动运行时先选 `scope`。用 `custom` 勾选多个平台，`auto` 对比上一次提交，`desktop` 覆盖桌面三端，`all` 覆盖四端。`coverage=default` 使用下表的默认目标，`coverage=all` 覆盖所选平台的全部架构和格式。
+
+- `check` 只检查。`build` 打包验证并上传工作流产物。
+- `full` 需要 `scope=all`，执行四端检查与全部构建，并汇集同一提交的三份桌面集成报告。Android 产物仍是 Dev。
+
+### 单包验证
+
+在 GitHub Actions 选择平台和分支。独立工作流默认只打下表中的一个包。`mode=check` 只运行检查，`mode=build` 验证并上传所选产物。架构或格式选 `all` 才会扩展相应维度。四个入口均无发布权限。
+
+| 入口 | 默认 | 可选目标 |
+| --- | --- | --- |
+| [Windows](.github/workflows/windows.yml) | x64 EXE | x64、ARM64，EXE 或 ZIP |
+| [macOS](.github/workflows/macos.yml) | ARM64 DMG | ARM64、Intel x64，DMG |
+| [Linux](.github/workflows/linux.yml) | x64 DEB | x64、ARM64，DEB、RPM、AppImage、TAR.GZ 或 ZIP |
+| [Android](.github/workflows/android.yml) | ARM64 Dev APK | arm64-v8a、armeabi-v7a、x86_64，R8 Dev 或 Debug |
+
+用 `python3 scripts/android_ci.py plan --mode build --abi arm64-v8a --variant dev` 查看 Android 配置，本地构建步骤见[编译和复测](docs/ANDROID.md#编译和复测)。
+
+用 `python3 scripts/desktop_ci.py plan --platform linux --arch arm64 --format deb` 查看将要构建的目标。把 `plan` 换成 `build`，在对应架构的本机生成安装包。默认输出到新目录 `verified/`，也可以通过 `--out` 指定空闲路径。选 `zip` 只保留便携包，选单种安装包只保留该格式。一次构建一组平台和架构，格式可选 `all`。
+
 ### 手动发布
 
-在 Actions → Desktop release → Run workflow 选择含有本工作流的分支。推送分支或标签不会发版。先用默认的 `preview` 核对版本、目标和说明。仅 `build` 可单独构建 Windows、Linux 或 macOS，也可构建全部。预演和仅构建均不会回写仓库。
+在 Actions → [Release](.github/workflows/release.yml) → Run workflow 选择分支。推送分支或标签不会发版。默认 `preview` 使用 `continue` 延续当前预发布周期，默认渠道为 Alpha。当前周期已进入 Beta 或 RC 时应选择对应渠道。没有预发布周期时，明确选择 `patch`、`minor` 或 `major`。仅试打桌面包可选 `build` 和目标平台，此时勾选 `include_android` 可额外构建当前源码版本的 ARM64 Dev 包。预演和试打均不回写仓库。单独验证请使用[各平台入口](#单包验证)。
 
 1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `alpha`、`beta`、`rc` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
-2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0-rc.1 → 0.5.0`。同一版本不能退回更早的发布渠道（如从 RC 回到 Beta，或从 Beta 回到 Alpha）。RC 表示代码冻结的候选发布，仅接收阻断性回归修复并用于验证三端安装包、升级与系统接管流程。预发布允许其他分支，Stable 仅限 main。仅正式版设为 Latest。
-3. `draft` 和 `publish` 均需 `all`。六个目标全部通过后，按[发布矩阵](scripts/release_matrix.py)校验安装包和便携包、生成校验和及更新清单。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
+2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0-rc.1 → 0.5.0`。同一版本不能退回更早的发布渠道（如从 RC 回到 Beta，或从 Beta 回到 Alpha）。RC 表示代码冻结的候选发布，仅接收阻断性回归修复并用于验证四端安装包、升级与系统接管流程。预发布允许其他分支，Stable 仅限 main。仅正式版设为 Latest。
+3. `draft` 和 `publish` 均需 `all`。六个桌面目标与三个 Android 架构使用同一提交和版本，不受 `include_android` 影响。按[发布矩阵](scripts/release_matrix.py)收齐 16 个桌面文件和 3 个正式 APK，复验签名、版本码、产物与校验和。任一目标失败均停止。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。回读草稿中的 19 个包和一份 `SHA256SUMS.txt`，逐项核对名称、大小和 SHA-256。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
 4. 草稿会占用版本号。打标签后上传失败或要公开草稿时，从原分支手动选择 `publish`、`all`，在 `resume` 填完整标签。仅允许续发最新且尚未公开的版本。重新构建原标签提交，忽略递增类型和渠道，不会再次递增。完成后再开始下一版。
-5. 管理员应在 GitHub 为 `desktop-release` 环境设置受信任的审核人，审核所选分支的工作流和脚本。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。
-6. `publish` 成功后会自动检出 `ClashLite/ClashLite-web` 的 `main` 分支，合并 Windows、Linux、macOS 三端记录并自动清理已失效的发行版下载链接，推送 `update.json` 后轮询校验 `https://clashlite.github.io/ClashLite-web/update.json` 已生效。正式版同时把本版更新说明写入官网 `data/notes.json`，并补齐当前 `ChangeLog.md` 中缺失的正式版条目，作为 GitHub API 不可用时的离线日志；预发布不修改该文件。需在仓库或 `desktop-release` 环境中配置具备 `ClashLite/ClashLite-web` 仓库 `Contents: Read and write` 权限的 `WEB_SYNC_TOKEN`。如需手动同步，可执行 `python3 scripts/update_manifest.py --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json --prune-dead` 和 `python3 scripts/site_notes.py --tag vX.Y.Z --notes changes.md --log ChangeLog.md --merge ../ClashLite-web/data/notes.json --output ../ClashLite-web/data/notes.json`，推送后再运行 `python3 scripts/update_manifest.py --verify-live https://clashlite.github.io/ClashLite-web/update.json --expected ../ClashLite-web/update.json --tag vX.Y.Z`。预发布要保留官网现有有效稳定通道，不能直接覆盖整份清单。
+5. 管理员应为 `android-release` 和 `desktop-release` 设置受信任的审核人及分支限制，先审核待发提交与脚本。前者按[正式候选与签名隔离](docs/ANDROID.md#正式候选与签名隔离)签署 APK，后者仅在所有产物验证通过后写入标签和发布页。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。
+6. `publish` 先核对 `WEB_SYNC_TOKEN` 并检出 `ClashLite/ClashLite-web` 的 `main` 分支。该令牌需要官网仓库的内容读写权限。发布前合并四端的 `update.json`，保留旧仓库 0.6.2 ARM64 迁移记录。稳定版同步官网 `data/notes.json`，预览版保留稳定通道和官网稳定版日志。发布后推送官网数据，轮询回读清单并核对公开资产。
 
-公开发布后运行 `python3 scripts/release_status.py` 核对最新稳定版，或加 `--tag vX.Y.Z` 指定官网清单中仍保留的版本。脚本只读 GitHub 公开接口和官网清单，无需登录或安装 `gh`。它检查全部包及校验和文件是否已上传，并核对可更新包的地址、大小、SHA-256 元数据、架构和通道，不下载包体。退出码 0 表示匹配，1 表示检查失败，2 表示限流，按提示稍后再查。公开接口看不到草稿。
+若 GitHub 已发布但官网同步失败，使用该版本原始的 19 个包和校验和文件。先核对官网最新分支，然后重新生成、审核并按授权提交官网数据。以下命令只生成文件和核对结果，不创建发布。
+
+```sh
+python3 scripts/update_manifest.py --unified --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json --prune-dead
+python3 scripts/site_notes.py --tag vX.Y.Z --notes changes.md --log ChangeLog.md --merge ../ClashLite-web/data/notes.json --output ../ClashLite-web/data/notes.json
+```
+
+官网部署后运行 `python3 scripts/release_status.py --unified --tag vX.Y.Z`，按需用 `python3 scripts/update_manifest.py --unified --verify-live https://clashlite.github.io/ClashLite-web/update.json --expected ../ClashLite-web/update.json --tag vX.Y.Z` 逐项比对。历史桌面版和单包迁移版省略 `--unified`。`release_status.py` 只读公开数据，不下载包体。退出码 0 表示匹配，1 表示失败，2 表示限流。
 
 ### 并行任务
 
 运行 `python3 scripts/task_tree.py --branch task/example --root ../task-example -- --list` 从 HEAD 创建新分支和独立目录。进入输出的 worktree 修改文件，用输出的 target 和 data 路径分别设置 `CARGO_TARGET_DIR` 和 `CLASH_LITE_DATA_DIR`。临时目录使用同级 tmp。入口只调用离线检查，不启动客户端。任务标识用于区分检查进程，不保证桌面实例隔离。未指定 root 时用 `--keep` 保留临时工作树。分支不会自动删除。公共接口、锁文件、路线图和日志由集成人串行合并。只建/复核工作树不跑检查用 `--ensure-only`：已有 worktree 仅当登记分支、`<root>/worktree` 路径、target/data/tmp 布局与实例标识全匹配才复用，验证只读且保留未提交修改；分支已存在但无工作树时直接使用该分支，root 放在仓库内会被拒绝。
 
-共享文件开工前先声明所有权（状态存于 git 公共目录、不进仓库）：`python3 scripts/file_ownership.py claim --owner <任务> <路径或目录或glob>...`，集成或换人时 `release` 释放自己的声明，`check` 在改动前只查冲突，`list` 查看全部登记。目录前缀覆盖其下文件、glob 按路径匹配；与他人重叠默认拒绝写入，`claim --force` 才接管并从原所有者摘除冲突声明。声明只防并行重复改同一文件，不替代集成人合并与复核。每个任务收尾生成脱敏验收报告：`python3 scripts/task_report.py --base <基线> --check <名>:pass --out <报告>.json`（有 `check.py --json` 输出时用 `--from-check-json <文件>` 转换步骤结果）。报告含分支、完整提交、范围与逐项结果，状态分 `complete`（全部通过）/ `partial`（含跳过或无检查）/ `failed`（任一失败）；`--verify <报告>` 复核结构与状态自洽。报告不含原始日志与凭据。集成阶段统一汇集三端报告：`python3 scripts/verify_integration.py --reports-dir <目录> --commit <完整SHA>`（也可在任意环境直接传三份报告文件路径）。它要求 Linux/Windows/macOS 各一份且无重复、同一提交/分支/基线/范围、均为 `complete` 且覆盖完整门禁核心步骤（fmt、ui-layer、unsafe-safety、clippy、cargo-test、doc-commands、changelog/diff），任一缺失、重复、失败或不一致退出码 1。新工作流 `integration-acceptance.yml`（手动触发、填完整提交 SHA 与所属分支、不改 desktop.yml）即按此接线：三端以同一提交完整历史检出（detached HEAD，分支经环境变量传给报告生成），跑 `check.py --json` 并用 `task_report.py --from-check-json` 生成报告上传，collect 任务下载汇集后运行上述命令；门禁失败时报告仍上传，由严格校验判失败。手工收集报告时须用相同 `--base` 生成以保证范围一致。
+共享文件开工前先声明所有权（状态存于 git 公共目录、不进仓库）：`python3 scripts/file_ownership.py claim --owner <任务> <路径或目录或glob>...`，集成或换人时 `release` 释放自己的声明，`check` 在改动前只查冲突，`list` 查看全部登记。目录前缀覆盖其下文件、glob 按路径匹配；与他人重叠默认拒绝写入，`claim --force` 才接管并从原所有者摘除冲突声明。声明只防并行重复改同一文件，不替代集成人合并与复核。每个任务收尾生成脱敏验收报告：`python3 scripts/task_report.py --base <基线> --check <名>:pass --out <报告>.json`（有 `check.py --json` 输出时用 `--from-check-json <文件>` 转换步骤结果）。报告含分支、完整提交、范围与逐项结果，状态分 `complete`（全部通过）/ `partial`（含跳过或无检查）/ `failed`（任一失败）；`--verify <报告>` 复核结构与状态自洽。报告不含原始日志与凭据。集成阶段统一汇集三端报告：`python3 scripts/verify_integration.py --reports-dir <目录> --commit <完整SHA>`（也可在任意环境直接传三份报告文件路径）。它要求 Linux/Windows/macOS 各一份且无重复、同一提交/分支/基线/范围、均为 `complete` 且覆盖完整门禁核心步骤（fmt、ui-layer、unsafe-safety、clippy、cargo-test、doc-commands、changelog/diff），任一缺失、重复、失败或不一致退出码 1。[集成验收](.github/workflows/integration-acceptance.yml) 可手动填写完整提交 SHA 与所属分支，也可由 CI 的 `full` 模式调用：三端以同一提交完整历史检出（detached HEAD，分支经环境变量传给报告生成），跑 `check.py --json` 并用 `task_report.py --from-check-json` 生成报告上传，collect 任务下载汇集后运行上述命令；门禁失败时报告仍上传，由严格校验判失败。手工收集报告时须用相同 `--base` 生成以保证范围一致。
 
 ## 3. 提交前检查
 
@@ -134,7 +165,7 @@ git diff --check
 
 ### 升级 Concord 内核
 
-1. 从 [Concord 上游发布页](https://github.com/concord-net/concord/releases) 核对版本、发行说明、校验值和许可证。更新 [scripts/concord.lock](scripts/concord.lock) 首行版本，再逐项核对 Windows、Linux、macOS 的 x86_64 和 aarch64 文件名及 SHA-256。资产名中的版本将 `+` 替换为 `.`。同步检查 [打包逻辑](scripts/package.py) 和 [构建校验](build.rs)。不要提交二进制或跳过校验。
+1. 从 [Concord 上游发布页](https://github.com/ClashLite/concord/releases) 核对版本、发行说明、校验值和许可证。更新 [scripts/concord.lock](scripts/concord.lock) 首行版本，再逐项核对 Windows、Linux、macOS 的 x86_64 和 aarch64 文件名及 SHA-256。资产名中的版本将 `+` 替换为 `.`。同步更新 [Android 版本与提交](scripts/concord-android.lock)，首行版本与桌面一致，第二行按 `commit <40 位提交 SHA>` 记录对应源码。运行 [Android checks](.github/workflows/android.yml) 的全架构检查与打包，核对 CLI、JNI、Geo 及目标 API。若上游入口变化，调整 [Android 临时副本](scripts/android_compact.py) 和回归用例。同步检查 [打包逻辑](scripts/package.py) 和 [构建校验](build.rs)。不要提交二进制或跳过校验。
 2. 将 `CLASHLITE_TEST_EXE` 设为本平台可信内核副本的绝对路径。先验证锁文件，再用临时订阅跑端口冲突、连接和 UDP/IPv6 回环测试。确认每条命令实际执行了对应测试。
 
    ```sh
@@ -162,7 +193,7 @@ git push -u origin HEAD
 
 在 GitHub 点击 **Compare & pull request**，目标选择 `ClashLite/Clash-Lite` 的 `main`。按模板填写问题、改动、验证结果和已知限制。根据评审意见向同一分支追加提交即可。涉及桌面构建的检查配置见 [Desktop checks](.github/workflows/desktop.yml)。
 
-PR 不自动触发检查工作流：`.github/workflows/` 下任何工作流均不得用 `pull_request`、`pull_request_target` 等 PR 事件触发（规则见根 [AGENTS.md](AGENTS.md#pr-自动检查)）。发起 PR 前请先在本地运行 `python3 scripts/check.py`；需要三端桌面构建时，由维护者在 Actions 中对目标分支手动触发 Desktop checks（`workflow_dispatch`），或将提交推送到 `main`/`Dev` 后由 push 触发。Agent 不得为 PR 自动调用检查工作流。
+PR 不自动触发检查工作流：`.github/workflows/` 下任何工作流均不得用 `pull_request`、`pull_request_target` 等 PR 事件触发（规则见根 [AGENTS.md](AGENTS.md#pr-自动检查)）。发起 PR 前请先在本地运行 `python3 scripts/check.py`。维护者可按需手动选择[单包验证](#单包验证)或[组合检查](#组合检查)。Agent 不得为 PR 自动调用检查工作流。
 
 ## 许可
 

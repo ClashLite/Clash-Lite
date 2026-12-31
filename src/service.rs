@@ -18,6 +18,8 @@ mod legacy;
 mod lifecycle;
 mod net;
 mod queries;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) use queries::invalidate_rules_cache;
 mod repair;
 mod revive;
 mod status;
@@ -699,6 +701,7 @@ fn serve_with_geo(
         });
         let mut geo_task: Option<mpsc::Receiver<Result<u64, &'static str>>> = None;
         let mut geo_restart = false;
+        let mut geo_activation = lifecycle::GeoActivation::default();
         let mut geo_retry_at = 0;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut dns_checked_at = std::time::Instant::now();
@@ -709,6 +712,7 @@ fn serve_with_geo(
         // Status is rebuilt during a core restart. Keep the operation identity
         // through download, validation and applying the active profile.
         let catalog_change = std::cell::Cell::new(catalog::PendingChange::Save);
+        let catalog_auto = std::cell::Cell::new(false);
         let proxy_started_at = std::cell::Cell::new(0u64);
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
@@ -732,6 +736,10 @@ fn serve_with_geo(
             status.library.busy = busy;
             if !busy {
                 catalog_change.set(catalog::PendingChange::Save);
+                catalog_auto.set(false);
+            } else if catalog_auto.get() {
+                // Starting a core rebuilds Status while the worker is still running.
+                status.library.automatic = true;
             }
             status.library.refreshing = catalog_change.get().refreshing();
             status.update_prompt = updater.prompt;
@@ -945,17 +953,23 @@ fn serve_with_geo(
                     } else {
                         0
                     };
-                    geo_restart = result.is_ok() && core.is_some();
                     let scheduled = geo.borrow().scheduled;
+                    geo_restart = result.is_ok()
+                        && geo_activation.installed(
+                            cfg!(target_os = "android"),
+                            scheduled,
+                            core.as_ref().map(|_| view.core_generation),
+                        );
+                    let updated = if cfg!(target_os = "android") && scheduled {
+                        t().geo.updated_next
+                    } else {
+                        t().geo.updated_ok
+                    };
                     *geo.borrow_mut() = GeoState {
                         scheduled,
                         meta: crate::geo::Meta::load(&dir),
                         busy: false,
-                        result: Some(
-                            result
-                                .map(|_| t().geo.updated_ok.to_owned())
-                                .map_err(|e| e.to_owned()),
-                        ),
+                        result: Some(result.map(|_| updated.to_owned()).map_err(|e| e.to_owned())),
                     };
                     publish(&view, pending.is_some(), &updater);
                 }
@@ -1139,6 +1153,7 @@ fn serve_with_geo(
             } else if proxy_granted {
                 Message::Network(session.mode.with_system(true))
             } else if files.prefs.geo_days != 0
+                && (!cfg!(target_os = "android") || session.mode.tun())
                 && geo_task.is_none()
                 && pending.is_none()
                 && tasks.bandwidth.is_none()
@@ -1376,6 +1391,7 @@ fn serve_with_geo(
                 );
                 queue_feature(crate::features::Work::Precheck(batch));
             };
+            let exit_delay = matches!(&msg, Message::MobileExitDelay { .. });
             let mobile_reset = matches!(
                 &msg,
                 Message::MobileMaintenance(MobileMaintenance::Reset, _)
@@ -1516,6 +1532,16 @@ fn serve_with_geo(
                             requested_network = Some(next);
                             Message::Run(Action::Start)
                         }
+                        net::NetworkRoute::Apply
+                            if geo_activation.reconnect(
+                                view.core_generation,
+                                session.mode,
+                                next,
+                            ) =>
+                        {
+                            requested_network = Some(next);
+                            Message::Run(Action::Restart)
+                        }
                         net::NetworkRoute::Apply => Message::Network(next),
                     }
                 }
@@ -1565,6 +1591,23 @@ fn serve_with_geo(
                     }
                     Message::CloseConnections(id)
                 }
+                Message::MobileExitDelay {
+                    profile,
+                    core_generation,
+                    node,
+                } => {
+                    if !view.network.tun()
+                        || view.phase != Phase::Running
+                        || view.core_generation != core_generation
+                        || files.profiles.active_id() != Some(profile)
+                        || pending.is_some()
+                        || view.testing()
+                        || view.tun_authorizing
+                    {
+                        continue;
+                    }
+                    Message::Proxy(crate::proxy::Request::NodeDelay(node))
+                }
                 Message::ProfileProxy(id, req) => {
                     if files.profiles.active_id() != Some(id) {
                         continue;
@@ -1605,6 +1648,7 @@ fn serve_with_geo(
                 | Message::MobileCatalog(..)
                 | Message::MobileCancelUpdates(_)
                 | Message::ProfileCloseConnections { .. }
+                | Message::MobileExitDelay { .. }
                 | Message::ProfileProxy(..) => {
                     unreachable!("normalized before dispatch")
                 }
@@ -2212,9 +2256,14 @@ fn serve_with_geo(
                             });
                             std::thread::spawn(move || {
                                 if single {
-                                    let _ = tx.send(DelayUpdate::Done(
-                                        controller.test_node(&group, probe),
-                                    ));
+                                    let result = controller.test_node(&group, probe);
+                                    // Automatic timeouts are shown in the latency badge.
+                                    // Only an explicit test should raise an additional toast.
+                                    let _ = tx.send(DelayUpdate::Done(if exit_delay {
+                                        Ok(())
+                                    } else {
+                                        result
+                                    }));
                                     return;
                                 }
                                 if members.is_empty() {
@@ -2336,7 +2385,12 @@ fn serve_with_geo(
                             if result.is_ok() {
                                 geo_retry_at = 0;
                             }
-                            geo_restart = result.is_ok() && core.is_some();
+                            geo_restart = result.is_ok()
+                                && geo_activation.installed(
+                                    cfg!(target_os = "android"),
+                                    false,
+                                    core.as_ref().map(|_| view.core_generation),
+                                );
                             *geo.borrow_mut() = GeoState {
                                 scheduled: false,
                                 meta: crate::geo::Meta::load(&dir),
@@ -2390,6 +2444,7 @@ fn serve_with_geo(
                         catalog::OperationStart::Busy => continue,
                         catalog::OperationStart::Started(batch) => {
                             catalog_change.set(accepted);
+                            catalog_auto.set(automatic);
                             view.library.automatic = automatic;
                             view.library.result = None;
                             view.library.updates = batch.then(crate::subscriptions::Batch::default);
@@ -2522,7 +2577,7 @@ fn serve_with_geo(
                         && matches!(&msg, Message::Set(Change::StartupProxy(_) | Change::Reset));
                     let mut next = files.clone();
                     let subscription = matches!(msg, Message::Prepared(_));
-                    let background = view.library.automatic;
+                    let background = view.library.automatic || catalog_auto.get();
                     let mut restored = None;
                     let mut batch = None;
                     let mut copy_warning = false;
@@ -2790,7 +2845,10 @@ fn serve_with_geo(
                     &view,
                     &files,
                     core.is_some(),
-                    pending.is_some(),
+                    pending.is_some()
+                        && !(cfg!(target_os = "android")
+                            && requested_network.is_some_and(|mode| mode.tun())
+                            && crate::commands::cached_vpn_start(&view, catalog_auto.get())),
                 ) {
                     lifecycle::Decision::Stop => {
                         // Quit and internal restarts must not overwrite the user's intent.
