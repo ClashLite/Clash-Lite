@@ -1909,6 +1909,20 @@ fn serve_with_geo(
                     );
                     continue;
                 }
+                Message::SubscriptionUserAgent(ua) => {
+                    match files.profiles.set_default_user_agent(ua) {
+                        Ok(()) => {
+                            view.library.default_user_agent =
+                                files.profiles.default_user_agent().map(str::to_owned);
+                            save_state(&path, &files, &mut view);
+                        }
+                        Err(msg) => {
+                            view.notice = Some(msg.into());
+                            view.notice_success = Some(false);
+                        }
+                    }
+                    publish(&view, pending.is_some(), &updater);
+                }
                 Message::Bypass(list) => {
                     if !net::bypass_is_valid(&list) {
                         view.network_error = Some(t().settings.network.bypass_invalid.into());
@@ -2472,6 +2486,8 @@ fn serve_with_geo(
                     view.library.cancelling = false;
                     files.profiles.record_failure(e);
                     view.library.cards = files.profiles.cards();
+                    view.library.default_user_agent =
+                        files.profiles.default_user_agent().map(str::to_owned);
                 }
                 #[cfg(target_os = "android")]
                 Message::Set(Change::SecureDns(_)) if files.dns.custom => {

@@ -27,7 +27,7 @@ mod storage;
 #[cfg(any(unix, all(test, windows)))]
 pub mod vault;
 
-pub use fetch::{FetchVia, Usage};
+pub use fetch::{DEFAULT_USER_AGENT, FetchVia, Usage};
 pub use quota::Quota;
 pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot, user_name};
 
@@ -194,6 +194,9 @@ pub struct Catalog {
     /// once it is (`purge_removed`), so a refused change leaves the card undoable.
     #[serde(default)]
     superseded: Vec<RemovedCard>,
+    /// Global default User-Agent for new imports and subscriptions without a per-card override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_user_agent: Option<String>,
     /// What the last `UpdateAll` / `UpdateMany` did to each profile. It rides with
     /// the catalog the batch produced so the service can report every item.
     #[serde(skip)]
@@ -841,8 +844,21 @@ impl Catalog {
             .find(|p| Some(p.id) == self.active)
             .is_some_and(|p| p.choices.record(request))
     }
+    /// Global default User-Agent used when a subscription has no override of its own.
+    pub fn default_user_agent(&self) -> Option<&str> {
+        self.default_user_agent.as_deref()
+    }
+
+    /// Updates the global default User-Agent. Blank input clears it back to `DEFAULT_USER_AGENT`.
+    pub fn set_default_user_agent(&mut self, ua: Option<String>) -> Result<()> {
+        self.default_user_agent = sanitize_user_agent(ua)?;
+        Ok(())
+    }
+
     // A background update may have started before the latest manual selection.
     pub fn merge_choices(&mut self, current: &Self) {
+        self.default_user_agent
+            .clone_from(&current.default_user_agent);
         let latest: std::collections::HashMap<_, _> =
             current.items.iter().map(|p| (p.id, &p.choices)).collect();
         for p in &mut self.items {
@@ -1420,7 +1436,10 @@ impl Catalog {
         let (original, raw, usage, title) = match &draft {
             Some((before, text)) => (before.as_deref(), text.clone(), None, None),
             None => {
-                let fetched = source.load(fetch_via, port, fetch_ua.as_deref(), fetch_timeout)?;
+                // Keep per-profile `fetch_ua` separate so newly imported cards stay `None`
+                // and continue inheriting changes to the global default User-Agent.
+                let effective_ua = fetch_ua.as_deref().or(self.default_user_agent.as_deref());
+                let fetched = source.load(fetch_via, port, effective_ua, fetch_timeout)?;
                 (None, fetched.body, fetched.usage, fetched.title)
             }
         };
@@ -2230,6 +2249,34 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
         assert!(catalog.cards()[0].active);
     }
     #[test]
+    fn global_default_user_agent_validates_persists_and_merges() {
+        let mut catalog = Catalog::default();
+        assert_eq!(catalog.default_user_agent(), None);
+
+        catalog
+            .set_default_user_agent(Some("  Custom-UA/2.0  ".into()))
+            .unwrap();
+        assert_eq!(catalog.default_user_agent(), Some("Custom-UA/2.0"));
+
+        let raw = serde_json::to_string(&catalog).unwrap();
+        let restored: Catalog = serde_json::from_str(&raw).unwrap();
+        assert_eq!(restored.default_user_agent(), Some("Custom-UA/2.0"));
+
+        let mut stale = Catalog::default();
+        stale.merge_choices(&catalog);
+        assert_eq!(stale.default_user_agent(), Some("Custom-UA/2.0"));
+
+        assert!(
+            catalog
+                .set_default_user_agent(Some("Bad\nUA".into()))
+                .is_err()
+        );
+        assert_eq!(catalog.default_user_agent(), Some("Custom-UA/2.0"));
+
+        catalog.set_default_user_agent(Some("   ".into())).unwrap();
+        assert_eq!(catalog.default_user_agent(), None);
+    }
+    #[test]
     fn source_identity_and_privacy() {
         let src = Source::Remote("HTTPS://EXAMPLE.org:443/feed?token=secret#abc".into())
             .normalize()
@@ -2707,6 +2754,7 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
         fs::write(&cached, yaml).unwrap();
         let link = "https://example.invalid/sub?private_token".to_owned();
         let original = Catalog {
+            default_user_agent: None,
             items: vec![
                 profile(1, "remote", Source::Remote(link.clone()), cached.clone()),
                 profile(2, "local", Source::Local(cached.clone()), cached.clone()),
@@ -3007,6 +3055,7 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
     #[test]
     fn reorder_moves_and_pins_profiles() {
         let mut catalog = Catalog {
+            default_user_agent: None,
             items: [1u64, 2, 3]
                 .into_iter()
                 .map(|id| Profile {
@@ -3613,6 +3662,7 @@ rules: ["MATCH,DIRECT"]
         let cached = dir.path().join("cached.yaml");
         fs::write(&cached, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
         let catalog = Catalog {
+            default_user_agent: None,
             items: vec![
                 batch_profile(
                     1,
@@ -3660,6 +3710,7 @@ rules: ["MATCH,DIRECT"]
         let cached = dir.path().join("cached.yaml");
         fs::write(&cached, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
         let catalog = Catalog {
+            default_user_agent: None,
             items: vec![
                 // Loopback port 1 refuses the connection at once; no network is used.
                 batch_profile(
@@ -3707,6 +3758,7 @@ rules: ["MATCH,DIRECT"]
         let cached = dir.path().join("cached.yaml");
         fs::write(&cached, "mode: rule\nrules: ['MATCH,DIRECT']\n").unwrap();
         let local_only = Catalog {
+            default_user_agent: None,
             items: vec![batch_profile(3, Source::Local(cached.clone()), &cached)],
             active: Some(3),
             superseded: Vec::new(),
