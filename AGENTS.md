@@ -30,14 +30,14 @@
 ### Android 验证与打包
 
 1. 修改前查 [测试记录](docs/ANDROID.md#验收记录)，用合成输入复现。修改后执行对应的 Rust、JVM 或脚本用例，落到同一编号。区分离线用例、构建和真机结果，只有验收通过才能打勾。
-2. 工作流或打包改动先跑 `python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact`。按[构建说明](docs/ANDROID.md#compose-构建与迁移包)准备 Android 依赖，运行 Gradle 的 `:app:testDebugUnitTest` 和 `:app:lintDebug`。跳过 prepareEngine 的结果仅用于静态检查和 JVM 测试。实际 APK 须另验内核、Geo、签名、对齐和摘要。
+2. 工作流或打包改动先跑 `python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_android scripts.test_android_compact scripts.test_android_release`。按[构建说明](docs/ANDROID.md#compose-构建与迁移包)准备 Android 依赖，运行 Gradle 的 `:app:testDebugUnitTest` 和 `:app:lintDebug`。跳过 prepareEngine 的结果仅用于静态检查和 JVM 测试。实际 APK 须另验内核、Geo、签名、对齐和摘要。
 3. ADB 先核对设备、包名和正在使用的 VPN。独立 Dev 使用 `app.clashlite.android`。未经授权不安装、清数据或接管流量。正式包 `app.clashlite` 覆盖升级需核对 0.1.2 证书、递增版本码、最低 API 与原数据，禁止用卸载绕过签名冲突。
-4. [Android checks](.github/workflows/android.yml) 仅在 android 分支推送、手动运行或被显式调用时执行。最低系统统一为 Android 9（API 28），以 [Gradle 配置](android/gradle.properties)为准。推送只检查。手动打包默认 ARM64，选择 all 才构建三种 ABI。CI 只读，不用正式密钥。用户要求跳过 CI 时在提交消息中使用 `[skip ci]`。0.1.x 旧更新器无法筛选最低系统版本。仅授权的 0.6.2 双仓迁移可按[发布核对表](docs/ANDROID.md#062-更新发布)显式允许 API 26 升至 28，并告知 Android 8 用户保留旧版。日常预检仍拦截抬高最低系统要求的包。正式包、标签、跨分支合并和发布均需单独授权。
+4. [Android checks](.github/workflows/android.yml) 支持独立手动运行和 `android` 分支推送检查。`Dev` 与 `main` 使用同一套[按改动检查](.github/workflows/ci.yml)。最低系统统一为 Android 9（API 28），以 [Gradle 配置](android/gradle.properties)为准。推送只检查。手动打包默认 ARM64，选择 all 才构建三种 ABI。CI 只读，不用正式密钥。用户要求跳过 CI 时在提交消息中使用 `[skip ci]`。0.1.x 旧更新器无法筛选最低系统版本。仅授权的 0.6.2 双仓迁移可按[发布核对表](docs/ANDROID.md#062-更新发布)显式允许 API 26 升至 28，并告知 Android 8 用户保留旧版。日常预检仍拦截抬高最低系统要求的包。正式包、标签、跨分支合并和发布均需单独授权。
 
 ## PR 自动检查
 
 - 禁止恢复或新增 PR 自动检查：任何 `.github/workflows/*.yml` 或 `*.yaml` 不得用 `pull_request`、`pull_request_target` 等 PR 事件触发检查、构建或发布，不得借单行、数组（流式序列）或多行块映射等 YAML 写法绕过此规则。[CI](.github/workflows/ci.yml) 统一接收 `main`、`Dev` 的 push，按改动只做检查。手动单包、组合与完整验收见[贡献指南](CONTRIBUTING.md#组合检查)。保留发布权限边界与本地门禁 `scripts/check.py`。
-- 禁止 Agent 在 PR 事件上或代 PR 自动调用检查工作流：不得为 PR 分支自动触发 Desktop checks，不得在创建或更新 PR 后以等待自动检查结果代替本地门禁，也不得调用 `github.event.pull_request` 等 PR 专属逻辑。
+- 禁止 Agent 在 PR 事件上或代 PR 自动调用检查工作流：不得为 PR 分支自动触发 CI 或各平台检查，不得在创建或更新 PR 后以等待自动检查结果代替本地门禁，也不得调用 `github.event.pull_request` 等 PR 专属逻辑。
 - 除非用户在当前任务中显式授权改变本规则，否则不得恢复、新增或绕过上述禁止；授权不推定到其他 PR、分支或工作流。
 
 ## 验证与交付

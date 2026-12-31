@@ -87,7 +87,7 @@ cargo dev
 
 - **逐条记录，不做大段汇总**：一次提交或一个大改版包含多个具体变更点时，应拆成多条独立条目，不要用「XX优化」「XX改版」把多件事揉成一整段。单条标题不超过 24 字（适配客户端更新弹窗标题解析），整行不超过 512 字（避免客户端截断），说明保持简明单点。
 - **新增独立条目优先，仅修订同一条时沿用原题**：同一模块下新增另一项修复或子功能时，直接新增一行独立条目。只有修正或覆盖同一条具体变更本身时，才在待发布区内直接修改或删除原行；若该条已经预发布，则沿用原题写出最新结果。撤销仅在本周期预发布过的条目时写 `- **撤销·原标题**：说明`，预发布会展示撤销，正式版会排除该项。移除上个正式版已有的功能应单独写明移除行为。不要手动改写已归档版本。
-- `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并对疑似多条合并的长汇总条目发出提醒；Desktop checks（仅 `main`/`Dev` push 与手动触发，见[发起 Pull Request](#4-发起-pull-request)）还会结合提交差异检查是否遗漏更新日志。
+- `python3 scripts/changelog.py check` 验证格式、重复标题、标题长度与单行上限，并提醒疑似合并多条变化的长条目。[CI](.github/workflows/ci.yml) 在 `main` 和 `Dev` 推送后结合提交差异检查是否遗漏更新日志。
 - `python3 scripts/changelog.py audit` 列出自上次归档版本以来的代码/资源提交并对照 `## Unreleased` 条目数，方便逐条核对是否遗漏。
 - `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化逐条写进待发布区。
 - 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
@@ -112,6 +112,8 @@ cargo dev
 | [macOS](.github/workflows/macos.yml) | ARM64 DMG | ARM64、Intel x64，DMG |
 | [Linux](.github/workflows/linux.yml) | x64 DEB | x64、ARM64，DEB、RPM、AppImage、TAR.GZ 或 ZIP |
 | [Android](.github/workflows/android.yml) | ARM64 Dev APK | arm64-v8a、armeabi-v7a、x86_64，R8 Dev 或 Debug |
+
+用 `python3 scripts/android_ci.py plan --mode build --abi arm64-v8a --variant dev` 查看 Android 配置，本地构建步骤见[编译和复测](docs/ANDROID.md#编译和复测)。
 
 用 `python3 scripts/desktop_ci.py plan --platform linux --arch arm64 --format deb` 查看将要构建的目标。把 `plan` 换成 `build`，在对应架构的本机生成安装包。默认输出到新目录 `verified/`，也可以通过 `--out` 指定空闲路径。选 `zip` 只保留便携包，选单种安装包只保留该格式。一次构建一组平台和架构，格式可选 `all`。
 
@@ -163,7 +165,7 @@ git diff --check
 
 ### 升级 Concord 内核
 
-1. 从 [Concord 上游发布页](https://github.com/concord-net/concord/releases) 核对版本、发行说明、校验值和许可证。更新 [scripts/concord.lock](scripts/concord.lock) 首行版本，再逐项核对 Windows、Linux、macOS 的 x86_64 和 aarch64 文件名及 SHA-256。资产名中的版本将 `+` 替换为 `.`。同步检查 [打包逻辑](scripts/package.py) 和 [构建校验](build.rs)。不要提交二进制或跳过校验。
+1. 从 [Concord 上游发布页](https://github.com/ClashLite/concord/releases) 核对版本、发行说明、校验值和许可证。更新 [scripts/concord.lock](scripts/concord.lock) 首行版本，再逐项核对 Windows、Linux、macOS 的 x86_64 和 aarch64 文件名及 SHA-256。资产名中的版本将 `+` 替换为 `.`。同步更新 [Android 版本与提交](scripts/concord-android.lock)，首行版本与桌面一致，第二行按 `commit <40 位提交 SHA>` 记录对应源码。运行 [Android checks](.github/workflows/android.yml) 的全架构检查与打包，核对 CLI、JNI、Geo 及目标 API。若上游入口变化，调整 [Android 临时副本](scripts/android_compact.py) 和回归用例。同步检查 [打包逻辑](scripts/package.py) 和 [构建校验](build.rs)。不要提交二进制或跳过校验。
 2. 将 `CLASHLITE_TEST_EXE` 设为本平台可信内核副本的绝对路径。先验证锁文件，再用临时订阅跑端口冲突、连接和 UDP/IPv6 回环测试。确认每条命令实际执行了对应测试。
 
    ```sh
