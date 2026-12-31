@@ -1,6 +1,9 @@
 # 更新日志
 
 ## Unreleased
+- **桌面·直开应用补齐分配器杂志限制**：macOS 打包 `Info.plist` 注入 `LSEnvironment` 的 `MallocMaxMagazines=2`，让直接启动的 `.app` 在初始化前生效；独立托盘进程启动时强制覆盖为 `1` 以避免继承退化（仅 macOS）。
+- **服务·三端 IPC 读循环复用行缓冲**：macOS 与 Windows/Linux 代理 IPC 服务端及客户端读循环改为复用 `String` 与 `read_line()`，并在大消息超过 64 KiB 后自动收缩至 16 KiB，消除逐条 JSON 消息反复分配带来的堆碎片（全平台）。
+- **核心·工作线程上限收紧至 2**：默认将 Concord（含 macOS 特权 TUN helper）的 `TOKIO_WORKER_THREADS` 上限由 4 收紧至 2，降低常驻线程栈与分配器缓存开销（全平台）。
 - **桌面·主进程独立分配区与三端堆回收**：macOS 桌面主进程复用 `ClashLiteRustZone` 隔离 Rust 与 AppKit/ObjC 堆页，UI helper 注入 `MallocMaxMagazines=2`；Linux glibc 补齐 `malloc_trim(0)`，Windows 补齐 `HeapCompact(GetProcessHeap(), 0)`，并新增 10 秒节流的运行期 `trim_memory_throttled()` 在切页释放大快照时按需归还空闲页（全平台）。
 - **服务·收紧 IPC 应答与客户端监听线程栈**：三端代理 IPC 单次应答转发与客户端读循环线程改为 `spawn_compact`（256–512 KiB 有界栈），减少常驻与并发线程栈开销（全平台）。
 - **界面·有界图像缓存与隐藏态清理**：国旗缓存改为 64 项有界 LRU，原生图标缓存上限由 128 收紧至 96 且跳过加载中槽位，共享 SVG 光栅缓存上限由 256 收紧至 128；NSH 与 CPUI 关窗隐藏时统一清空缓存并释放会话 UI 快照（全平台）。

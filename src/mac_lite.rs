@@ -116,16 +116,16 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if std::env::var_os("MallocMaxMagazines").is_none() {
-        if role == "agent" {
-            // Keep libmalloc to a single magazine in the low-concurrency tray agent
-            // so Apple Silicon 16 KiB pages are not fragmented across per-CPU caches.
-            command.env("MallocMaxMagazines", "1");
-        } else if role == "helper" {
-            // Cap the UI helper to two libmalloc magazines so heap bursts return
-            // pages faster without stalling concurrent UI/IPC threads.
-            command.env("MallocMaxMagazines", "2");
-        }
+    if role == "agent" {
+        // Keep libmalloc to a single magazine in the low-concurrency tray agent
+        // so Apple Silicon 16 KiB pages are not fragmented across per-CPU caches.
+        // Override any inherited `MallocMaxMagazines=2` from the app bundle's
+        // `LSEnvironment` so the agent stays on a single magazine.
+        command.env("MallocMaxMagazines", "1");
+    } else if role == "helper" && std::env::var_os("MallocMaxMagazines").is_none() {
+        // Cap the UI helper to two libmalloc magazines so heap bursts return
+        // pages faster without stalling concurrent UI/IPC threads.
+        command.env("MallocMaxMagazines", "2");
     }
     if let Some(page) = page
         && let Ok(value) = serde_json::to_value(page)
@@ -242,15 +242,25 @@ fn serve_connection(_dir: &Path, stream: UnixStream) {
         remove_connection(id);
     });
 
-    let reader = BufReader::new(stream);
-    for line in reader.lines().map_while(Result::ok) {
-        if line.trim().is_empty() {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let Ok(req) = serde_json::from_str::<ClientReq>(&line) else {
-            continue;
-        };
-        handle_client_message(req, &writer);
+        if let Ok(req) = serde_json::from_str::<ClientReq>(trimmed) {
+            handle_client_message(req, &writer);
+        }
+        if line.capacity() > 64 * 1024 {
+            line.clear();
+            line.shrink_to(16 * 1024);
+        }
     }
     remove_connection(id);
 }
@@ -773,12 +783,22 @@ pub fn connect(dir: &Path) -> Result<(), String> {
                 let writer = stream.try_clone().map_err(|error| error.to_string())?;
                 let _ = CLIENT.set(Mutex::new(writer));
                 crate::platform::spawn_compact("agent-ipc-client", 512 * 1024, move || {
-                    let reader = BufReader::new(stream);
-                    for line in reader.lines().map_while(Result::ok) {
-                        if line.trim().is_empty() {
-                            continue;
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
                         }
-                        handle_server_message(&line);
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            handle_server_message(trimmed);
+                        }
+                        if line.capacity() > 64 * 1024 {
+                            line.clear();
+                            line.shrink_to(16 * 1024);
+                        }
                     }
                     // The agent closed its side or exited: do not leave a zombie window.
                     crate::session::request_local_quit();

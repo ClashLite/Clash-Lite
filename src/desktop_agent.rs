@@ -442,14 +442,24 @@ fn serve_connection(stream: Box<dyn StreamIo>, expected_token: Option<String>) {
         remove_connection(id);
     });
 
-    for line in reader.lines().map_while(Result::ok) {
-        if line.trim().is_empty() {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let Ok(req) = serde_json::from_str::<ClientReq>(&line) else {
-            continue;
-        };
-        handle_client_message(req, &writer);
+        if let Ok(req) = serde_json::from_str::<ClientReq>(trimmed) {
+            handle_client_message(req, &writer);
+        }
+        if line.capacity() > 64 * 1024 {
+            line.clear();
+            line.shrink_to(16 * 1024);
+        }
     }
     remove_connection(id);
 }
@@ -966,12 +976,22 @@ pub fn connect(dir: &Path) -> Result<(), String> {
                 let writer = stream.try_clone_box().map_err(|error| error.to_string())?;
                 let _ = CLIENT.set(Mutex::new(writer));
                 crate::platform::spawn_compact("agent-ipc-client", 512 * 1024, move || {
-                    let reader = BufReader::new(stream);
-                    for line in reader.lines().map_while(Result::ok) {
-                        if line.trim().is_empty() {
-                            continue;
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
                         }
-                        handle_server_message(&line);
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            handle_server_message(trimmed);
+                        }
+                        if line.capacity() > 64 * 1024 {
+                            line.clear();
+                            line.shrink_to(16 * 1024);
+                        }
                     }
                     // The agent closed its side or exited: do not leave a
                     // zombie window process behind.
