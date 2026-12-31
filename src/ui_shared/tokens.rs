@@ -190,6 +190,10 @@ pub const NARROW_WINDOW: f32 = 860.0;
 pub const CONTENT_MAX_WIDTH: f32 = 1160.0;
 pub const SETTINGS_MAX_W: f32 = 750.0;
 
+/// Maximum logical size of the advanced DNS/TUN dialog.
+pub const NETWORK_DIALOG_WIDTH: f32 = 520.0;
+pub const NETWORK_DIALOG_HEIGHT: f32 = 596.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -27,6 +27,8 @@ struct FeatState {
     seq: u64,
     enhance: EnhanceState,
     network: NetworkState,
+    #[cfg(test)]
+    network_fixture: Option<Value>,
     nodes: NodesState,
     migration: MigrationState,
 }
@@ -141,12 +143,22 @@ pub const DIALOG_KINDS: [&str; 4] = [
 /// Opens the feature-editor overlay on `tab` (0 enhance, 1 network,
 /// 2 nodes, 3 migration) from wherever the entry row lives.
 pub fn open(app: &mut CpuiApp, tab: usize) {
-    with_state(|s| s.tab = tab.min(3));
+    with_state(|s| {
+        s.tab = tab.min(3);
+        s.network.iface_open = false;
+        s.network.iface_query.clear();
+    });
     app.drafts.open_dialog(DIALOG_KINDS[tab.min(3)]);
 }
 
 pub fn dialog_open(app: &CpuiApp) -> bool {
     DIALOG_KINDS.iter().any(|k| app.drafts.dialog_open(k))
+}
+
+/// Whether the network dialog's interface picker menu is currently open
+/// (the shell lets it consume the first Esc).
+pub(crate) fn interface_picker_open() -> bool {
+    with_state(|s| s.tab == 1 && s.network.iface_open)
 }
 
 /// Shell-level overlay (Wave 4): the Settings > Advanced tab keeps only
@@ -156,6 +168,11 @@ pub fn dialog_open(app: &CpuiApp) -> bool {
 pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let tab = std::cell::Cell::new(with_state(|s| s.tab));
+    // The advanced DNS/TUN editor owns its fixed tabs and footer.
+    if tab.get() == 1 {
+        network::render(ui, app, pal);
+        return;
+    }
     let mut close_clicked = false;
     let labels = [
         strings.studio.enhance_global,
@@ -195,7 +212,7 @@ pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         },
         |ui| match tab.get() {
             0 => enhance::render(ui, app, pal),
-            1 => network::render(ui, app, pal),
+            1 => {} // The network dialog is rendered at the overlay root on the next frame.
             2 => nodes::render(ui, app, pal),
             _ => migration::render(ui, app, pal),
         },
@@ -3133,12 +3150,21 @@ struct NetworkState {
     policy_focus: Option<usize>,
     migrate_text: String,
     seed_key: String,
+    seed_values: std::sync::Arc<Value>,
+    focus_path: String,
+    /// Advanced DNS/TUN dialog page: 0 DNS, 1 TUN.
+    page: usize,
+    /// Outbound-interface picker menu open + its search text.
+    iface_open: bool,
+    iface_query: String,
 }
 
 impl Default for NetworkState {
     fn default() -> Self {
         Self {
             seeded: false,
+            seed_values: std::sync::Arc::default(),
+            focus_path: String::new(),
             source_idx: 0,
             nameserver: "system".into(),
             fallback: String::new(),
@@ -3171,6 +3197,9 @@ impl Default for NetworkState {
             policy_focus: None,
             migrate_text: String::new(),
             seed_key: String::new(),
+            page: 1,
+            iface_open: false,
+            iface_query: String::new(),
         }
     }
 }
@@ -3552,12 +3581,17 @@ fn seed_network(st: &mut NetworkState, draft: &Value) {
     st.auto_route = get_bool(&tun, "auto_route");
     st.auto_detect = get_bool(&tun, "auto_detect_interface");
     st.strict_route = get_bool(&tun, "strict_route");
-    st.mtu = tun.get("mtu").map(Value::to_string).unwrap_or_default();
+    st.mtu = match &tun["mtu"] {
+        Value::String(value) => value.clone(),
+        Value::Null => String::new(),
+        value => value.to_string(),
+    };
     st.interface_text = get_str(&tun, "interface");
     st.ipv6_route = get_bool(&tun, "ipv6_route");
     st.device = get_str(&tun, "device");
     st.hijack = lines(&tun, "dns_hijack");
     st.exclude = lines(&tun, "route_exclude_address");
+    st.seed_values = std::sync::Arc::new(network_settings(st));
     st.seeded = true;
 }
 
@@ -3689,8 +3723,203 @@ fn net_preview_value(v: &Value) -> String {
 mod network {
     use super::*;
 
+    /// Fixed DNS/TUN underline tab: label plus a 2px bar
+    /// in accent when selected, edge-tone otherwise.
+    fn dialog_tab(ui: &mut Ui<'_>, pal: &Palette, label: &str, selected: bool) -> bool {
+        let mut clicked = false;
+        ui.container(Style::column().gap(6.0).px(6.0).items_center())
+            .children(|ui| {
+                ui.text(label.to_owned())
+                    .text_size(tokens::TEXT_BODY)
+                    .font_weight(if selected {
+                        crate::ui_cpui::theme::weight_semibold()
+                    } else {
+                        crate::ui_cpui::theme::weight_medium()
+                    })
+                    .text_color(if selected { pal.accent } else { pal.muted });
+                ui.container(
+                    Style::row()
+                        .w(Sizing::FILL)
+                        .h(2.0)
+                        .rounded(1.0)
+                        .bg(if selected { pal.accent } else { pal.edge }),
+                )
+                .children(|_| {});
+                clicked = c::overlay_click(ui, label, true);
+            });
+        clicked
+    }
+
+    /// Compact label + toggle pair for the TUN checks row.
+    fn compact_toggle(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool) {
+        ui.row().gap(8.0).items_center().children(|ui| {
+            ui.text(label.to_owned())
+                .text_size(tokens::TEXT_BODY)
+                .text_color(pal.ink);
+            c::toggle(ui, pal, label, on, true);
+        });
+    }
+
+    fn interface_picker(ui: &mut Ui<'_>, pal: &Palette, st: &mut NetworkState, ifaces: &[String]) {
+        let auto_label = net("interface_auto").to_owned();
+        let current = st.interface_text.trim().to_owned();
+        let is_auto_current = current.is_empty() || current == "auto";
+        let display = if is_auto_current {
+            auto_label.clone()
+        } else {
+            current.clone()
+        };
+        let mut anchor = None;
+        ui.container(
+            Style::row()
+                .w(Sizing::FILL)
+                .gap(12.0)
+                .items_center()
+                .justify_between(),
+        )
+        .children(|ui| {
+            ui.text(net("interface_label").to_owned())
+                .text_size(tokens::TEXT_BODY)
+                .text_color(pal.ink);
+
+            ui.container(
+                Style::row()
+                    .fill()
+                    .max_w(240.0)
+                    .h(34.0)
+                    .px(11.0)
+                    .gap(8.0)
+                    .items_center()
+                    .justify_between()
+                    .rounded(tokens::CONTROL_RADIUS)
+                    .bg(pal.control)
+                    .border(1.0, pal.edge),
+            )
+            .children(|ui| {
+                ui.container(Style::row().fill()).children(|ui| {
+                    ui.text(display.clone())
+                        .text_size(tokens::TEXT_BODY)
+                        .text_color(pal.ink)
+                        .truncate();
+                });
+                c::chevron_down(ui, pal);
+                anchor = Some(c::overlay_response(
+                    ui,
+                    net("interface_label"),
+                    true,
+                    Some(display.clone()),
+                ));
+            });
+        });
+        let Some(anchor) = anchor else {
+            return;
+        };
+        if anchor.clicked() {
+            st.iface_query.clear();
+        }
+        let mut picked = None;
+        st.iface_open = ui
+            .popover(&anchor)
+            .align(cpui::Align::End)
+            .w(274.)
+            .children(|ui| {
+                let submit = ui
+                    .text_input(&mut st.iface_query)
+                    .w(Sizing::FILL)
+                    .placeholder(net("interface_search"))
+                    .submitted();
+                let options = crate::ui_shared::network::interface_options(
+                    ifaces,
+                    &st.iface_query,
+                    &current,
+                    &auto_label,
+                );
+                if submit {
+                    picked = options.first().cloned();
+                }
+                ui.scroll().w(Sizing::FILL).max_h(163.0).children(|ui| {
+                    ui.column().w(Sizing::FILL).gap(2.0).children(|ui| {
+                        for name in &options {
+                            let is_auto = name == "auto";
+                            let is_current = *name == current || (is_auto && is_auto_current);
+                            let is_custom = !is_auto
+                                && !ifaces.iter().any(|known| known == name)
+                                && *name != current;
+                            let label = if is_auto {
+                                auto_label.clone()
+                            } else if is_custom {
+                                format!("{}: {name}", net("interface_custom"))
+                            } else {
+                                name.clone()
+                            };
+                            let mut row_clicked = false;
+                            let row = ui.container(
+                                Style::row()
+                                    .w(Sizing::FILL)
+                                    .min_h(31.0)
+                                    .px(9.0)
+                                    .py(6.0)
+                                    .gap(6.0)
+                                    .items_center()
+                                    .justify_between()
+                                    .rounded(6.0)
+                                    .bg(if is_current {
+                                        pal.selected_fill
+                                    } else {
+                                        pal.surface
+                                    }),
+                            );
+                            let row = if is_current {
+                                row
+                            } else {
+                                c::hover_fill_look(row, pal)
+                            };
+                            row.children(|ui| {
+                                ui.container(Style::column().fill()).children(|ui| {
+                                    ui.text(label.clone())
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .font_weight(if is_current {
+                                            crate::ui_cpui::theme::weight_semibold()
+                                        } else {
+                                            crate::ui_cpui::theme::weight_medium()
+                                        })
+                                        .text_color(if is_current { pal.accent } else { pal.ink });
+                                });
+                                if is_current {
+                                    ui.text("✓".to_owned())
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .text_color(pal.accent);
+                                }
+                                row_clicked =
+                                    c::overlay_response(ui, &label, true, Some(name.clone()))
+                                        .clicked();
+                            });
+                            if row_clicked {
+                                picked = Some(name.clone());
+                            }
+                        }
+                    });
+                });
+                c::muted_caption(ui, pal, net("interfaces_hint"));
+                if picked.is_some() {
+                    ui.close_popover();
+                }
+            })
+            .is_some();
+        if let Some(name) = picked {
+            st.auto_detect = name == "auto";
+            st.interface_text = name;
+            st.iface_open = false;
+            st.iface_query.clear();
+        }
+    }
+
     pub(super) fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         let strings = clashlite::i18n::t();
+        #[cfg(test)]
+        let snap = with_state(|s| s.network_fixture.clone())
+            .unwrap_or_else(clashlite::features::network::snapshot);
+        #[cfg(not(test))]
         let snap = clashlite::features::network::snapshot();
         let initialized = get_bool(&snap, "initialized");
         let profile_id = snap
@@ -3703,13 +3932,42 @@ mod network {
             .unwrap_or(0);
         let mut st = with_state(|s| s.network.clone());
         if !initialized {
-            c::card(ui, pal, |ui| {
-                c::section_header(ui, pal, net("title"), Some(net("init_missing")), |_| {});
-                ui.text(net("refresh_missing").to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.warn);
-            });
+            let mut close_clicked = false;
+            c::overlay_panel_sized(
+                ui,
+                pal,
+                tokens::NETWORK_DIALOG_WIDTH,
+                tokens::NETWORK_DIALOG_HEIGHT,
+                |ui| {
+                    ui.row()
+                        .w(Sizing::FILL)
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            c::card_title(ui, pal, strings.studio.network);
+                            ui.spacer();
+                            if c::close_button(ui, pal, strings.common.close) {
+                                close_clicked = true;
+                            }
+                        });
+                },
+                |ui| {
+                    c::card(ui, pal, |ui| {
+                        ui.text(net("init_missing").to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .font_weight(crate::ui_cpui::theme::weight_semibold())
+                            .text_color(pal.ink);
+                        ui.text(net("refresh_missing").to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.warn);
+                    });
+                },
+                |_| {},
+            );
             with_state(|s| s.network = st);
+            if close_clicked {
+                app.drafts.close_dialog();
+            }
             return;
         }
         // Reseed only when the backend identity (profile/source/revision)
@@ -3733,15 +3991,16 @@ mod network {
             "custom" => 2,
             _ => 0,
         };
-        let flush = |st: &NetworkState| {
-            send_feature(
-                "network",
-                "edit",
-                profile_id.clone(),
-                revision,
-                json!({"settings": network_settings(st)}),
-            );
-        };
+        let focus_path = get_str(&snap["view"], "focus_path");
+        if st.focus_path != focus_path {
+            if focus_path.starts_with("dns") || focus_path == "ipv6" {
+                st.page = 0;
+            } else if focus_path.starts_with("tun") {
+                st.page = 1;
+            }
+            st.focus_path = focus_path;
+            st.iface_open = false;
+        }
         let can = snap.get("can").cloned().unwrap_or(Value::Null);
         let dirty = get_bool(&snap, "is_dirty");
         let technical = snap
@@ -3749,791 +4008,898 @@ mod network {
             .and_then(|v| v.get("diagnostics_details"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        // ---- Overview card (NSH overview_card) ----
-        {
-            let applied = app.status.dns.custom
-                && app.status.dns.advanced.as_ref().is_some_and(|s| {
-                    clashlite::features::network::model_digest(s)
-                        == snap
-                            .get("preview")
-                            .and_then(|p| p.get("settings_digest"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                });
-            let (badge_label, badge_color) = if !get_bool(&snap, "valid") {
-                (net("status_invalid"), pal.danger)
-            } else if applied && !dirty {
-                (net("status_applied"), pal.mint)
-            } else if get_bool(&snap, "preview_valid") {
-                (net("preview_ready"), pal.accent)
-            } else if dirty {
-                (net("status_dirty"), pal.warn)
-            } else if get_bool(&snap, "has_saved") {
-                (net("status_saved"), pal.accent)
-            } else {
-                (net("status_not_applied"), pal.muted)
-            };
-            let source_desc = match source_str.as_str() {
-                "inherit" => net("source_desc_inherit"),
-                "custom" => net("source_desc_custom"),
-                _ => net("source_desc_recommended"),
-            };
-            let current_profile = active_card(app).map(|(id, _)| id);
-            let preview_digest = snap
-                .get("preview")
-                .map(|p| get_str(p, "digest"))
-                .unwrap_or_default();
-            c::card(ui, pal, |ui| {
-                c::section_header(ui, pal, net("title"), Some(net("subtitle")), |ui| {
-                    c::status_badge(ui, pal, badge_label, badge_color, true);
-                });
-                c::divider(ui, pal);
-                let source_labels = [
-                    net("source_recommended"),
-                    net("source_inherit"),
-                    net("source_custom"),
-                ];
-                let before_source = st.source_idx;
-                c::b4_row(ui, pal, net("source_label"), Some(source_desc), |ui| {
-                    if c::segmented_bar(
-                        ui,
-                        pal,
-                        net("source_label"),
-                        &mut st.source_idx,
-                        &source_labels,
-                    ) && st.source_idx != before_source
-                    {
-                        let source = ["recommended", "inherit", "custom"][st.source_idx.min(2)];
-                        send_feature(
-                            "network",
-                            "source",
-                            profile_id.clone(),
-                            revision,
-                            json!({"source": source}),
-                        );
-                    }
-                });
-                c::divider(ui, pal);
-                ui.row().gap(8.0).flex_wrap().items_center().children(|ui| {
-                    let can_save = get_bool(&can, "save");
-                    if if can_save {
-                        c::primary_action(ui, net("action_save"), true)
-                    } else {
-                        c::action(ui, net("action_save"), false)
-                    } {
-                        flush(&st);
-                        send_feature("network", "save", profile_id.clone(), revision, Value::Null);
-                    }
-                    let can_preview = get_bool(&can, "preview");
-                    let can_apply = get_bool(&can, "apply");
-                    let preview_primary = !can_save && can_preview && !can_apply;
-                    if if preview_primary {
-                        c::primary_action(ui, net("action_preview"), can_preview)
-                    } else {
-                        c::action(ui, net("action_preview"), can_preview)
-                    } {
-                        flush(&st);
-                        send_feature(
-                            "network",
-                            "preview",
-                            profile_id.clone(),
-                            revision,
-                            Value::Null,
-                        );
-                    }
-                    if if can_apply {
-                        c::primary_action(ui, net("action_apply"), true)
-                    } else {
-                        c::action(ui, net("action_apply"), false)
-                    } {
-                        send_feature(
-                            "network",
-                            "apply",
-                            profile_id.clone(),
-                            revision,
-                            json!({"digest": preview_digest}),
-                        );
-                    }
-                    if get_bool(&can, "cancel") && c::action(ui, net("action_cancel"), true) {
-                        send_feature(
-                            "network",
-                            "cancel",
-                            profile_id.clone(),
-                            revision,
-                            Value::Null,
-                        );
-                    }
-                    if get_bool(&can, "retry") && c::action(ui, net("action_retry"), true) {
-                        send_feature(
-                            "network",
-                            "retry",
-                            profile_id.clone(),
-                            revision,
-                            Value::Null,
-                        );
-                    }
-                    if get_bool(&can, "discard") && c::action(ui, net("action_discard"), true) {
-                        send_feature(
-                            "network",
-                            "discard",
-                            profile_id.clone(),
-                            revision,
-                            Value::Null,
-                        );
-                        st.seeded = false;
-                    }
-                    ui.spacer();
-                    if c::action(
-                        ui,
-                        strings.studio.load_current,
-                        current_profile.is_some() && !dirty,
-                    ) {
-                        send_feature(
-                            "network",
-                            "load_native",
-                            profile_id.clone(),
-                            revision,
-                            json!({"id": current_profile}),
-                        );
-                    }
-                    if c::action(ui, net("action_reset"), get_bool(&can, "reset")) {
-                        send_feature(
-                            "network",
-                            "reset_defaults",
-                            profile_id.clone(),
-                            revision,
-                            Value::Null,
-                        );
-                        st.seeded = false;
-                    }
-                });
-                if app.status.save_failed {
-                    ui.text(strings.service.save_failed)
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.warn);
-                }
-                let host = snap.get("host").cloned().unwrap_or(Value::Null);
-                let degraded = get_str(&host, "degraded");
-                if !degraded.is_empty() {
-                    ui.text(format!("{}: {degraded}", net("reason_iface_unavailable")))
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.danger);
-                }
-                if get_bool(&host, "pending_recovery") {
-                    ui.text(net("reason_host_recovery").to_owned())
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.warn);
-                }
-                if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
-                    let code = get_str(f, "code");
-                    let detail = if technical {
-                        format!(" ({code})")
-                    } else {
-                        String::new()
-                    };
-                    ui.text(format!(
-                        "{}: {}{detail} · {}",
-                        net("last_failure"),
-                        net_diagnostic_hint(&code),
-                        net("retry_hint")
-                    ))
-                    .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.danger);
-                }
-                for n in get_arr(&snap, "notices") {
-                    let code = n.as_str().unwrap_or_default();
-                    let detail = if technical {
-                        format!(" ({code})")
-                    } else {
-                        String::new()
-                    };
-                    ui.text(format!("{}{detail}", net_diagnostic_hint(code)))
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.warn);
-                }
-            });
-        }
-        // ---- Diagnostics card (second, NSH diagnostics_card) ----
-        {
-            let view = snap.get("view").cloned().unwrap_or(Value::Null);
-            let focus_path = get_str(&view, "focus_path");
-            let diags = get_arr(&snap, "diagnostics").to_vec();
-            if !diags.is_empty() || !focus_path.is_empty() {
-                c::card(ui, pal, |ui| {
-                    c::section_header(ui, pal, net("diagnostics_title"), None, |ui| {
-                        if !focus_path.is_empty() && c::compact(ui, net("clear_focus"), true) {
-                            send_feature(
-                                "network",
-                                "view",
-                                profile_id.clone(),
-                                revision,
-                                json!({"focus_path": ""}),
-                            );
+        // Footer state is captured before the panel call: the content
+        // closure owns the draft, the footer re-reads it from state.
+        let footer_view = snap.get("view").cloned().unwrap_or(Value::Null);
+        let footer_provenance_open = get_bool(&footer_view, "provenance_open");
+        let footer_migrate_open = get_bool(&footer_view, "migrate_open");
+        let footer_preview_digest = snap
+            .get("preview")
+            .map(|p| get_str(p, "digest"))
+            .unwrap_or_default();
+        let page_cell = std::cell::Cell::new(st.page.min(1));
+        let mut close_clicked = false;
+        c::overlay_panel_sized(
+            ui,
+            pal,
+            tokens::NETWORK_DIALOG_WIDTH,
+            tokens::NETWORK_DIALOG_HEIGHT,
+            |ui| {
+                ui.column().gap(8.0).children(|ui| {
+                    ui.row()
+                        .w(Sizing::FILL)
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            c::card_title(ui, pal, strings.studio.network);
+                            ui.spacer();
+                            if c::close_button(ui, pal, strings.common.close) {
+                                close_clicked = true;
+                            }
+                        });
+                    ui.row().gap(20.0).children(|ui| {
+                        if dialog_tab(ui, pal, net("tab_dns"), page_cell.get() == 0) {
+                            page_cell.set(0);
+                        }
+                        if dialog_tab(ui, pal, net("tab_tun"), page_cell.get() == 1) {
+                            page_cell.set(1);
                         }
                     });
-                    if !focus_path.is_empty() {
-                        let shown = if technical {
-                            format!("{} · {focus_path}", net_field_label(&focus_path))
-                        } else {
-                            net_field_label(&focus_path).to_owned()
-                        };
-                        ui.text(format!("{}: {shown}", net("focus_is")))
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
-                    }
-                    if c::compact(
-                        ui,
-                        if technical {
-                            net("diagnostics_details_close")
-                        } else {
-                            net("diagnostics_details_open")
-                        },
-                        true,
-                    ) {
-                        send_feature(
-                            "network",
-                            "view",
-                            profile_id.clone(),
-                            revision,
-                            json!({"diagnostics_details": !technical}),
-                        );
-                    }
-                    for d in &diags {
-                        let severity = get_str(d, "severity");
-                        let color = if severity == "blocking" || severity == "error" {
-                            pal.danger
-                        } else {
-                            pal.warn
-                        };
-                        let path = get_str(d, "path");
-                        let code = get_str(d, "code");
-                        let hint_text = net_diagnostic_hint(&code);
-                        let title = if path.is_empty() {
-                            hint_text.to_owned()
-                        } else {
-                            format!("{hint_text} · {}", net_field_label(&path))
-                        };
-                        c::card_tinted(ui, pal, pal.surface_alt, color, |ui| {
-                            ui.row().gap(12.0).items_center().children(|ui| {
-                                ui.column().gap(4.0).children(|ui| {
-                                    ui.text(title.clone())
-                                        .text_size(tokens::TEXT_SMALL)
-                                        .font_weight(crate::ui_cpui::theme::weight_medium())
-                                        .text_color(color);
-                                    if technical {
-                                        c::muted_caption(
-                                            ui,
-                                            pal,
-                                            &format!("{code} · {path} · {}", get_str(d, "message")),
-                                        );
-                                    }
-                                });
-                                ui.spacer();
-                                if !path.is_empty() && c::compact(ui, net("locate"), true) {
+                    c::divider(ui, pal);
+                });
+            },
+            |ui| {
+                if st.page != page_cell.get() {
+                    st.page = page_cell.get();
+                    st.iface_open = false;
+                    st.iface_query.clear();
+                }
+                // ---- Diagnostics card (second, NSH diagnostics_card) ----
+                {
+                    let view = snap.get("view").cloned().unwrap_or(Value::Null);
+                    let focus_path = get_str(&view, "focus_path");
+                    let diags = get_arr(&snap, "diagnostics").to_vec();
+                    if !diags.is_empty() || !focus_path.is_empty() {
+                        c::card(ui, pal, |ui| {
+                            c::section_header(ui, pal, net("diagnostics_title"), None, |ui| {
+                                if !focus_path.is_empty()
+                                    && c::compact(ui, net("clear_focus"), true)
+                                {
                                     send_feature(
                                         "network",
                                         "view",
                                         profile_id.clone(),
                                         revision,
-                                        json!({"focus_path": path}),
+                                        json!({"focus_path": ""}),
                                     );
                                 }
                             });
+                            if !focus_path.is_empty() {
+                                let shown = if technical {
+                                    format!("{} · {focus_path}", net_field_label(&focus_path))
+                                } else {
+                                    net_field_label(&focus_path).to_owned()
+                                };
+                                ui.text(format!("{}: {shown}", net("focus_is")))
+                                    .text_size(tokens::TEXT_CAPTION)
+                                    .text_color(pal.warn);
+                            }
+                            if c::compact(
+                                ui,
+                                if technical {
+                                    net("diagnostics_details_close")
+                                } else {
+                                    net("diagnostics_details_open")
+                                },
+                                true,
+                            ) {
+                                send_feature(
+                                    "network",
+                                    "view",
+                                    profile_id.clone(),
+                                    revision,
+                                    json!({"diagnostics_details": !technical}),
+                                );
+                            }
+                            for d in &diags {
+                                let severity = get_str(d, "severity");
+                                let color = if severity == "blocking" || severity == "error" {
+                                    pal.danger
+                                } else {
+                                    pal.warn
+                                };
+                                let path = get_str(d, "path");
+                                let code = get_str(d, "code");
+                                let hint_text = net_diagnostic_hint(&code);
+                                let title = if path.is_empty() {
+                                    hint_text.to_owned()
+                                } else {
+                                    format!("{hint_text} · {}", net_field_label(&path))
+                                };
+                                c::card_tinted(ui, pal, pal.surface_alt, color, |ui| {
+                                    ui.row().gap(12.0).items_center().children(|ui| {
+                                        ui.column().gap(4.0).children(|ui| {
+                                            ui.text(title.clone())
+                                                .text_size(tokens::TEXT_SMALL)
+                                                .font_weight(crate::ui_cpui::theme::weight_medium())
+                                                .text_color(color);
+                                            if technical {
+                                                c::muted_caption(
+                                                    ui,
+                                                    pal,
+                                                    &format!(
+                                                        "{code} · {path} · {}",
+                                                        get_str(d, "message")
+                                                    ),
+                                                );
+                                            }
+                                        });
+                                        ui.spacer();
+                                        if !path.is_empty() && c::compact(ui, net("locate"), true) {
+                                            send_feature(
+                                                "network",
+                                                "view",
+                                                profile_id.clone(),
+                                                revision,
+                                                json!({"focus_path": path}),
+                                            );
+                                        }
+                                    });
+                                });
+                            }
                         });
                     }
-                });
-            }
-        }
-        // ---- Diff card (NSH diff_section) ----
-        {
-            let blocks: Vec<(&str, Value)> = [
-                (
-                    "diff_saved_title",
-                    snap.get("diff_saved").cloned().unwrap_or(Value::Null),
-                ),
-                (
-                    "diff_preview_title",
-                    snap.get("diff_preview").cloned().unwrap_or(Value::Null),
-                ),
-                (
-                    "diff_applied_title",
-                    snap.get("diff_applied").cloned().unwrap_or(Value::Null),
-                ),
-            ]
-            .into_iter()
-            .filter(|(_, v)| v.as_array().is_some_and(|a| !a.is_empty()))
-            .collect();
-            if !blocks.is_empty() {
-                c::card(ui, pal, |ui| {
-                    c::section_header(ui, pal, net("diff_title"), None, |_| {});
-                    for (label_key, entries) in &blocks {
-                        ui.text(net(label_key).to_owned())
-                            .text_size(tokens::TEXT_SMALL)
-                            .font_weight(crate::ui_cpui::theme::weight_medium())
-                            .text_color(pal.muted);
-                        for e in entries.as_array().cloned().unwrap_or_default().iter() {
-                            c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
-                                ui.text(get_str(e, "path"))
+                }
+                // ---- Diff card (NSH diff_section) ----
+                {
+                    let blocks: Vec<(&str, Value)> = [
+                        (
+                            "diff_saved_title",
+                            snap.get("diff_saved").cloned().unwrap_or(Value::Null),
+                        ),
+                        (
+                            "diff_preview_title",
+                            snap.get("diff_preview").cloned().unwrap_or(Value::Null),
+                        ),
+                        (
+                            "diff_applied_title",
+                            snap.get("diff_applied").cloned().unwrap_or(Value::Null),
+                        ),
+                    ]
+                    .into_iter()
+                    .filter(|(_, v)| v.as_array().is_some_and(|a| !a.is_empty()))
+                    .collect();
+                    if !blocks.is_empty() {
+                        c::card(ui, pal, |ui| {
+                            c::section_header(ui, pal, net("diff_title"), None, |_| {});
+                            for (label_key, entries) in &blocks {
+                                ui.text(net(label_key).to_owned())
                                     .text_size(tokens::TEXT_SMALL)
                                     .font_weight(crate::ui_cpui::theme::weight_medium())
-                                    .text_color(pal.ink);
-                                let before = e.get("before").cloned().unwrap_or(Value::Null);
-                                let after = e.get("after").cloned().unwrap_or(Value::Null);
-                                c::muted_caption(
-                                    ui,
-                                    pal,
-                                    &format!("{}: {}", net("before"), net_preview_value(&before)),
-                                );
-                                ui.text(format!("{}: {}", net("after"), net_preview_value(&after)))
-                                    .text_size(tokens::TEXT_CAPTION)
-                                    .text_color(pal.accent);
-                            });
-                        }
-                    }
-                });
-            }
-        }
-        // ---- DNS card ----
-        c::card(ui, pal, |ui| {
-            c::section_header(ui, pal, net("dns_title"), Some(net("dns_hint")), |_| {});
-            let modes = [
-                net("mode_inherit"),
-                net("mode_redir_host"),
-                net("mode_fake_ip"),
-            ];
-            let unsupported = !clashlite::dns::FAKE_IP_SUPPORTED;
-            let before_mode = st.enhanced_idx;
-            c::b4_row(
-                ui,
-                pal,
-                net("dns_enhanced"),
-                if unsupported {
-                    Some(net("fake_ip_unsupported"))
-                } else {
-                    None
-                },
-                |ui| {
-                    c::segmented_bar(ui, pal, net("dns_enhanced"), &mut st.enhanced_idx, &modes);
-                },
-            );
-            if unsupported && st.enhanced_idx == 2 {
-                st.enhanced_idx = before_mode.min(1);
-            }
-            c::divider(ui, pal);
-            c::switch_tile(
-                ui,
-                pal,
-                net("dns_respect_rules"),
-                "",
-                &mut st.respect_rules,
-                true,
-            );
-            c::divider(ui, pal);
-            c::switch_tile(ui, pal, net("dns_ipv6"), "", &mut st.ipv6, true);
-            c::divider(ui, pal);
-            c::b4_row(ui, pal, net("dns_fake_ip_range"), None, |ui| {
-                ui.container(Style::column().w(220.0)).children(|ui| {
-                    c::field(ui, pal, &mut st.fake_range, "198.18.0.1/16", false);
-                });
-            });
-            for (label_key, value, _rows) in [
-                ("dns_nameserver", &mut st.nameserver, 2),
-                ("dns_fallback", &mut st.fallback, 2),
-                ("dns_default", &mut st.default_ns, 2),
-                ("dns_proxy", &mut st.proxy_ns, 2),
-                ("dns_direct", &mut st.direct_ns, 2),
-                ("dns_fake_ip_filter", &mut st.fake_filter, 2),
-            ] {
-                c::divider(ui, pal);
-                field_label(ui, pal, net(label_key));
-                hint(ui, pal, net("list_hint"));
-                c::multiline_field(ui, pal, value, net("list_hint"), 2, false);
-            }
-        });
-        // ---- Fallback filter card ----
-        c::card(ui, pal, |ui| {
-            c::section_header(ui, pal, net("dns_fallback_filter"), None, |_| {});
-            c::switch_tile(ui, pal, net("fb_geoip"), "", &mut st.fb_geoip, true);
-            c::divider(ui, pal);
-            c::b4_row(ui, pal, net("fb_code"), None, |ui| {
-                ui.container(Style::column().w(140.0)).children(|ui| {
-                    c::field(ui, pal, &mut st.fb_code, "CN", false);
-                });
-            });
-            c::divider(ui, pal);
-            field_label(ui, pal, net("fb_ipcidr"));
-            hint(ui, pal, net("list_hint"));
-            c::multiline_field(ui, pal, &mut st.fb_ipcidr, net("list_hint"), 2, false);
-            c::divider(ui, pal);
-            field_label(ui, pal, net("fb_domain"));
-            hint(ui, pal, net("list_hint"));
-            c::multiline_field(ui, pal, &mut st.fb_domain, net("list_hint"), 2, false);
-        });
-        // ---- Policy card ----
-        c::card(ui, pal, |ui| {
-            c::section_header(
-                ui,
-                pal,
-                net("policy_title"),
-                Some(net("policy_hint")),
-                |ui| {
-                    if c::action(ui, net("policy_add"), true) {
-                        st.policy.push((String::new(), String::new()));
-                        st.policy_focus = Some(st.policy.len() - 1);
-                    }
-                },
-            );
-            let backend_focus = snap
-                .get("view")
-                .and_then(|v| v.get("focus_path"))
-                .and_then(Value::as_str)
-                .and_then(net_policy_index_from_path);
-            let q = st.policy_search.trim().to_lowercase();
-            let ids: Vec<usize> = st
-                .policy
-                .iter()
-                .enumerate()
-                .filter(|(i, (pattern, servers))| {
-                    st.policy_focus == Some(*i)
-                        || backend_focus == Some(*i)
-                        || q.is_empty()
-                        || pattern.to_lowercase().contains(&q)
-                        || servers.to_lowercase().contains(&q)
-                })
-                .map(|(i, _)| i)
-                .collect();
-            if !st.policy.is_empty() || !st.policy_search.is_empty() {
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    ui.container(Style::column().fill()).children(|ui| {
-                        c::search_field(ui, pal, &mut st.policy_search, net("policy_search_hint"));
-                    });
-                    if !st.policy_search.is_empty()
-                        && c::compact(ui, net("policy_clear_search"), true)
-                    {
-                        st.policy_search.clear();
-                    }
-                    c::muted_caption(
-                        ui,
-                        pal,
-                        &fmt(
-                            feature_locales::NETWORK,
-                            "policy_count",
-                            &[
-                                ("shown", &ids.len().to_string()),
-                                ("total", &st.policy.len().to_string()),
-                            ],
-                        ),
-                    );
-                });
-            }
-            if st.policy.is_empty() {
-                ui.text(net("policy_empty").to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            } else if ids.is_empty() {
-                ui.text(net("policy_no_matches").to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            }
-            let mut remove_idx: Option<usize> = None;
-            let mut move_idx: Option<(usize, i32)> = None;
-            for &i in &ids {
-                let focused = st.policy_focus == Some(i) || backend_focus == Some(i);
-                let total = st.policy.len();
-                let (pattern, servers) = &mut st.policy[i];
-                c::card_tinted(
-                    ui,
-                    pal,
-                    pal.surface_alt,
-                    if focused { pal.accent } else { pal.edge },
-                    |ui| {
-                        ui.row().gap(8.0).items_center().children(|ui| {
-                            ui.text(format!("#{i} · {pattern}", i = i + 1))
-                                .text_size(tokens::TEXT_SMALL)
-                                .font_weight(crate::ui_cpui::theme::weight_semibold())
-                                .text_color(if focused { pal.accent } else { pal.ink });
-                            ui.spacer();
-                            if c::compact(ui, net("policy_up"), i > 0) {
-                                move_idx = Some((i, -1));
-                            }
-                            if c::compact(ui, net("policy_down"), i + 1 < total) {
-                                move_idx = Some((i, 1));
-                            }
-                            if c::danger_action(ui, net("policy_remove"), true) {
-                                remove_idx = Some(i);
-                            }
-                        });
-                        field_label(ui, pal, net("policy_pattern"));
-                        c::field(ui, pal, pattern, net("policy_pattern_placeholder"), false);
-                        field_label(ui, pal, net("policy_servers"));
-                        hint(ui, pal, net("list_hint"));
-                        c::multiline_field(ui, pal, servers, net("list_hint"), 2, false);
-                    },
-                );
-            }
-            if let Some(i) = remove_idx
-                && i < st.policy.len()
-            {
-                st.policy.remove(i);
-                st.policy_focus = None;
-            }
-            if let Some((i, d)) = move_idx {
-                let j = (i as i32 + d).clamp(0, st.policy.len().saturating_sub(1) as i32) as usize;
-                if i != j && i < st.policy.len() && j < st.policy.len() {
-                    st.policy.swap(i, j);
-                    st.policy_focus = Some(j);
-                }
-            }
-        });
-        // ---- TUN card ----
-        c::card(ui, pal, |ui| {
-            c::section_header(ui, pal, net("tun_title"), Some(net("tun_hint")), |_| {});
-            let stacks = [net("stack_system"), net("stack_gvisor"), net("stack_mixed")];
-            c::b4_row(ui, pal, net("tun_stack"), None, |ui| {
-                c::segmented_bar(ui, pal, net("tun_stack"), &mut st.stack_idx, &stacks);
-            });
-            c::divider(ui, pal);
-            c::switch_tile(ui, pal, net("tun_auto_route"), "", &mut st.auto_route, true);
-            c::divider(ui, pal);
-            if c::switch_tile(
-                ui,
-                pal,
-                net("tun_auto_detect"),
-                "",
-                &mut st.auto_detect,
-                true,
-            ) && st.auto_detect
-            {
-                st.interface_text = "auto".into();
-            }
-            c::divider(ui, pal);
-            c::switch_tile(
-                ui,
-                pal,
-                net("tun_strict_route"),
-                "",
-                &mut st.strict_route,
-                true,
-            );
-            c::divider(ui, pal);
-            c::switch_tile(ui, pal, net("tun_ipv6_route"), "", &mut st.ipv6_route, true);
-            c::divider(ui, pal);
-            c::b4_row(ui, pal, net("tun_mtu"), None, |ui| {
-                ui.container(Style::column().w(160.0)).children(|ui| {
-                    c::field(ui, pal, &mut st.mtu, "1500", false);
-                });
-            });
-            c::divider(ui, pal);
-            c::b4_row(ui, pal, net("tun_device"), None, |ui| {
-                ui.container(Style::column().w(220.0)).children(|ui| {
-                    c::field(ui, pal, &mut st.device, net("tun_scalar_hint"), false);
-                });
-            });
-            c::divider(ui, pal);
-            c::b4_row(ui, pal, net("tun_interface"), None, |ui| {
-                ui.container(Style::column().w(220.0)).children(|ui| {
-                    c::field(
-                        ui,
-                        pal,
-                        &mut st.interface_text,
-                        net("tun_scalar_hint"),
-                        false,
-                    );
-                });
-            });
-            let ifaces: Vec<String> = snap
-                .get("platform")
-                .and_then(|p| p.get("known_interfaces"))
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !ifaces.is_empty() {
-                c::divider(ui, pal);
-                let mut labels: Vec<String> = vec!["auto".to_owned()];
-                for name in &ifaces {
-                    if !name.is_empty() {
-                        labels.push(name.clone());
-                    }
-                }
-                let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                let mut sel = labels
-                    .iter()
-                    .position(|l| *l == st.interface_text)
-                    .unwrap_or(0);
-                let before = sel;
-                c::b4_row(
-                    ui,
-                    pal,
-                    net("interfaces_title"),
-                    Some(net("interfaces_hint")),
-                    |ui| {
-                        if c::segmented_bar(ui, pal, net("interfaces_title"), &mut sel, &label_refs)
-                            && sel != before
-                        {
-                            if sel == 0 {
-                                st.interface_text = "auto".into();
-                                st.auto_detect = true;
-                            } else {
-                                st.interface_text = labels[sel].clone();
-                                st.auto_detect = false;
-                            }
-                        }
-                    },
-                );
-            }
-            c::divider(ui, pal);
-            field_label(ui, pal, net("tun_dns_hijack"));
-            hint(ui, pal, net("list_hint"));
-            c::multiline_field(ui, pal, &mut st.hijack, net("list_hint"), 2, false);
-            c::divider(ui, pal);
-            field_label(ui, pal, net("tun_route_exclude"));
-            hint(ui, pal, net("list_hint"));
-            c::multiline_field(ui, pal, &mut st.exclude, net("list_hint"), 2, false);
-        });
-        // ---- Tools row + provenance/migrate folds ----
-        let view = snap.get("view").cloned().unwrap_or(Value::Null);
-        let provenance_open = get_bool(&view, "provenance_open");
-        let migrate_open = get_bool(&view, "migrate_open");
-        ui.row().gap(8.0).flex_wrap().items_center().children(|ui| {
-            if c::compact(
-                ui,
-                if provenance_open {
-                    net("provenance_close")
-                } else {
-                    net("provenance_open")
-                },
-                true,
-            ) {
-                send_feature(
-                    "network",
-                    "view",
-                    profile_id.clone(),
-                    revision,
-                    json!({"provenance_open": !provenance_open}),
-                );
-            }
-            if c::compact(
-                ui,
-                if migrate_open {
-                    net("migrate_close")
-                } else {
-                    net("migrate_open")
-                },
-                true,
-            ) {
-                send_feature(
-                    "network",
-                    "view",
-                    profile_id.clone(),
-                    revision,
-                    json!({"migrate_open": !migrate_open}),
-                );
-            }
-        });
-        if provenance_open {
-            let details = get_bool(&view, "provenance_details");
-            c::card(ui, pal, |ui| {
-                c::section_header(
-                    ui,
-                    pal,
-                    net("provenance_title"),
-                    Some(net("provenance_hint")),
-                    |_| {},
-                );
-                if c::compact(
-                    ui,
-                    if details {
-                        net("provenance_details_close")
-                    } else {
-                        net("provenance_details_open")
-                    },
-                    true,
-                ) {
-                    send_feature(
-                        "network",
-                        "view",
-                        profile_id.clone(),
-                        revision,
-                        json!({"provenance_details": !details}),
-                    );
-                }
-                if let Some(fields) = snap.get("provenance").and_then(Value::as_object) {
-                    for (path, source) in fields {
-                        c::divider(ui, pal);
-                        let source_code = source.as_str().unwrap_or("");
-                        let label = match source_code {
-                            "explicit" => net("provenance_explicit"),
-                            "inherited" => net("provenance_inherited"),
-                            "recommended" => net("provenance_recommended"),
-                            "custom" => net("provenance_custom"),
-                            "unset" => net("provenance_unset"),
-                            _ => net("reason_unknown"),
-                        };
-                        ui.row()
-                            .gap(12.0)
-                            .items_center()
-                            .justify_between()
-                            .children(|ui| {
-                                ui.column().gap(4.0).children(|ui| {
-                                    ui.text(net_field_label(path).to_owned())
-                                        .text_size(tokens::TEXT_SMALL)
-                                        .text_color(pal.ink);
-                                    if details {
+                                    .text_color(pal.muted);
+                                for e in entries.as_array().cloned().unwrap_or_default().iter() {
+                                    c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
+                                        ui.text(get_str(e, "path"))
+                                            .text_size(tokens::TEXT_SMALL)
+                                            .font_weight(crate::ui_cpui::theme::weight_medium())
+                                            .text_color(pal.ink);
+                                        let before =
+                                            e.get("before").cloned().unwrap_or(Value::Null);
+                                        let after = e.get("after").cloned().unwrap_or(Value::Null);
                                         c::muted_caption(
                                             ui,
                                             pal,
-                                            &format!("{path} · {source_code}"),
+                                            &format!(
+                                                "{}: {}",
+                                                net("before"),
+                                                net_preview_value(&before)
+                                            ),
                                         );
-                                    }
-                                });
-                                ui.text(label.to_owned())
-                                    .text_size(tokens::TEXT_CAPTION)
-                                    .text_color(if source_code == "explicit" {
-                                        pal.accent
-                                    } else {
-                                        pal.muted
+                                        ui.text(format!(
+                                            "{}: {}",
+                                            net("after"),
+                                            net_preview_value(&after)
+                                        ))
+                                        .text_size(tokens::TEXT_CAPTION)
+                                        .text_color(pal.accent);
                                     });
-                            });
+                                }
+                            }
+                        });
                     }
                 }
-            });
-        }
-        if migrate_open {
-            c::card(ui, pal, |ui| {
-                c::section_header(
-                    ui,
-                    pal,
-                    net("migrate_title"),
-                    Some(net("migrate_hint")),
-                    |_| {},
-                );
-                c::multiline_field(
-                    ui,
-                    pal,
-                    &mut st.migrate_text,
-                    net("migrate_placeholder"),
-                    4,
-                    false,
-                );
-                ui.row().gap(8.0).children(|ui| {
-                    if c::action(ui, net("migrate_button"), true) {
-                        send_feature(
-                            "network",
-                            "migrate",
-                            profile_id.clone(),
-                            revision,
-                            json!({"yaml": st.migrate_text}),
+                if st.page == 0 {
+                    // ---- DNS card ----
+                    c::card(ui, pal, |ui| {
+                        c::section_header(ui, pal, net("dns_title"), Some(net("dns_hint")), |_| {});
+                        let modes = [
+                            net("mode_inherit"),
+                            net("mode_redir_host"),
+                            net("mode_fake_ip"),
+                        ];
+                        let unsupported = !clashlite::dns::FAKE_IP_SUPPORTED;
+                        let before_mode = st.enhanced_idx;
+                        c::b4_row(
+                            ui,
+                            pal,
+                            net("dns_enhanced"),
+                            if unsupported {
+                                Some(net("fake_ip_unsupported"))
+                            } else {
+                                None
+                            },
+                            |ui| {
+                                c::segmented_bar(
+                                    ui,
+                                    pal,
+                                    net("dns_enhanced"),
+                                    &mut st.enhanced_idx,
+                                    &modes,
+                                );
+                            },
                         );
-                    }
+                        if unsupported && st.enhanced_idx == 2 {
+                            st.enhanced_idx = before_mode.min(1);
+                        }
+                        c::divider(ui, pal);
+                        c::switch_tile(
+                            ui,
+                            pal,
+                            net("dns_respect_rules"),
+                            "",
+                            &mut st.respect_rules,
+                            true,
+                        );
+                        c::divider(ui, pal);
+                        c::switch_tile(ui, pal, net("dns_ipv6"), "", &mut st.ipv6, true);
+                        c::divider(ui, pal);
+                        c::b4_row(ui, pal, net("dns_fake_ip_range"), None, |ui| {
+                            ui.container(Style::column().w(220.0)).children(|ui| {
+                                c::field(ui, pal, &mut st.fake_range, "198.18.0.1/16", false);
+                            });
+                        });
+                        for (label_key, value, _rows) in [
+                            ("dns_nameserver", &mut st.nameserver, 2),
+                            ("dns_fallback", &mut st.fallback, 2),
+                            ("dns_default", &mut st.default_ns, 2),
+                            ("dns_proxy", &mut st.proxy_ns, 2),
+                            ("dns_direct", &mut st.direct_ns, 2),
+                            ("dns_fake_ip_filter", &mut st.fake_filter, 2),
+                        ] {
+                            c::divider(ui, pal);
+                            field_label(ui, pal, net(label_key));
+                            hint(ui, pal, net("list_hint"));
+                            c::multiline_field(ui, pal, value, net("list_hint"), 2, false);
+                        }
+                    });
+                    // ---- Fallback filter card ----
+                    c::card(ui, pal, |ui| {
+                        c::section_header(ui, pal, net("dns_fallback_filter"), None, |_| {});
+                        c::switch_tile(ui, pal, net("fb_geoip"), "", &mut st.fb_geoip, true);
+                        c::divider(ui, pal);
+                        c::b4_row(ui, pal, net("fb_code"), None, |ui| {
+                            ui.container(Style::column().w(140.0)).children(|ui| {
+                                c::field(ui, pal, &mut st.fb_code, "CN", false);
+                            });
+                        });
+                        c::divider(ui, pal);
+                        field_label(ui, pal, net("fb_ipcidr"));
+                        hint(ui, pal, net("list_hint"));
+                        c::multiline_field(ui, pal, &mut st.fb_ipcidr, net("list_hint"), 2, false);
+                        c::divider(ui, pal);
+                        field_label(ui, pal, net("fb_domain"));
+                        hint(ui, pal, net("list_hint"));
+                        c::multiline_field(ui, pal, &mut st.fb_domain, net("list_hint"), 2, false);
+                    });
+                    // ---- Policy card ----
+                    c::card(ui, pal, |ui| {
+                        c::section_header(
+                            ui,
+                            pal,
+                            net("policy_title"),
+                            Some(net("policy_hint")),
+                            |ui| {
+                                if c::action(ui, net("policy_add"), true) {
+                                    st.policy.push((String::new(), String::new()));
+                                    st.policy_focus = Some(st.policy.len() - 1);
+                                }
+                            },
+                        );
+                        let backend_focus = snap
+                            .get("view")
+                            .and_then(|v| v.get("focus_path"))
+                            .and_then(Value::as_str)
+                            .and_then(net_policy_index_from_path);
+                        let q = st.policy_search.trim().to_lowercase();
+                        let ids: Vec<usize> = st
+                            .policy
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, (pattern, servers))| {
+                                st.policy_focus == Some(*i)
+                                    || backend_focus == Some(*i)
+                                    || q.is_empty()
+                                    || pattern.to_lowercase().contains(&q)
+                                    || servers.to_lowercase().contains(&q)
+                            })
+                            .map(|(i, _)| i)
+                            .collect();
+                        if !st.policy.is_empty() || !st.policy_search.is_empty() {
+                            ui.row().gap(8.0).items_center().children(|ui| {
+                                ui.container(Style::column().fill()).children(|ui| {
+                                    c::search_field(
+                                        ui,
+                                        pal,
+                                        &mut st.policy_search,
+                                        net("policy_search_hint"),
+                                    );
+                                });
+                                if !st.policy_search.is_empty()
+                                    && c::compact(ui, net("policy_clear_search"), true)
+                                {
+                                    st.policy_search.clear();
+                                }
+                                c::muted_caption(
+                                    ui,
+                                    pal,
+                                    &fmt(
+                                        feature_locales::NETWORK,
+                                        "policy_count",
+                                        &[
+                                            ("shown", &ids.len().to_string()),
+                                            ("total", &st.policy.len().to_string()),
+                                        ],
+                                    ),
+                                );
+                            });
+                        }
+                        if st.policy.is_empty() {
+                            ui.text(net("policy_empty").to_owned())
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.muted);
+                        } else if ids.is_empty() {
+                            ui.text(net("policy_no_matches").to_owned())
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.muted);
+                        }
+                        let mut remove_idx: Option<usize> = None;
+                        let mut move_idx: Option<(usize, i32)> = None;
+                        for &i in &ids {
+                            let focused = st.policy_focus == Some(i) || backend_focus == Some(i);
+                            let total = st.policy.len();
+                            let (pattern, servers) = &mut st.policy[i];
+                            c::card_tinted(
+                                ui,
+                                pal,
+                                pal.surface_alt,
+                                if focused { pal.accent } else { pal.edge },
+                                |ui| {
+                                    ui.row().gap(8.0).items_center().children(|ui| {
+                                        ui.text(format!("#{i} · {pattern}", i = i + 1))
+                                            .text_size(tokens::TEXT_SMALL)
+                                            .font_weight(crate::ui_cpui::theme::weight_semibold())
+                                            .text_color(if focused { pal.accent } else { pal.ink });
+                                        ui.spacer();
+                                        if c::compact(ui, net("policy_up"), i > 0) {
+                                            move_idx = Some((i, -1));
+                                        }
+                                        if c::compact(ui, net("policy_down"), i + 1 < total) {
+                                            move_idx = Some((i, 1));
+                                        }
+                                        if c::danger_action(ui, net("policy_remove"), true) {
+                                            remove_idx = Some(i);
+                                        }
+                                    });
+                                    field_label(ui, pal, net("policy_pattern"));
+                                    c::field(
+                                        ui,
+                                        pal,
+                                        pattern,
+                                        net("policy_pattern_placeholder"),
+                                        false,
+                                    );
+                                    field_label(ui, pal, net("policy_servers"));
+                                    hint(ui, pal, net("list_hint"));
+                                    c::multiline_field(
+                                        ui,
+                                        pal,
+                                        servers,
+                                        net("list_hint"),
+                                        2,
+                                        false,
+                                    );
+                                },
+                            );
+                        }
+                        if let Some(i) = remove_idx
+                            && i < st.policy.len()
+                        {
+                            st.policy.remove(i);
+                            st.policy_focus = None;
+                        }
+                        if let Some((i, d)) = move_idx {
+                            let j = (i as i32 + d)
+                                .clamp(0, st.policy.len().saturating_sub(1) as i32)
+                                as usize;
+                            if i != j && i < st.policy.len() && j < st.policy.len() {
+                                st.policy.swap(i, j);
+                                st.policy_focus = Some(j);
+                            }
+                        }
+                    });
+                }
+                if st.page == 1 {
+                    // ---- TUN card (compact: stack, device+MTU pair, one interface
+                    // picker, compact route checks, hijack + excluded routes) ----
+                    ui.column().w(Sizing::FILL).gap(10.).children(|ui| {
+                        let stacks = [net("stack_system"), net("stack_gvisor"), net("stack_mixed")];
+                        c::b4_row(ui, pal, net("tun_stack"), None, |ui| {
+                            c::segmented_bar(ui, pal, net("tun_stack"), &mut st.stack_idx, &stacks);
+                        });
+                        c::divider(ui, pal);
+                        // Device name + MTU share one row.
+                        ui.row()
+                            .w(Sizing::FILL)
+                            .gap(16.0)
+                            .items_center()
+                            .children(|ui| {
+                                ui.container(Style::column().fill().gap(4.0))
+                                    .children(|ui| {
+                                        ui.text(net("tun_device").to_owned())
+                                            .text_size(tokens::TEXT_BODY)
+                                            .text_color(pal.ink);
+                                        c::field(
+                                            ui,
+                                            pal,
+                                            &mut st.device,
+                                            net("tun_scalar_hint"),
+                                            false,
+                                        );
+                                    });
+                                ui.container(Style::column().fill().gap(4.0))
+                                    .children(|ui| {
+                                        ui.text(net("tun_mtu").to_owned())
+                                            .text_size(tokens::TEXT_BODY)
+                                            .text_color(pal.ink);
+                                        c::field(ui, pal, &mut st.mtu, "1500", false);
+                                    });
+                            });
+                        c::divider(ui, pal);
+                        let ifaces: Vec<String> = snap
+                            .get("platform")
+                            .and_then(|p| p.get("known_interfaces"))
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        interface_picker(ui, pal, &mut st, &ifaces);
+                        c::divider(ui, pal);
+                        // Route checks stay compact on one wrapping row; automatic
+                        // detection is expressed by the picker above (`auto`).
+                        ui.row()
+                            .gap(12.0)
+                            .flex_wrap()
+                            .items_center()
+                            .children(|ui| {
+                                compact_toggle(ui, pal, net("tun_auto_route"), &mut st.auto_route);
+                                compact_toggle(
+                                    ui,
+                                    pal,
+                                    net("tun_strict_route"),
+                                    &mut st.strict_route,
+                                );
+                                compact_toggle(ui, pal, net("tun_ipv6_route"), &mut st.ipv6_route);
+                            });
+                        c::divider(ui, pal);
+                        ui.row()
+                            .w(Sizing::FILL)
+                            .justify_between()
+                            .items_center()
+                            .children(|ui| {
+                                field_label(ui, pal, net("tun_dns_hijack"));
+                                hint(ui, pal, net("list_hint"));
+                            });
+                        c::multiline_field(ui, pal, &mut st.hijack, net("list_hint"), 2, false);
+                        c::divider(ui, pal);
+                        ui.row()
+                            .w(Sizing::FILL)
+                            .justify_between()
+                            .items_center()
+                            .children(|ui| {
+                                field_label(ui, pal, net("tun_route_exclude"));
+                                hint(ui, pal, net("list_hint"));
+                            });
+                        c::multiline_field(ui, pal, &mut st.exclude, net("list_hint"), 2, false);
+                        hint(ui, pal, net("tun_hint"));
+                    });
+                }
+                // ---- Overview card (NSH overview_card) ----
+                {
+                    let applied = app.status.dns.custom
+                        && app.status.dns.advanced.as_ref().is_some_and(|s| {
+                            clashlite::features::network::model_digest(s)
+                                == snap
+                                    .get("preview")
+                                    .and_then(|p| p.get("settings_digest"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                        });
+                    let (badge_label, badge_color) = if !get_bool(&snap, "valid") {
+                        (net("status_invalid"), pal.danger)
+                    } else if applied && !dirty {
+                        (net("status_applied"), pal.mint)
+                    } else if get_bool(&snap, "preview_valid") {
+                        (net("preview_ready"), pal.accent)
+                    } else if dirty {
+                        (net("status_dirty"), pal.warn)
+                    } else if get_bool(&snap, "has_saved") {
+                        (net("status_saved"), pal.accent)
+                    } else {
+                        (net("status_not_applied"), pal.muted)
+                    };
+                    let source_desc = match source_str.as_str() {
+                        "inherit" => net("source_desc_inherit"),
+                        "custom" => net("source_desc_custom"),
+                        _ => net("source_desc_recommended"),
+                    };
+                    let current_profile = active_card(app).map(|(id, _)| id);
+                    c::card(ui, pal, |ui| {
+                        c::section_header(ui, pal, net("title"), Some(net("subtitle")), |ui| {
+                            c::status_badge(ui, pal, badge_label, badge_color, true);
+                        });
+                        c::divider(ui, pal);
+                        let source_labels = [
+                            net("source_recommended"),
+                            net("source_inherit"),
+                            net("source_custom"),
+                        ];
+                        let before_source = st.source_idx;
+                        c::b4_row(ui, pal, net("source_label"), Some(source_desc), |ui| {
+                            if c::segmented_bar(
+                                ui,
+                                pal,
+                                net("source_label"),
+                                &mut st.source_idx,
+                                &source_labels,
+                            ) && st.source_idx != before_source
+                            {
+                                let source =
+                                    ["recommended", "inherit", "custom"][st.source_idx.min(2)];
+                                send_feature(
+                                    "network",
+                                    "source",
+                                    profile_id.clone(),
+                                    revision,
+                                    json!({"source": source}),
+                                );
+                            }
+                        });
+                        c::divider(ui, pal);
+                        ui.row().gap(8.0).flex_wrap().items_center().children(|ui| {
+                            if get_bool(&can, "cancel") && c::action(ui, net("action_cancel"), true)
+                            {
+                                send_feature(
+                                    "network",
+                                    "cancel",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                            }
+                            if get_bool(&can, "retry") && c::action(ui, net("action_retry"), true) {
+                                send_feature(
+                                    "network",
+                                    "retry",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                            }
+                            if get_bool(&can, "discard")
+                                && c::action(ui, net("action_discard"), true)
+                            {
+                                send_feature(
+                                    "network",
+                                    "discard",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                                st.seeded = false;
+                            }
+                            ui.spacer();
+                            if c::action(
+                                ui,
+                                strings.studio.load_current,
+                                current_profile.is_some() && !dirty,
+                            ) {
+                                send_feature(
+                                    "network",
+                                    "load_native",
+                                    profile_id.clone(),
+                                    revision,
+                                    json!({"id": current_profile}),
+                                );
+                            }
+                            if c::action(ui, net("action_reset"), get_bool(&can, "reset")) {
+                                send_feature(
+                                    "network",
+                                    "reset_defaults",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                                st.seeded = false;
+                            }
+                        });
+                        if app.status.save_failed {
+                            ui.text(strings.service.save_failed)
+                                .text_size(tokens::TEXT_CAPTION)
+                                .text_color(pal.warn);
+                        }
+                        let host = snap.get("host").cloned().unwrap_or(Value::Null);
+                        let degraded = get_str(&host, "degraded");
+                        if !degraded.is_empty() {
+                            ui.text(format!("{}: {degraded}", net("reason_iface_unavailable")))
+                                .text_size(tokens::TEXT_CAPTION)
+                                .text_color(pal.danger);
+                        }
+                        if get_bool(&host, "pending_recovery") {
+                            ui.text(net("reason_host_recovery").to_owned())
+                                .text_size(tokens::TEXT_CAPTION)
+                                .text_color(pal.warn);
+                        }
+                        if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
+                            let code = get_str(f, "code");
+                            let detail = if technical {
+                                format!(" ({code})")
+                            } else {
+                                String::new()
+                            };
+                            ui.text(format!(
+                                "{}: {}{detail} · {}",
+                                net("last_failure"),
+                                net_diagnostic_hint(&code),
+                                net("retry_hint")
+                            ))
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.danger);
+                        }
+                        for n in get_arr(&snap, "notices") {
+                            let code = n.as_str().unwrap_or_default();
+                            let detail = if technical {
+                                format!(" ({code})")
+                            } else {
+                                String::new()
+                            };
+                            ui.text(format!("{}{detail}", net_diagnostic_hint(code)))
+                                .text_size(tokens::TEXT_CAPTION)
+                                .text_color(pal.warn);
+                        }
+                    });
+                }
+                // ---- Provenance / YAML import folds (toggles live in the pinned
+                // footer; the sections themselves stay in the scrolling body) ----
+                let view = snap.get("view").cloned().unwrap_or(Value::Null);
+                let provenance_open = get_bool(&view, "provenance_open");
+                let migrate_open = get_bool(&view, "migrate_open");
+                if provenance_open {
+                    let details = get_bool(&view, "provenance_details");
+                    c::card(ui, pal, |ui| {
+                        c::section_header(
+                            ui,
+                            pal,
+                            net("provenance_title"),
+                            Some(net("provenance_hint")),
+                            |_| {},
+                        );
+                        if c::compact(
+                            ui,
+                            if details {
+                                net("provenance_details_close")
+                            } else {
+                                net("provenance_details_open")
+                            },
+                            true,
+                        ) {
+                            send_feature(
+                                "network",
+                                "view",
+                                profile_id.clone(),
+                                revision,
+                                json!({"provenance_details": !details}),
+                            );
+                        }
+                        if let Some(fields) = snap.get("provenance").and_then(Value::as_object) {
+                            for (path, source) in fields {
+                                c::divider(ui, pal);
+                                let source_code = source.as_str().unwrap_or("");
+                                let label = match source_code {
+                                    "explicit" => net("provenance_explicit"),
+                                    "inherited" => net("provenance_inherited"),
+                                    "recommended" => net("provenance_recommended"),
+                                    "custom" => net("provenance_custom"),
+                                    "unset" => net("provenance_unset"),
+                                    _ => net("reason_unknown"),
+                                };
+                                ui.row()
+                                    .gap(12.0)
+                                    .items_center()
+                                    .justify_between()
+                                    .children(|ui| {
+                                        ui.column().gap(4.0).children(|ui| {
+                                            ui.text(net_field_label(path).to_owned())
+                                                .text_size(tokens::TEXT_SMALL)
+                                                .text_color(pal.ink);
+                                            if details {
+                                                c::muted_caption(
+                                                    ui,
+                                                    pal,
+                                                    &format!("{path} · {source_code}"),
+                                                );
+                                            }
+                                        });
+                                        ui.text(label.to_owned())
+                                            .text_size(tokens::TEXT_CAPTION)
+                                            .text_color(if source_code == "explicit" {
+                                                pal.accent
+                                            } else {
+                                                pal.muted
+                                            });
+                                    });
+                            }
+                        }
+                    });
+                }
+                if migrate_open {
+                    c::card(ui, pal, |ui| {
+                        c::section_header(
+                            ui,
+                            pal,
+                            net("migrate_title"),
+                            Some(net("migrate_hint")),
+                            |_| {},
+                        );
+                        c::multiline_field(
+                            ui,
+                            pal,
+                            &mut st.migrate_text,
+                            net("migrate_placeholder"),
+                            4,
+                            false,
+                        );
+                        ui.row().gap(8.0).children(|ui| {
+                            if c::action(ui, net("migrate_button"), true) {
+                                send_feature(
+                                    "network",
+                                    "migrate",
+                                    profile_id.clone(),
+                                    revision,
+                                    json!({"yaml": st.migrate_text}),
+                                );
+                            }
+                        });
+                    });
+                }
+                with_state(|s| s.network = st);
+            },
+            |ui| {
+                // Compare the normalized controls, then submit only the fields the
+                // user edited. Hidden DNS/TUN fields and inherited values stay intact.
+                let mut patch = Vec::new();
+                with_state(|s| {
+                    crate::ui_shared::network::diff_leaves(
+                        &s.network.seed_values,
+                        &network_settings(&s.network),
+                        &mut Vec::new(),
+                        &mut patch,
+                    )
                 });
-            });
+                let footer_can_save = !patch.is_empty() || get_bool(&can, "save");
+                let footer_can_preview = patch.is_empty() && get_bool(&can, "preview");
+                let footer_can_apply = patch.is_empty() && get_bool(&can, "apply");
+                let footer_preview_primary =
+                    !footer_can_save && footer_can_preview && !footer_can_apply;
+                ui.row()
+                    .w(Sizing::FILL)
+                    .gap(8.0)
+                    .flex_wrap()
+                    .items_center()
+                    .children(|ui| {
+                        if c::compact(
+                            ui,
+                            if footer_provenance_open {
+                                net("provenance_close")
+                            } else {
+                                net("provenance_open")
+                            },
+                            true,
+                        ) {
+                            send_feature(
+                                "network",
+                                "view",
+                                profile_id.clone(),
+                                revision,
+                                json!({"provenance_open": !footer_provenance_open}),
+                            );
+                        }
+                        if c::compact(
+                            ui,
+                            if footer_migrate_open {
+                                net("migrate_close")
+                            } else {
+                                net("migrate_open")
+                            },
+                            true,
+                        ) {
+                            send_feature(
+                                "network",
+                                "view",
+                                profile_id.clone(),
+                                revision,
+                                json!({"migrate_open": !footer_migrate_open}),
+                            );
+                        }
+                        ui.spacer();
+                        if if footer_can_save {
+                            c::primary_action(ui, net("action_save"), true)
+                        } else {
+                            c::action(ui, net("action_save"), false)
+                        } {
+                            if !patch.is_empty() {
+                                send_feature(
+                                    "network",
+                                    "edit",
+                                    profile_id.clone(),
+                                    revision,
+                                    json!({"patch":patch}),
+                                );
+                            }
+                            send_feature(
+                                "network",
+                                "save",
+                                profile_id.clone(),
+                                revision,
+                                Value::Null,
+                            );
+                        }
+                        if if footer_preview_primary {
+                            c::primary_action(ui, net("action_preview"), footer_can_preview)
+                        } else {
+                            c::action(ui, net("action_preview"), footer_can_preview)
+                        } {
+                            send_feature(
+                                "network",
+                                "preview",
+                                profile_id.clone(),
+                                revision,
+                                Value::Null,
+                            );
+                        }
+                        if if footer_can_apply {
+                            c::primary_action(ui, net("action_apply"), true)
+                        } else {
+                            c::action(ui, net("action_apply"), false)
+                        } {
+                            send_feature(
+                                "network",
+                                "apply",
+                                profile_id.clone(),
+                                revision,
+                                json!({"digest": footer_preview_digest}),
+                            );
+                        }
+                    });
+            },
+        );
+        if close_clicked {
+            with_state(|s| s.network.iface_open = false);
+            app.drafts.close_dialog();
         }
-        with_state(|s| s.network = st);
     }
 }
 
@@ -8166,23 +8532,84 @@ mod tests {
         );
     }
 
+    fn network_dialog(width: u32) -> Harness<CpuiApp> {
+        let mut h = harness();
+        with_state(|s| {
+            s.network_fixture = Some(json!({
+                "initialized": true, "draft": recommended_settings(),
+                "platform":{"known_interfaces":(0..64).map(|i|format!("utun{i}")).collect::<Vec<_>>()},
+                "valid": true, "can": {"save":true}
+            }))
+        });
+        open(&mut h.app, 1);
+        h.resize(width as f32, 762);
+        h.frame();
+        h
+    }
+
+    #[test]
+    fn network_interface_edit_preserves_inherited_dns_and_ipv6() {
+        let mut draft = recommended_settings();
+        draft["ipv6"] = Value::Null;
+        let mut st = NetworkState::default();
+        seed_network(&mut st, &draft);
+        st.interface_text = "utun1".into();
+        st.auto_detect = false;
+        let mut patch = Vec::new();
+        crate::ui_shared::network::diff_leaves(
+            &st.seed_values,
+            &network_settings(&st),
+            &mut Vec::new(),
+            &mut patch,
+        );
+        assert_eq!(patch.len(), 2);
+        assert!(patch.iter().all(|p| p["path"][0] == "tun"));
+    }
+
     #[test]
     fn network_tab_renders_dns_and_tun_sections() {
-        let mut h = harness();
-        open_tab(&mut h, clashlite::i18n::t().studio.network);
-        assert!(h.find(Role::Label, net("title")).is_some());
-        // Uninitialized snapshots replace the whole panel with the init card
-        // (NSH panel()); initialized ones render the overview action row.
-        assert!(
-            h.find(Role::Label, net("init_missing")).is_some()
-                || h.find(Role::Button, net("action_save")).is_some(),
-            "expected init card or overview actions"
-        );
-        if h.find(Role::Button, net("action_save")).is_some() {
-            assert!(h.find(Role::Label, net("tun_title")).is_some());
-            assert!(h.find(Role::Label, net("dns_nameserver")).is_some());
-            assert!(h.find(Role::Label, net("tun_mtu")).is_some());
-            assert!(h.find(Role::Label, net("tun_route_exclude")).is_some());
+        let mut h = network_dialog(860);
+        assert!(h.find(Role::Label, net("tun_mtu")).is_some());
+        assert!(h.find(Role::Label, net("tun_route_exclude")).is_some());
+        assert!(h.find(Role::Label, net("dns_nameserver")).is_none());
+        h.click(Role::Button, net("interface_label"));
+        h.frame();
+        h.click(Role::Button, "utun1");
+        h.frame();
+        h.click(Role::Button, net("tab_dns"));
+        h.frame();
+        assert!(h.find(Role::Label, net("dns_nameserver")).is_some());
+        assert!(h.find(Role::Label, net("tun_mtu")).is_none());
+        assert!(h.find(Role::Button, net("provenance_open")).is_some());
+        h.click(Role::Button, net("tab_tun"));
+        h.frame();
+        let settings = with_state(|s| network_settings(&s.network));
+        assert_eq!(settings["tun"]["interface"], "utun1");
+        assert_eq!(settings["tun"]["auto_detect_interface"], false);
+    }
+
+    #[test]
+    fn network_interface_picker_esc_closes_menu_before_dialog() {
+        for width in [860, 390] {
+            let mut h = network_dialog(width);
+            let trigger = h.find(Role::Button, net("interface_label")).unwrap().rect();
+            let margin = ((width as f32 - tokens::NETWORK_DIALOG_WIDTH) / 2.).max(16.);
+            assert!(trigger.x >= margin && trigger.x + trigger.w <= width as f32 - margin);
+            let before = h.find(Role::Label, net("tun_dns_hijack")).unwrap().rect();
+            h.click(Role::Button, net("interface_label"));
+            h.frame();
+            assert!(interface_picker_open());
+            assert_eq!(
+                before,
+                h.find(Role::Label, net("tun_dns_hijack")).unwrap().rect()
+            );
+            h.key(cpui::Key::Escape);
+            h.frame();
+            assert!(!interface_picker_open());
+            assert!(h.app.drafts.dialog_open("feature-network"));
+            h.key(cpui::Key::Escape);
+            h.frame();
+            assert!(!h.app.drafts.dialog_open("feature-network"));
         }
     }
 

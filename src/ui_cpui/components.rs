@@ -1310,6 +1310,56 @@ pub fn overlay_panel_with_header(
         });
 }
 
+/// Fixed-size centered modal for the advanced DNS/TUN dialog: the panel
+/// takes the smaller of the requested max size and the window minus a
+/// small margin on every side (520×596 on roomy windows, NSH
+/// `NETWORK_DIALOG_WIDTH`/`HEIGHT`), the header and footer stay pinned,
+/// and only the body scrolls.
+pub fn overlay_panel_sized(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    max_w: f32,
+    max_h: f32,
+    header: impl FnOnce(&mut Ui<'_>),
+    content: impl FnOnce(&mut Ui<'_>),
+    footer: impl FnOnce(&mut Ui<'_>),
+) {
+    let (ww, wh) = ui.window_size();
+    let panel_w = max_w.min((ww - 32.0).max(200.0));
+    let panel_h = max_h.min((wh - 40.0).max(200.0));
+    ui.overlay(Place::Fill)
+        .w(Sizing::FILL)
+        .h(Sizing::FILL)
+        .bg(Color::hex(0x000000).alpha(0.47))
+        .items_center()
+        .justify_center()
+        .p(16.0)
+        .children(|ui| {
+            ui.container(
+                Style::column()
+                    .w(panel_w)
+                    .h(panel_h)
+                    .max_h(panel_h)
+                    .p(20.0)
+                    .gap(12.0)
+                    .rounded(tokens::CARD_RADIUS)
+                    .bg(pal.surface)
+                    .border(1.0, pal.edge)
+                    .overflow_hidden(),
+            )
+            .children(|ui| {
+                header(ui);
+                ui.scroll().w(Sizing::FILL).fill().children(|ui| {
+                    ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
+                        content(ui);
+                    });
+                });
+                divider(ui, pal);
+                footer(ui);
+            });
+        });
+}
+
 pub fn modal_shell(
     ui: &mut Ui<'_>,
     pal: &Palette,

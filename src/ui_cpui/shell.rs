@@ -44,8 +44,11 @@ fn app_icon_bitmap() -> &'static Bitmap {
 }
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
-    // Esc closes the top modal dialog before any widget claims the key.
-    if app.drafts.dialog.is_some() && ui.take_key(Key::Escape) {
+    // The anchored menu consumes Escape before the dialog.
+    if app.drafts.dialog.is_some()
+        && !pages::features::interface_picker_open()
+        && ui.take_key(Key::Escape)
+    {
         app.drafts.close_dialog();
     }
     let (width, _height) = ui.window_size();
