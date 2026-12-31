@@ -19,6 +19,7 @@ use clashlite::service::{Message, Phase, Status};
 use cpui::{
     Color, CursorIcon, FillRule, LineCap, Path, Rect, Response, Sizing, StrokeStyle, Style, Ui,
 };
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -151,6 +152,59 @@ fn filtered_members<'a>(
         });
     }
     members
+}
+
+/// Synthetic all-nodes group (no snapshot slot), in node-map key order.
+fn synthetic_all_group(snapshot: &Snapshot, all_name: &str, all_kind: &str) -> Group {
+    Group {
+        name: all_name.to_owned(),
+        kind: all_kind.to_owned(),
+        members: snapshot.nodes.keys().cloned().collect(),
+        ..Default::default()
+    }
+}
+
+/// Global-mode board group: the GLOBAL group when present, else the first
+/// group, else the synthetic all-nodes group. Real groups stay borrowed from
+/// the snapshot (like NSH `GroupSource::Indexed`); only the synthetic
+/// fallback is owned, so no member list is deep-copied.
+fn global_group<'a>(
+    snapshot: &'a Snapshot,
+    all_name: &str,
+    all_kind: &str,
+) -> Option<Cow<'a, Group>> {
+    snapshot
+        .groups
+        .iter()
+        .find(|g| g.name == clashlite::proxy::GLOBAL)
+        .map(Cow::Borrowed)
+        .or_else(|| snapshot.groups.first().map(Cow::Borrowed))
+        .or_else(|| {
+            (!snapshot.nodes.is_empty())
+                .then(|| Cow::Owned(synthetic_all_group(snapshot, all_name, all_kind)))
+        })
+}
+
+/// Rule-mode groups in snapshot order (`shown(Rule)`), borrowed from the
+/// snapshot; the synthetic all-nodes group is appended only when no group is
+/// shown but nodes exist.
+fn visible_groups<'a>(
+    snapshot: &'a Snapshot,
+    all_name: &str,
+    all_kind: &str,
+) -> Vec<Cow<'a, Group>> {
+    let mut sources: Vec<Cow<'a, Group>> = snapshot
+        .groups
+        .iter()
+        .filter(|g| g.shown(ProxyMode::Rule))
+        .map(Cow::Borrowed)
+        .collect();
+    if sources.is_empty() && !snapshot.nodes.is_empty() {
+        sources.push(Cow::Owned(synthetic_all_group(
+            snapshot, all_name, all_kind,
+        )));
+    }
+    sources
 }
 
 fn effective_delay(g: &Group, groups: &[Group], nodes: &BTreeMap<String, Node>) -> Option<u64> {
@@ -677,27 +731,12 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         });
     }
 
-    let synthetic_all = |snapshot: &Arc<Snapshot>| Group {
-        name: strings.groups.all_nodes.to_owned(),
-        kind: strings.groups.all_kind.to_owned(),
-        members: snapshot.nodes.keys().cloned().collect(),
-        ..Default::default()
-    };
-
     if mode == ProxyMode::Global {
-        let global = snapshot
-            .groups
-            .iter()
-            .position(|g| g.name == clashlite::proxy::GLOBAL)
-            .map(|idx| snapshot.groups[idx].clone())
-            .filter(|_| {
-                snapshot
-                    .groups
-                    .iter()
-                    .any(|g| g.name == clashlite::proxy::GLOBAL)
-            })
-            .or_else(|| snapshot.groups.first().cloned())
-            .or_else(|| (!snapshot.nodes.is_empty()).then(|| synthetic_all(&snapshot)));
+        let global = global_group(
+            &snapshot,
+            &strings.groups.all_nodes,
+            &strings.groups.all_kind,
+        );
         match global {
             Some(group) => group_board(ui, app, pal, &group, &snapshot, &s, running),
             None => {
@@ -715,16 +754,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         return;
     }
 
-    // Rule mode: keycap row + board for the selected group.
-    let mut sources: Vec<Group> = snapshot
-        .groups
-        .iter()
-        .filter(|g| g.shown(ProxyMode::Rule))
-        .cloned()
-        .collect();
-    if sources.is_empty() && !snapshot.nodes.is_empty() {
-        sources.push(synthetic_all(&snapshot));
-    }
+    // Rule mode: keycap row + board for the selected group. Groups borrow
+    // the snapshot; only a synthetic all-nodes fallback is owned.
+    let sources = visible_groups(
+        &snapshot,
+        &strings.groups.all_nodes,
+        &strings.groups.all_kind,
+    );
     if sources.is_empty() {
         c::card(ui, pal, |ui| {
             ui.text(strings.groups.none.to_owned())
@@ -739,7 +775,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     }
     let picked = app.drafts.selected_group.clone();
     let active_idx = sources.iter().position(|g| g.name == picked).unwrap_or(0);
-    let active = sources[active_idx].clone();
 
     let fixed_caps = sources.len() > 5;
     let mut caps_style = Style::row().w(Sizing::FILL).gap(8.0);
@@ -763,7 +798,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         }
     });
 
-    group_board(ui, app, pal, &active, &snapshot, &s, running);
+    group_board(ui, app, pal, &sources[active_idx], &snapshot, &s, running);
     if running {
         providers_card(ui, pal);
     }
@@ -1584,16 +1619,16 @@ fn group_board(
         };
         let row_count = members.len().div_ceil(fit_cols);
         if row_count > 120 {
-            let names: Vec<String> = members.iter().map(|n| (*n).clone()).collect();
+            // `members` already borrows the group member names; slice it
+            // directly instead of cloning every name for the virtual list.
             let list_height = (win_h - 320.0).clamp(560.0, 1200.0);
-            let names_ref: &Vec<String> = &names;
             let app_ref: &mut CpuiApp = app;
             ui.list(row_count)
                 .estimated_row_height(if list_view { 48.0 } else { 68.0 })
                 .h(list_height)
                 .show(|ui, row| {
                     let start = row * fit_cols;
-                    let Some(chunk) = names_ref.get(start..(start + fit_cols).min(names_ref.len()))
+                    let Some(chunk) = members.get(start..(start + fit_cols).min(members.len()))
                     else {
                         return;
                     };
@@ -2590,6 +2625,103 @@ mod tests {
         );
         assert!(narrow.show_more);
         assert!(narrow.visible.iter().any(|c| c == "JP"));
+    }
+
+    #[test]
+    fn borrowed_group_views_preserve_selection_and_fallbacks() {
+        fn group(name: &str, members: &[&str]) -> Group {
+            Group {
+                name: name.into(),
+                kind: "Selector".into(),
+                members: members.iter().map(|m| (*m).to_string()).collect(),
+                ..Default::default()
+            }
+        }
+        fn nodes(names: &[&str]) -> BTreeMap<String, Node> {
+            names
+                .iter()
+                .map(|n| (n.to_string(), node("Shadowsocks", Some(1))))
+                .collect()
+        }
+        fn member_names(g: &Group) -> Vec<&str> {
+            g.members.iter().map(String::as_str).collect()
+        }
+
+        let snap = Snapshot {
+            groups: vec![
+                group("Proxy", &["b", "a"]),
+                group(clashlite::proxy::GLOBAL, &["a"]),
+                group("Auto", &["a"]),
+            ],
+            nodes: nodes(&["a", "b"]),
+            ..Snapshot::default()
+        };
+        // Global mode prefers GLOBAL and borrows it instead of cloning members.
+        let global = global_group(&snap, "All", "AllKind").unwrap();
+        assert!(matches!(&global, Cow::Borrowed(g) if std::ptr::eq(*g, &snap.groups[1])));
+        // Rule mode hides GLOBAL, keeps snapshot order, and borrows each group.
+        let visible = visible_groups(&snap, "All", "AllKind");
+        let names: Vec<&str> = visible.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Proxy", "Auto"]);
+        assert!(matches!(&visible[0], Cow::Borrowed(g) if std::ptr::eq(*g, &snap.groups[0])));
+        assert!(matches!(&visible[1], Cow::Borrowed(g) if std::ptr::eq(*g, &snap.groups[2])));
+        // Without GLOBAL, global mode falls back to the first group (borrowed).
+        let no_global = Snapshot {
+            groups: vec![group("Proxy", &["a"])],
+            nodes: nodes(&["a"]),
+            ..Snapshot::default()
+        };
+        let global = global_group(&no_global, "All", "AllKind").unwrap();
+        assert!(matches!(&global, Cow::Borrowed(g) if std::ptr::eq(*g, &no_global.groups[0])));
+        // With no groups, both modes fall back to the owned synthetic group
+        // whose members are the node keys in map order.
+        let bare = Snapshot {
+            groups: vec![],
+            nodes: nodes(&["b", "a"]),
+            ..Snapshot::default()
+        };
+        let global = global_group(&bare, "All", "AllKind").unwrap();
+        assert!(matches!(&global, Cow::Owned(g) if g.name == "All"
+                && g.kind == "AllKind"
+                && member_names(g) == ["a", "b"]));
+        let visible = visible_groups(&bare, "All", "AllKind");
+        assert_eq!(visible.len(), 1);
+        assert!(matches!(&visible[0], Cow::Owned(g) if member_names(g) == ["a", "b"]));
+        // Empty snapshot yields no group in either mode.
+        let empty = Snapshot::default();
+        assert!(global_group(&empty, "All", "AllKind").is_none());
+        assert!(visible_groups(&empty, "All", "AllKind").is_empty());
+    }
+
+    #[test]
+    fn groups_virtualized_list_view_renders_first_rows() {
+        reset_for_test();
+        let mut nodes = BTreeMap::new();
+        let mut members = Vec::new();
+        for i in 0..130 {
+            let name = format!("node {i:03}");
+            members.push(name.clone());
+            nodes.insert(name, node("Shadowsocks", Some(42)));
+        }
+        clashlite::session::note_groups(Ok(Snapshot {
+            groups: vec![Group {
+                name: "Proxy".into(),
+                kind: "Selector".into(),
+                members,
+                ..Default::default()
+            }],
+            nodes,
+            ..Snapshot::default()
+        }));
+        let mut harness = Harness::new(app_with_running());
+        harness.resize(1200, 900);
+        let gt = &clashlite::i18n::t().groups;
+        harness.click(Role::Button, gt.view_list);
+        harness.frame();
+        harness.click(Role::Button, gt.expand);
+        harness.frame();
+        assert!(harness.find(Role::Button, "node 000").is_some());
+        assert!(harness.find(Role::Button, gt.collapse).is_some());
     }
 
     #[test]
