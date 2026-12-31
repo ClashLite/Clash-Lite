@@ -1,9 +1,15 @@
 name: Integration acceptance
 
-# 独立于 Desktop checks：在同一提交上由三端各跑一次完整 check.py 门禁，
-# 生成 task_report 报告后汇集严格校验（缺失/重复/不一致不得通过）。
-# 不修改 desktop.yml；详细接线见 CONTRIBUTING.md「并行任务」。
+# 三端在同一提交上生成并严格校验验收报告。可独立运行，也可由 CI 的 full 模式调用。
 on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+      branch:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       commit:

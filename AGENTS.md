@@ -36,7 +36,7 @@
 
 ## PR 自动检查
 
-- 禁止恢复或新增 PR 自动检查：任何 `.github/workflows/*.yml` 或 `*.yaml` 不得用 `pull_request`、`pull_request_target` 等 PR 事件触发检查、构建或发布，不得借单行、数组（流式序列）或多行块映射等 YAML 写法绕过此规则。保留 `main`、`Dev` 的 push 触发、`workflow_dispatch` 手动验证、原有发布权限与本地门禁 `scripts/check.py`。
+- 禁止恢复或新增 PR 自动检查：任何 `.github/workflows/*.yml` 或 `*.yaml` 不得用 `pull_request`、`pull_request_target` 等 PR 事件触发检查、构建或发布，不得借单行、数组（流式序列）或多行块映射等 YAML 写法绕过此规则。[CI](.github/workflows/ci.yml) 统一接收 `main`、`Dev` 的 push，按改动只做检查。手动单包、组合与完整验收见[贡献指南](CONTRIBUTING.md#组合检查)。保留发布权限边界与本地门禁 `scripts/check.py`。
 - 禁止 Agent 在 PR 事件上或代 PR 自动调用检查工作流：不得为 PR 分支自动触发 Desktop checks，不得在创建或更新 PR 后以等待自动检查结果代替本地门禁，也不得调用 `github.event.pull_request` 等 PR 专属逻辑。
 - 除非用户在当前任务中显式授权改变本规则，否则不得恢复、新增或绕过上述禁止；授权不推定到其他 PR、分支或工作流。
 

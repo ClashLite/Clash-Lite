@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main, Dev]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 检查、打包验证或全量验收（full 须选 all）
+        type: choice
+        options: [check, build, full]
+        default: check
+      scope:
+        description: auto 对比上一次提交，custom 按下面的勾选运行
+        type: choice
+        options: [auto, all, desktop, windows, macos, linux, android, custom]
+        default: auto
+      coverage:
+        description: 每端默认目标或所有架构和格式
+        type: choice
+        options: [default, all]
+        default: default
+      windows:
+        description: custom · Windows
+        type: boolean
+        default: false
+      macos:
+        description: custom · macOS
+        type: boolean
+        default: false
+      linux:
+        description: custom · Linux
+        type: boolean
+        default: false
+      android:
+        description: custom · Android
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.targets.outputs.mode }}
+      android_mode: ${{ steps.targets.outputs.android_mode }}
+      windows: ${{ steps.targets.outputs.windows }}
+      macos: ${{ steps.targets.outputs.macos }}
+      linux: ${{ steps.targets.outputs.linux }}
+      android: ${{ steps.targets.outputs.android }}
+      windows_arch: ${{ steps.targets.outputs.windows_arch }}
+      macos_arch: ${{ steps.targets.outputs.macos_arch }}
+      linux_arch: ${{ steps.targets.outputs.linux_arch }}
+      windows_format: ${{ steps.targets.outputs.windows_format }}
+      linux_format: ${{ steps.targets.outputs.linux_format }}
+      abi: ${{ steps.targets.outputs.abi }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve CI scope
+        id: targets
+        env:
+          BASE: ${{ github.event.before }}
+          MODE: ${{ inputs.mode }}
+          SCOPE: ${{ inputs.scope }}
+          COVERAGE: ${{ inputs.coverage }}
+          RUN_WINDOWS: ${{ inputs.windows }}
+          RUN_MACOS: ${{ inputs.macos }}
+          RUN_LINUX: ${{ inputs.linux }}
+          RUN_ANDROID: ${{ inputs.android }}
+        run: python3 scripts/ci_targets.py >> "$GITHUB_OUTPUT"
+      - name: Check workflow policy and change notes
+        env:
+          BASE: ${{ github.event.before }}
+        run: |
+          python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_check.CiTargetsTests scripts.test_changelog
+          if [[ -n "$BASE" ]] && ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=""; fi
+          python3 scripts/changelog.py check --base "$BASE"
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
+    uses: ./.github/workflows/windows.yml
+    with:
+      mode: ${{ needs.plan.outputs.mode }}
+      arch: ${{ needs.plan.outputs.windows_arch }}
+      format: ${{ needs.plan.outputs.windows_format }}
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    uses: ./.github/workflows/macos.yml
+    with:
+      mode: ${{ needs.plan.outputs.mode }}
+      arch: ${{ needs.plan.outputs.macos_arch }}
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.linux == 'true'
+    uses: ./.github/workflows/linux.yml
+    with:
+      mode: ${{ needs.plan.outputs.mode }}
+      arch: ${{ needs.plan.outputs.linux_arch }}
+      format: ${{ needs.plan.outputs.linux_format }}
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    uses: ./.github/workflows/android.yml
+    with:
+      mode: ${{ needs.plan.outputs.android_mode }}
+      abi: ${{ needs.plan.outputs.abi }}
+
+  acceptance:
+    needs: plan
+    if: github.event_name == 'workflow_dispatch' && needs.plan.outputs.mode == 'full'
+    uses: ./.github/workflows/integration-acceptance.yml
+    with:
+      commit: ${{ github.sha }}
+      branch: ${{ github.ref_name }}

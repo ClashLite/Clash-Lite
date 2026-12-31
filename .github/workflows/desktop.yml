@@ -15,9 +15,6 @@ on:
       mode:
         type: string
         default: check
-  push:
-    branches: [main, Dev]
-    paths: ['src/**', 'tests/**', 'crates/**', 'vendor/**', '.cargo/**', 'examples/**', 'third_party/**', 'assets/**', 'icons/**', 'locales/**', 'build/**', 'Cargo.*', 'build.rs', 'scripts/**', 'ChangeLog.md', 'CONTRIBUTING.md', 'AGENTS.md', 'docs/GUIDE.md', 'docs/AGENT_TASKS.md', '.github/workflows/release.yml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:
@@ -61,10 +58,8 @@ jobs:
           python-version: '3.12'
       - run: python scripts/check.py --scripts-only
       - name: Check release entries
-        if: runner.os == 'Linux'
-        env:
-          BASE: ${{ github.event.before || '' }}
-        run: python scripts/changelog.py check --base "$BASE"
+        if: runner.os == 'Linux' && github.event_name != 'push'
+        run: python scripts/changelog.py check
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - name: Install Linux build & test dependencies

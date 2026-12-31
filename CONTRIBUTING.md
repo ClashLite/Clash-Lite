@@ -93,6 +93,15 @@ cargo dev
 - 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
 - Alpha、Beta、RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
 
+### 组合检查
+
+[CI](.github/workflows/ci.yml) 在 `main`、`Dev` 推送后按差异决定检查范围。只改 Android 或某一桌面平台时仅检查该端。桌面界面改动覆盖三种桌面平台，共享核心、通用依赖、未知路径或缺少基线时覆盖四端。纯文档改动只检查工作流规则和更新日志。推送不会打包或发布。
+
+手动运行时先选 `scope`。用 `custom` 勾选多个平台，`auto` 对比上一次提交，`desktop` 覆盖桌面三端，`all` 覆盖四端。`coverage=default` 使用下表的默认目标，`coverage=all` 覆盖所选平台的全部架构和格式。
+
+- `check` 只检查。`build` 打包验证并上传工作流产物。
+- `full` 需要 `scope=all`，执行四端检查与全部构建，并汇集同一提交的三份桌面集成报告。Android 产物仍是 Dev。
+
 ### 单包验证
 
 在 GitHub Actions 选择平台和分支。独立工作流默认只打下表中的一个包。`mode=check` 只运行检查，`mode=build` 验证并上传所选产物。架构或格式选 `all` 才会扩展相应维度。四个入口均无发布权限。
@@ -123,7 +132,7 @@ cargo dev
 
 运行 `python3 scripts/task_tree.py --branch task/example --root ../task-example -- --list` 从 HEAD 创建新分支和独立目录。进入输出的 worktree 修改文件，用输出的 target 和 data 路径分别设置 `CARGO_TARGET_DIR` 和 `CLASH_LITE_DATA_DIR`。临时目录使用同级 tmp。入口只调用离线检查，不启动客户端。任务标识用于区分检查进程，不保证桌面实例隔离。未指定 root 时用 `--keep` 保留临时工作树。分支不会自动删除。公共接口、锁文件、路线图和日志由集成人串行合并。只建/复核工作树不跑检查用 `--ensure-only`：已有 worktree 仅当登记分支、`<root>/worktree` 路径、target/data/tmp 布局与实例标识全匹配才复用，验证只读且保留未提交修改；分支已存在但无工作树时直接使用该分支，root 放在仓库内会被拒绝。
 
-共享文件开工前先声明所有权（状态存于 git 公共目录、不进仓库）：`python3 scripts/file_ownership.py claim --owner <任务> <路径或目录或glob>...`，集成或换人时 `release` 释放自己的声明，`check` 在改动前只查冲突，`list` 查看全部登记。目录前缀覆盖其下文件、glob 按路径匹配；与他人重叠默认拒绝写入，`claim --force` 才接管并从原所有者摘除冲突声明。声明只防并行重复改同一文件，不替代集成人合并与复核。每个任务收尾生成脱敏验收报告：`python3 scripts/task_report.py --base <基线> --check <名>:pass --out <报告>.json`（有 `check.py --json` 输出时用 `--from-check-json <文件>` 转换步骤结果）。报告含分支、完整提交、范围与逐项结果，状态分 `complete`（全部通过）/ `partial`（含跳过或无检查）/ `failed`（任一失败）；`--verify <报告>` 复核结构与状态自洽。报告不含原始日志与凭据。集成阶段统一汇集三端报告：`python3 scripts/verify_integration.py --reports-dir <目录> --commit <完整SHA>`（也可在任意环境直接传三份报告文件路径）。它要求 Linux/Windows/macOS 各一份且无重复、同一提交/分支/基线/范围、均为 `complete` 且覆盖完整门禁核心步骤（fmt、ui-layer、unsafe-safety、clippy、cargo-test、doc-commands、changelog/diff），任一缺失、重复、失败或不一致退出码 1。新工作流 `integration-acceptance.yml`（手动触发、填完整提交 SHA 与所属分支、不改 desktop.yml）即按此接线：三端以同一提交完整历史检出（detached HEAD，分支经环境变量传给报告生成），跑 `check.py --json` 并用 `task_report.py --from-check-json` 生成报告上传，collect 任务下载汇集后运行上述命令；门禁失败时报告仍上传，由严格校验判失败。手工收集报告时须用相同 `--base` 生成以保证范围一致。
+共享文件开工前先声明所有权（状态存于 git 公共目录、不进仓库）：`python3 scripts/file_ownership.py claim --owner <任务> <路径或目录或glob>...`，集成或换人时 `release` 释放自己的声明，`check` 在改动前只查冲突，`list` 查看全部登记。目录前缀覆盖其下文件、glob 按路径匹配；与他人重叠默认拒绝写入，`claim --force` 才接管并从原所有者摘除冲突声明。声明只防并行重复改同一文件，不替代集成人合并与复核。每个任务收尾生成脱敏验收报告：`python3 scripts/task_report.py --base <基线> --check <名>:pass --out <报告>.json`（有 `check.py --json` 输出时用 `--from-check-json <文件>` 转换步骤结果）。报告含分支、完整提交、范围与逐项结果，状态分 `complete`（全部通过）/ `partial`（含跳过或无检查）/ `failed`（任一失败）；`--verify <报告>` 复核结构与状态自洽。报告不含原始日志与凭据。集成阶段统一汇集三端报告：`python3 scripts/verify_integration.py --reports-dir <目录> --commit <完整SHA>`（也可在任意环境直接传三份报告文件路径）。它要求 Linux/Windows/macOS 各一份且无重复、同一提交/分支/基线/范围、均为 `complete` 且覆盖完整门禁核心步骤（fmt、ui-layer、unsafe-safety、clippy、cargo-test、doc-commands、changelog/diff），任一缺失、重复、失败或不一致退出码 1。[集成验收](.github/workflows/integration-acceptance.yml) 可手动填写完整提交 SHA 与所属分支，也可由 CI 的 `full` 模式调用：三端以同一提交完整历史检出（detached HEAD，分支经环境变量传给报告生成），跑 `check.py --json` 并用 `task_report.py --from-check-json` 生成报告上传，collect 任务下载汇集后运行上述命令；门禁失败时报告仍上传，由严格校验判失败。手工收集报告时须用相同 `--base` 生成以保证范围一致。
 
 ## 3. 提交前检查
 
@@ -175,7 +184,7 @@ git push -u origin HEAD
 
 在 GitHub 点击 **Compare & pull request**，目标选择 `ClashLite/Clash-Lite` 的 `main`。按模板填写问题、改动、验证结果和已知限制。根据评审意见向同一分支追加提交即可。涉及桌面构建的检查配置见 [Desktop checks](.github/workflows/desktop.yml)。
 
-PR 不自动触发检查工作流：`.github/workflows/` 下任何工作流均不得用 `pull_request`、`pull_request_target` 等 PR 事件触发（规则见根 [AGENTS.md](AGENTS.md#pr-自动检查)）。发起 PR 前请先在本地运行 `python3 scripts/check.py`；需要三端桌面构建时，由维护者在 Actions 中对目标分支手动触发 Desktop checks（`workflow_dispatch`），或将提交推送到 `main`/`Dev` 后由 push 触发。Agent 不得为 PR 自动调用检查工作流。
+PR 不自动触发检查工作流：`.github/workflows/` 下任何工作流均不得用 `pull_request`、`pull_request_target` 等 PR 事件触发（规则见根 [AGENTS.md](AGENTS.md#pr-自动检查)）。发起 PR 前请先在本地运行 `python3 scripts/check.py`。维护者可按需手动选择[单包验证](#单包验证)或[组合检查](#组合检查)。Agent 不得为 PR 自动调用检查工作流。
 
 ## 许可
 

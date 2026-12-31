@@ -109,7 +109,7 @@ python -B android/tests/test_verify_device.py
 
 ### Compose 构建与迁移包
 
-- [Android checks](../.github/workflows/android.yml) 手动运行默认只打 ARM64 的压缩 Dev 包。`mode=check` 只检查，`mode=build` 在检查通过后打包。推送到 `android` 只检查 ARM64。
+- [Android checks](../.github/workflows/android.yml) 手动运行默认只打 ARM64 的压缩 Dev 包。`mode=check` 只检查，`mode=build` 在检查通过后打包。推送到 `android` 只检查 ARM64。`Dev` 和 `main` 由[组合检查](../CONTRIBUTING.md#组合检查)按改动决定是否调用 Android 检查。
 - `abi` 可选 `arm64-v8a`、`armeabi-v7a`、`x86_64` 或 `all`。仅为选中的架构检查共享 Rust 与 FFI。共享服务及 FFI 的主机单测、Java 编译、JVM 单测和 Lint 每次运行一次。选择 `all` 时三种 APK 并行构建。
 - `variant=dev` 使用 R8 测量变体，`variant=debug` 保留调试信息。两者都使用独立 Dev 身份和调试证书，每包附 API 28 审计、SHA-256 与文件大小。压缩 ARM64 Dev 超出 30,000,000 字节时在运行摘要显示警告，不影响上传。内核提交锁定在 [concord-android.lock](../scripts/concord-android.lock)。
 - 环境使用 JDK 17、平台 35 和 36、构建工具 35.0.0、NDK 27.2.12479018、仓库 Rust 工具链和 Python Brotli。[ClashLite/concord](https://github.com/ClashLite/concord) 的 `v0.1.1+5` 对应 `97cb089a9871cfc993ff7aa70e43fe43ef8fdae6`。使用原始源码和空输出目录。
