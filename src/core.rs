@@ -101,11 +101,11 @@ impl Process {
     }
 }
 
-/// Caps Concord's Tokio worker pool at 4 threads on high-core desktops so
-/// per-worker stacks and allocator magazines do not inflate idle footprint;
-/// 4 async workers still saturate >6 GiB/s loopback throughput.
+/// Caps Concord's Tokio worker pool at 2 threads on desktops so per-worker
+/// stacks, work-stealing queues, and allocator magazines do not inflate idle
+/// footprint; 2 async workers still saturate desktop proxy throughput.
 pub(crate) fn core_worker_threads() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 2))
 }
 
 fn command(exe: &Path, dir: &Path) -> Command {
@@ -127,6 +127,11 @@ fn command(exe: &Path, dir: &Path) -> Command {
     if std::env::var_os("MallocMaxMagazines").is_none() {
         cmd.env("MallocMaxMagazines", "2");
     }
+    #[cfg(target_os = "macos")]
+    crate::mac_lite::remove_injected_agent_malloc(
+        &mut cmd,
+        std::env::var_os(crate::mac_lite::AGENT_MALLOC_MARKER).as_deref(),
+    );
     cmd
 }
 
@@ -265,6 +270,40 @@ fn rule_lines(v: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_sequence)
         .flatten()
         .filter_map(Value::as_str)
+}
+
+/// Determines whether a parsed profile requires `(GeoSite.dat, Country.mmdb)`.
+/// Conservatively returns `(true, true)` when `rule-providers` is non-empty or
+/// when compound rules (`AND`/`OR`/`NOT`) are present, because those can
+/// reference geo databases indirectly.
+pub(crate) fn profile_geo_needs(v: &Value) -> (bool, bool) {
+    if v.get("rule-providers")
+        .and_then(Value::as_mapping)
+        .is_some_and(|m| !m.is_empty())
+    {
+        return (true, true);
+    }
+    let mut need_site = false;
+    let mut need_mmdb = false;
+    for line in rule_lines(v) {
+        let Some(kind) = line.split(',').next().map(str::trim) else {
+            continue;
+        };
+        if kind.eq_ignore_ascii_case("GEOSITE") {
+            need_site = true;
+        } else if kind.eq_ignore_ascii_case("GEOIP") {
+            need_mmdb = true;
+        } else if kind.eq_ignore_ascii_case("AND")
+            || kind.eq_ignore_ascii_case("OR")
+            || kind.eq_ignore_ascii_case("NOT")
+        {
+            return (true, true);
+        }
+        if need_site && need_mmdb {
+            break;
+        }
+    }
+    (need_site, need_mmdb)
 }
 
 // Resolve explicit references only. Concord handles compound expressions and filters.
@@ -1149,7 +1188,8 @@ pub fn inspect(
     crate::routing::overlay_in(&mut v, routes, dir)?;
     #[cfg(target_os = "android")]
     prepare_android_dns(&mut v, _hints);
-    crate::geo::stage(exe, dir)?;
+    let (need_site, need_mmdb) = profile_geo_needs(&v);
+    crate::geo::stage_needed(exe, dir, need_site, need_mmdb)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
 }
@@ -1387,7 +1427,8 @@ impl Core {
             .bundled_geo
             .as_deref()
             .unwrap_or_else(|| files.exe.parent().unwrap_or(dir));
-        crate::geo::stage_from_dir(bundled_geo, dir)?;
+        let (need_site, need_mmdb) = profile_geo_needs(&v);
+        crate::geo::stage_needed_from_dir(bundled_geo, dir, need_site, need_mmdb)?;
         // Concord run copies the profile to config.yaml. Isolate its mutable files.
         let home = tempfile::Builder::new()
             .prefix("run-")
@@ -1399,6 +1440,14 @@ impl Core {
         let embedded = false;
         for line in include_str!("../scripts/geodata.lock").lines() {
             let name = line.split_whitespace().next().unwrap();
+            let needed = match name {
+                crate::geo::SITE => need_site,
+                crate::geo::MMDB => need_mmdb,
+                _ => true,
+            };
+            if !needed {
+                continue;
+            }
             let src = dir.join(name);
             let dest = home.path().join(name);
             // Elevated Concord rejects multiply-linked files.
@@ -3620,5 +3669,46 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         assert!(!rendered.contains("secret-pw"));
         assert!(!rendered.contains("user:pass"));
         assert!(rendered.contains("<REDACTED>"));
+    }
+
+    #[test]
+    fn profile_geo_needs_detects_direct_sub_rules_and_providers() {
+        let parse = |s: &str| serde_yaml::from_str::<Value>(s).unwrap();
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "rules:\n  - DOMAIN,example.com,DIRECT\n  - MATCH,PROXY\n"
+            )),
+            (false, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse("rules:\n  - geosite,cn,DIRECT\n  - MATCH,PROXY\n")),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse("rules:\n  - GEOIP,CN,DIRECT\n  - MATCH,PROXY\n")),
+            (false, true)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "sub-rules:\n  inner:\n    - GEOSITE,ads,REJECT\nrules:\n  - GEOIP,LAN,DIRECT\n"
+            )),
+            (true, true)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "rule-providers:\n  ads:\n    type: http\nrules:\n  - RULE-SET,ads,REJECT\n"
+            )),
+            (true, true)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse("rule-providers: {}\nrules:\n  - MATCH,DIRECT\n")),
+            (false, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "rules:\n  - AND,((DOMAIN,a.com),(GEOIP,CN)),DIRECT\n"
+            )),
+            (true, true)
+        );
     }
 }

@@ -101,36 +101,70 @@ impl Meta {
 /// Puts the databases the core will load into its working directory, taking
 /// bundled copies from `exe`'s directory (or `dir/geo_bundled` on Android).
 pub fn stage(exe: &Path, dir: &Path) -> Result<()> {
+    stage_needed(exe, dir, true, true)
+}
+
+/// Puts only the requested geo databases into `dir`, taking bundled copies
+/// from `exe`'s directory (or `dir/geo_bundled` on Android).
+/// Existing verified files in `dir` are left untouched.
+pub fn stage_needed(exe: &Path, dir: &Path, need_site: bool, need_mmdb: bool) -> Result<()> {
+    if !need_site && !need_mmdb {
+        return Ok(());
+    }
     #[cfg(target_os = "android")]
     {
         // Standalone ADB tests have no JVM. Use the APK assets staged next to
         // the test core and still verify every digest against geodata.lock.
         #[cfg(test)]
         if crate::platform::android::data_dir().is_none() {
-            return stage_from_dir(exe.parent().unwrap_or(dir), dir);
+            return stage_needed_from_dir(exe.parent().unwrap_or(dir), dir, need_site, need_mmdb);
         }
         let _ = exe;
         let bundled = crate::platform::android::data_dir()
             .map(crate::platform::android::bundled_geo_dir)
             .unwrap_or_else(|| dir.join("geo_bundled"));
         let _ = crate::platform::android::extract_bundled_geo(&bundled);
-        stage_from_dir(&bundled, dir)
+        stage_needed_from_dir(&bundled, dir, need_site, need_mmdb)
     }
     #[cfg(not(target_os = "android"))]
-    stage_from_dir(exe.parent().unwrap_or(dir), dir)
+    stage_needed_from_dir(exe.parent().unwrap_or(dir), dir, need_site, need_mmdb)
 }
 
 /// Puts the databases the core will load into its working directory, taking
 /// bundled copies from `bundled_dir` (which differs from `exe`'s directory on
 /// platforms like Android where `nativeLibraryDir` only holds shared objects).
 pub fn stage_from_dir(bundled_dir: &Path, dir: &Path) -> Result<()> {
+    stage_needed_from_dir(bundled_dir, dir, true, true)
+}
+
+/// Puts only the requested geo databases into `dir`, taking bundled copies
+/// from `bundled_dir`. Existing verified files in `dir` are left untouched.
+pub fn stage_needed_from_dir(
+    bundled_dir: &Path,
+    dir: &Path,
+    need_site: bool,
+    need_mmdb: bool,
+) -> Result<()> {
+    if !need_site && !need_mmdb {
+        return Ok(());
+    }
     let entries: Vec<(&str, &str)> = include_str!("../scripts/geodata.lock")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
-            Some((fields.next()?, fields.next()?))
+            let name = fields.next()?;
+            let sha = fields.next()?;
+            let needed = match name {
+                SITE => need_site,
+                MMDB => need_mmdb,
+                _ => true,
+            };
+            needed.then_some((name, sha))
         })
         .collect();
+    if entries.is_empty() {
+        return Ok(());
+    }
     stage_entries(bundled_dir, dir, &entries)
 }
 
@@ -568,5 +602,16 @@ mod tests {
             Err(crate::i18n::t().core.geodata_corrupt)
         );
         assert!(!bad_dir.path().join("Synthetic.dat").exists());
+    }
+
+    #[test]
+    fn stage_needed_from_dir_skips_all_io_when_neither_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        assert_eq!(
+            stage_needed_from_dir(&missing, dir.path(), false, false),
+            Ok(())
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

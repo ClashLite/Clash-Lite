@@ -1202,24 +1202,39 @@ impl Rule {
         parts.next().filter(|name| validate_process(name).is_ok())
     }
 }
+/// Borrowed-prefix view of `scope`: its first 80 chars, without allocating.
+fn rule_scope(scope: &str) -> &str {
+    scope
+        .char_indices()
+        .nth(80)
+        .map_or(scope, |(byte, _)| &scope[..byte])
+}
+
+fn push_rule(out: &mut Vec<Rule>, scope: &str, index: usize, line: String) {
+    out.push(Rule {
+        scope: scope.to_owned(),
+        index: index + 1,
+        category: Rule::category(&line),
+        line,
+    });
+}
+
+fn rule_capacity(value: &serde_json::Value) -> usize {
+    let count = |v: &serde_json::Value| v.as_array().map_or(0, Vec::len);
+    count(&value["rules"])
+        + value["sub-rules"]
+            .as_object()
+            .map_or(0, |sub| sub.values().map(count).sum::<usize>())
+}
+
 pub fn imported(value: &serde_json::Value) -> Vec<Rule> {
-    let mut capacity = value["rules"].as_array().map_or(0, Vec::len);
-    if let Some(sub) = value["sub-rules"].as_object() {
-        capacity += sub
-            .values()
-            .map(|lines| lines.as_array().map_or(0, Vec::len))
-            .sum::<usize>();
-    }
+    let capacity = rule_capacity(value);
     let mut out = Vec::with_capacity(capacity);
     let mut add = |scope: &str, lines: &serde_json::Value| {
+        let scope = rule_scope(scope);
         for (index, line) in lines.as_array().into_iter().flatten().enumerate() {
             if let Some(line) = line.as_str() {
-                out.push(Rule {
-                    scope: scope.chars().take(80).collect(),
-                    index: index + 1,
-                    line: line.trim().to_owned(),
-                    category: Rule::category(line.trim()),
-                });
+                push_rule(&mut out, scope, index, line.trim().to_owned());
             }
         }
     };
@@ -1230,6 +1245,47 @@ pub fn imported(value: &serde_json::Value) -> Vec<Rule> {
         }
     }
     out
+}
+
+/// Owned counterpart of [`imported`] for an exclusively owned profile value:
+/// the `rules`/`sub-rules` entries are removed and their strings moved into
+/// the returned rules instead of copied. All other fields stay in `value`
+/// for the caller to read afterwards.
+pub(crate) fn imported_owned(value: &mut serde_json::Value) -> Vec<Rule> {
+    let capacity = rule_capacity(value);
+    let Some(map) = value.as_object_mut() else {
+        return Vec::new();
+    };
+    let top = map.remove("rules");
+    let sub = map.remove("sub-rules");
+    let mut out = Vec::with_capacity(capacity);
+    if let Some(top) = top {
+        add_owned(&mut out, "", top);
+    }
+    if let Some(serde_json::Value::Object(sub_map)) = sub {
+        for (scope, lines) in sub_map {
+            add_owned(&mut out, &scope, lines);
+        }
+    }
+    out
+}
+
+fn add_owned(out: &mut Vec<Rule>, scope: &str, lines: serde_json::Value) {
+    let scope = rule_scope(scope);
+    if let serde_json::Value::Array(lines) = lines {
+        for (index, line) in lines.into_iter().enumerate() {
+            if let serde_json::Value::String(line) = line {
+                // Avoid retaining padding from very large quoted scalars.
+                let trimmed = line.trim();
+                let line = if trimmed.len() == line.len() {
+                    line
+                } else {
+                    trimmed.to_owned()
+                };
+                push_rule(out, scope, index, line);
+            }
+        }
+    }
 }
 
 /// Formats custom rules as one `TYPE,VALUE,TARGET` rule per line for export.
@@ -1564,6 +1620,46 @@ mod tests {
             [1, 2, 3, 1, 2]
         );
         assert!(rules[3].process().is_none());
+    }
+    #[test]
+    fn owned_imported_matches_borrowed_and_keeps_other_fields() {
+        // 81 multi-byte chars: truncation is by char, not by byte.
+        let long_scope = "界".repeat(81);
+        let mut value = serde_json::json!({
+            "mode": "global",
+            "rules": ["  PROCESS-NAME, demo.exe,DIRECT  ", 7, "   ", "MATCH,DIRECT"],
+            "sub-rules": {"A": ["GEOSITE,cn,DIRECT"]}
+        });
+        value["sub-rules"].as_object_mut().unwrap().insert(
+            long_scope,
+            serde_json::json!([null, " DOMAIN,example.org,DIRECT "]),
+        );
+        let borrowed = imported(&value);
+        let owned = imported_owned(&mut value);
+        assert_eq!(owned, borrowed);
+        assert_eq!(owned.len(), 5);
+        assert_eq!(owned[0].line, "PROCESS-NAME, demo.exe,DIRECT");
+        assert_eq!(owned[0].index, 1);
+        assert_eq!(owned[0].category, 1);
+        // The non-string entry still occupies index 2.
+        assert_eq!(owned[1].line, "");
+        assert_eq!(owned[1].index, 3);
+        assert_eq!(owned[2].line, "MATCH,DIRECT");
+        assert_eq!(owned[2].index, 4);
+        assert_eq!(owned[3].scope, "A");
+        assert_eq!(owned[3].index, 1);
+        assert_eq!(owned[3].category, 2);
+        assert_eq!(owned[4].scope, "界".repeat(80));
+        assert_eq!(owned[4].index, 2);
+        assert_eq!(owned[4].line, "DOMAIN,example.org,DIRECT");
+        // Only rules/sub-rules were removed; other fields remain readable.
+        assert_eq!(value["mode"], "global");
+        assert!(value.get("rules").is_none());
+        assert!(value.get("sub-rules").is_none());
+        // Non-object / non-array shapes yield no rules, as in `imported`.
+        assert!(imported_owned(&mut serde_json::Value::Null).is_empty());
+        let mut odd = serde_json::json!({"rules": "x", "sub-rules": []});
+        assert!(imported_owned(&mut odd).is_empty());
     }
     #[test]
     fn missing_group_members_clear_when_reassigned() {
