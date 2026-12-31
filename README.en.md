@@ -2,7 +2,7 @@
 
 <h1 align="center">Clash Lite</h1>
 
-<p align="center">A lightweight desktop proxy client for Windows, macOS and Linux</p>
+<p align="center">A lightweight proxy client for Windows, macOS, Linux and Android</p>
 
 <p align="center">
   <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="https://img.shields.io/github/v/release/ClashLite/Clash-Lite?logo=github&amp;color=0969da" alt="Latest release"></a>
@@ -11,8 +11,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest">Download</a> ·
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest">Stable</a> ·
   <a href="https://github.com/ClashLite/Clash-Lite/releases">Previews</a> ·
+  <a href="https://clashlite.github.io/ClashLite-web/download.html#android">Android</a> ·
   <a href="docs/GUIDE.md">Guide</a> ·
   <a href="https://clashlite.github.io/ClashLite-web/">Site</a> ·
   <a href="README.md">中文</a>
@@ -21,13 +22,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/preview/home-en-dark.webp">
-    <img src="docs/preview/home-en-light.webp" width="100%" alt="Home with the selected node, region map, live traffic, exit IP and proxy group">
-  </picture>
+    <img src="docs/preview/home-en-light.webp" width="68.6%" alt="macOS home showing demo nodes, IP and traffic"></picture>&nbsp;<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview/android-en-dark.webp">
+    <img src="docs/preview/android-en-light.webp" width="27.84%" alt="Android home showing transfer speeds, connection status and exit selection"></picture>
 </p>
 
-<p align="center"><sub>Captured on macOS from a development build with sample nodes, IP and traffic</sub></p>
-
-## Memory usage
+## Desktop memory usage
 
 <p>
   <a href="docs/benchmarks/2026-12-23/README.md"><picture>
@@ -43,6 +43,10 @@
 </p>
 
 ## Quick start
+
+**Android**　[Download the ARM64 APK](https://clashlite.github.io/ClashLite-web/download.html#android), import a profile under **Profiles**, then tap the power button on **Home**.
+
+**Desktop**
 
 1. **Install Clash Lite.** Choose your OS and processor on the [stable release page](https://github.com/ClashLite/Clash-Lite/releases/latest). Extract portable packages fully before launching.
 2. **Add a profile.** In **Subscriptions**, paste a subscription URL or share link, or import a local Clash YAML file (UTF-8, up to 8 MiB).
@@ -76,15 +80,16 @@ brew install --cask clashlite/tap/clashlite
 <p>
   <picture>
     <source media="(max-width: 600px)" srcset="docs/readme/packages-en-mobile.svg">
-    <img src="docs/readme/packages-en.svg" width="100%" alt="Windows EXE and ZIP, macOS DMG only, Linux DEB, RPM, AppImage, TAR.GZ and ZIP">
+    <img src="docs/readme/packages-en.svg" width="100%" alt="Windows EXE and ZIP, macOS DMG only, Linux DEB, RPM, AppImage, TAR.GZ and ZIP, Android 9+ ARM64 APK">
   </picture>
 </p>
 
 - **Windows** — The installer is unsigned. SmartScreen may show a warning on first launch.
 - **macOS** — The app is ad-hoc signed and not notarized. You may need to allow it in System Settings → Privacy & Security.
 - **Linux** — Requires GTK 4.14+ and glibc 2.38+.
+- **Android** — Allow the system VPN request when you first connect.
 
-All packages include Concord and geo data. Verify downloads against <code>SHA256SUMS.txt</code> on the release page.
+All packages include Concord and geo data. Check desktop packages against <code>SHA256SUMS.txt</code> on the release page. The download page provides a separate SHA-256 checksum for the Android APK.
 
 </details>
 
@@ -95,16 +100,20 @@ All packages include Concord and geo data. Verify downloads against <code>SHA256
 <p>
   <picture>
     <source media="(max-width: 600px)" srcset="docs/readme/support-en-mobile.svg">
-    <img src="docs/readme/support-en.svg" width="100%" alt="System proxy, TUN, LAN, shortcuts and tray support by platform">
+    <img src="docs/readme/support-en.svg" width="100%" alt="Windows, macOS, Linux and Android support for system proxy, TUN, LAN sharing, global shortcuts, autostart and background controls">
   </picture>
 </p>
+
+On Android 9 and later, you can include or exclude apps from the VPN. Assigning a specific node to an app requires Android 10 or later.
 
 </details>
 
 <details>
 <summary><strong>Upgrades and previews</strong></summary>
 
-Choose Quit from the tray before upgrading. Profiles, rules and settings are kept in a separate directory and carry over.
+**Android**　Use the original updater to upgrade from 0.1.x to 0.6.2. Subsequent updates come from the main repository. Install over the existing copy to keep your data. On Android 8, stay on the older version.
+
+**Desktop**　Choose Quit from the tray before upgrading. Profiles, rules and settings are kept in a separate directory and carry over.
 
 [Preview builds](https://github.com/ClashLite/Clash-Lite/releases) carry an `-alpha`, `-beta`, or `-rc` suffix and may be unstable. Choose the Preview update channel to receive them in the app.
 

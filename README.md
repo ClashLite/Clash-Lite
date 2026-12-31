@@ -2,7 +2,7 @@
 
 <h1 align="center">Clash Lite</h1>
 
-<p align="center">适用于 Windows、macOS 和 Linux 的轻量桌面代理客户端</p>
+<p align="center">轻量代理客户端，支持 Windows、macOS、Linux 和 Android</p>
 
 <p align="center">
   <a href="https://github.com/ClashLite/Clash-Lite/releases/latest"><img src="https://img.shields.io/github/v/release/ClashLite/Clash-Lite?logo=github&amp;color=0969da" alt="最新稳定版"></a>
@@ -11,8 +11,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest">下载稳定版</a> ·
+  <a href="https://github.com/ClashLite/Clash-Lite/releases/latest">稳定版</a> ·
   <a href="https://github.com/ClashLite/Clash-Lite/releases">预览版</a> ·
+  <a href="https://clashlite.github.io/ClashLite-web/download.html#android">Android</a> ·
   <a href="docs/GUIDE.md">手册</a> ·
   <a href="https://clashlite.github.io/ClashLite-web/">官网</a> ·
   <a href="README.en.md">English</a>
@@ -21,13 +22,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/preview/home-zh-dark.webp">
-    <img src="docs/preview/home-zh-light.webp" width="100%" alt="首页显示当前节点、地区地图、实时流量、出口 IP 和代理组">
-  </picture>
+    <img src="docs/preview/home-zh-light.webp" width="70.5%" alt="macOS 首页，节点、IP 和流量均为演示数据"></picture>&nbsp;<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/preview/android-zh-dark.webp">
+    <img src="docs/preview/android-zh-light.webp" width="25.91%" alt="安卓版首页，显示实时网速、连接状态和代理出口选择器"></picture>
 </p>
 
-<p align="center"><sub>macOS 开发版截图 · 节点、IP 和流量均为演示数据</sub></p>
-
-## 内存占用
+## 桌面端内存占用
 
 <p>
   <a href="docs/benchmarks/2026-12-23/README.md"><picture>
@@ -43,6 +43,10 @@
 </p>
 
 ## 快速上手
+
+**Android**　[下载 ARM64 安装包](https://clashlite.github.io/ClashLite-web/download.html#android)，在「订阅」导入配置，回到首页点击电源按钮。
+
+**桌面端**
 
 1. **安装客户端**　从[稳定版发布页](https://github.com/ClashLite/Clash-Lite/releases/latest)选择适合系统和芯片的安装包。便携版请完整解压后运行。
 2. **导入订阅**　在「订阅」粘贴订阅地址或节点分享链接，也可以导入本地 Clash YAML 文件。文件需使用 UTF-8 编码，最大 8 MiB。
@@ -76,15 +80,16 @@ brew install --cask clashlite/tap/clashlite
 <p>
   <picture>
     <source media="(max-width: 600px)" srcset="docs/readme/packages-zh-mobile.svg">
-    <img src="docs/readme/packages-zh.svg" width="100%" alt="Windows 提供 EXE 和 ZIP，macOS 仅提供 DMG，Linux 提供 DEB、RPM、AppImage、TAR.GZ 和 ZIP">
+    <img src="docs/readme/packages-zh.svg" width="100%" alt="Windows 提供 EXE 和 ZIP，macOS 仅提供 DMG，Linux 提供 DEB、RPM、AppImage、TAR.GZ 和 ZIP，Android 9 及以上提供 ARM64 APK">
   </picture>
 </p>
 
 - **Windows**　安装包未签名，首次运行可能出现 SmartScreen 提示。
 - **macOS**　应用采用临时签名，未经 Apple 公证。首次打开可能需要在「系统设置 → 隐私与安全性」中允许。
 - **Linux**　需要 GTK 4.14+ 和 glibc 2.38+。
+- **Android**　首次连接时，请在系统弹窗中允许建立 VPN。
 
-所有安装包均含 Concord 和地理规则数据。可用发布页的 <code>SHA256SUMS.txt</code> 校验文件。
+安装包内置 Concord 和地理规则数据。桌面版校验值见 <code>SHA256SUMS.txt</code>，APK 的 SHA‑256 见[下载页](https://clashlite.github.io/ClashLite-web/download.html#android)。
 
 </details>
 
@@ -95,16 +100,20 @@ brew install --cask clashlite/tap/clashlite
 <p>
   <picture>
     <source media="(max-width: 600px)" srcset="docs/readme/support-zh-mobile.svg">
-    <img src="docs/readme/support-zh.svg" width="100%" alt="Windows、macOS 和 Linux 的系统代理、TUN、局域网、快捷键和托盘支持情况">
+    <img src="docs/readme/support-zh.svg" width="100%" alt="Windows、macOS、Linux 和 Android 的系统代理、TUN、局域网共享、快捷键、开机自启和后台控制支持情况">
   </picture>
 </p>
+
+Android 9 起可选择让哪些应用使用或绕过 VPN。为单个应用指定节点需要 Android 10 及以上。
 
 </details>
 
 <details>
 <summary><strong>升级与预览版</strong></summary>
 
-升级前先从托盘退出旧版。订阅、规则和设置保存在独立的数据目录中，升级后会保留。
+**Android**　旧版 0.1.x 通过原更新通道升级到 0.6.2，之后从主仓库检查更新。请直接覆盖安装，保留原有数据。Android 8 请保留旧版。
+
+**桌面端**　升级前先从托盘退出旧版。订阅、规则和设置保存在独立的数据目录中，升级后会保留。
 
 [预览版](https://github.com/ClashLite/Clash-Lite/releases)带有 `-alpha`、`-beta` 或 `-rc` 标记，可能不稳定。要在应用内接收预览版，请将更新通道切换为「预览版」。
 

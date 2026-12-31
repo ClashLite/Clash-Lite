@@ -89,7 +89,9 @@ def panel(title, height, header, content, width=840):
     ])
 
 
-def table(title, rows, notes=(), compact=False):
+def table(title, rows, notes=(), compact=False, columns=(20, 217, 432, 610)):
+    if any(len(row) != len(columns) for row in rows):
+        raise ValueError(f"{title}: every row must match the column layout")
     if compact:
         # On phones the first column becomes a heading for each record.
         cells = [label(14, 26, title, 15, weight=600)]
@@ -114,14 +116,14 @@ def table(title, rows, notes=(), compact=False):
         y = 44 * i
         if i > 1:
             cells.append(rect(1, y, 838, 1, "rule"))
-        for j, (x, text) in enumerate(zip((20, 217, 432, 610), row)):
+        for j, (x, text) in enumerate(zip(columns, row)):
             cells.append(label(x, y + 28, text, 15, "muted" if not i else "",
                                600 if not i or not j else 400))
     height = len(rows) * 44
     if notes:
         cells.append(rect(1, height, 838, 1, "rule"))
         for i, note in enumerate(notes):
-            cells.append(label(20, height + 24 + i * 19, note, 13, "muted"))
+            cells.append(label(20, height + 24 + i * 19, note.replace("|", ""), 13, "muted"))
         height += 18 + len(notes) * 19
     return panel(title, height, 44, cells)
 
@@ -143,21 +145,25 @@ def graphics(lang, compact):
         ("Windows 11", "ARM64", "EXE", "ZIP"),
         ("macOS 13+", tr("Apple 芯片 / Intel", "Apple silicon / Intel"), "DMG", "—"),
         ("Linux", "x64 / ARM64", "DEB · RPM", "AppImage · TAR.GZ · ZIP"),
+        ("Android 9+", "ARM64", "APK", "—"),
     ], compact=compact)
     yes, auth, exp = tr("支持", "Supported"), tr("首次授权", "Authorize once"), tr("实验性", "Experimental")
+    no = tr("不支持", "Unavailable")
     yield "support", table(tr("平台支持", "Platform support"), [
-        (tr("功能", "Feature"), "Windows", "macOS", "Linux"),
-        (tr("系统代理", "System proxy"), yes, auth, "GNOME / KDE ¹"),
-        ("TUN", tr("管理员权限", "Administrator"), auth, "pkexec ²"),
-        (tr("局域网连接", "LAN access"), yes, tr("不支持", "Unavailable"), yes),
-        (tr("全局快捷键", "Global shortcuts"), exp, exp, tr("桌面门户 ²", "Desktop portal ²")),
-        (tr("开机自启与托盘", "Autostart and tray"), yes, tr("支持（菜单栏）", "Yes (menu bar)"), yes),
+        (tr("功能", "Feature"), "Windows", "macOS", "Linux", "Android"),
+        (tr("系统代理", "System proxy"), yes, auth, "GNOME / KDE ¹", tr("使用系统 VPN", "Uses system VPN")),
+        ("TUN", tr("管理员权限", "Administrator"), auth, "pkexec ²", auth),
+        (tr("局域网共享", "LAN sharing"), yes, no, yes, tr("仅限本机", "Local only")),
+        (tr("全局快捷键", "Global shortcuts"), exp, exp, tr("桌面门户 ²", "Desktop portal ²"), no),
+        (tr("开机自启", "Autostart"), yes, yes, yes, tr("仅开机提醒", "Reminder only")),
+        (tr("后台控制", "Background controls"), tr("托盘", "System tray"), tr("菜单栏", "Menu bar"),
+         tr("托盘", "System tray"), tr("通知栏与快捷磁贴", "Notification & tile")),
     ], [
         tr("¹ 其他 Linux 桌面可通过 GNOME 代理设置接管，|属实验性支持。",
            "¹ Other Linux desktops can try GNOME proxy settings |(experimental)."),
         tr("² Linux 的 TUN 和全局快捷键均为实验性功能。|首次启用 TUN 需授权。",
            "² Linux TUN and global shortcuts are experimental. |TUN requires initial authorization."),
-    ], compact=compact)
+    ], compact=compact, columns=(20, 203, 355, 503, 665))
 
     if compact:
         yield from compact_memory(tr)

@@ -2,11 +2,20 @@
 
 [返回首页](../README.md)
 
-Clash Lite 是一款以低后台占用为目标的桌面代理客户端。Rust 管理托盘、窗口和网络，界面用 [NSH](https://nsh.dev/) 绘制，随包提供的 [Concord v0.1.1+3](https://github.com/concord-net/concord/releases/tag/v0.1.1%2B3) 负责转发。关闭窗口后，代理仍可继续工作。
+Clash Lite 支持 Windows、macOS、Linux 和 Android。桌面端用 Rust 管理托盘、窗口和网络，界面用 [NSH](https://nsh.dev/) 绘制，随包提供的 [Concord v0.1.1+3](https://github.com/concord-net/concord/releases/tag/v0.1.1%2B3) 负责转发。关闭窗口后，代理仍可继续工作。
 
 [构建与启动](#构建与启动) · [架构与 UI 实现](ARCHITECTURE.md) · [贡献指南](../CONTRIBUTING.md) · [非商业许可](../LICENSE)
 
 **源码公开，限非商业用途。** 欢迎个人使用、学习、修改和提交 PR。未经另行授权，请勿将 Clash Lite 原创代码用于盈利，例如售卖客户端、付费分发或作为收费代理服务的一部分提供。具体授权和例外见 [PolyForm Noncommercial 1.0.0](../LICENSE)。再分发请保留许可和 [必要声明](../NOTICE)。Concord、第三方依赖和数据分别遵循各自许可。
+
+## Android 快速上手
+
+1. 使用 Android 9 及以上的 ARM64 设备，从[官网下载页](https://clashlite.github.io/ClashLite-web/download.html#android)获取 APK。
+2. 在「订阅」导入链接或本地文件，回到首页点击电源按钮。首次连接时，允许系统 VPN 请求。
+3. 在「节点」测速并选择线路，在「规则」选择由 VPN 接管或排除的应用。为单个应用指定节点需要 Android 10 及以上。
+4. 连接后可通过通知栏和快捷设置磁贴控制 VPN。手机只提供开机提醒，代理端口仅限本机使用。
+
+旧版 0.1.x 用户请通过原更新入口或直接覆盖安装 0.6.2，保留订阅与设置。之后的更新由主仓库提供。Android 8 请保留旧版。开发和构建步骤见 [Android 手册](ANDROID.md)。
 
 ## 快速参与
 
