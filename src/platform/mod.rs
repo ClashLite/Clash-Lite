@@ -3,6 +3,8 @@ pub mod android;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_tun;
 #[cfg(target_os = "macos")]
+pub mod macos_alloc;
+#[cfg(target_os = "macos")]
 pub(crate) mod macos_tun;
 /// The platform's one-time TUN authorization, where TUN needs a separate core.
 #[cfg(target_os = "linux")]
@@ -41,6 +43,52 @@ pub fn trim_memory() {
         unsafe {
             malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
         }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: `malloc_trim(0)` asks glibc to release all free top-of-heap and
+        // arena pages back to the OS; it is thread-safe and requires no preconditions.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+        // SAFETY: `GetProcessHeap()` returns the process's default heap handle (checked
+        // non-null before use), and `HeapCompact(..., 0)` coalesces free blocks and
+        // decommits unused pages safely on the live heap.
+        unsafe {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                HeapCompact(heap, 0);
+            }
+        }
+    }
+}
+
+/// Throttled variant of `trim_memory()` for active UI paths (page switches,
+/// large snapshot replacements) so frequent actions never trigger allocator
+/// sweeps more often than once every 10 seconds.
+pub fn trim_memory_throttled() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const MIN_INTERVAL_MS: u64 = 10_000;
+    static LAST_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let last = LAST_TRIM_MS.load(Ordering::Relaxed);
+    if now_ms != 0 && now_ms.saturating_sub(last) < MIN_INTERVAL_MS {
+        return;
+    }
+    if LAST_TRIM_MS
+        .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        trim_memory();
     }
 }
 fn spawn_error(error: std::io::Error, fallback: &'static str) -> &'static str {

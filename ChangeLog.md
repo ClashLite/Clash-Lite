@@ -1,6 +1,11 @@
 # 更新日志
 
 ## Unreleased
+- **桌面·主进程独立分配区与三端堆回收**：macOS 桌面主进程复用 `ClashLiteRustZone` 隔离 Rust 与 AppKit/ObjC 堆页，UI helper 注入 `MallocMaxMagazines=2`；Linux glibc 补齐 `malloc_trim(0)`，Windows 补齐 `HeapCompact(GetProcessHeap(), 0)`，并新增 10 秒节流的运行期 `trim_memory_throttled()` 在切页释放大快照时按需归还空闲页（全平台）。
+- **服务·收紧 IPC 应答与客户端监听线程栈**：三端代理 IPC 单次应答转发与客户端读循环线程改为 `spawn_compact`（256–512 KiB 有界栈），减少常驻与并发线程栈开销（全平台）。
+- **界面·有界图像缓存与隐藏态清理**：国旗缓存改为 64 项有界 LRU，原生图标缓存上限由 128 收紧至 96 且跳过加载中槽位，共享 SVG 光栅缓存上限由 256 收紧至 128；NSH 与 CPUI 关窗隐藏时统一清空缓存并释放会话 UI 快照（全平台）。
+- **核心·按规则按需暂存 Geo 数据库**：启动与校验仅暂存活跃规则（含 `sub-rules`）实际引用的 `GeoSite.dat` / `Country.mmdb`，存在非空 `rule-providers` 或复合逻辑规则时保守保留两份，同时保留已校验文件以免切订阅重复拷贝（全平台）。
+- **会话·稀疏缓冲区自动紧缩**：关窗回收及运行期日志、事件、连接列表大幅缩容后按阈值自动执行 `shrink_to_fit()`，避免峰值堆容量长期滞留（全平台）。
 - **订阅·全局自定义 User-Agent**：在设置「网络 → 流量处理」新增全局订阅请求 `User-Agent` 设置，新建导入及未单独设置 UA 的订阅自动沿用该值，单条订阅自定义 UA 仍优先覆盖，保留订阅链接 `#...` 备注片段不剥离（Windows、macOS、Linux；共享层同步支持）。
 - **订阅·默认 UA 改用兼容串**：将默认订阅请求 `User-Agent` 调整为 `mihomo/1.19.0 clash.meta/1.19.0 Clash-Meta/1.19.0`，避免面板因旧标识降级为空节点或 Base64 列表（全平台）。
 - **存储·程序目录 data 自动优先读取**：Windows、macOS 和 Linux 启动时只要可执行文件同级存在 `data` 文件夹（无需标记文件或设置开关）即自动优先保存与读取配置，不存在则回退到默认用户目录；Windows 与 Linux 便携版归档（ZIP / TAR.GZ）默认附带 `data` 目录，删去即可恢复用户目录，安装版默认不包含 `data` 目录。适用于 Windows、macOS 和 Linux。

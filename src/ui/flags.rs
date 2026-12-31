@@ -13,7 +13,7 @@ use resvg::{
     usvg,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read as _;
 
 #[cfg(not(target_os = "android"))]
@@ -29,8 +29,68 @@ pub(super) const FLAG_H: f32 = 12.;
 const RASTER_W: u32 = 48;
 const RASTER_H: u32 = 36;
 
+const FLAG_CACHE_CAP: usize = 64;
+
+struct FlagCache {
+    map: HashMap<[u8; 2], Option<ImageSrc>>,
+    order: VecDeque<[u8; 2]>,
+}
+
+impl FlagCache {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn touch(&mut self, key: &[u8; 2]) {
+        if let Some(pos) = self.order.iter().position(|k| k == key)
+            && let Some(k) = self.order.remove(pos)
+        {
+            self.order.push_back(k);
+        }
+    }
+
+    fn get(&mut self, key: &[u8; 2]) -> Option<Option<ImageSrc>> {
+        let hit = self.map.get(key).cloned()?;
+        self.touch(key);
+        Some(hit)
+    }
+
+    fn insert(&mut self, key: [u8; 2], value: Option<ImageSrc>) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.map.entry(key) {
+            entry.insert(value);
+            self.touch(&key);
+            return;
+        }
+        while self.map.len() >= FLAG_CACHE_CAP {
+            match self.order.pop_front() {
+                Some(old) => {
+                    self.map.remove(&old);
+                }
+                None => break,
+            }
+        }
+        self.map.insert(key, value);
+        self.order.push_back(key);
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.map.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+    }
+}
+
 thread_local! {
-    static FLAG_CACHE: RefCell<HashMap<[u8; 2], Option<ImageSrc>>> = RefCell::new(HashMap::new());
+    static FLAG_CACHE: RefCell<FlagCache> = RefCell::new(FlagCache::new());
+}
+
+#[allow(dead_code)]
+pub(super) fn clear_cache() {
+    FLAG_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
 fn key_bytes(code: &str) -> Option<[u8; 2]> {
@@ -65,8 +125,8 @@ pub(super) fn raw_svg(code: &str) -> Option<Vec<u8>> {
 pub(super) fn lookup(code: &str) -> Option<ImageSrc> {
     let key = key_bytes(code)?;
     FLAG_CACHE.with(|cache| {
-        if let Some(cached) = cache.borrow().get(&key) {
-            return cached.clone();
+        if let Some(cached) = cache.borrow_mut().get(&key) {
+            return cached;
         }
         let img = raw_svg(code).and_then(|svg| raster(&svg));
         cache.borrow_mut().insert(key, img.clone());
@@ -155,5 +215,31 @@ mod tests {
         assert!(lookup("ZZZ").is_none());
         assert!(lookup("ZZ").is_none());
         assert!(lookup("XX").is_none());
+    }
+
+    #[test]
+    fn flag_cache_evicts_lru_and_clears() {
+        let mut cache = FlagCache::new();
+        for i in 0..(FLAG_CACHE_CAP + 5) {
+            let key = [b'a' + (i / 26) as u8, b'a' + (i % 26) as u8];
+            if i == FLAG_CACHE_CAP {
+                // Touch the earliest key right before eviction so [b'a', b'b'] becomes LRU.
+                let _ = cache.get(&[b'a', b'a']);
+            }
+            cache.insert(key, None);
+        }
+        assert_eq!(cache.map.len(), FLAG_CACHE_CAP);
+        assert_eq!(cache.order.len(), FLAG_CACHE_CAP);
+        // [b'a', b'a'] was refreshed and survives; [b'a', b'b'] was evicted.
+        assert!(cache.map.contains_key(&[b'a', b'a']));
+        assert!(!cache.map.contains_key(&[b'a', b'b']));
+        // Clear releases both map and order buffers.
+        FLAG_CACHE.with(|c| c.borrow_mut().insert([b'u', b's'], None));
+        clear_cache();
+        FLAG_CACHE.with(|c| {
+            let c = c.borrow();
+            assert!(c.map.is_empty());
+            assert!(c.order.is_empty());
+        });
     }
 }

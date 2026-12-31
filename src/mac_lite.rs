@@ -116,10 +116,16 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if role == "agent" {
-        // Keep libmalloc to a single magazine in the low-concurrency tray agent
-        // so Apple Silicon 16 KiB pages are not fragmented across per-CPU caches.
-        command.env("MallocMaxMagazines", "1");
+    if std::env::var_os("MallocMaxMagazines").is_none() {
+        if role == "agent" {
+            // Keep libmalloc to a single magazine in the low-concurrency tray agent
+            // so Apple Silicon 16 KiB pages are not fragmented across per-CPU caches.
+            command.env("MallocMaxMagazines", "1");
+        } else if role == "helper" {
+            // Cap the UI helper to two libmalloc magazines so heap bursts return
+            // pages faster without stalling concurrent UI/IPC threads.
+            command.env("MallocMaxMagazines", "2");
+        }
     }
     if let Some(page) = page
         && let Ok(value) = serde_json::to_value(page)
@@ -451,7 +457,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -466,7 +472,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -481,7 +487,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -507,7 +513,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -766,7 +772,7 @@ pub fn connect(dir: &Path) -> Result<(), String> {
             Ok(stream) => {
                 let writer = stream.try_clone().map_err(|error| error.to_string())?;
                 let _ = CLIENT.set(Mutex::new(writer));
-                std::thread::spawn(move || {
+                crate::platform::spawn_compact("agent-ipc-client", 512 * 1024, move || {
                     let reader = BufReader::new(stream);
                     for line in reader.lines().map_while(Result::ok) {
                         if line.trim().is_empty() {
