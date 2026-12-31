@@ -991,7 +991,7 @@ mod tests {
                 )
         }
         let _session = crate::ui::tests::preview_session();
-        crate::ui::dashboard::tests::install_preview_session();
+        crate::ui::tests::install_demo_session();
         let old = session::status();
         let was_visible = session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
         session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);

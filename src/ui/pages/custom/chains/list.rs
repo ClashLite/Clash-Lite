@@ -249,12 +249,13 @@ pub(super) fn list_view(
         }
 
         if is_confirming_del {
-            let refs = chain_references(&ch.name, &lists, Some(k));
+            let plan = lists.removal(&ch.name);
+            let refs = plan.references;
+            let (id, version) = (lists.id, lists.version);
             let confirm_msg = ct.chain_delete_confirm(&ch.name);
             let refs_msg = refs
                 .any()
                 .then(|| ct.chain_delete_refs(refs.rules, refs.groups, refs.chains));
-            let del_name = ch.name.clone();
             rows = rows.child(
                 view()
                     .test_id(&format!("chain-delete-confirm-{k}"))
@@ -302,21 +303,7 @@ pub(super) fn list_view(
                                     .test_id(&format!("chain-delete-yes-{k}"))
                                     .disabled(!ready)
                                     .on_press(move || {
-                                        if let Some(mut l) = Lists::active()
-                                            && let Some(pos) =
-                                                l.chains.iter().position(|c| c.name == del_name)
-                                        {
-                                            let removed = l.chains.remove(pos);
-                                            l.rules.retain(|r| r.target != removed.name);
-                                            for g in &mut l.groups {
-                                                g.members.retain(|m| *m != removed.name);
-                                            }
-                                            l.groups.retain(|g| !g.members.is_empty());
-                                            l.chains.retain(|other| {
-                                                !other.hops.contains(&removed.name)
-                                            });
-                                            l.save();
-                                        }
+                                        Lists::delete_confirmed(i, id, version, &plan);
                                         state.confirm_delete.set(None);
                                     })
                                     .h(px(BTN_H))

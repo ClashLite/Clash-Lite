@@ -1,7 +1,7 @@
 [package]
 name = "nsh-platform-windows"
 description = "Windows backend (Win32, Direct2D, DirectWrite): view mounting, text engine, input, standalone app."
-version = "0.11.1"
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
@@ -77,9 +77,9 @@ cc = "1.8"
 log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", features = ["animation-gif"] }
-nsh-engine = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features = false }
-nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features = false }
+nsh-core = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", features = ["animation-gif"] }
+nsh-engine = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", default-features = false }
+nsh-base = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", default-features = false }
 windows = { version = "0.62", default-features = false, features = [
   "std",
   "Data_Xml_Dom",
@@ -92,6 +92,7 @@ windows = { version = "0.62", default-features = false, features = [
   "UI_Composition",
   "UI_Composition_Desktop",
   "UI_Notifications",
+  "UI_ViewManagement",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Direct2D",
@@ -150,11 +151,13 @@ unicode-properties = { version = "0.1.3", default-features = false, features = [
 url = "2.5"
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 crossbeam-channel = "0.5"
-nsh-dev = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", features = ["client"], optional = true }
-nsh-testing = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0", default-features = false, features = ["agent"], optional = true }
+nsh-dev = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", features = ["client"], optional = true }
+nsh-testing = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", default-features = false, features = ["agent"], optional = true }
 
 [target.'cfg(windows)'.dev-dependencies]
-nsh-gpu = { git = "https://github.com/longbridge/nsh.git", rev = "e89cf5ff3eede5eb614814305775af6fe3307ca0" }
+nsh-gpu = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8" }
+
+windows = { version = "0.62", default-features = false, features = ["Win32_UI_TextServices"] }
 
 # Standalone because this is a patched copy of one upstream workspace member.
 [workspace]

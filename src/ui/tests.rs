@@ -12,8 +12,8 @@ fn Preview() -> impl IntoElement {
     preview_shell(Inputs::new())
 }
 
-// take_wake hands out the wake receiver once per process, so split tests
-// sharing one cargo-test process poll the home-sample flag instead (80 ms,
+// Headless previews share a process-wide wake channel. Poll the
+// home-sample flag without racing the native window's receiver (80 ms,
 // like the probe polling in pages::probes). The generation guards against
 // pollers left behind by a dropped preview.
 static LIVE_PREVIEW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -50,6 +50,7 @@ fn preview_shell(mut i: Inputs) -> impl IntoElement {
             ip: ip.parse().unwrap(),
             city: "Shanghai".into(),
             country: "CN".into(),
+            map_point: None,
             hosting: None,
             mobile: false,
             risk: None,
@@ -427,6 +428,79 @@ fn identical_log_runs_expand_independently() {
 }
 
 #[test]
+fn android_logs_filter_and_footer_stay_reachable_with_repeats() {
+    #[component]
+    fn MobileLogs() -> impl IntoElement {
+        let i = Inputs::new();
+        view()
+            .size_full()
+            .child(dynamic(move || pages::logs::logs_layout(i, Some(86.))))
+    }
+    let _guard = preview_session();
+    session::clear();
+    session::note_core_logs(
+        (1..=100)
+            .map(|time| clashlite::logs::Entry {
+                time,
+                level: clashlite::logs::Level::Info,
+                text: "synthetic-entry".into(),
+            })
+            .collect(),
+    );
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileLogs>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_environment("Android", |env| env.os = nsh_core::platform::Os::Android)
+        .unwrap();
+    for width in [320., 393.] {
+        app.set_viewport(nsh_core::Size::new(px(width), px(800.)))
+            .unwrap();
+        app.wait_for("×100").unwrap();
+        for id in [
+            "search",
+            "level-trigger",
+            "count",
+            "order-toggle",
+            "pause-btn",
+        ] {
+            let layout = app
+                .screen()
+                .layout(&format!("id:logs-{id}"))
+                .unwrap()
+                .unwrap();
+            let b = layout.bounds;
+            assert!(
+                !layout.hidden
+                    && !layout.clipped
+                    && b.origin.x.0 >= 0.
+                    && b.origin.x.0 + b.size.width.0 <= width
+                    && b.origin.y.0 + b.size.height.0 <= 714.,
+                "{id}: {b:?}"
+            );
+        }
+    }
+    app.press("id:logs-level-trigger").unwrap();
+    app.wait_for("id:logs-level-INFO").unwrap();
+    app.press("id:logs-level-INFO").unwrap();
+    app.wait_for_gone("×100", std::time::Duration::from_secs(1))
+        .unwrap();
+    if !app.shows("id:logs-level-INFO") {
+        app.press("id:logs-level-trigger").unwrap();
+    }
+    app.press("id:logs-level-INFO").unwrap();
+    app.wait_for("×100").unwrap();
+    if app.shows("id:logs-level-INFO") {
+        app.back().unwrap();
+    }
+    app.type_text("id:logs-search", "unmatched").unwrap();
+    app.wait_for_gone("×100", std::time::Duration::from_secs(1))
+        .unwrap();
+    session::clear();
+}
+
+#[test]
 fn log_repeats_expand_and_pause_preserves_the_display() {
     let _session = preview_session();
     session::clear();
@@ -464,7 +538,7 @@ fn log_repeats_expand_and_pause_preserves_the_display() {
     app.wait_for(tr.logs.updating).unwrap();
 }
 
-fn install_demo_session() {
+pub(super) fn install_demo_session() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         // session::install sets a process-wide OnceLock wake sender, so it
@@ -476,6 +550,14 @@ fn install_demo_session() {
         session::install(dir.path().to_owned(), true, true);
         std::mem::forget(dir);
     });
+}
+
+#[test]
+fn session_wake_survives_ui_recreation() {
+    install_demo_session();
+    drop(session::take_wake());
+    let next = session::take_wake();
+    assert!(!next.is_closed());
 }
 
 /// Starts the live shell on a fresh `demo.yaml` card in `dir`.
@@ -1035,6 +1117,9 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
         if page == p.home {
             session::set_page(Page::Home);
             session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
+            // The native window handles a pending show request before taking
+            // samples. Headless has no window event loop to do this for us.
+            let _ = session::take_show();
             let _ = session::take_shell_change();
             let mut sample = session::status().as_ref().clone();
             let amounts = (
@@ -1464,6 +1549,8 @@ fn home_dashboard_layout_live_rates_and_switch_styles() {
     session::bind_commands(tx);
     let (mut app, _path, _saved, initial) = start_demo_app(dir.path());
     app.wait_for("id:library-card-menu-1").unwrap();
+    // A preceding update dialog can leave this flag set in a shared process.
+    session::ask_show();
     navigate_demo_pages(app, dir.path(), &[t().pages.home]);
     session::note_status(initial.as_ref().clone());
     let commands: Vec<_> = rx.try_iter().collect();
@@ -1729,6 +1816,179 @@ fn settings_groups_are_split_by_one_hairline_and_keep_standard_rows() {
     app.wait_for("id:settings-page-data").unwrap();
     check(&app, "id:settings-page-data", 3);
     session::note_status(initial.as_ref().clone());
+}
+
+fn menu_demo_card() -> clashlite::subscriptions::Card {
+    clashlite::subscriptions::Card {
+        draft: None,
+        missing_targets: vec![],
+        interval: None,
+        via: clashlite::subscriptions::FetchVia::Auto,
+        user_agent: None,
+        timeout_secs: None,
+        routes: clashlite::routing::Routes::default(),
+        id: 1,
+        name: "Demo".into(),
+        origin: "https://example.com/sub".into(),
+        local: None,
+        remote: true,
+        active: true,
+        updated: 0,
+        nodes: Some(4),
+        usage: None,
+    }
+}
+
+#[test]
+fn node_and_group_hold_menus_ignore_drag_and_never_switch_on_release() {
+    use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
+    use nsh_testing::{TouchAction, TouchPointer};
+    let _guard = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let saved = session::groups();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let mut status = clashlite::service::Status {
+        phase: Phase::Running,
+        mode: ProxyMode::Rule,
+        yaml: "fixture.yaml".into(),
+        ..Default::default()
+    };
+    status.library.cards.push(menu_demo_card());
+    session::note_status(status);
+    let mut snap = Snapshot::default();
+    const LONG_NODE: &str =
+        "Beta · 测试节点 · 日本东京 · 香港中转 · 专用线路 · IPv6 · 低延迟 · 完整节点名称末尾 2026";
+    let names = ["Alpha", LONG_NODE];
+    snap.groups.push(Group {
+        name: "Region".into(),
+        kind: "Selector".into(),
+        now: "Alpha".into(),
+        fixed: true,
+        members: names.iter().map(|name| name.to_string()).collect(),
+    });
+    for name in names {
+        snap.nodes.insert(
+            name.to_owned(),
+            Node {
+                kind: "ss".into(),
+                udp: true,
+                delay: Some(21),
+            },
+        );
+    }
+    session::note_groups(Ok(snap.clone()));
+    #[component]
+    fn MenuPreview() -> impl IntoElement {
+        view()
+            .w_full()
+            .h_full()
+            .child(pages::proxies(Inputs::new(), signal(Page::Proxy)))
+    }
+    let config = || nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(800.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MenuPreview>())
+    };
+    let gt = &t().groups;
+    for (target, action, id) in [
+        (LONG_NODE, gt.test_delay, "id:node-menu-test-delay"),
+        ("Region", gt.unpin, "id:group-menu-unpin"),
+        (LONG_NODE, gt.node_details, "id:node-menu-node-details"),
+        ("Region", t().custom.new_chain, "id:group-menu-new-chain"),
+        (
+            "Region",
+            gt.copy_current_node,
+            "id:group-menu-copy-current-node",
+        ),
+        (LONG_NODE, gt.copy_node_name, "id:node-menu-copy-node-name"),
+    ] {
+        let mut app = nsh_testing::Headless::start(config()).unwrap();
+        app.wait_for(target).unwrap();
+        let down = || TouchAction::Down {
+            target: target.to_owned(),
+            position: None,
+        };
+        let hold = || TouchAction::Pause {
+            duration: Some(std::time::Duration::from_millis(510)),
+        };
+        app.touch(&[TouchPointer::new(
+            1,
+            vec![
+                down(),
+                TouchAction::Move {
+                    position: nsh_core::Point::new(px(0.), px(-65.)),
+                },
+                hold(),
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        let copy = if target == LONG_NODE {
+            gt.copy_node_name
+        } else {
+            gt.copy_current_node
+        };
+        assert!(!app.shows(copy));
+        app.touch(&[TouchPointer::new(2, vec![down(), hold(), TouchAction::Up])])
+            .unwrap();
+        app.wait_for(copy).unwrap();
+        app.wait(std::time::Duration::from_millis(300)).unwrap();
+        assert!(
+            !rx.try_iter()
+                .any(|m| matches!(m, Message::Proxy(Request::Select(..))))
+        );
+        app.press(id).unwrap();
+        if action == copy {
+            app.wait(std::time::Duration::from_millis(90)).unwrap();
+            assert_eq!(
+                app.screen().clipboard(),
+                Some(if target == LONG_NODE {
+                    LONG_NODE
+                } else {
+                    "Alpha"
+                })
+            );
+        } else if action == gt.test_delay {
+            assert!(
+                rx.try_iter().any(
+                    |m| matches!(m, Message::Proxy(Request::NodeDelay(id)) if id == LONG_NODE)
+                )
+            );
+        } else if action == gt.unpin {
+            assert!(
+                rx.try_iter()
+                    .any(|m| matches!(m, Message::Proxy(Request::Unpin(id)) if id == "Region"))
+            );
+        } else if action == gt.node_details {
+            app.wait_for(gt.detail_selected).unwrap();
+            let name = app
+                .screen()
+                .layout("id:node-detail-full-name")
+                .unwrap()
+                .unwrap()
+                .bounds;
+            assert!(
+                name.size.height.0 > 42. && name.size.width.0 <= 360.,
+                "{name:?}"
+            );
+        } else {
+            app.wait_for("id:chain-name-input").unwrap();
+        }
+    }
+    let mut orphan = session::status().as_ref().clone();
+    orphan.library.cards.clear();
+    session::note_status(orphan);
+    session::note_groups(Ok(snap));
+    let mut app = nsh_testing::Headless::start(config()).unwrap();
+    app.wait_for("Region").unwrap();
+    app.long_press("Region").unwrap();
+    app.wait_for(gt.copy_current_node).unwrap();
+    assert!(app.press("id:group-menu-new-chain").is_err());
+    assert!(!app.shows("id:chain-name-input"));
+    session::note_status((*initial).clone());
+    session::note_groups(Ok(saved.as_deref().cloned().unwrap_or_default()));
 }
 
 #[test]
@@ -2432,6 +2692,7 @@ fn enhance_v4_editors_and_narrow_viewport_render_cleanly() {
 #[test]
 fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
     let _session = preview_session();
+    session::note_status(clashlite::service::Status::default());
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
@@ -3187,6 +3448,93 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
 }
 
 #[test]
+fn mobile_ip_follows_tun_node_changes_and_rejects_stale_retries() {
+    use clashlite::{
+        ipinfo::{IpInfo, Route},
+        network::Mode,
+        proxy::{Group, ProxyMode, Snapshot},
+        service::Status,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _guard = preview_session();
+    install_demo_session();
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    REQUESTS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn MobileExit() -> impl IntoElement {
+        let mut i = Inputs::new();
+        let stage = signal(0u8);
+        i.ip.fetch = |route| {
+            let step = REQUESTS.fetch_add(1, Ordering::SeqCst);
+            let body = match (step, route) {
+                (0 | 4, Route::Local) => r#"{"ip":"192.0.2.2","risk":{"risk_score":0}}"#,
+                (1, Route::Proxy(7891)) => r#"{"ip":"198.51.100.1","risk":{"risk_score":21}}"#,
+                (2, Route::Proxy(7891)) => return Err("fixture timeout".into()),
+                (3, Route::Proxy(7891)) => r#"{"ip":"203.0.113.7","risk":{"risk_score":77}}"#,
+                _ => return Err("unexpected request".into()),
+            };
+            IpInfo::parse(body).ok_or_else(|| "invalid fixture".into())
+        };
+        let select = move |n| {
+            session::note_groups(Ok(Snapshot {
+                groups: vec![Group {
+                    name: "Proxy".into(),
+                    kind: "Selector".into(),
+                    now: if n == 1 { "Node A" } else { "Node B" }.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+            stage.set(n);
+        };
+        view()
+            .w_full()
+            .h_full()
+            .child(crate::ui::components::action("A", true, move || select(1)))
+            .child(crate::ui::components::action("B", true, move || select(2)))
+            .child(crate::ui::components::action("Off", true, move || {
+                stage.set(0)
+            }))
+            .child(dynamic(move || {
+                let mut s = Status {
+                    phase: Phase::Idle,
+                    mode: ProxyMode::Rule,
+                    ..Default::default()
+                };
+                if stage.get() > 0 {
+                    s.phase = Phase::Running;
+                    s.network = Mode::Tun;
+                    s.http_port = Some(7891);
+                }
+                dashboard::minimal_region(i, &s)
+            }))
+    }
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(800.)),
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileExit>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("0 / 100").unwrap();
+    app.press("A").unwrap();
+    app.wait_for("21 / 100").unwrap();
+    app.press("B").unwrap();
+    app.wait_for("fixture timeout").unwrap();
+    app.press("id:mobile-ip-refresh").unwrap();
+    app.wait_for("77 / 100").unwrap();
+    // Pump NSH after the failed attempt's delay to detect an obsolete retry.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    app.press("id:mobile-ip-mask").unwrap();
+    app.wait_for("203.0.113.7").unwrap();
+    assert_eq!(REQUESTS.load(Ordering::SeqCst), 4);
+    app.press("Off").unwrap();
+    app.wait_for("0 / 100").unwrap();
+    assert_eq!(REQUESTS.load(Ordering::SeqCst), 5);
+    assert!(!app.shows("203.0.113.7"));
+}
+
+#[test]
 fn home_ip_masks_by_default_and_toggles_visibility() {
     let _session = preview_session();
 
@@ -3198,6 +3546,7 @@ fn home_ip_masks_by_default_and_toggles_visibility() {
                 ip: "198.51.100.42".parse().unwrap(),
                 city: "Test City".into(),
                 country: "SG".into(),
+                map_point: None,
                 hosting: Some(true),
                 mobile: false,
                 risk: Some(0),
@@ -3554,7 +3903,6 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
     use std::collections::BTreeMap;
 
     let _session = preview_session();
-    let dir = tempfile::tempdir().unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
     session::bind_commands(tx);
 
@@ -3601,8 +3949,7 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
             fixed: false,
         }],
         nodes,
-        providers: Default::default(),
-        rules: Default::default(),
+        ..Default::default()
     };
     snap.groups.shrink_to_fit();
 
@@ -3614,7 +3961,7 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
         ..Default::default()
     };
     status.prefs.page = Page::Proxy;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status);
     session::note_groups(Ok(snap));
 
@@ -3683,9 +4030,9 @@ fn proxy_region_bar_and_more_popover_filter_and_promote_regions() {
 
 #[test]
 fn proxy_chains_modal_empty_editor_list_and_validation() {
+    let _session = preview_session();
     use clashlite::proxy::{Group, Node, ProxyMode, Snapshot};
     use std::collections::BTreeMap;
-    let dir = tempfile::tempdir().unwrap();
     let mut nodes = BTreeMap::new();
     for name in ["HK-01", "SG-01", "JP-02", "US-01"] {
         nodes.insert(
@@ -3707,27 +4054,9 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
             fixed: false,
         }],
         nodes,
-        providers: Default::default(),
-        rules: Default::default(),
+        ..Default::default()
     };
-    let card = clashlite::subscriptions::Card {
-        draft: None,
-        missing_targets: vec![],
-        interval: None,
-        via: clashlite::subscriptions::FetchVia::Auto,
-        user_agent: None,
-        timeout_secs: None,
-        routes: clashlite::routing::Routes::default(),
-        id: 1,
-        name: "Demo".into(),
-        origin: "https://example.com/sub".into(),
-        local: None,
-        remote: true,
-        active: true,
-        updated: 0,
-        nodes: Some(4),
-        usage: None,
-    };
+    let card = menu_demo_card();
     let mut status = clashlite::service::Status {
         available: true,
         phase: Phase::Running,
@@ -3737,7 +4066,7 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
     };
     status.library.cards = vec![card];
     status.prefs.page = Page::Proxy;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status.clone());
     session::note_groups(Ok(snap.clone()));
 
@@ -3848,9 +4177,112 @@ fn proxy_chains_modal_empty_editor_list_and_validation() {
 }
 
 #[test]
-fn connections_route_filter_persists_across_refresh_and_resize() {
-    use clashlite::connections::Flow;
+#[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord with bundled geodata"]
+fn live_pause_keeps_forwarding_and_resume_accepts_new_flows() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::Duration;
+    let _guard = preview_session();
+    install_demo_session();
     let dir = tempfile::tempdir().unwrap();
+    let mut files = clashlite::core::Files::default();
+    files.exe = std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into();
+    files.yaml = dir.path().join("pause.yaml");
+    let local = Ipv4Addr::LOCALHOST;
+    let port = TcpListener::bind((local, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    std::fs::write(
+        &files.yaml,
+        format!("mixed-port: {port}\nmode: rule\nrules: ['MATCH,DIRECT']\n"),
+    )
+    .unwrap();
+    let core = clashlite::core::Core::start(&files, dir.path()).unwrap();
+    let peer = TcpListener::bind((local, 0)).unwrap();
+    let addr = peer.local_addr().unwrap();
+    let timeout = Duration::from_secs(4);
+    let connect = || {
+        let mut client = TcpStream::connect((local, core.http_port.unwrap())).unwrap();
+        client.set_read_timeout(Some(timeout)).unwrap();
+        write!(client, "CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        let mut response = [0; 256];
+        let n = client.read(&mut response).unwrap();
+        assert!(String::from_utf8_lossy(&response[..n]).contains("200"));
+        client.write_all(b"hi").unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + timeout;
+        let mut other = loop {
+            match peer.accept() {
+                Ok((s, _)) => break s,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => panic!("local listener: {e}"),
+            }
+        };
+        other.set_nonblocking(false).unwrap();
+        other.set_read_timeout(Some(timeout)).unwrap();
+        let mut bytes = [0; 2];
+        other.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"hi");
+        (client, other)
+    };
+    let (mut client, mut other) = connect();
+    let prior = session::status();
+    let mut status = clashlite::service::Status {
+        phase: Phase::Running,
+        available: true,
+        yaml: "pause.yaml".into(),
+        ..Default::default()
+    };
+    status.prefs.page = Page::Links;
+    session::note_status(status);
+    let fetch = || {
+        clashlite::connections::fetch(&core.controller)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.host == addr.to_string())
+            .collect::<Vec<_>>()
+    };
+    session::note_flows((1, Ok(fetch())));
+    assert_eq!(session::flows().0.len(), 1);
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(760.)))
+        .unwrap();
+    app.press(t().pages.links).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    app.press(t().links.pause).unwrap();
+    app.wait_for(t().links.resume).unwrap();
+    client.write_all(b"still-open").unwrap();
+    let mut bytes = [0; 10];
+    other.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"still-open");
+    let _second = connect();
+    let fresh = fetch();
+    assert_eq!(fresh.len(), 2);
+    session::note_flows((2, Ok(fresh)));
+    assert_eq!(session::flows().0.len(), 1);
+    app.press(t().links.resume).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    session::note_flows((3, Ok(fetch())));
+    assert_eq!(session::flows().0.len(), 2);
+    drop(app);
+    session::note_status((*prior).clone());
+}
+
+#[test]
+fn connections_route_filter_persists_across_refresh_and_resize() {
+    let _session = preview_session();
+    use clashlite::connections::Flow;
     let mut status = clashlite::service::Status {
         available: true,
         phase: Phase::Running,
@@ -3858,7 +4290,7 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
         ..Default::default()
     };
     status.prefs.page = Page::Links;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status);
     session::note_flows((
         1,
@@ -3905,6 +4337,57 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
     app.wait_for("proxy.example.com").unwrap();
     assert!(!app.shows("direct.example.cn"));
 
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let filtered = t().links.count_filtered(1, 2);
+    app.wait_for(&filtered).unwrap();
+    app.press(t().links.close_all).unwrap();
+    app.wait_for(t().links.confirm_close_all).unwrap();
+    app.wait_for(&t().links.count(2)).unwrap();
+    app.press(t().common.cancel).unwrap();
+    app.wait_for_gone(
+        t().links.confirm_close_all,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    assert!(app.shows("proxy.example.com"));
+    assert_eq!(session::flows().0.len(), 2);
+
+    app.press(t().links.pause).unwrap();
+    app.wait_for(t().links.resume).unwrap();
+    session::note_flows((2, Ok(Vec::new())));
+    // Restore the shared flag before asserting in case a preview fails.
+    let kept = session::flows().0.len();
+    app.press(t().links.resume).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    assert_eq!(kept, 2);
+    assert!(!session::PAUSED.load(std::sync::atomic::Ordering::Relaxed));
+
+    assert!(
+        !rx.try_iter()
+            .any(|m| matches!(m, Message::CloseConnections(_)))
+    );
+    app.press(t().links.pause).unwrap();
+    app.wait_for(t().links.resume).unwrap();
+    app.press(t().links.close_all).unwrap();
+    app.wait_for(t().links.confirm_close_all).unwrap();
+    app.wait_for(&t().links.count(2)).unwrap();
+    app.press(t().links.confirm_close_all).unwrap();
+    app.wait_for(t().links.pause).unwrap();
+    let commands: Vec<_> = rx
+        .try_iter()
+        .filter(|m| {
+            matches!(
+                m,
+                Message::CloseConnections(_) | Message::Connections(_) | Message::Network(_)
+            )
+        })
+        .collect();
+    assert!(matches!(
+        commands.as_slice(),
+        [Message::CloseConnections(None), Message::Connections(0)]
+    ));
+
     // Switch to Direct filter and force another rebuild back to wide viewport.
     app.press(t().links.filter_direct).unwrap();
     app.wait_for_gone("proxy.example.com", std::time::Duration::from_secs(2))
@@ -3914,12 +4397,17 @@ fn connections_route_filter_persists_across_refresh_and_resize() {
         .unwrap();
     app.wait_for("direct.example.cn").unwrap();
     assert!(!app.shows("proxy.example.com"));
+    session::note_flows((3, Ok(Vec::new())));
+    assert!(session::flows().0.is_empty());
+    app.set_viewport(nsh_core::Size::new(px(800.), px(720.)))
+        .unwrap();
+    app.wait_for(&t().links.count_filtered(0, 0)).unwrap();
 }
 
 #[test]
 fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
+    let _session = preview_session();
     use clashlite::connections::Flow;
-    let dir = tempfile::tempdir().unwrap();
     let mut status = clashlite::service::Status {
         available: true,
         phase: Phase::Running,
@@ -3927,7 +4415,7 @@ fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
         ..Default::default()
     };
     status.prefs.page = Page::Links;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status);
     let long_path =
         "/Applications/Antigravity.app/Contents/Resources/app/extensions/bin/language_server";
@@ -4042,7 +4530,7 @@ fn connection_detail_modal_displays_chain_copy_menu_and_narrow_layout() {
 
 #[test]
 fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
-    let dir = tempfile::tempdir().unwrap();
+    let _session = preview_session();
     let mut nodes = std::collections::BTreeMap::new();
     for (name, kind) in [
         ("HK01-Mieru", "Mieru"),
@@ -4101,7 +4589,7 @@ fn custom_groups_modal_empty_editor_list_and_narrow_layout() {
     };
     status.library.cards = vec![card.clone()];
     status.prefs.page = Page::Proxy;
-    session::install(dir.path().to_path_buf(), true, true);
+    install_demo_session();
     session::note_status(status.clone());
     session::note_groups(Ok(snap.clone()));
 
@@ -4375,7 +4863,7 @@ fn links_redraw_only_the_changed_sparkline() {
             .flex_1()
             .child(
                 button()
-                    .on_press(move || i.links_tick.set(i.links_tick.get_untracked() + 1))
+                    .on_press(move || i.sync_link_traffic())
                     .child(text("sample tick")),
             )
             .child(pages::links(i, signal(Page::Links)))
@@ -4424,4 +4912,595 @@ fn links_redraw_only_the_changed_sparkline() {
     session::note_status((*old).clone());
     assert_eq!(draws.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert!(notified, "sample history changed at equal current rate");
+}
+
+fn mobile_library_state() -> clashlite::service::Status {
+    let mut state = clashlite::service::Status {
+        available: true,
+        phase: Phase::Idle,
+        ..Default::default()
+    };
+    for (id, name, remote) in [(1, "QA-A", true), (2, "QA-B", true), (3, "Local", false)] {
+        state.library.cards.push(clashlite::subscriptions::Card {
+            id,
+            name: name.into(),
+            origin: "example.invalid".into(),
+            local: None,
+            active: id == 1,
+            updated: 0,
+            remote,
+            nodes: Some(2),
+            usage: None,
+            routes: Default::default(),
+            interval: None,
+            via: Default::default(),
+            user_agent: None,
+            timeout_secs: None,
+            draft: None,
+            missing_targets: Vec::new(),
+        });
+    }
+    state
+}
+
+#[test]
+fn android_library_card_taps_keep_switch_manage_and_refresh_separate() {
+    let _guard = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let mut state = mobile_library_state();
+    state.library.cards[1].name = "长名称测试 · QA Subscription ".repeat(6);
+    session::note_status(state);
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let operations = || {
+        rx.try_iter()
+            .filter_map(|m| match m {
+                Message::Subscription(op) => Some(op),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let _ = operations();
+
+    #[component]
+    fn CardPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        i.profile_cols.set(1);
+        let selected = signal(None);
+        view().size_full().p_3().child(dynamic(move || {
+            pages::library::files_layout(i, selected, true)
+        }))
+    }
+
+    for width in [320., 393.] {
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CardPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_environment("Android", |env| env.os = nsh_core::platform::Os::Android)
+            .unwrap();
+        app.set_viewport(nsh_core::Size::new(px(width), px(800.)))
+            .unwrap();
+        app.wait_for("id:library-card-padding-2").unwrap();
+        let bounds = |id: &str| {
+            let layout = app
+                .screen()
+                .layout(&format!("id:library-{id}-2"))
+                .unwrap()
+                .unwrap();
+            assert!(!layout.hidden && !layout.clipped, "{id}");
+            layout.bounds
+        };
+        let card = bounds("card");
+        let padding = bounds("card-padding");
+        assert!(padding.size.width.0 >= card.size.width.0 - 3.);
+        assert!(padding.size.height.0 >= card.size.height.0 - 3.);
+        let mut left = card.origin.x.0;
+        for id in ["card-title", "update", "card-menu"] {
+            let control = bounds(id);
+            assert!(
+                control.origin.x.0 >= left - 1. && control.size.width.0 >= 28.,
+                "{id}: {control:?}"
+            );
+            left = control.origin.x.0 + control.size.width.0;
+        }
+        assert!(left <= card.origin.x.0 + card.size.width.0 && left <= width);
+        let tap = |app: &mut nsh_testing::Headless, id: &str| {
+            let selector = format!("id:{id}");
+            if id.contains("padding") {
+                app.press_at(&selector, nsh_core::Point::new(px(7.), px(16.)))
+                    .unwrap();
+            } else {
+                app.press(&selector).unwrap();
+            }
+        };
+        for id in [
+            "library-card-padding-2",
+            "library-card-title-2",
+            "library-card-body-2",
+        ] {
+            tap(&mut app, id);
+            assert!(matches!(&*operations(), [Operation::Select(2)]), "{id}");
+        }
+        tap(&mut app, "library-update-2");
+        assert!(matches!(&*operations(), [Operation::Update(2)]));
+        tap(&mut app, "library-card-menu-2");
+        app.wait_for(t().files.history_title).unwrap();
+        assert!(operations().is_empty());
+        app.back().unwrap();
+        app.wait_for_gone(t().files.history_title, std::time::Duration::from_secs(1))
+            .unwrap();
+        tap(&mut app, "library-card-padding-1");
+        app.wait_for("id:library-manage-form").unwrap();
+        assert!(operations().is_empty());
+        let form = app
+            .screen()
+            .layout("id:library-manage-form")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(form.size.height.0 > 100. && form.size.width.0 <= width);
+        app.back().unwrap();
+        app.wait_for_gone("id:library-manage-form", std::time::Duration::from_secs(1))
+            .unwrap();
+    }
+    session::note_status((*initial).clone());
+}
+
+#[test]
+fn mobile_library_batch_and_merge_controls_follow_the_catalog() {
+    let _guard = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let mut state = mobile_library_state();
+    let original = state.library.cards.clone();
+    #[component]
+    fn LibraryControlsPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let selected = signal(None);
+        view()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .child(pages::library::header_controls(i, signal(0), selected))
+            .child(dynamic(move || pages::library::files(i, selected)))
+    }
+    let mount = |s: clashlite::service::Status| {
+        session::note_status(s);
+        let config = nsh_engine::EngineConfig {
+            ui_sets: vec![widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryControlsPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.set_viewport(nsh_core::Size::new(px(360.), px(900.)))
+            .unwrap();
+        app
+    };
+    let f = &t().files;
+    {
+        let mut app = mount(state.clone());
+        app.wait_for(f.update_all).unwrap();
+        app.wait_for(t().studio.enhance_global).unwrap();
+        app.press(f.merge_title).unwrap();
+        app.wait_for(&f.merge_selected(0)).unwrap();
+        for (name, n) in [("QA-A", 1), ("QA-B", 2)] {
+            app.press(&format!("{name} >> nth=0")).unwrap();
+            app.wait_for(&f.merge_selected(n)).unwrap();
+        }
+        app.wait_for(f.merge_duplicates).unwrap();
+        app.press(t().common.cancel).unwrap();
+        app.wait_for_gone(&f.merge_selected(2), std::time::Duration::from_secs(2))
+            .unwrap();
+        app.press(f.merge_title).unwrap();
+        app.wait_for(&f.merge_selected(0)).unwrap();
+        assert!(!app.shows(f.merge_duplicates));
+        assert!(session::status().library.cards == original);
+    }
+    state.library.busy = true;
+    state.library.updates = Some(Default::default());
+    {
+        let mut app = mount(state.clone());
+        app.wait_for(f.batch_cancel).unwrap();
+        assert!(!app.shows(f.update_all));
+    }
+    state.library.busy = false;
+    state
+        .library
+        .updates
+        .as_mut()
+        .unwrap()
+        .failed
+        .push((2, "fixture".into()));
+    {
+        let mut app = mount(state.clone());
+        app.wait_for(f.batch_retry_failed).unwrap();
+        app.wait_for("fixture").unwrap();
+    }
+    state.library.updates = None;
+    state.library.cards.remove(1);
+    let mut app = mount(state);
+    app.wait_for(f.merge_title).unwrap();
+    assert!(!app.shows(f.update_all));
+    session::note_status((*initial).clone());
+}
+
+#[test]
+fn library_redesign_aligns_buttons_and_switches_columns_by_viewport_width() {
+    use clashlite::subscriptions::{Card, FetchVia, Usage};
+    let _session = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let now = clashlite::subscriptions::now();
+    let gib = 1024_u64 * 1024 * 1024;
+    let mut state = initial.as_ref().clone();
+    state.phase = Phase::Running;
+    state.library.busy = false;
+    state.library.refreshing = None;
+    state.library.result = None;
+    state.library.updates = None;
+    state.library.cards = vec![
+        Card {
+            id: 1,
+            name: "Alpine Network".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "https://example.invalid/alpine".into(),
+            local: None,
+            active: true,
+            updated: now.saturating_sub(36 * 60),
+            remote: true,
+            nodes: Some(48),
+            usage: Some(Usage {
+                upload: 45 * gib,
+                download: 80 * gib,
+                total: 512 * gib,
+                expire: Some(now + 90 * 86_400),
+            }),
+            routes: Default::default(),
+            interval: Some(1440),
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+        Card {
+            id: 2,
+            name: "Pacific Cloud · International Premium Network 备用线路超长名称".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "merged.yaml".into(),
+            local: None,
+            active: false,
+            updated: now.saturating_sub(42 * 60),
+            remote: false,
+            nodes: Some(144),
+            usage: None,
+            routes: Default::default(),
+            interval: None,
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+    ];
+    session::note_status(state.clone());
+
+    #[component]
+    fn LibraryResponsivePreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let tab = signal(None);
+        view()
+            .size_full()
+            .bg(backdrop())
+            .p_5()
+            .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                let w = (frame.size.width.0 - 40.).clamp(0., CONTENT_MAX_WIDTH) as usize;
+                let cols = pages::profile_columns(w);
+                if cols != i.profile_cols.get_untracked() {
+                    i.profile_cols.set(cols);
+                }
+            })
+            .child(dynamic(move || {
+                let _ = i.profile_cols.get();
+                pages::files(i, tab)
+            }))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryResponsivePreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+
+    for width in [1100., 860.] {
+        app.set_viewport(nsh_core::Size::new(px(width), px(760.)))
+            .unwrap();
+        app.wait_for("id:library-card-1").unwrap();
+        app.wait_for("id:library-card-2").unwrap();
+        app.settle();
+
+        let c1 = app
+            .screen()
+            .layout("id:library-card-1")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let c2 = app
+            .screen()
+            .layout("id:library-card-2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(
+            (c1.origin.y.0 - c2.origin.y.0).abs() <= 1.5,
+            "expected 2 columns at width={width}: y1={} y2={}",
+            c1.origin.y.0,
+            c2.origin.y.0
+        );
+        assert!(
+            (c1.size.width.0 - c2.size.width.0).abs() <= 1.5,
+            "unequal sibling card widths at {width}: {} vs {}",
+            c1.size.width.0,
+            c2.size.width.0
+        );
+        assert!(
+            (c1.size.height.0 - c2.size.height.0).abs() <= 1.5,
+            "unequal sibling card heights at {width}: {} vs {}",
+            c1.size.height.0,
+            c2.size.height.0
+        );
+
+        let u1 = app
+            .screen()
+            .layout("id:library-update-1")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let a1 = app
+            .screen()
+            .layout("id:library-card-active-1")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let u2 = app
+            .screen()
+            .layout("id:library-update-2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let s2 = app
+            .screen()
+            .layout("id:library-switch-2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        for (label, b) in [("u1", u1), ("a1", a1), ("u2", u2), ("s2", s2)] {
+            assert!(
+                (b.size.height.0 - 36.).abs() <= 1.5,
+                "{label} height expected ~36px at {width}, got {}",
+                b.size.height.0
+            );
+        }
+        assert!(
+            (u1.size.width.0 - a1.size.width.0).abs() <= 1.5,
+            "card 1 action slots unequal at {width}: {} vs {}",
+            u1.size.width.0,
+            a1.size.width.0
+        );
+        assert!(
+            (u2.size.width.0 - s2.size.width.0).abs() <= 1.5,
+            "card 2 action slots unequal at {width}: {} vs {}",
+            u2.size.width.0,
+            s2.size.width.0
+        );
+        assert!(
+            (u1.origin.y.0 - u2.origin.y.0).abs() <= 1.5,
+            "bottom action rows misaligned across siblings at {width}: {} vs {}",
+            u1.origin.y.0,
+            u2.origin.y.0
+        );
+    }
+
+    // Narrow viewport (640px) stacks into 1 column cleanly.
+    app.set_viewport(nsh_core::Size::new(px(640.), px(760.)))
+        .unwrap();
+    app.settle();
+    let c1 = app
+        .screen()
+        .layout("id:library-card-1")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let c2 = app
+        .screen()
+        .layout("id:library-card-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        c2.origin.y.0 >= c1.origin.y.0 + c1.size.height.0 - 1.5,
+        "expected single column at width=640: c1={c1:?} c2={c2:?}"
+    );
+
+    session::note_status(initial.as_ref().clone());
+}
+
+#[test]
+fn library_card_update_switch_failure_and_retry_follow_service_results() {
+    use clashlite::subscriptions::{Card, FetchVia};
+    let _session = preview_session();
+    install_demo_session();
+    let initial = session::status();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    let now = clashlite::subscriptions::now();
+    let mut state = initial.as_ref().clone();
+    state.phase = Phase::Running;
+    state.library.busy = false;
+    state.library.refreshing = None;
+    state.library.result = None;
+    state.library.updates = None;
+    state.library.cards = vec![
+        Card {
+            id: 1,
+            name: "Alpine Network".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "https://example.invalid/alpine".into(),
+            local: None,
+            active: true,
+            updated: now.saturating_sub(300),
+            remote: true,
+            nodes: Some(48),
+            usage: None,
+            routes: Default::default(),
+            interval: Some(1440),
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+        Card {
+            id: 2,
+            name: "Pacific Cloud".into(),
+            draft: None,
+            missing_targets: Vec::new(),
+            origin: "https://example.invalid/pacific".into(),
+            local: None,
+            active: false,
+            updated: now.saturating_sub(600),
+            remote: true,
+            nodes: Some(96),
+            usage: None,
+            routes: Default::default(),
+            interval: None,
+            via: FetchVia::Auto,
+            user_agent: None,
+            timeout_secs: None,
+        },
+    ];
+    session::note_status(state.clone());
+
+    #[component]
+    fn LibraryStatePreview() -> impl IntoElement {
+        let rev = signal(0_u64);
+        let i = Inputs::new();
+        let tab = signal(None);
+        view()
+            .size_full()
+            .p_5()
+            .child(
+                button()
+                    .test_id("sync-status")
+                    .on_press(move || rev.update(|v| *v += 1))
+                    .child(text("sync")),
+            )
+            .child(dynamic(move || {
+                let _ = rev.get();
+                let status = session::status();
+                i.files.complete(i.url, &status, session::library_results());
+                pages::files(i, tab)
+            }))
+    }
+
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LibraryStatePreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(1100.), px(760.)))
+        .unwrap();
+    app.wait_for("id:library-update-2").unwrap();
+    app.wait_for("id:library-switch-2").unwrap();
+    app.wait_for("id:library-card-active-1").unwrap();
+
+    let f = &t().files;
+    let before_update_bounds = app
+        .screen()
+        .layout("id:library-update-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
+
+    // 1. Click Update on card 2 -> sends Update(2), shows "更新中" in-place with same size.
+    rx.try_iter().for_each(drop);
+    app.press("id:library-update-2").unwrap();
+    let msgs: Vec<_> = rx.try_iter().collect();
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, Message::Subscription(Operation::Update(2)))),
+        "expected Operation::Update(2), got {} messages",
+        msgs.len()
+    );
+    state.library.busy = true;
+    state.library.refreshing = Some(2);
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for(f.updating).unwrap();
+    let during_update_bounds = app
+        .screen()
+        .layout("id:library-update-2")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        (before_update_bounds.size.width.0 - during_update_bounds.size.width.0).abs() <= 1.5
+            && (before_update_bounds.size.height.0 - during_update_bounds.size.height.0).abs()
+                <= 1.5,
+        "update button size shifted while busy"
+    );
+
+    // 2. Service reports update failure -> shows inline error + "重试更新" button.
+    state.library.busy = false;
+    state.library.refreshing = None;
+    state.library.result = Some(Err("timeout".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for("id:library-card-error-2").unwrap();
+    app.wait_for(f.retry_update).unwrap();
+
+    // 3. Click Retry -> succeeds, clears error, restores "更新订阅".
+    app.press("id:library-update-2").unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Message::Subscription(Operation::Update(2)))
+    ));
+    state.library.result = Some(Ok("updated".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for_gone("id:library-card-error-2", std::time::Duration::from_secs(2))
+        .unwrap();
+
+    // 4. Click Switch on card 2 -> shows "切换中"; if service fails, card 1 stays active.
+    app.press("id:library-switch-2").unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Message::Subscription(Operation::Select(2)))
+    ));
+    state.library.busy = true;
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for(f.switching).unwrap();
+
+    state.library.busy = false;
+    state.library.result = Some(Err("switch failed".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for("id:library-card-error-2").unwrap();
+    app.wait_for("id:library-card-active-1").unwrap();
+
+    // 5. Switch succeeds -> card 2 becomes active ("正在使用"), card 1 gets switch button.
+    app.press("id:library-switch-2").unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Message::Subscription(Operation::Select(2)))
+    ));
+    state.library.cards[0].active = false;
+    state.library.cards[1].active = true;
+    state.library.result = Some(Ok("switched".into()));
+    session::note_status(state.clone());
+    app.press("id:sync-status").unwrap();
+    app.wait_for("id:library-card-active-2").unwrap();
+    app.wait_for("id:library-switch-1").unwrap();
+
+    session::note_status(initial.as_ref().clone());
 }

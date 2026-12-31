@@ -5,21 +5,28 @@ use crate::{
     subscriptions,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
+use serde_yaml::Value;
 use std::{
     collections::BTreeMap,
-    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
 };
+
+#[cfg(not(target_os = "android"))]
+use std::process::Stdio;
+#[cfg(any(not(target_os = "android"), test))]
+use std::time::Duration;
+
+mod selection;
+pub use selection::Review;
 
 // Request an exact-size binary sample independent of release asset retention.
 const PROBE_HOST: &str = "speed.cloudflare.com";
-const SIZE: u64 = 4 * 1024 * 1024;
+pub const SIZE: u64 = 4 * 1024 * 1024;
 const PROBE: &str = "LiteDownloadProbe";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -30,6 +37,10 @@ pub struct Report {
     pub running: bool,
     pub message: String,
     pub rates: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
 }
 enum Event {
     Node(usize, usize, String),
@@ -39,7 +50,8 @@ enum Event {
 pub struct Job {
     cancelled: Arc<AtomicBool>,
     rx: mpsc::Receiver<Event>,
-    group: Group,
+    group: String,
+    review: Review,
     auto: bool,
 }
 impl Drop for Job {
@@ -61,6 +73,20 @@ fn rate(output: &[u8]) -> Option<u64> {
     let sec = fields.next()?.parse::<f64>().ok()?;
     (sec.is_finite() && sec > 0.).then_some((SIZE as f64 / sec) as u64)
 }
+#[cfg(target_os = "android")]
+fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
+    let output = crate::platform::android::probe_http(
+        &format!("https://{PROBE_HOST}/__down?bytes={SIZE}"),
+        Some(port),
+        false,
+        SIZE as i32,
+        cancel,
+    )
+    .ok()?;
+    rate(output.as_bytes())
+}
+
+#[cfg(not(target_os = "android"))]
 fn download(port: u16, cancel: &AtomicBool) -> Option<u64> {
     let mut child = subscriptions::curl()
         .ok()?
@@ -200,17 +226,18 @@ fn probe(
     _tun: bool,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<Event>,
+    measure: impl Fn(u16, &AtomicBool) -> Option<u64>,
 ) -> Result<()> {
     let err = crate::i18n::t().bandwidth.config_failed;
     let raw = subscriptions::read_snapshot(&files.yaml)?;
-    let profile: Value = serde_yaml::from_str(&raw).map_err(|_| err)?;
+    let profile = crate::core::merged_profile(&raw).map_err(|_| err)?;
     let members: std::collections::HashSet<_> = group.members.iter().map(String::as_str).collect();
     let mut nodes = Vec::new();
     let mut names = Vec::new();
     #[cfg(any(windows, target_os = "macos"))]
     let interface = _tun.then(uplink).transpose()?;
     for node in profile["proxies"]
-        .as_array()
+        .as_sequence()
         .ok_or(crate::i18n::t().bandwidth.no_nodes)?
     {
         let Some(name) = node["name"].as_str() else {
@@ -218,7 +245,7 @@ fn probe(
         };
         if name == PROBE
             || !members.contains(name)
-            || !node["server"].is_string()
+            || node["server"].as_str().is_none()
             || node.get("dialer-proxy").is_some()
             || matches!(node["type"].as_str(), Some("direct" | "reject" | "dns"))
         {
@@ -240,17 +267,19 @@ fn probe(
     if names.is_empty() {
         return Err(crate::i18n::t().bandwidth.nested_only);
     }
+    #[cfg(target_os = "android")]
+    let dir =
+        tempfile::tempdir_in(crate::platform::android::data_dir().ok_or(err)?).map_err(|_| err)?;
+    #[cfg(not(target_os = "android"))]
     let dir = tempfile::tempdir().map_err(|_| err)?;
-    let probe = Files {
-        exe: files.exe,
 
-        ..Default::default()
-    };
-    let mut config = json!({
-        "mixed-port":free_port()?, "mode":"rule", "proxies":nodes,
+    let mut config = serde_yaml::to_value(json!({
+        "mixed-port":free_port()?, "mode":"rule",
         "proxy-groups":[{"name":PROBE,"type":"select","proxies":names}],
         "rules":[format!("MATCH,{PROBE}")]
-    });
+    }))
+    .map_err(|_| err)?;
+    config["proxies"] = Value::Sequence(nodes);
     for key in [
         "ipv6",
         "tcp-concurrent",
@@ -264,8 +293,9 @@ fn probe(
     if cancel.load(Ordering::Relaxed) {
         return Ok(());
     }
-    crate::service::verify_core(&probe.exe)?;
-    let mut core = Core::start_raw(&probe, dir.path(), None, &config.to_string())?;
+    crate::service::verify_core(&files.exe)?;
+    let yaml = serde_yaml::to_string(&config).map_err(|_| err)?;
+    let mut core = Core::start_bandwidth_probe(&files, dir.path(), &yaml)?;
     let port = core.http_port.ok_or(err)?;
     for (i, name) in names.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -282,7 +312,7 @@ fn probe(
             .apply(Request::Select(PROBE.into(), name.clone()), &mut core.mode)
             .is_ok_and(|s| s.groups.iter().any(|g| g.name == PROBE && g.now == *name));
         let score = selected
-            .then(|| download(port, cancel))
+            .then(|| measure(port, cancel))
             .flatten()
             .unwrap_or_default();
         if tx.send(Event::Rate(name.clone(), score)).is_err() {
@@ -307,15 +337,25 @@ impl Job {
         name: String,
         auto: bool,
         tun: bool,
+        status: &crate::service::Status,
+        reviewed: Option<Review>,
     ) -> Result<Self> {
-        let group = core
+        let snapshot = core
             .controller
             .apply(Request::Refresh, &mut core.mode)
-            .map_err(|_| crate::i18n::t().bandwidth.read_groups)?
+            .map_err(|_| crate::i18n::t().bandwidth.read_groups)?;
+        let changed = crate::i18n::t().bandwidth.group_changed;
+        let group = snapshot
             .groups
-            .into_iter()
+            .iter()
             .find(|g| g.name == name)
-            .ok_or(crate::i18n::t().bandwidth.group_changed)?;
+            .ok_or(changed)?;
+        let review = Review::new(status, group, &snapshot);
+        if reviewed.is_some_and(|expected| {
+            expected != review || core.mode != status.mode || status.network.tun() != tun
+        }) {
+            return Err(changed);
+        }
         if auto && !group.selectable() {
             return Err(crate::i18n::t().bandwidth.not_selectable);
         }
@@ -326,19 +366,31 @@ impl Job {
         let files = Files {
             exe: files.exe.clone(),
             yaml: files.yaml.clone(),
+            bundled_geo: files.bundled_geo.clone(),
             ..Default::default()
         };
         std::thread::spawn(move || {
-            let result = probe(files, &target, tun, &token, &tx);
+            let result = probe(files, &target, tun, &token, &tx, download);
             let _ = tx.send(Event::Done(result));
         });
         Ok(Self {
             rx,
             cancelled,
-            group,
+            group: name,
+            review,
             auto,
         })
     }
+    pub(crate) fn initial_report(&self) -> Report {
+        Report {
+            running: true,
+            group: self.group.clone(),
+            revision: Some(self.review.revision()),
+            message: crate::i18n::t().service.speed_preparing.into(),
+            ..Default::default()
+        }
+    }
+
     fn poll_cancelled(&self, report: &mut Report) -> bool {
         // Discard queued scores. Keep the slot until curl and the probe core exit.
         loop {
@@ -360,7 +412,7 @@ impl Job {
         match self.rx.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return false,
             Ok(Event::Node(i, total, name)) => {
-                report.message = format!("{}  ·  {i}/{total}  ·  {name}", self.group.name)
+                report.message = format!("{}  ·  {i}/{total}  ·  {name}", self.group)
             }
             Ok(Event::Rate(name, n)) => {
                 report.rates.insert(name, n);
@@ -395,29 +447,23 @@ impl Job {
             .apply(Request::Refresh, &mut core.mode)
             .is_ok_and(|s| {
                 s.groups.iter().any(|g| {
-                    g.name == before.name
-                        && g.members == before.members
-                        && g.now == before.now
-                        && g.fixed == before.fixed
-                        && g.selectable()
+                    g.name == *before && g.selectable() && self.review.unchanged(core.mode, g, &s)
                 })
             })
         {
             return crate::i18n::t().bandwidth.changed_kept(&best);
         }
         let result = core.controller.apply(
-            Request::Select(before.name.clone(), name.clone()),
+            Request::Select(before.clone(), name.clone()),
             &mut core.mode,
         );
-        let ok = result.as_ref().is_ok_and(|s| {
-            s.groups
-                .iter()
-                .any(|g| g.name == before.name && g.now == *name)
-        });
+        let ok = result
+            .as_ref()
+            .is_ok_and(|s| s.groups.iter().any(|g| g.name == *before && g.now == *name));
         groups(result);
         if ok {
-            report.selected = Some((before.name.clone(), name.clone()));
-            crate::i18n::t().bandwidth.selected(&before.name, &best)
+            report.selected = Some((before.clone(), name.clone()));
+            crate::i18n::t().bandwidth.selected(before, &best)
         } else {
             crate::i18n::t().bandwidth.unconfirmed(&best)
         }
@@ -436,6 +482,124 @@ pub fn speed(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE; synthetic loopback proxies only"]
+    fn local_group_download_visits_each_eligible_node_and_honors_cancellation() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+        // Each fixture answers the one synthetic request itself. It never dials
+        // the destination, so neither a public server nor a real profile is used.
+        let endpoint = |marker: u8| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let mut client = listener.accept().unwrap().0;
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 32];
+                client.read_exact(&mut buf[..2]).unwrap();
+                assert_eq!(buf[0], 5);
+                let count = buf[1] as usize;
+                client.read_exact(&mut buf[..count]).unwrap();
+                client.write_all(&[5, 0]).unwrap();
+                client.read_exact(&mut buf[..10]).unwrap();
+                assert_eq!(buf[..10], [5, 1, 0, 1, 127, 0, 0, 1, 0, 80]);
+                client
+                    .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                    .unwrap();
+                // Read the complete request first. On Windows closing a socket
+                // with unread headers can reset the stream before the proxy
+                // receives our response, intermittently producing HTTP 502.
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    client.read_exact(&mut buf[..1]).unwrap();
+                    request.push(buf[0]);
+                }
+                assert!(request.starts_with(b"GET "));
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{marker}"
+                );
+                client.write_all(response.as_bytes()).unwrap();
+            });
+            (port, handle)
+        };
+        let (a, first) = endpoint(1);
+        let (b, second) = endpoint(2);
+        let dir = tempfile::tempdir().unwrap();
+        // Android packages the CLI and the verified Geo files in different directories.
+        let installed = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
+        let exe = dir.path().join(installed.file_name().unwrap());
+        std::fs::copy(&installed, &exe).unwrap();
+        let files = Files {
+            exe,
+            bundled_geo: Some(installed.parent().unwrap().to_owned()),
+            yaml: dir.path().join("sample.yaml"),
+            ..Default::default()
+        };
+        // Test inherited node fields as well as an inherited dialer restriction.
+        let raw = format!(
+            "local: &local {{type: socks5, server: 127.0.0.1}}
+via: &via {{dialer-proxy: First}}
+proxies:
+  - {{name: First, <<: *local, port: {a}}}
+  - {{name: Second, type: socks5, server: 127.0.0.1, port: {b}}}
+  - {{name: Omitted, <<: *local, port: 1}}
+  - {{name: Chained, <<: [*local, *via], port: 1}}"
+        );
+        std::fs::write(&files.yaml, raw).unwrap();
+        let group = Group {
+            name: "Pick".into(),
+            members: vec![
+                "First".into(),
+                "Chained".into(),
+                "Second".into(),
+                "DIRECT".into(),
+            ],
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        probe(
+            files.clone(),
+            &group,
+            false,
+            &AtomicBool::new(true),
+            &tx,
+            |_, _| panic!("cancelled"),
+        )
+        .unwrap();
+        assert!(rx.try_recv().is_err());
+        let measure = |port: u16, _: &AtomicBool| {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            client.write_all(b"GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).unwrap();
+            assert!(
+                reply.starts_with("HTTP/1.1 200 "),
+                "loopback response: {reply:?}"
+            );
+            reply
+                .split_once("\r\n\r\n")
+                .and_then(|(_, body)| body.trim().parse().ok())
+        };
+        probe(files, &group, false, &AtomicBool::default(), &tx, measure).unwrap();
+        let mut seen = Vec::new();
+        for event in rx.try_iter() {
+            match event {
+                Event::Node(i, n, _) => assert_eq!((i, n), (seen.len() + 1, 2)),
+                Event::Rate(name, v) => seen.push((name, v)),
+                Event::Done(_) => panic!("unexpected event"),
+            }
+        }
+        assert_eq!(seen, [("First".to_owned(), 1), ("Second".to_owned(), 2)]);
+        first.join().unwrap();
+        second.join().unwrap();
+    }
     #[test]
     fn sample_must_be_complete() {
         assert_eq!(
@@ -461,6 +625,7 @@ mod tests {
             rx,
             cancelled: Default::default(),
             group: Default::default(),
+            review: Default::default(),
             auto: true,
         };
         let mut report = Report {
@@ -490,7 +655,8 @@ mod tests {
         drop(Job {
             cancelled: token.clone(),
             rx,
-            group,
+            group: group.name,
+            review: Default::default(),
             auto: true,
         });
         assert!(token.load(Ordering::Relaxed));
@@ -510,7 +676,7 @@ mod tests {
         let mut nodes = Vec::new();
         let nic = uplink().unwrap();
         for node in v["proxies"]
-            .as_array()
+            .as_sequence()
             .unwrap()
             .iter()
             .filter(|p| matches!(p["type"].as_str(), Some("tuic" | "hysteria2" | "vless")))
@@ -527,7 +693,16 @@ mod tests {
         files.profiles.migrate(&files.yaml);
         let mut c = Core::start(&files, dir.path()).unwrap();
         assert!(download(c.http_port.unwrap(), &AtomicBool::default()).is_none());
-        let mut j = Job::start(&mut c, &files, "Pick".into(), false, true).unwrap();
+        let mut j = Job::start(
+            &mut c,
+            &files,
+            "Pick".into(),
+            false,
+            true,
+            &Default::default(),
+            None,
+        )
+        .unwrap();
         let mut r = Report {
             running: true,
             ..Default::default()

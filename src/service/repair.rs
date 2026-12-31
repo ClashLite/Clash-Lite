@@ -49,6 +49,77 @@ pub struct RepairPlan {
     pub blocked: Option<RepairBlock>,
 }
 
+/// A mobile confirmation never grants permission to change a live VPN,
+/// a scheduled download, or the identity of the active subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MobileMaintenance {
+    Repair,
+    Reset,
+}
+
+impl MobileMaintenance {
+    pub fn allowed(self, s: &super::Status) -> bool {
+        use super::Phase;
+        if s.network.active()
+            || s.library.busy
+            || s.legacy_load.is_some()
+            || s.tun_authorizing
+            || s.proxy_authorizing
+            || s.geo.busy
+            || s.recovery
+            || s.testing()
+        {
+            return false;
+        }
+        match self {
+            Self::Repair => {
+                let plan = crate::commands::repair_plan(s);
+                matches!(s.phase, Phase::Idle | Phase::Running)
+                    && !plan.proxy
+                    && plan.blocked.is_none()
+            }
+            Self::Reset => s.phase == Phase::Idle,
+        }
+    }
+
+    // Checked once before sending and again by the service thread. Exclude
+    // sampled traffic, notices, vault material and unrelated UI preferences.
+    pub fn revision(self, s: &super::Status) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if !self.allowed(s) {
+            return None;
+        }
+        let mut token = DefaultHasher::new();
+        self.hash(&mut token);
+        let p = &s.prefs;
+        let card = s
+            .library
+            .cards
+            .iter()
+            .find(|c| c.active)
+            .map(|c| (c.id, c.updated));
+        serde_json::to_vec(&(
+            card,
+            &s.yaml,
+            s.phase,
+            s.started_at,
+            &s.dns,
+            p.secure_dns,
+            p.auto_restart,
+            p.ipv6,
+            p.sniffer,
+            p.fallback,
+            p.mixed_port,
+            p.probe_target,
+            p.probe_timeout_ms,
+        ))
+        .ok()?
+        .hash(&mut token);
+        Some(token.finish() & i64::MAX as u64)
+    }
+}
+
 impl RepairPlan {
     pub(crate) fn new(
         dns_reset: bool,
@@ -163,6 +234,55 @@ pub(crate) fn notice(report: &RepairReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_repair_is_bound_to_the_local_session_and_the_confirmed_settings() {
+        use crate::{
+            network::Mode,
+            service::{Phase, Status},
+        };
+        let mut s = Status {
+            phase: Phase::Idle,
+            ..Default::default()
+        };
+        let repair = MobileMaintenance::Repair;
+        let reset = MobileMaintenance::Reset;
+        assert!(repair.revision(&s).is_none());
+        assert!(reset.revision(&s).is_some());
+        s.available = true;
+        s.yaml = "first.yaml".into();
+        let token = repair.revision(&s).unwrap();
+        s.totals = (123, 456);
+        s.notice = Some("ignored".into());
+        assert_eq!(repair.revision(&s), Some(token));
+        assert_ne!(reset.revision(&s), Some(token));
+        s.yaml = "next.yaml".into();
+        assert_ne!(repair.revision(&s), Some(token));
+        s.phase = Phase::Running;
+        assert!(reset.revision(&s).is_none());
+        assert!(repair.revision(&s).is_some());
+        for mode in [Mode::System, Mode::Tun, Mode::Both] {
+            s.network = mode;
+            assert!(!repair.allowed(&s));
+        }
+        s.network = Mode::Local;
+        for busy in 0..10 {
+            let mut blocked = s.clone();
+            match busy {
+                0 => blocked.recovery = true,
+                1 => blocked.library.busy = true,
+                2 => blocked.geo.busy = true,
+                3 => blocked.delay_group = Some("QA".into()),
+                4 => blocked.bandwidth.running = true,
+                5 => blocked.tun_authorizing = true,
+                6 => blocked.proxy_authorizing = true,
+                7 => blocked.legacy_load = Some(crate::service::LegacyLoad::Reading),
+                8 => blocked.delay_node = Some("A".into()),
+                _ => blocked.phase = Phase::Starting,
+            }
+            assert!(!repair.allowed(&blocked));
+        }
+    }
 
     /// Fails the listed steps and records the order it was asked to run.
     #[derive(Default)]

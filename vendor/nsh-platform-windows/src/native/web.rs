@@ -21,9 +21,11 @@
 //! `Hosted::focus` / `Hosted::blur` let Tab, Shift+Tab, `ref.focus()` and
 //! `ref.blur()` enter and leave the page, a click on nsh content returns
 //! focus to the window, Tab out of the page (`MoveFocusRequested`) hands
-//! off to the next or previous stop, and history shortcuts (`Alt+Left` /
-//! `Alt+Right`, Browser Back / Forward via `AcceleratorKeyPressed`, and
-//! mouse side buttons) navigate the page when it has history or forward
+//! off to the next or previous stop, the app's shortcuts (`keymap`) take the
+//! keys the page has first, and history shortcuts (`Alt+Left` /
+//! `Alt+Right`, Browser Back / Forward, both in one `AcceleratorKeyPressed`
+//! handler, and mouse side buttons) navigate the page when it has history or forward
+
 //! Back to [`crate::navigation::go_back`] in the web view's window. The
 //! page is rasterized at the window's
 //! scale (`RasterizationScale`); its bounds are where its view is in the
@@ -37,9 +39,10 @@
 //! InPrivate controllers open at the same time). Props and
 //! commands that come before the controller is ready wait for it
 //! ([`WebItem::ready`]). With MSVC the WebView2 loader is linked
-//! statically (`WebView2LoaderStatic.lib`), so apps do not ship
-//! `WebView2Loader.dll` (`create_environment`); the WebView2 runtime itself comes with Windows 11 (and Edge's installer
-//! on Windows 10). Without it, a web view draws a neutral placeholder, as
+//! statically (`WebView2LoaderStatic.lib`); other runners load the
+//! `WebView2Loader.dll` next to them (`create_environment`). The WebView2
+//! runtime itself comes with Windows 11 (and Edge's installer on Windows
+//! 10). Without it, a web view draws a neutral placeholder, as
 //! on Linux.
 //!
 //! Pages talk to the app through `window.nsh`: the bridge script
@@ -270,6 +273,39 @@ fn accelerator_history_key(
         .and_then(|vk| history_key(vk, modifiers))
 }
 
+/// Where a key the page has goes ([`route_page_key`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageKey {
+    /// One of the app's shortcuts took it.
+    Shortcut,
+    /// A history key no shortcut took.
+    History(History),
+    /// The page's.
+    Page,
+}
+
+/// Where a key the page has goes (`AcceleratorKeyPressed`): to one of the
+/// app's shortcuts first (`take`: whether one takes virtual key `vk`, an
+/// auto-repeat or not), then to the page's history; a key neither takes is
+/// the page's. Releases are the page's: a shortcut fires on its key down.
+fn route_page_key(
+    kind: COREWEBVIEW2_KEY_EVENT_KIND,
+    vk: u32,
+    status: COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    modifiers: Modifiers,
+    take: impl FnOnce(u16, bool) -> bool,
+) -> PageKey {
+    if !history_key_event_kind(kind) {
+        return PageKey::Page;
+    }
+    if let Ok(key) = u16::try_from(vk)
+        && take(key, status.WasKeyDown.as_bool())
+    {
+        return PageKey::Shortcut;
+    }
+    accelerator_history_key(kind, vk, status, modifiers).map_or(PageKey::Page, PageKey::History)
+}
+
 /// The history action a non-touch/pen mouse button names (`XBUTTON1` = 3,
 /// `XBUTTON2` = 4), if it is one.
 fn history_button(button: u8) -> Option<History> {
@@ -306,7 +342,9 @@ fn plan_history(
 // ship `WebView2Loader.dll`. Other toolchains (`windows-gnu`) cannot link
 // that MSVC library: there the loader DLL is loaded when the first web view
 // starts, so an app that never shows one needs neither, and a missing DLL
-// draws the placeholder as a missing runtime does.
+// draws the placeholder as a missing runtime does. nsh's prebuilt x86_64
+// runner is one of them: `nsh package` ships the DLL next to it, which it
+// knows by the entry point's name below (`loads_webview2_loader`).
 #[cfg(target_env = "msvc")]
 #[link(name = "WebView2LoaderStatic", kind = "static")]
 unsafe extern "system" {
@@ -2559,6 +2597,9 @@ impl WebItem {
             }
             Ok(())
         }));
+        // The window never hears the keys the page has: the app's shortcuts
+        // take theirs first, then the history keys go back and forward. One
+        // handler, so a key one of them took does nothing else.
         let weak = Rc::downgrade(self);
         let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let (Some(item), Some(args)) = (weak.upgrade().filter(|item| item.is_active()), args)
@@ -2578,9 +2619,20 @@ impl WebItem {
             {
                 return Ok(());
             }
-            if let Some(way) = accelerator_history_key(kind, vk, status, crate::window::modifiers())
-                && (item.dialog_shown() || item.handle_history(way))
-            {
+            let shortcut = |vk: u16, repeat: bool| {
+                let (Some(surface), Some((window, _))) = (item.surface.upgrade(), item.host.get())
+                else {
+                    return false;
+                };
+                crate::keymap::component_key(&surface, window, vk, repeat)
+            };
+            let handled =
+                match route_page_key(kind, vk, status, crate::window::modifiers(), shortcut) {
+                    PageKey::Shortcut => true,
+                    PageKey::History(way) => item.dialog_shown() || item.handle_history(way),
+                    PageKey::Page => false,
+                };
+            if handled {
                 // SAFETY: a WebView2 call on the event's live object.
                 let _ = unsafe { args.SetHandled(true) };
             }
@@ -9804,6 +9856,74 @@ mod tests {
         assert_eq!(history_button(0), None);
         assert_eq!(history_button(1), None);
         assert_eq!(history_button(2), None);
+    }
+
+    /// A key the page has goes to one of the app's shortcuts first, and a
+    /// shortcut that takes it leaves the page's history alone (`Alt+Left`
+    /// acts once); the shortcuts hear key downs only.
+    #[test]
+    fn the_apps_shortcuts_take_a_pages_key_before_its_history() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP;
+
+        let menu = COREWEBVIEW2_PHYSICAL_KEY_STATUS {
+            IsMenuKeyDown: BOOL(1),
+            ..Default::default()
+        };
+        let alt_left = |take: bool| {
+            let mut asked = None;
+            let way = route_page_key(
+                COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+                u32::from(VK_LEFT),
+                menu,
+                Modifiers::default(),
+                |vk, repeat| {
+                    asked = Some((vk, repeat));
+                    take
+                },
+            );
+            (way, asked)
+        };
+        assert_eq!(alt_left(true), (PageKey::Shortcut, Some((VK_LEFT, false))));
+        assert_eq!(
+            alt_left(false),
+            (PageKey::History(History::Back), Some((VK_LEFT, false)))
+        );
+
+        // Ctrl+F: an app that binds it gets it, else the page finds.
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let f = u32::from(b'F');
+        let down = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+        let status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+        assert_eq!(
+            route_page_key(down, f, status, ctrl, |_, _| true),
+            PageKey::Shortcut
+        );
+        assert_eq!(
+            route_page_key(down, f, status, ctrl, |_, _| false),
+            PageKey::Page
+        );
+
+        // An auto-repeat is asked as one; a release is the page's, unasked.
+        let held = COREWEBVIEW2_PHYSICAL_KEY_STATUS {
+            WasKeyDown: BOOL(1),
+            ..Default::default()
+        };
+        let mut repeat = None;
+        route_page_key(down, f, held, ctrl, |_, r| {
+            repeat = Some(r);
+            false
+        });
+        assert_eq!(repeat, Some(true));
+        let up = COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP;
+        assert_eq!(
+            route_page_key(up, f, status, ctrl, |_, _| unreachable!(
+                "a release is not asked"
+            )),
+            PageKey::Page
+        );
     }
 
     #[test]

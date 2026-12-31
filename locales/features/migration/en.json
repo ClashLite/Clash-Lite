@@ -171,6 +171,7 @@
   "notice.webdav_restore_done": "Remote backup restored.",
   "notice.webdav_test_done": "WebDAV connection succeeded.",
   "ui.heading": "Import profiles",
+  "ui.file_intro": "Choose a Clash Lite backup, YAML or ZIP file. Preview it before importing.",
   "ui.intro": "Choose a Clash Lite backup, YAML, ZIP or client folder. Review before importing.",
   "ui.busy_hint": "The task keeps running in the background. You can read this page; most actions are disabled until it finishes.",
   "ui.cancelling": "Cancelling…",

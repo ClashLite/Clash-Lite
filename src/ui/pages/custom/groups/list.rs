@@ -31,8 +31,9 @@ pub(super) fn list_view(
         }
         let is_highlighted = highlight.as_deref() == Some(g.name.as_str());
         if confirm_del == Some(k) {
-            let refs = group_references(&g.name, &lists, Some(k));
-            let del_name = g.name.clone();
+            let plan = lists.removal(&g.name);
+            let refs = plan.references;
+            let (id, version) = (lists.id, lists.version);
             let confirm_msg = ct.group_delete_confirm(&g.name);
             let refs_msg = refs
                 .any()
@@ -84,20 +85,7 @@ pub(super) fn list_view(
                                     .test_id(&format!("group-delete-yes-{k}"))
                                     .disabled(!ready)
                                     .on_press(move || {
-                                        if let Some(mut l) = Lists::active()
-                                            && let Some(pos) =
-                                                l.groups.iter().position(|gr| gr.name == del_name)
-                                        {
-                                            let removed = l.groups.remove(pos);
-                                            l.rules.retain(|r| r.target != removed.name);
-                                            for other in &mut l.groups {
-                                                other.members.retain(|m| *m != removed.name);
-                                            }
-                                            l.groups.retain(|gr| !gr.members.is_empty());
-                                            l.chains.retain(|ch| !ch.hops.contains(&removed.name));
-                                            l.save();
-                                            i.notify_success(t().common.remove);
-                                        }
+                                        Lists::delete_confirmed(i, id, version, &plan);
                                         state.confirm_delete.set(None);
                                     })
                                     .h(px(BTN_H))

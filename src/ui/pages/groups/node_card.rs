@@ -2,15 +2,21 @@ use super::model::format_delay;
 use super::*;
 
 pub(super) fn ctx_menu_item(
+    id: &'static str,
     label: &'static str,
     enabled: bool,
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
     let hover = hover_fill();
     nsh_base::menu_item()
+        .test_id(id)
         .disabled(!enabled)
         .on_select(on_select)
-        .h(px(30.))
+        .h(px(if cfg!(target_os = "android") {
+            44.
+        } else {
+            30.
+        }))
         .px_2()
         .rounded(px(CHIP_RADIUS))
         .flex_row()
@@ -73,8 +79,7 @@ pub(super) fn node_detail_dialog(
         let copy_name = node_name.clone();
         let probe_name = node_name.clone();
         let can_test = running && !any_testing;
-        let close_label = t().common.close;
-        let hover = hover_fill();
+
         modal_shell(
             440.,
             None,
@@ -89,31 +94,20 @@ pub(super) fn node_detail_dialog(
                         .gap_2()
                         .when_some(flag, |v, f| v.child(emoji(f, TEXT_PAGE)))
                         .child(
-                            text(shown.to_owned())
+                            scroll()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .font_weight(crate::ui::components::weight_semibold())
-                                .text_size(px(TEXT_TITLE))
-                                .number_of_lines(2),
+                                .max_h(px(112.))
+                                .scrollbar(true)
+                                .child(
+                                    text(shown.to_owned())
+                                        .test_id("node-detail-full-name")
+                                        .w_full()
+                                        .font_weight(crate::ui::components::weight_semibold())
+                                        .text_size(px(TEXT_TITLE)),
+                                ),
                         )
-                        .child(
-                            button()
-                                .test_id("modal-close")
-                                .flex_shrink(0.)
-                                .w(px(28.))
-                                .h(px(28.))
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(CONTROL_RADIUS))
-                                .text_color(muted())
-                                .cursor_pointer()
-                                .tooltip(setting_tip(close_label))
-                                .accessibility_label(close_label)
-                                .hover(move |s| s.bg(hover).text_color(ink()))
-                                .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                                .on_press(close)
-                                .child(svg(cached_svg(WIN_CLOSE)).w(px(16.)).h(px(16.))),
-                        ),
+                        .child(modal_close(close)),
                 )
                 .child(divider())
                 .child(info_row(gt.detail_group, group_name, false))
@@ -330,13 +324,42 @@ pub(super) fn no_subscription(page: Signal<Page>) -> impl IntoElement {
 }
 
 pub(super) fn providers_card() -> Option<AnyElement> {
+    provider_panel(&session::providers()?, false, session::update_provider)
+}
+
+pub(super) fn mobile_provider_list(content: View, running: bool) -> View {
+    let Some(list) = running.then(session::providers).flatten() else {
+        return content;
+    };
+    with_providers(content, &list, session::update_provider)
+}
+
+fn with_providers(
+    content: View,
+    list: &[clashlite::proxy::Provider],
+    update: impl Fn(clashlite::proxy::ProviderKind, String) + Copy + 'static,
+) -> View {
+    let Some(panel) = provider_panel(list, true, update) else {
+        return content;
+    };
+    if list.iter().any(clashlite::proxy::Provider::empty_remote) {
+        view().w_full().gap_2().child(panel).child(content)
+    } else {
+        content.child(panel)
+    }
+}
+
+fn provider_panel(
+    list: &[clashlite::proxy::Provider],
+    mobile: bool,
+    update: impl Fn(clashlite::proxy::ProviderKind, String) + Copy + 'static,
+) -> Option<AnyElement> {
     use clashlite::proxy::ProviderKind;
     let gt = &t().groups;
-    let list = session::providers()?;
     if list.is_empty() {
         return None;
     }
-    let busy = session::provider_busy();
+    let busy = session::provider_progress().busy;
     let mut body = view().gap_2().child(
         view()
             .flex_row()
@@ -350,7 +373,15 @@ pub(super) fn providers_card() -> Option<AnyElement> {
                 session::reload_providers,
             )),
     );
-    for p in list.iter() {
+    if let Some(notice) = clashlite::proxy::Provider::warning(list) {
+        body = body.child(warning(notice));
+    }
+    // Keep empty remote sources reachable even when the node grid is long.
+    for p in list
+        .iter()
+        .filter(|p| mobile && p.empty_remote())
+        .chain(list.iter().filter(|p| !mobile || !p.empty_remote()))
+    {
         let kind = match p.kind {
             ProviderKind::Proxy => gt.proxy_provider,
             ProviderKind::Rule => gt.rule_provider,
@@ -364,28 +395,69 @@ pub(super) fn providers_card() -> Option<AnyElement> {
         } else {
             gt.updated(&p.updated)
         };
-        let updating = busy.as_deref() == Some(p.name.as_str());
+        let updating = busy
+            .as_ref()
+            .is_some_and(|(kind, name)| *kind == p.kind && *name == p.name);
         let remote = p.vehicle == "HTTP";
         let (k, name) = (p.kind, p.name.clone());
-        body = body.child(divider()).child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .py_1()
-                .child(subtle(kind))
-                .child(text(p.name.clone()).number_of_lines(1).flex_1())
-                .child(subtle(format!("{count}  ·  {updated}")))
-                .when(remote, |v| {
-                    v.child(task_action(
-                        t().common.update,
-                        busy.is_none(),
-                        updating,
-                        false,
-                        move || session::update_provider(k, name.clone()),
-                    ))
-                }),
-        );
+        if mobile {
+            let update_name = name.clone();
+            body = body.child(divider()).child(
+                view()
+                    .w_full()
+                    .gap_1()
+                    .py_1()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(subtle(kind))
+                            .child(text(name).number_of_lines(1).flex_1().min_w(px(0.)))
+                            .when(remote, |v| {
+                                v.child(task_action(
+                                    if p.empty_remote() {
+                                        gt.retry_provider
+                                    } else {
+                                        t().common.update
+                                    },
+                                    busy.is_none(),
+                                    updating,
+                                    false,
+                                    move || update(k, update_name.clone()),
+                                ))
+                            }),
+                    )
+                    .child(if p.empty_remote() {
+                        text(t().proxy.provider_empty(kind))
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(warn_color())
+                            .into_element()
+                    } else {
+                        subtle(format!("{count}  /  {updated}")).into_element()
+                    }),
+            );
+        } else {
+            body = body.child(divider()).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .child(subtle(kind))
+                    .child(text(p.name.clone()).number_of_lines(1).flex_1())
+                    .child(subtle(format!("{count}  ·  {updated}")))
+                    .when(remote, |v| {
+                        v.child(task_action(
+                            t().common.update,
+                            busy.is_none(),
+                            updating,
+                            false,
+                            move || update(k, name.clone()),
+                        ))
+                    }),
+            );
+        }
     }
     Some(card(body).into_element())
 }
@@ -401,6 +473,64 @@ pub(super) const DELAY_BADGE_PAD_X: f32 = 6.;
 /// Width of the favorite-star button (`icon_button` box size in
 /// [`node_fav_button`]); named so layout tests can derive the star column.
 pub(super) const FAV_BUTTON_WIDTH: f32 = 22.;
+
+#[test]
+fn mobile_empty_provider_can_retry_without_nodes_and_moves_below_after_recovery() {
+    use clashlite::proxy::{Provider, ProviderKind};
+    #[component]
+    fn ProviderPreview() -> impl IntoElement {
+        let ready = signal(false);
+        view().size_full().px(px(16.)).child(dynamic(move || {
+            let list = [Provider {
+                name: "sample".into(),
+                kind: ProviderKind::Rule,
+                vehicle: "HTTP".into(),
+                count: usize::from(ready.get()),
+                updated: String::new(),
+            }];
+            let grid = view()
+                .w_full()
+                .test_id("stub-grid")
+                .child(text(if ready.get() {
+                    "node list"
+                } else {
+                    t().groups.none
+                }));
+            with_providers(grid, &list, move |kind, name| {
+                assert_eq!(kind, ProviderKind::Rule);
+                assert_eq!(name, "sample");
+                ready.set(true);
+            })
+            .into_element()
+        }))
+    }
+    let _guard = crate::ui::tests::preview_session();
+    let config = nsh_engine::EngineConfig {
+        ui_sets: vec![widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProviderPreview>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.set_viewport(nsh_core::Size::new(px(320.), px(640.)))
+        .unwrap();
+    let retry = t().groups.retry_provider;
+    app.wait_for(retry).unwrap();
+    app.wait_for(&t().proxy.provider_empty(t().groups.rule_provider))
+        .unwrap();
+    let bounds = app.screen().layout(retry).unwrap().unwrap().bounds;
+    let grid = app.screen().layout("id:stub-grid").unwrap().unwrap().bounds;
+    assert!(bounds.origin.x.0 + bounds.size.width.0 <= 304. && bounds.origin.y.0 < grid.origin.y.0);
+    app.press(retry).unwrap();
+    app.wait_for("node list").unwrap();
+    let update = app
+        .screen()
+        .layout(t().common.update)
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let grid = app.screen().layout("id:stub-grid").unwrap().unwrap().bounds;
+    assert!(update.origin.y.0 > grid.origin.y.0);
+    assert!(app.screen().layout(retry).unwrap().is_none());
+}
 
 /// Show the spinner while a single-node probe is active, or while a group
 /// probe has not yet reported a result for this node (`delay == None`).
@@ -439,6 +569,7 @@ fn node_context_menu(
                 .popup_starting_style(|s| menu_starting_style(s, false))
                 .popup_ending_style(|s| menu_ending_style(s, false))
                 .child(ctx_menu_item(
+                    "node-menu-select-node",
                     gt.select_node,
                     enabled && !selected,
                     move || {
@@ -448,26 +579,44 @@ fn node_context_menu(
                         )))
                     },
                 ))
-                .child(ctx_menu_item(gt.test_delay, can_test, move || {
-                    session::send(Message::Proxy(Request::NodeDelay(
-                        (*ctx_probe_id).to_owned(),
-                    )))
-                }))
+                .child(ctx_menu_item(
+                    "node-menu-test-delay",
+                    gt.test_delay,
+                    can_test,
+                    move || {
+                        session::send(Message::Proxy(Request::NodeDelay(
+                            (*ctx_probe_id).to_owned(),
+                        )))
+                    },
+                ))
                 .child(ctx_separator())
-                .child(ctx_menu_item(gt.copy_node_name, true, move || {
-                    copy_node_name(i, (*ctx_copy_id).to_owned())
-                }))
-                .child(ctx_menu_item(gt.node_details, true, move || {
-                    i.node_detail.set(Some((
-                        (*ctx_detail_group).to_owned(),
-                        (*ctx_detail_id).to_owned(),
-                    )))
-                }))
+                .child(ctx_menu_item(
+                    "node-menu-copy-node-name",
+                    gt.copy_node_name,
+                    true,
+                    move || copy_node_name(i, (*ctx_copy_id).to_owned()),
+                ))
+                .child(ctx_menu_item(
+                    "node-menu-node-details",
+                    gt.node_details,
+                    true,
+                    move || {
+                        i.node_detail.set(Some((
+                            (*ctx_detail_group).to_owned(),
+                            (*ctx_detail_id).to_owned(),
+                        )))
+                    },
+                ))
                 .child(ctx_separator())
-                .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
-                    i.proxy_modal.set(Some(1));
-                    custom::new_group(i, Some((*ctx_custom_id).to_owned()))
-                })),
+                .child(ctx_menu_item(
+                    "node-menu-new-group",
+                    t().custom.new_group,
+                    can_custom,
+                    move || {
+                        i.proxy_modal.set(Some(1));
+                        custom::new_group(i, Some((*ctx_custom_id).to_owned()))
+                    },
+                )),
         )
 }
 
@@ -556,6 +705,7 @@ pub(super) fn node(
     running: bool,
     status: &clashlite::service::Status,
     is_chain: bool,
+    compact_grid: bool,
     delay_snap: Signal<Arc<Snapshot>>,
     delay_flags: Signal<(Option<String>, Option<String>)>,
 ) -> impl IntoElement {
@@ -583,7 +733,8 @@ pub(super) fn node(
             text(shown.to_string())
                 .text_size(px(TEXT_SMALL))
                 .font_weight(crate::ui::components::weight_bold())
-                .number_of_lines(1)
+                .number_of_lines(if compact_grid { 2 } else { 1 })
+                .min_w(px(0.))
                 .flex_1(),
         );
     let bottom = view()
@@ -598,7 +749,7 @@ pub(super) fn node(
                 .text_color(muted()),
         )
         .when(is_chain, |v| v.child(tag(t().custom.chain_tag, accent())))
-        .when(meta.is_some_and(|v| v.udp), |v| {
+        .when(!compact_grid && meta.is_some_and(|v| v.udp), |v| {
             v.child(
                 text("UDP")
                     .number_of_lines(1)
@@ -654,7 +805,7 @@ pub(super) fn node(
             view()
                 .flex_row()
                 .items_center()
-                .h(px(60.))
+                .h(px(if compact_grid { 78. } else { 60. }))
                 .when(selected, |v| {
                     v.child(
                         view()
@@ -671,10 +822,11 @@ pub(super) fn node(
                         .min_w(px(0.))
                         .h_full()
                         .justify_center()
-                        .px(px(12.))
+                        .px(px(if compact_grid { 8. } else { 12. }))
                         .gap(px(4.))
                         .child(
                             button()
+                                .when(compact_grid, |b| b.h(px(36.)).justify_center())
                                 .w_full()
                                 .text_color(ink())
                                 .disabled(!enabled)
@@ -691,7 +843,7 @@ pub(super) fn node(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap_2()
+                                .gap(px(if compact_grid { 3. } else { 8. }))
                                 .child(
                                     button()
                                         .flex_1()

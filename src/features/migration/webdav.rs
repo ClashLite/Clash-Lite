@@ -1,12 +1,13 @@
 //! Minimal WebDAV client for explicit user-configured backup remotes.
-//! Transport is the system curl binary; credentials and URL never appear on the command line
-//! (they are passed through curl's stdin config). Plain HTTP is only accepted for loopback.
+//! Android uses in-process HTTPS for DAV verbs. Desktop sends credentials through
+//! curl's stdin. Neither follows redirects. Plain HTTP is loopback only.
 use super::model::{MAX_BUNDLE_BYTES, sha256_hex};
 use super::*;
 use serde_json::Value;
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
+#[cfg(not(target_os = "android"))]
 use std::process::Stdio;
 
 type HttpOutcome = (u16, Vec<(String, String)>, Vec<u8>);
@@ -16,6 +17,8 @@ pub(crate) struct Client {
     pub username: String,
     pub password: String,
     pub remote: String,
+    #[cfg(test)]
+    pub(super) use_android: bool,
 }
 
 impl std::fmt::Debug for Client {
@@ -106,6 +109,8 @@ impl Client {
             username: cfg.username.clone(),
             password,
             remote,
+            #[cfg(test)]
+            use_android: false,
         })
     }
 
@@ -130,6 +135,94 @@ impl Client {
     }
 
     fn http(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, String)],
+        upload: Option<&Path>,
+        max_bytes: u64,
+    ) -> Result<HttpOutcome, String> {
+        #[cfg(target_os = "android")]
+        {
+            self.http_android(method, url, headers, upload, max_bytes)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            #[cfg(test)]
+            if self.use_android {
+                return self.http_android(method, url, headers, upload, max_bytes);
+            }
+            self.http_curl(method, url, headers, upload, max_bytes)
+        }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn http_android(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, String)],
+        upload: Option<&Path>,
+        max_bytes: u64,
+    ) -> Result<HttpOutcome, String> {
+        use base64::Engine;
+        use std::time::Duration;
+        fn failure(err: ureq::Error) -> String {
+            match err {
+                ureq::Error::Timeout(_) => "webdav_timeout",
+                ureq::Error::BodyExceedsLimit(_) => "bundle_too_large",
+                _ => "webdav_network",
+            }
+            .into()
+        }
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .proxy(None)
+            .max_redirects(0)
+            .allow_non_standard_methods(true)
+            .timeout_global(Some(Duration::from_secs(if cfg!(test) { 2 } else { 40 })))
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .build()
+            .new_agent();
+        let auth = base64::engine::general_purpose::STANDARD
+            .encode(format!("{}:{}", self.username, self.password));
+        let mut req = ureq::http::Request::builder()
+            .method(method)
+            .uri(url)
+            .header("Authorization", format!("Basic {auth}"));
+        for (key, value) in headers {
+            req = req.header(*key, value);
+        }
+        let mut res = if let Some(path) = upload {
+            let file = std::fs::File::open(path).map_err(|_| "webdav_temp_failed")?;
+            agent.run(req.body(file).map_err(|_| "webdav_endpoint_invalid")?)
+        } else {
+            agent.run(req.body(()).map_err(|_| "webdav_endpoint_invalid")?)
+        }
+        .map_err(failure)?;
+        let status = res.status().as_u16();
+        if res.status().is_redirection() {
+            return Err("webdav_status".into());
+        }
+        let response_headers = res
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
+            .collect();
+        let body = if max_bytes > 0 && res.status().is_success() {
+            res.body_mut()
+                .with_config()
+                .limit(max_bytes)
+                .read_to_vec()
+                .map_err(failure)?
+        } else {
+            Vec::new()
+        };
+        Ok((status, response_headers, body))
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn http_curl(
         &self,
         method: &str,
         url: &str,
@@ -315,6 +408,12 @@ impl Client {
             return Err("webdav_invalid_name".into());
         }
         self.ensure_dir()?;
+        #[cfg(target_os = "android")]
+        let mut tmp = tempfile::NamedTempFile::new_in(
+            crate::platform::android::data_dir().ok_or("webdav_temp_failed")?,
+        )
+        .map_err(|_| "webdav_temp_failed")?;
+        #[cfg(not(target_os = "android"))]
         let mut tmp =
             tempfile::NamedTempFile::new().map_err(|_| "webdav_temp_failed".to_string())?;
         tmp.write_all(bytes).map_err(|_| "disk_full".to_string())?;
@@ -345,7 +444,7 @@ impl Client {
             }
             return Err(Self::map_status(st).unwrap_or_else(|| "webdav_status".into()));
         }
-        match self.download(name) {
+        match self.download_bounded(name, bytes.len() as u64) {
             Ok(got) if got == bytes => Ok(()),
             _ => {
                 let _ = self.http("DELETE", &self.file_url(name), &[], None, 0);
@@ -355,8 +454,12 @@ impl Client {
     }
 
     pub(crate) fn download(&self, name: &str) -> Result<Vec<u8>, String> {
+        self.download_bounded(name, MAX_BUNDLE_BYTES)
+    }
+
+    pub(crate) fn download_bounded(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
         let (_, hash) = parse_backup_name(name).ok_or("webdav_invalid_name")?;
-        let (st, _, body) = self.http("GET", &self.file_url(name), &[], None, MAX_BUNDLE_BYTES)?;
+        let (st, _, body) = self.http("GET", &self.file_url(name), &[], None, limit)?;
         self.fail_on_status(st)?;
         if st != 200 {
             return Err("webdav_status".into());

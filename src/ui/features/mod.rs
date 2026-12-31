@@ -1,4 +1,4 @@
-use super::Page;
+use super::{Inputs, Page};
 use crate::ui::components::{TEXT_TITLE, action, divider, ink, modal_shell};
 use clashlite::i18n::t;
 use nsh_core::prelude::*;
@@ -16,13 +16,24 @@ pub(super) enum Tab {
     Migration,
 }
 
+// Android can deliver Back through the modal or the root listener while
+// the native modal is being attached. Both must respect pending edits.
+pub(super) fn back(selected: Signal<Option<Tab>>) -> bool {
+    let Some(tab) = selected.get_untracked() else {
+        return false;
+    };
+    if tab != Tab::Enhance || !enhance::handle_escape() {
+        selected.set(None);
+    }
+    true
+}
+
 pub(super) fn section(
     parent: Page,
-    page: Signal<Page>,
+    inputs: Inputs,
     selected: Signal<Option<Tab>>,
     native: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
-    let _ = (parent, page);
     let modal = dynamic(move || {
         let Some(tab) = selected.get() else {
             return view().into_element();
@@ -35,9 +46,7 @@ pub(super) fn section(
                 .animation(nsh_core::ModalAnimation::None)
                 .close_on_escape(false)
                 .on_cancel(move || {
-                    if !enhance::handle_escape(close) {
-                        close();
-                    }
+                    back(selected);
                 })
                 .on_close(close)
                 .child(
@@ -53,9 +62,7 @@ pub(super) fn section(
                                 .bg(rgba(0x00000078))
                                 .test_id("modal-backdrop")
                                 .on_press(move || {
-                                    if !enhance::handle_escape(close) {
-                                        close();
-                                    }
+                                    back(selected);
                                 }),
                         )
                         .child(enhance::panel(close)),
@@ -72,15 +79,20 @@ pub(super) fn section(
             Tab::Nodes => nodes::panel(),
             Tab::Enhance => view().into_element(),
             Tab::Network => network::panel(),
-            Tab::Migration => migration::panel(),
+            Tab::Migration => migration::panel(move |reason| inputs.notify_warn(reason)),
         };
         modal_shell(
             860.,
-            Some(0.88),
+            if cfg!(target_os = "android") {
+                None
+            } else {
+                Some(0.88)
+            },
             true,
             close,
             view()
-                .flex_1()
+                .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                .when(!cfg!(target_os = "android"), |v| v.flex_1())
                 .gap_3()
                 .child(
                     view()
@@ -94,10 +106,21 @@ pub(super) fn section(
                                 .font_weight(crate::ui::components::weight_semibold())
                                 .text_color(ink()),
                         )
-                        .child(action(t().studio.back, true, close)),
+                        .when(cfg!(target_os = "android"), |v| {
+                            v.child(crate::ui::components::modal_close(close))
+                        })
+                        .when(!cfg!(target_os = "android"), |v| {
+                            v.child(action(t().studio.back, true, close))
+                        }),
                 )
                 .child(divider())
-                .child(scroll().flex_1().scrollbar(true).child(body)),
+                .child(
+                    scroll()
+                        .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                        .when(!cfg!(target_os = "android"), |v| v.flex_1())
+                        .scrollbar(true)
+                        .child(body),
+                ),
         )
         .into_element()
     });

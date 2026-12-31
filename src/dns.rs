@@ -7,6 +7,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 pub const MAX_SERVERS: usize = 8;
 pub const MAX_POLICIES: usize = 64;
+pub const SECURE_UPSTREAMS: [&str; 2] = ["https://1.1.1.1/dns-query", "tls://1.0.0.1:853"];
 pub const FAKE_IP_FILTER: [&str; 19] = [
     "*.lan",
     "*.local",
@@ -37,6 +38,10 @@ pub struct Settings {
     pub fallback: Vec<String>,
     pub policy: Vec<(String, Vec<String>)>,
     pub fake_ip: bool,
+    /// A saved choice takes priority over platform defaults for otherwise
+    /// unspecified DNS mappings. Old documents omitted this field.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_mode: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fake_ip_filter: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +52,51 @@ pub struct Settings {
 pub const FAKE_IP_SUPPORTED: bool = true;
 
 impl Settings {
+    /// A dialog may outlive a backup restore or another queued edit. Include
+    /// the separate encrypted preset, even if custom settings currently win.
+    pub fn revision(&self, secure: bool) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        secure.hash(&mut hash);
+        serde_json::to_vec(self).unwrap_or_default().hash(&mut hash);
+        hash.finish() & i64::MAX as u64
+    }
+
+    /// Common text editor used by the desktop form and Android IPC. An absent
+    /// optional field belongs to an older client and must not erase stored rules.
+    pub fn edited(
+        &self,
+        nameserver: &str,
+        fallback: &str,
+        policy: Option<&str>,
+        filter: Option<&str>,
+    ) -> Result<Self> {
+        let mut next = self.clone();
+        next.nameserver = parse_servers(nameserver)?;
+        next.fallback = parse_servers(fallback)?;
+        if let Some(value) = policy {
+            next.policy = parse_policy(value)?;
+        }
+        if let Some(value) = filter {
+            next.fake_ip_filter = parse_filter(value)?;
+        }
+        next.validate()?;
+        Ok(next)
+    }
+
+    /// TUN supplies Fake-IP automatically for historical mobile profiles. An
+    /// explicit redir-host selection, including an advanced one, opts out.
+    pub fn android_fake_ip(&self) -> bool {
+        self.fake_ip || (!self.explicit_mode && !self.advanced_redir_host())
+    }
+
+    fn advanced_redir_host(&self) -> bool {
+        self.advanced
+            .as_ref()
+            .and_then(|s| s["dns"]["enhanced_mode"].as_str())
+            == Some("redir-host")
+    }
+
     /// The part of the settings that reaches the core configuration.
     pub fn effective(&self) -> Option<Self> {
         self.custom.then(|| Self {
@@ -83,10 +133,23 @@ fn needs_bootstrap(s: &str) -> bool {
 }
 
 fn valid_pattern(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 253
-        && s.chars()
+    if s.is_empty()
+        || s.len() > 253
+        || s.contains("..")
+        || !s
+            .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*' | '+' | ':'))
+    {
+        return false;
+    }
+    // A leading dot, a root suffix and Clash wildcards are valid. Reject
+    // empty labels without interpreting geosite/rule-set keys as hostnames.
+    if let Some((kind, key)) = s.split_once(':') {
+        return s.parse::<std::net::Ipv6Addr>().is_ok()
+            || (!kind.is_empty() && !key.trim_matches('.').is_empty() && !key.contains(':'));
+    }
+    let name = s.trim_matches('.');
+    !name.is_empty() && name.split('.').all(|label| label.len() <= 63)
 }
 
 /// Splits on commas, semicolons and whitespace.
@@ -271,6 +334,7 @@ impl Settings {
             fake_ip: dns["enhanced_mode"] == "fake-ip",
             fake_ip_filter,
             advanced: Some(settings),
+            explicit_mode: false,
         };
         value.validate().ok()?;
         Some(value)
@@ -364,16 +428,13 @@ impl Settings {
             } else {
                 list(&self.fake_ip_filter)
             };
-        } else if !self.fake_ip
-            && self
-                .advanced
-                .as_ref()
-                .and_then(|s| s["dns"]["enhanced_mode"].as_str())
-                == Some("redir-host")
-        {
+        } else if !self.fake_ip && (self.explicit_mode || self.advanced_redir_host()) {
             dns["enhanced-mode"] = "redir-host".into();
         }
-        v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+        #[cfg(not(target_os = "android"))]
+        {
+            v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
+        }
         if let Some(tree) = self
             .advanced
             .as_ref()
@@ -396,9 +457,14 @@ impl Settings {
                     dns[key] = json_to_yaml(field);
                 }
             }
-            v["tun"] = json_to_yaml(&tree["tun"]);
-            v["tun"]["enable"] = false.into();
-            if let Some(ipv6) = tree["ipv6"].as_bool() {
+            #[cfg(not(target_os = "android"))]
+            {
+                v["tun"] = json_to_yaml(&tree["tun"]);
+                v["tun"]["enable"] = false.into();
+            }
+            // Planning resolves an inherited null to true. A DNS-only edit
+            // must not overwrite the profile or the separate IPv6 preference.
+            if let Some(ipv6) = self.advanced.as_ref().and_then(|doc| doc["ipv6"].as_bool()) {
                 v["ipv6"] = ipv6.into();
                 dns["ipv6"] = ipv6.into();
             }
@@ -442,6 +508,45 @@ mod tests {
     }
 
     #[test]
+    fn custom_domains_reject_empty_labels_and_keep_filter_patterns() {
+        for name in [
+            "invalid..team.test",
+            "*.bad..test",
+            "+..lan",
+            ".",
+            "..",
+            "geosite:",
+            "rule-set:",
+        ] {
+            assert!(parse_policy(&format!("{name}=system")).is_err(), "{name}");
+            assert!(parse_filter(name).is_err(), "{name}");
+        }
+        for name in [
+            "+.team.test",
+            "*.lan",
+            "stun.*.*",
+            "_demo._tcp.local",
+            "geosite:cn",
+            "rule-set:local",
+            ".example.test",
+            "service.test.",
+            "2001:db8::1",
+        ] {
+            assert!(parse_policy(&format!("{name}=system")).is_ok(), "{name}");
+            assert!(parse_filter(name).is_ok(), "{name}");
+        }
+        for (length, valid) in [(63, true), (64, false)] {
+            let domain = format!("{}.test", "a".repeat(length));
+            assert_eq!(parse_filter(&domain).is_ok(), valid);
+            assert_eq!(parse_policy(&format!("{domain}=system")).is_ok(), valid);
+        }
+        assert_eq!(
+            parse_filter(&FAKE_IP_FILTER.join("\n")).unwrap().len(),
+            FAKE_IP_FILTER.len()
+        );
+    }
+
+    #[test]
     fn custom_dns_keeps_profile_policy_and_never_listens() {
         let mut v: Value = serde_yaml::from_str(
             "dns: {enable: true, nameserver: [system], nameserver-policy: {'+.corp.test': [192.0.2.1], '+.keep.test': [192.0.2.9]}}",
@@ -454,7 +559,7 @@ mod tests {
             policy: vec![("+.corp.test".into(), vec!["192.0.2.5".into()])],
             fake_ip: true,
             fake_ip_filter: Vec::new(),
-            advanced: None,
+            ..Default::default()
         };
         s.validate().unwrap();
         s.apply(&mut v);
@@ -521,6 +626,8 @@ mod tests {
         let s = Settings::from_advanced(advanced).expect("valid advanced settings");
         assert!(!s.fake_ip);
         s.apply(&mut v);
+        #[cfg(target_os = "android")]
+        assert!(v.get("tun").is_none(), "VpnService owns Android routing");
         assert_eq!(v["dns"]["enhanced-mode"], "redir-host");
         assert_eq!(v["ipv6"], true);
         assert_eq!(v["dns"]["ipv6"], true);

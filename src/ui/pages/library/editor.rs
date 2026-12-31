@@ -101,67 +101,17 @@ fn hints_use_utf16_caret() {
     );
 }
 
-/// Differences listed before the rest is only counted.
-const COMPARE_SHOWN: usize = 200;
-
-/// Where an open document differs from the file it came from, one line each, with
-/// secrets left out by the diff. `Err` when either side is not a YAML document.
 pub(super) fn compare_lines(
     source: &std::path::Path,
     draft: &str,
 ) -> std::result::Result<Vec<String>, ()> {
-    use clashlite::features::compat::yaml::{self, Limits};
-    let disk = std::fs::read_to_string(source).map_err(|_| ())?;
-    let parse = |text: &str| yaml::parse_with(text, Limits::default()).value;
-    let (Some(before), Some(after)) = (parse(&disk), parse(draft)) else {
-        return Err(());
-    };
-    let diffs = clashlite::features::compat::diff::diff_trees(
-        "edit",
-        "compare",
-        "source_changed",
-        "review",
-        &before,
-        &after,
-    );
-    let shown = |v: &serde_json::Value| {
-        let text = match v {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Null => "—".into(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        };
-        text.chars().take(120).collect::<String>()
-    };
-    let mut lines: Vec<String> = diffs
-        .iter()
-        .take(COMPARE_SHOWN)
-        .map(|d| format!("{}  {} → {}", d.path, shown(&d.before), shown(&d.after)))
-        .collect();
-    if diffs.len() > COMPARE_SHOWN {
-        lines.push(t().files.editor.compare_more(diffs.len() - COMPARE_SHOWN));
-    }
-    Ok(lines)
+    clashlite::subscriptions::document::compare_lines(source, draft).map_err(|_| ())
 }
 
 pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
     let saving = e.saving.get();
     let loading = e.loading.get();
-    let close = move || {
-        if e.saving.get_untracked() {
-            return;
-        }
-        // Esc on the question keeps the document. A changed document is never
-        // closed without asking.
-        if e.discard.get_untracked() {
-            e.discard.set(false);
-            return;
-        }
-        if e.dirty() {
-            e.discard.set(true);
-            return;
-        }
-        e.close()
-    };
+    let close = move || e.request_document_close();
 
     let code = component_ref::<CodeEditor>();
     let language = if e.json.get() { "json" } else { "yaml" };
@@ -193,7 +143,7 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
         .items_center()
         .gap_3()
         .flex_wrap()
-        .child(title(ed.title))
+        .when(!cfg!(target_os = "android"), |v| v.child(title(ed.title)))
         .child(
             text(language.to_uppercase())
                 .text_size(px(TEXT_CAPTION))
@@ -227,10 +177,10 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                     if let (Some(id), Some(original)) =
                         (e.id.get_untracked(), e.hash.get_untracked())
                     {
-                        let mut text = e.body.get_untracked().to_string();
-                        if e.crlf.get_untracked() {
-                            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-                        }
+                        let text = clashlite::subscriptions::document::restore_newlines(
+                            e.body.get_untracked().to_string(),
+                            e.crlf.get_untracked(),
+                        );
                         e.saving.set(true);
                         e.notice.set(String::new());
                         submit(Operation::SaveLocal { id, original, text });
@@ -264,10 +214,10 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                         // The document becomes a card of its own; the one it came from stays.
                         if let (Some(id), Some(_)) = (e.id.get_untracked(), e.hash.get_untracked())
                         {
-                            let mut text = e.body.get_untracked().to_string();
-                            if e.crlf.get_untracked() {
-                                text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-                            }
+                            let text = clashlite::subscriptions::document::restore_newlines(
+                                e.body.get_untracked().to_string(),
+                                e.crlf.get_untracked(),
+                            );
                             let name: String = e.name.get_untracked().chars().take(56).collect();
                             e.saving.set(true);
                             e.notice.set(String::new());
@@ -293,6 +243,11 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
         Some(Err(())) => conflict_card.child(subtle(ed.compare_unreadable)),
         None => conflict_card,
     };
+    #[cfg(target_os = "android")]
+    let header = view()
+        .gap_2()
+        .child(modal_header_close(ed.title, close))
+        .child(header);
     let body = if loading {
         view()
             .flex_1()
@@ -380,13 +335,22 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                 v.child(warning(e.notice.get()))
             })
     };
-    modal_shell(
-        1040.,
-        Some(0.90),
-        !saving && !e.discard.get_untracked(),
-        close,
-        body,
-    )
+    // A native close removes the editor before it can ask about unsaved text.
+    // Keep the modal mounted until the document state actually closes.
+    nsh_core::element::modal()
+        .animation(nsh_core::ModalAnimation::None)
+        .close_on_escape(false)
+        .on_cancel(move || {
+            e.back();
+        })
+        .child(crate::ui::components::modal_panel(
+            1040.,
+            Some(0.90),
+            !saving && !e.discard.get_untracked(),
+            close,
+            true,
+            body,
+        ))
 }
 #[cfg(test)]
 mod fold_tests {
@@ -462,7 +426,17 @@ mod tests {
     fn a_changed_document_is_closed_only_after_its_question_is_answered() {
         #[component]
         fn DirtyDocument() -> impl IntoElement {
-            let e = Editor::new();
+            use crate::ui::{Inputs, Page, mobile_nav};
+            let inputs = Inputs::new();
+            let page = signal(Page::Files);
+            mobile_nav::listen_back(
+                page,
+                inputs,
+                signal(false),
+                signal(false),
+                [signal(None), signal(None)],
+            );
+            let e = inputs.files;
             e.id.set(Some(4));
             e.name.set("demo".into());
             e.hash
@@ -470,10 +444,28 @@ mod tests {
             e.body.set(SharedString::from("mode: global\n"));
             assert!(e.dirty());
             // As on the page: built inside a dynamic view, shown while a document is open.
-            dynamic(move || view().when(e.hash.get().is_some(), |v| v.child(document(e, true))))
+            dynamic(move || {
+                view()
+                    .child(text(format!("destination-{:?}", page.get())))
+                    .when(e.hash.get().is_some(), |v| v.child(document(e, true)))
+            })
         }
+        let _guard = crate::ui::tests::preview_session();
         let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DirtyDocument>());
         let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("document-text").unwrap();
+        app.set_environment("Android back", |env| {
+            env.os = nsh_core::platform::Os::Android
+        })
+        .unwrap();
+        app.back().unwrap();
+        app.wait_for("document-discard-question").unwrap();
+        app.back().unwrap();
+        app.wait_for_gone(
+            "document-discard-question",
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap();
         app.wait_for("document-text").unwrap();
         let ed = &t().files.editor;
         app.press(t().common.cancel).unwrap();
@@ -491,6 +483,9 @@ mod tests {
         app.press(ed.discard).unwrap();
         app.wait_for_gone("document-text", std::time::Duration::from_secs(2))
             .unwrap();
+        app.wait_for("destination-Files").unwrap();
+        app.back().unwrap();
+        app.wait_for("destination-Home").unwrap();
     }
 
     #[test]

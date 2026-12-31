@@ -1,0 +1,78 @@
+{
+  "theme": 2,
+  "language": 1,
+  "mode": 0,
+  "current": 3,
+  "minimal": true,
+  "accent": -65536,
+  "port": 21888,
+  "ipv6": true,
+  "sniff": 1,
+  "target": 2,
+  "timeout": 8000,
+  "updateAuto": false,
+  "preview": true,
+  "mirror": "hk.gh-proxy.org",
+  "profiles": [
+    {
+      "id": 3,
+      "source": 0,
+      "name": "合成订阅",
+      "node": 1,
+      "entries": [
+        ["JP", "http", false],
+        ["US", "http", false]
+      ],
+      "stars": [0],
+      "interval": 60,
+      "preset": 1,
+      "proxy": 1,
+      "smartApps": true,
+      "smartDns": true,
+      "auto": false,
+      "config": "proxies:\n  - {name: JP, type: http, server: 127.0.0.1, port: 19181}\n  - {name: US, type: http, server: 127.0.0.1, port: 19182}\n",
+      "url": "https://example.invalid/profile",
+      "routes": {
+        "app:app.clashlite.qa.alpha": -1,
+        "site:example.org": 0
+      },
+      "updated": 1765393345231,
+      "usage": [10, 80, 1024, 2090000000],
+      "dns": "127.0.0.1, https://resolver.invalid/dns-query",
+      "ruleSets": [
+        {
+          "name": "sample",
+          "url": "https://rules.invalid/sample.txt",
+          "behavior": "domain",
+          "format": "text"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "source": 3,
+      "name": "alternate",
+      "node": 1,
+      "entries": [
+        ["JP", "http", false],
+        ["US", "http", false]
+      ],
+      "stars": [0],
+      "interval": 0,
+      "preset": 1,
+      "proxy": 1,
+      "smartApps": true,
+      "smartDns": true,
+      "auto": false,
+      "config": "proxies:\n  - {name: JP, type: http, server: 127.0.0.1, port: 19181}\n  - {name: US, type: http, server: 127.0.0.1, port: 19182}\n",
+      "routes": {
+        "app:app.clashlite.qa.alpha": -1,
+        "site:example.org": 0
+      },
+      "updated": 0,
+      "usage": [0, 30, 0, 0],
+      "dns": "",
+      "ruleSets": []
+    }
+  ]
+}

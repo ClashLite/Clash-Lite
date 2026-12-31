@@ -12,7 +12,7 @@ pub(super) fn editor(state: Signal<Option<Dashboard>>, draft: Dashboard) -> impl
     let d = &t().dashboard;
     let mut options = view()
         .test_id("card-options")
-        .child(title(d.customize))
+        .child(crate::ui::pages::dialog_title(d.customize, close))
         .child(subtle(d.customize_hint));
     macro_rules! option {
         ($label:expr,$key:ident) => {
@@ -85,7 +85,7 @@ pub(super) fn rate(value: u64) -> String {
 }
 
 /// Splits a formatted rate like `"8.42 MiB/s"` into `("8.42", "MiB/s")` for split-size display.
-fn split_metric(formatted: String) -> (String, String) {
+pub(super) fn split_metric(formatted: String) -> (String, String) {
     match formatted.split_once(' ') {
         Some((num, unit)) => (num.to_owned(), unit.to_owned()),
         None => (formatted, String::new()),
@@ -627,23 +627,7 @@ fn subscription(page: Signal<Page>, s: &Status) -> AnyElement {
     card(body).test_id("home-subscription").into_element()
 }
 
-/// Follows the selection from the first visible group down to the server that carries traffic.
-pub(super) fn exit_node(
-    snapshot: &clashlite::proxy::Snapshot,
-    mode: clashlite::proxy::ProxyMode,
-) -> Option<(Vec<String>, String)> {
-    let first = snapshot.groups.iter().find(|g| g.shown(mode))?;
-    let mut path = vec![first.name.clone()];
-    let mut now = first.now.clone();
-    while let Some(next) = snapshot.groups.iter().find(|g| g.name == now) {
-        if path.len() > 8 || path.contains(&next.name) {
-            break;
-        }
-        path.push(next.name.clone());
-        now = next.now.clone();
-    }
-    (!now.is_empty()).then_some((path, now))
-}
+pub(super) use clashlite::proxy::exit_node;
 
 fn exit(running: bool, mode: clashlite::proxy::ProxyMode) -> Option<AnyElement> {
     let snapshot = session::groups().filter(|_| running)?;
@@ -810,7 +794,9 @@ impl IpLookup {
             return;
         }
         self.busy.set(true);
-        let generation = self.generation.get_untracked();
+        // A manual refresh supersedes a pending retry even on the same route.
+        let generation = self.generation.get_untracked().wrapping_add(1);
+        self.generation.set(generation);
         let fetch = self.fetch;
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
@@ -844,44 +830,30 @@ impl IpLookup {
 }
 
 fn mask_ip(ip: std::net::IpAddr) -> String {
-    match ip.to_canonical() {
-        std::net::IpAddr::V4(addr) => {
-            let [a, b, ..] = addr.octets();
-            format!("{a}.{b}.•••.•••")
-        }
-        std::net::IpAddr::V6(addr) => {
-            let [a, b, c, d, e, f, ..] = addr.segments();
-            format!("{a:x}:{b:x}:{c:x}:{d:x}:{e:x}:{f:x}:••••:••••")
-        }
-    }
+    mask_address(ip, cfg!(target_os = "android"))
+}
+
+use clashlite::ipinfo::mask_address;
+
+pub(super) fn lookup_key(s: &Status) -> Option<String> {
+    clashlite::ipinfo::lookup_key(s, session::groups().as_deref())
 }
 
 fn sync_ip(i: Inputs, s: &Status) -> Option<Route> {
     let lookup = i.ip;
     let route = Route::current(s);
-    let key = route.map(|route| match route {
-        Route::Local => format!("local|{:?}|{:?}", s.phase, s.network),
-        Route::Proxy(port) => format!(
-            "{port}|{:?}|{}|{}|{:?}|{:?}",
-            s.network,
-            s.started_at,
-            s.yaml,
-            s.mode,
-            session::groups()
-                .and_then(|g| exit_node(&g, s.mode))
-                .map(|(_, node)| node)
-        ),
-    });
+    let key = lookup_key(s);
     if key != lookup.key.get_untracked() {
-        // A direct → proxy → direct switch can leave two requests for the same route.
-        lookup
-            .generation
-            .set(lookup.generation.get_untracked().wrapping_add(1));
         lookup.key.set(key);
         lookup.result.set(None);
         lookup.busy.set(false);
         if let Some(route) = route {
             lookup.refresh(i.owner, route);
+        } else {
+            // No replacement request will invalidate the previous route.
+            lookup
+                .generation
+                .set(lookup.generation.get_untracked().wrapping_add(1));
         }
     }
     route
@@ -910,6 +882,104 @@ pub(super) fn exit_map(i: Inputs, s: &Status) -> AnyElement {
         return map;
     }
     region_map::world_view()
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn minimal_region(i: Inputs, s: &Status) -> AnyElement {
+    let it = &t().exit_ip;
+    let route = sync_ip(i, s);
+    let lookup = i.ip;
+    let busy = lookup.busy.get();
+    let result = lookup.result.get();
+    let info = result.as_ref().and_then(|r| r.as_ref().ok());
+    let map = info
+        .and_then(|v| region_map::region_map_view(&v.country))
+        .unwrap_or_else(|| exit_map(i, s));
+    let refresh = |r| {
+        icon_button(
+            REFRESH,
+            40.,
+            17.,
+            !busy,
+            false,
+            busy,
+            it.refresh_tooltip,
+            move || lookup.refresh(i.owner, r),
+        )
+        .test_id("mobile-ip-refresh")
+    };
+    let mut body = view().w_full().items_center().gap_1().child(map);
+    if let Some(info) = info {
+        let masked = lookup.masked.get();
+        let addr = if masked {
+            mask_ip(info.ip)
+        } else {
+            info.ip.to_string()
+        };
+        let location = info.location(clashlite::i18n::current_tag() == "zh-CN");
+        let source = if route == Some(Route::Local) {
+            it.local
+        } else {
+            t().dashboard.ip
+        };
+        let meta = if location.is_empty() {
+            source.to_owned()
+        } else {
+            format!("{source} · {location}")
+        };
+        body = body
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .max_w_full()
+                    .child(
+                        text(addr)
+                            .min_w(px(0.))
+                            .text_size(px(if info.ip.is_ipv6() { 15. } else { 22. }))
+                            .font_weight(weight_semibold())
+                            .text_color(ink()),
+                    )
+                    .when_some(route, |v, r| v.child(refresh(r)))
+                    .child(
+                        icon_button(
+                            if masked { EYE_OFF } else { EYE },
+                            40.,
+                            17.,
+                            true,
+                            false,
+                            false,
+                            String::new(),
+                            move || lookup.masked.set(!masked),
+                        )
+                        .test_id("mobile-ip-mask"),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(subtle(meta))
+                    .child(ip_risk(info.risk)),
+            );
+    } else {
+        body = body.child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(subtle(match result.as_ref() {
+                    Some(Err(reason)) if !busy => reason.as_str(),
+                    _ if route.is_none() => it.unavailable,
+                    _ => t().dashboard.ip,
+                }))
+                .when_some(route, |v, r| v.child(refresh(r))),
+        );
+    }
+    body.into_element()
 }
 
 pub(super) fn ip(i: Inputs, s: &Status) -> AnyElement {
@@ -1249,24 +1319,9 @@ pub(super) fn layout(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::exit_node;
     use super::*;
-
-    /// `session::install` sets a process-wide wake sender. Nextest runs each
-    /// test in its own process; under a shared `cargo test` process another
-    /// test module may have installed first, so a repeat install panics on
-    /// the already-set `OnceLock` and is caught here.
-    pub(crate) fn install_preview_session() {
-        static INSTALLED: std::sync::Once = std::sync::Once::new();
-        INSTALLED.call_once(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                session::install(dir.path().to_owned(), true, true);
-            }));
-            std::mem::forget(dir);
-        });
-    }
 
     // Counts canvas Creates/Removes and per-id draws for the traffic chart.
     fn chart_canvas_counts(
@@ -1340,7 +1395,7 @@ pub(super) mod tests {
                 .child(traffic(i))
         }
         let _session = crate::ui::tests::preview_session();
-        install_preview_session();
+        crate::ui::tests::install_demo_session();
         let old = session::status();
         let seeded: std::collections::VecDeque<(u64, u64)> =
             (0..61u64).map(|k| (50_000 + k * 373, 30_000)).collect();
@@ -1397,6 +1452,20 @@ pub(super) mod tests {
         assert_eq!(removed, 0);
         assert_eq!(idle_draws, base_draws, "idle ticks redrew the chart");
         session::note_status((*old).clone());
+    }
+
+    #[test]
+    fn android_home_masks_both_address_families_with_stars() {
+        for addr in ["192.0.2.31", "::ffff:192.0.2.31"] {
+            assert_eq!(
+                super::mask_address(addr.parse().unwrap(), true),
+                "192.0.***.***"
+            );
+        }
+        assert_eq!(
+            super::mask_address("2001:db8::abcd:ef01".parse().unwrap(), true),
+            "2001:db8:0:0:0:0:****:****"
+        );
     }
 
     #[test]

@@ -7,19 +7,29 @@ pub(super) fn network_tab(
     selected: Signal<Option<Tab>>,
     narrow: bool,
 ) -> AnyElement {
+    network_view(i, s, selected, narrow, cfg!(target_os = "android"))
+}
+
+fn network_view(
+    i: Inputs,
+    s: &clashlite::service::Status,
+    selected: Signal<Option<Tab>>,
+    narrow: bool,
+    mobile: bool,
+) -> AnyElement {
     let st = &t().settings;
 
     // System proxy and TUN switches live on Home and Tray; Settings keeps the
     // bypass list, ports and traffic handling.
     let mut takeover = view().gap(px(2.));
-    if clashlite::network::supported() {
+    if !mobile && clashlite::network::supported() {
         takeover = takeover.child(bypass_row(i, s));
     }
 
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut ports_body = view()
         .gap(px(2.))
-        .child(port_row(i, s))
+        .child(port_row(i, s, mobile))
         .child(b4_toggle(
             st.network.fallback,
             Some(st.network.fallback_hint.to_owned()),
@@ -31,10 +41,10 @@ pub(super) fn network_tab(
                 )))
             },
         ))
-        .child(lan_row(i, s));
+        .when(!mobile, |v| v.child(lan_row(i, s)));
 
     #[cfg(windows)]
-    {
+    if !mobile {
         use clashlite::preferences::EnvType;
         let current = s.prefs.env_type;
         let env_dropdown = dropdown(move || current.label().to_owned())
@@ -89,15 +99,17 @@ pub(super) fn network_tab(
             move || selected.set(Some(Tab::Network)),
         ));
 
-    view()
-        .child(split_section(
-            ICON_GLOBE,
-            st.network.takeover,
-            true,
-            false,
-            narrow,
-            takeover.into_element(),
-        ))
+    let out = view()
+        .when(!mobile, |v| {
+            v.child(split_section(
+                ICON_GLOBE,
+                st.network.takeover,
+                true,
+                false,
+                narrow,
+                takeover.into_element(),
+            ))
+        })
         .child(split_section(
             ICON_LINK,
             st.network.ports,
@@ -113,8 +125,10 @@ pub(super) fn network_tab(
             false,
             narrow,
             traffic_body.into_element(),
-        ))
-        .into_element()
+        ));
+    #[cfg(target_os = "android")]
+    let out = out.child(super::android_vpn::android_vpn_section(i, narrow));
+    out.into_element()
 }
 
 /// Number of distinct bypass entries in typed text (parse failure still counts
@@ -280,7 +294,7 @@ fn copy_button(i: Inputs, key: &'static str, text: String, label: &'static str) 
         .into_element()
 }
 
-fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
+fn port_row(i: Inputs, s: &clashlite::service::Status, mobile: bool) -> AnyElement {
     let st = &t().settings;
     let n = &st.network;
     let port = i.port;
@@ -290,7 +304,16 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
         .map(|p| p.to_string())
         .unwrap_or_default();
     let saved_custom = s.prefs.mixed_port.is_some();
-    let custom = i.port_custom_draft.get().unwrap_or(saved_custom);
+    if mobile && s.mobile_port_locked() {
+        let listening =
+            (s.phase == Phase::Running).then(|| n.listening(s.endpoint.replace("127.0.0.1:", "")));
+        return b4_row(n.port, listening, subtle(n.port_locked)).into_element();
+    }
+    let custom = if mobile {
+        !port.get().trim().is_empty()
+    } else {
+        i.port_custom_draft.get().unwrap_or(saved_custom)
+    };
     let settled = s.phase != Phase::Starting;
     let port_shake = feedback::field_shake_motion(i.feedback, "settings-port");
 
@@ -328,8 +351,8 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
         .flex_row()
         .items_center()
         .gap_2()
-        .child(mode_dropdown);
-    if custom {
+        .when(!mobile, |v| v.child(mode_dropdown));
+    if custom || mobile {
         controls = controls.child(
             view()
                 .w(px(96.))
@@ -337,7 +360,7 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                 .relative()
                 .bind_motion(&port_shake)
                 .flex_row()
-                .child(field(port, "7890")),
+                .child(field(port, if mobile { n.follow_profile } else { "7890" })),
         );
     }
 
@@ -417,7 +440,11 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(subtle(n.port_change_hint))
+                            .child(subtle(if mobile {
+                                n.port_hint_android
+                            } else {
+                                n.port_change_hint
+                            }))
                             .child(
                                 view()
                                     .flex_row()
@@ -440,11 +467,14 @@ fn port_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
                                         i.feedback.is_saved("settings-port"),
                                         88.,
                                         move || {
-                                            let parsed = if i
-                                                .port_custom_draft
-                                                .get_untracked()
-                                                .unwrap_or(false)
-                                            {
+                                            let use_custom = if mobile {
+                                                !port.get_untracked().trim().is_empty()
+                                            } else {
+                                                i.port_custom_draft
+                                                    .get_untracked()
+                                                    .unwrap_or(saved_custom)
+                                            };
+                                            let parsed = if use_custom {
                                                 let raw = port.get_untracked();
                                                 let raw = raw.trim();
                                                 let ok = !raw.is_empty()
@@ -598,15 +628,13 @@ impl Inputs {
         self,
         base: &clashlite::dns::Settings,
     ) -> Result<clashlite::dns::Settings, &'static str> {
-        let next = clashlite::dns::Settings {
-            custom: base.custom,
-            nameserver: clashlite::dns::parse_servers(&self.dns_main.get_untracked())?,
-            fallback: clashlite::dns::parse_servers(&self.dns_fallback.get_untracked())?,
-            policy: clashlite::dns::parse_policy(&self.dns_policy.get_untracked())?,
-            fake_ip: self.dns_fake_ip.get_untracked(),
-            fake_ip_filter: clashlite::dns::parse_filter(&self.dns_filter.get_untracked())?,
-            advanced: base.advanced.clone(),
-        };
+        let mut next = base.edited(
+            &self.dns_main.get_untracked(),
+            &self.dns_fallback.get_untracked(),
+            Some(&self.dns_policy.get_untracked()),
+            Some(&self.dns_filter.get_untracked()),
+        )?;
+        next.fake_ip = self.dns_fake_ip.get_untracked();
         next.validate()?;
         Ok(next)
     }
@@ -1431,15 +1459,7 @@ pub(super) fn geo_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
         .filter(|u| !u.is_empty())
         .cloned()
         .collect();
-    // Blank fields keep the saved sources, so a later update needn't retype them.
-    let source = |typed: String, saved: &str| {
-        let typed = typed.trim().to_owned();
-        if typed.is_empty() {
-            saved.to_owned()
-        } else {
-            typed
-        }
-    };
+    use clashlite::geo::source;
 
     let body = view()
         .gap(px(4.))
@@ -1488,8 +1508,8 @@ pub(super) fn geo_section(i: Inputs, s: &clashlite::service::Status, narrow: boo
                     !state.busy,
                     move || {
                         session::send(Message::Geo(GeoRequest::Update {
-                            site: source(i.geo_site.get_untracked(), &site),
-                            mmdb: source(i.geo_mmdb.get_untracked(), &mmdb),
+                            site: source(&i.geo_site.get_untracked(), &site),
+                            mmdb: source(&i.geo_mmdb.get_untracked(), &mmdb),
                         }))
                     },
                 )),
@@ -1518,7 +1538,7 @@ fn dns_draft_round_trips_through_reset_and_edit() {
         policy: vec![("+.corp.example".into(), vec!["192.0.2.1".into()])],
         fake_ip: true,
         fake_ip_filter: vec!["*.lan".into()],
-        advanced: None,
+        ..Default::default()
     };
     i.dns_error.set("stale".into());
     i.reset_dns(&saved);
@@ -1581,4 +1601,65 @@ fn lan_hint_reports_pending_when_not_running() {
     let lan = &t().settings.lan;
     let expected = format!("{}{}", lan.pending, lan.private_only);
     assert_eq!(lan_hint(&clashlite::service::Status::default()), expected);
+}
+
+#[test]
+fn mobile_network_keeps_port_locked_until_idle_and_hides_lan() {
+    use crate::ui::tests::{install_demo_session, preview_session};
+    use clashlite::service::Status;
+    let _guard = preview_session();
+    install_demo_session();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    #[component]
+    fn PortPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        i.port.set("8123".to_owned());
+        let selected = signal(None);
+        let state = signal(0);
+        view()
+            .w_full()
+            .h_full()
+            .child(action("next phase", true, move || {
+                state.set(state.get_untracked() + 1)
+            }))
+            .child(dynamic(move || {
+                let stage = state.get();
+                let mut status = Status {
+                    phase: match stage {
+                        0 => Phase::Connecting,
+                        1 => Phase::Starting,
+                        2 => Phase::Running,
+                        _ => Phase::Idle,
+                    },
+                    tun_authorizing: stage == 3,
+                    proxy_authorizing: stage == 4,
+                    recovery: stage == 5,
+                    endpoint: "127.0.0.1:7890".into(),
+                    ..Default::default()
+                };
+                status.prefs.allow_lan = true;
+                network_view(i, &status, selected, true, true)
+            }))
+    }
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(840.)),
+        ui_sets: vec![crate::ui::widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PortPreview>())
+    };
+    let labels = &t().settings.network;
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    for _ in 0..6 {
+        app.wait_for(labels.port_locked).unwrap();
+        assert!(!app.shows(labels.allow_lan));
+        assert!(!app.shows(labels.save_port));
+        app.press("next phase").unwrap();
+    }
+    app.wait_for(labels.save_port).unwrap();
+    assert!(!app.shows(labels.allow_lan));
+    app.press(labels.save_port).unwrap();
+    assert!(
+        rx.try_iter()
+            .any(|m| matches!(m,Message::Set(Change::MixedPort(Some(port))) if port.get()==8123))
+    );
 }

@@ -1,5 +1,7 @@
 use super::*;
 use crate::ui::icons::ICON_EXPORT;
+use clashlite::logs::view::{ALL_CORE_LEVELS, core_level_bit, count_levels, repeat_runs};
+pub(in crate::ui) use clashlite::logs::view::{CORE_LEVELS, DEFAULT_CORE_LEVELS};
 #[cfg(test)]
 use clashlite::logs::visible_rows;
 use clashlite::logs::{LOG_PAGE, LogRow};
@@ -40,20 +42,6 @@ fn copy_log_line(i: Inputs, line: String) {
             i.notify_info(t().groups.copied);
         }
     });
-}
-
-pub(in crate::ui) const CORE_LEVELS: [&str; 4] = ["DEBUG", "INFO", "WARN", "ERROR"];
-pub(in crate::ui) const DEFAULT_CORE_LEVELS: u8 = 0b1110;
-const ALL_CORE_LEVELS: u8 = 0b1111;
-
-fn core_level_bit(level: &str) -> u8 {
-    match level {
-        "DEBUG" => 1 << 0,
-        "INFO" => 1 << 1,
-        "WARN" => 1 << 2,
-        "ERROR" => 1 << 3,
-        _ => 0,
-    }
 }
 
 fn core_level_label(mask: u8, all_label: &'static str) -> String {
@@ -111,36 +99,6 @@ fn matching_rows<'a>(
         }
     }
     (total, rows, ids)
-}
-
-fn repeat_runs(rows: &[LogRow]) -> Vec<std::ops::Range<usize>> {
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let mut runs = Vec::new();
-    let mut start = 0;
-    for i in 1..rows.len() {
-        if rows[i].1 != rows[start].1 || rows[i].2 != rows[start].2 {
-            runs.push(start..i);
-            start = i;
-        }
-    }
-    runs.push(start..rows.len());
-    runs
-}
-
-fn count_levels<'a>(entries: impl IntoIterator<Item = &'a str>, levels: &[&str]) -> Vec<usize> {
-    let mut counts = vec![0usize; levels.len()];
-    for entry_level in entries {
-        counts[0] += 1;
-        for (idx, &lvl) in levels.iter().enumerate().skip(1) {
-            if entry_level == lvl {
-                counts[idx] += 1;
-                break;
-            }
-        }
-    }
-    counts
 }
 
 fn build_visible(
@@ -551,13 +509,25 @@ fn rescan_view(
 
 pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
     let cache = std::rc::Rc::new(std::cell::RefCell::new(LogViewCache::default()));
-    dynamic(move || logs(i, rev, cache.clone()))
+    dynamic(move || {
+        #[cfg(target_os = "android")]
+        let dock = Some(crate::ui::mobile_nav::dock_space());
+        #[cfg(not(target_os = "android"))]
+        let dock = None;
+        logs(i, rev, cache.clone(), dock)
+    })
+}
+
+#[cfg(test)]
+pub(in crate::ui) fn logs_layout(i: Inputs, dock: Option<f32>) -> impl IntoElement {
+    logs(i, signal(0), Default::default(), dock)
 }
 
 fn logs(
     i: Inputs,
     rev: Signal<u64>,
     cache: std::rc::Rc<std::cell::RefCell<LogViewCache>>,
+    dock: Option<f32>,
 ) -> impl IntoElement {
     let f = i.logs;
     let l = &t().logs;
@@ -634,11 +604,11 @@ fn logs(
         i.logs.page.set(0);
     });
 
+    let mobile = dock.is_some();
     let search_box = view()
-        .w(px(210.))
-        .min_w(px(140.))
-        .h(px(30.))
-        .ml(px(10.))
+        .when(!mobile, |v| v.w(px(210.)).min_w(px(140.)).ml(px(10.)))
+        .when(mobile, |v| v.flex_1().min_w(px(0.)))
+        .h(px(if mobile { 34. } else { 30. }))
         .px(px(8.))
         .rounded(px(CONTROL_RADIUS))
         .bg(surface())
@@ -663,24 +633,6 @@ fn logs(
                 .bg(rgba(0)),
         );
 
-    let header_bar = view()
-        .h(px(66.))
-        .flex_row()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            text(t().pages.logs)
-                .number_of_lines(1)
-                .font_weight(crate::ui::components::weight_semibold())
-                .text_size(px(TEXT_PAGE))
-                .text_color(ink()),
-        )
-        .child(view().flex_1().min_w(px(8.)))
-        .child(pause_btn)
-        .child(export_btn)
-        .child(clear_btn)
-        .child(search_box);
-
     // Tab bar with linear icons, brand-blue active state, sliding underline, and level dropdown
     let source_specs = [
         (l.core_logs, ICON_CORE_LOGS, true),
@@ -696,7 +648,7 @@ fn logs(
             (17. + 7. + text_w + 6.).ceil().max(84.)
         })
         .collect();
-    let source_gap = 25_f32;
+    let source_gap = if mobile { 16. } else { 25_f32 };
     let source_active_idx = usize::from(!core);
     let source_indicator_x = if source_active_idx == 0 {
         0.
@@ -859,6 +811,7 @@ fn logs(
             let hover = hover_fill();
             level_menu = level_menu.child(
                 nsh_base::menu_item()
+                    .test_id(&format!("logs-level-{lvl}"))
                     .close_on_select(false)
                     .on_select(move || {
                         let cur = i.log_core_levels.get_untracked() & ALL_CORE_LEVELS;
@@ -951,9 +904,53 @@ fn logs(
         .border_b_1()
         .border_color(edge())
         .child(source_tabs)
-        .child(view().flex_1())
-        .child(level_menu);
-
+        .child(view().flex_1());
+    let (header_bar, tab_bar) = if mobile {
+        (
+            view()
+                .pt_3()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(search_box)
+                        .child(level_menu),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(pause_btn)
+                        .child(export_btn)
+                        .child(clear_btn),
+                ),
+            tab_bar,
+        )
+    } else {
+        (
+            view()
+                .h(px(66.))
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    text(t().pages.logs)
+                        .number_of_lines(1)
+                        .font_weight(crate::ui::components::weight_semibold())
+                        .text_size(px(TEXT_PAGE))
+                        .text_color(ink()),
+                )
+                .child(view().flex_1().min_w(px(8.)))
+                .child(pause_btn)
+                .child(export_btn)
+                .child(clear_btn)
+                .child(search_box),
+            tab_bar.child(level_menu),
+        )
+    };
     // Log list rows
     let row_border = edge();
     let cells = nsh_core::element::list(
@@ -1011,8 +1008,8 @@ fn logs(
                             .flex_1()
                             .min_w(px(0.))
                             .flex_row()
+                            .gap(px(if mobile { 8. } else { 16. }))
                             .items_center()
-                            .gap(px(16.))
                             .px(px(4.))
                             .py(px(8.))
                             .min_h(px(41.))
@@ -1142,38 +1139,48 @@ fn logs(
             }
         })
     };
-    let footer = view().px(px(24.)).items_center().child(
-        view()
-            .w_full()
-            .max_w(px(CONTENT_MAX_WIDTH))
-            .h(px(49.))
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .border_t_1()
-            .border_color(edge())
-            .child(status)
-            .child(view().w(px(1.)).h(px(11.)).bg(edge()))
-            .child(
-                text(count_text)
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-            )
-            .child(view().flex_1())
-            .child(
-                chip_action(
-                    if ascending { l.oldest } else { l.newest },
-                    Some(ICON_SORT),
-                    false,
-                    true,
-                    move || {
-                        i.log_ascending.set(!ascending);
-                        f.page.set(0);
-                    },
-                )
-                .test_id("logs-order-toggle"),
-            ),
-    );
+    let summary = view()
+        .when(mobile, |v| {
+            v.flex_1().min_w(px(0.)).items_start().gap_1().py_2()
+        })
+        .when(!mobile, |v| v.flex_row().items_center().gap(px(12.)))
+        .child(status)
+        .when(!mobile, |v| v.child(view().w(px(1.)).h(px(11.)).bg(edge())))
+        .child(
+            text(count_text)
+                .test_id("logs-count")
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+    let footer = view()
+        .px(px(if mobile { 0. } else { 24. }))
+        .items_center()
+        .child(
+            view()
+                .w_full()
+                .max_w(px(CONTENT_MAX_WIDTH))
+                .min_h(px(49.))
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .border_t_1()
+                .border_color(edge())
+                .child(summary)
+                .when(!mobile, |v| v.child(view().flex_1()))
+                .child(
+                    chip_action(
+                        if ascending { l.oldest } else { l.newest },
+                        Some(ICON_SORT),
+                        false,
+                        true,
+                        move || {
+                            i.log_ascending.set(!ascending);
+                            f.page.set(0);
+                        },
+                    )
+                    .test_id("logs-order-toggle"),
+                ),
+        );
 
     // Subtle 110px blue-gray top gradient wash across header and tab bar
     let top_gradient = view()
@@ -1187,7 +1194,26 @@ fn logs(
         .gradient_from(with_alpha(accent(), 10))
         .gradient_to(rgba(0));
 
-    view()
+    let (list, footer) = if let Some(space) = dock {
+        let card = view()
+            .child(
+                view()
+                    .w_full()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(surface())
+                    .border_1()
+                    .border_color(edge())
+                    .mt_3()
+                    .px_3()
+                    .child(list)
+                    .child(footer),
+            )
+            .pb(px(space));
+        (card.into_element(), None)
+    } else {
+        (list.into_element(), Some(footer))
+    };
+    let pane = view()
         .flex_1()
         .child(top_gradient)
         .child(
@@ -1211,11 +1237,37 @@ fn logs(
                         .items_center()
                         .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(list)),
                 ),
-        )
-        .child(footer)
+        );
+    pane.when_some(footer, |v, f| v.child(f))
 }
 
 /// Saves every line of the chosen source, ignoring the level and search filters.
+#[cfg(target_os = "android")]
+pub(in crate::ui) fn diagnostic(i: Inputs, source: Option<bool>) {
+    let app = session::events();
+    let core = session::core_logs();
+    let mut entries: Vec<_> = app
+        .iter()
+        .filter(|_| source != Some(true))
+        .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str(), false))
+        .chain(
+            core.iter()
+                .filter(|_| source != Some(false))
+                .map(|e| (e.time, e.level.badge(), e.text.as_str(), true)),
+        )
+        .collect();
+    entries.sort_by_key(|e| e.0);
+    let count = entries.len();
+    let text = clashlite::logs::diagnostic(&session::status(), entries);
+    save_report(i, text, count);
+}
+
+#[cfg(target_os = "android")]
+fn export(i: Inputs, core: bool) {
+    diagnostic(i, Some(core))
+}
+
+#[cfg(not(target_os = "android"))]
 fn export(i: Inputs, core: bool) {
     let text = if core {
         let entries = session::core_logs();
@@ -1233,22 +1285,24 @@ fn export(i: Inputs, core: bool) {
         )
     };
     let count = text.lines().count();
+    save_report(i, text, count);
+}
+
+fn save_report(i: Inputs, text: String, count: usize) {
     let l = &t().logs;
     run_task(i.owner, async move {
-        let Ok(Some(mut path)) = file_dialog()
-            .title(l.export_title)
-            .file_name("clash-lite-logs.txt")
-            .filter(FileFilter::new("Text", ["txt", "log"]))
-            .save_file()
-            .await
-        else {
-            return;
-        };
-        if path.extension().is_none() {
-            path.set_extension("txt");
-        }
-        match std::fs::write(&path, text) {
-            Ok(()) => i.notify_success(&l.exported(count)),
+        match crate::ui::platform_io::save_text_file(
+            l.export_title,
+            "clash-lite-logs.txt",
+            "Text",
+            &["txt", "log"],
+            "txt",
+            text,
+        )
+        .await
+        {
+            Ok(true) => i.notify_success(&l.exported(count)),
+            Ok(false) => {}
             Err(_) => i.notify_error(l.export_failed),
         }
     });

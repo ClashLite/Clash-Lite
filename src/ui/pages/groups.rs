@@ -259,6 +259,22 @@ fn header_tool_button(
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    if cfg!(target_os = "android") {
+        return icon_button(
+            icon,
+            36.,
+            17.,
+            enabled,
+            false,
+            false,
+            label.to_owned(),
+            press,
+        )
+        .bg(control())
+        .border_1()
+        .border_color(edge())
+        .rounded(px(CONTROL_RADIUS));
+    }
     chip_action(label, Some(icon), false, enabled, press)
 }
 
@@ -344,11 +360,34 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
         } else {
             t().custom.groups_title.to_owned()
         };
-        view()
+        let tools = view()
             .flex_row()
             .items_center()
             .gap(px(4.))
-            .mr(px(12.))
+            .mr(px(if cfg!(target_os = "android") { 0. } else { 12. }));
+        #[cfg(target_os = "android")]
+        let tools = tools.when(i.mobile_width.get() >= 350., |row| {
+            let grid = i.node_grid.get();
+            let shape=if grid {
+                    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>"#
+                } else {
+                    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>"#
+                };
+
+            row.child(header_tool_button(shape, t().groups.toggle_grid, true, move || {
+                let Some(dir) = clashlite::platform::android::data_dir() else {
+                    i.notify_error(t().shell.save_failed);
+                    return;
+                };
+                let file = dir.join("node-grid");
+                let result = if grid { std::fs::remove_file(file) } else { std::fs::write(file,b"1") };
+                if result.is_ok() { i.node_grid.set(!grid); } else { i.notify_error(t().shell.save_failed); }
+            }).test_id("proxy-layout-btn"))
+        });
+        if !has_active_profile(&status) {
+            return tools;
+        }
+        tools
             .child(
                 header_tool_button(LINK, &chains_label, true, move || {
                     i.proxy_modal.set(Some(0));
@@ -397,14 +436,61 @@ pub(in crate::ui) fn header_controls(i: Inputs, rev: Signal<u64>) -> impl IntoEl
         if !has_yaml_sig.get() {
             return view().into_element();
         }
+        if cfg!(target_os = "android") {
+            let mode = mode_sig.get();
+            let running = running_sig.get();
+            #[cfg(target_os = "android")]
+            let show_icons = i.mobile_width.get() >= 370.;
+            #[cfg(not(target_os = "android"))]
+            let show_icons = true;
+            return sliding_segmented(
+                "mobile-proxy-modes",
+                ProxyMode::ALL
+                    .into_iter()
+                    .map(|m| {
+                        SegmentSpec::new(m.label(), m == mode, running, move || {
+                            session::send(Message::Proxy(Request::Mode(m)))
+                        })
+                        .icon(show_icons.then(|| {
+                            symbol(
+                                mode_icon(m),
+                                14.,
+                                if m == mode && running {
+                                    on_primary()
+                                } else {
+                                    muted()
+                                },
+                            )
+                            .into_element()
+                        }))
+                    })
+                    .collect(),
+            )
+            .into_element();
+        }
         mode_tabs_reactive(mode_sig, running_sig).into_element()
     });
-    view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .child(tools)
-        .child(tabs)
+    if cfg!(target_os = "android") {
+        view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(view().flex_1().min_w(px(0.)).child(tabs))
+            .child(tools)
+    } else {
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .child(tools)
+            .child(tabs)
+    }
+}
+
+fn has_active_profile(status: &clashlite::service::Status) -> bool {
+    status.library.cards.iter().any(|card| card.active)
 }
 
 fn proxy_management_modal(i: Inputs) -> impl IntoElement {
@@ -485,6 +571,32 @@ fn group_keycap_icon(g: &Group) -> &'static str {
     SELECT_CURSOR
 }
 
+// On Android propagate the bounded height from the page down to the node list.
+// Desktop uses the outer scroll view and keeps its expandable grid.
+fn board_frame() -> View {
+    board_frame_for(cfg!(target_os = "android"))
+}
+
+fn board_frame_for(mobile: bool) -> View {
+    view().when(mobile, |v| v.flex_1().min_h(px(0.)).w_full())
+}
+
+fn empty_node_board(mobile: bool, running: bool) -> AnyElement {
+    let empty = card(subtle(t().groups.none));
+    if mobile {
+        scroll()
+            .flex_1()
+            .w_full()
+            .child(node_card::mobile_provider_list(
+                view().w_full().child(empty),
+                running,
+            ))
+            .into_element()
+    } else {
+        empty.into_element()
+    }
+}
+
 pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let s = session::status();
     let running = s.phase == Phase::Running;
@@ -493,36 +605,58 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     let gt = &t().groups;
 
     if s.yaml.is_empty() {
-        return view().gap_4().child(no_subscription(page));
+        let empty = view().gap_4().child(no_subscription(page));
+        #[cfg(target_os = "android")]
+        let empty = board_frame().child(scroll().flex_1().child(empty));
+        return empty;
     }
 
     if mode == ProxyMode::Direct {
-        return view()
+        let direct = direct_mode_view(running);
+        #[cfg(target_os = "android")]
+        let direct = scroll().flex_1().child(direct);
+        return board_frame()
             .gap_3()
-            .child(direct_mode_view(running))
+            .when(cfg!(target_os = "android"), |v| {
+                v.child(header_controls(i, i.proxy_rev))
+            })
+            .child(direct)
             .child(proxy_management_modal(i));
     }
 
-    let mut out = view().gap_3();
+    // Empty modal hosts must not add layout gaps after the pinned footer.
+    let mut out = board_frame()
+        .when(!cfg!(target_os = "android"), |v| v.gap_3())
+        .when(cfg!(target_os = "android"), |v| {
+            v.child(view().mb_3().child(header_controls(i, i.proxy_rev)))
+        });
+    let alert = |message: String| {
+        view()
+            .when(cfg!(target_os = "android"), |v| v.mb_3())
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(with_alpha(danger_color(), 22))
+            .child(view().flex_1().child(warning(message)))
+    };
+    if let Some(error) = session::provider_progress().error {
+        out = out.child(alert(error).child(compact(gt.reload, true, session::reload_providers)));
+    }
     if let Some(e) = session::error() {
         let stale = session::groups_stale();
-        let banner = if stale { t().groups.stale(e) } else { e };
-        out = out.child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .rounded(px(CONTROL_RADIUS))
-                .bg(with_alpha(danger_color(), 22))
-                .child(view().flex_1().child(warning(banner)))
-                .when(stale, |v| {
-                    v.child(compact(t().common.refresh, true, || refresh(Page::Proxy)))
-                }),
-        );
+        let banner = if stale { gt.stale(e) } else { e };
+        out = out.child(alert(banner).when(stale, |v| {
+            v.child(compact(t().common.refresh, true, || refresh(Page::Proxy)))
+        }));
     }
 
+    #[cfg(target_os = "android")]
+    let mobile_grid = Some((i.node_grid, i.mobile_width));
+    #[cfg(not(target_os = "android"))]
+    let mobile_grid = None;
     let synthetic_all = |snapshot: &Arc<Snapshot>| {
         GroupSource::Synthetic(
             Arc::clone(snapshot),
@@ -535,7 +669,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         )
     };
 
-    let sources = running.then(providers_card).flatten();
+    let sources = (running && !cfg!(target_os = "android"))
+        .then(providers_card)
+        .flatten();
     // Keep one shared reactive pair for delay progress so 200ms ticks update
     // only each card's latency/spinner badge and the toolbar test button
     // without tearing down the scroll view, search box, or context menus.
@@ -579,18 +715,18 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         // content width); no page-local on_layout needed here.
         return out
             .child(
-                view().child(match global_source {
+                board_frame().child(match global_source {
                     Some(source) => group_board(
                         i,
                         source,
-                        running,
+                        mobile_grid,
                         s.clone(),
                         delay_snap,
                         delay_flags,
                         delay_settle_rev,
                     )
                     .into_element(),
-                    None => card(subtle(gt.none)).into_element(),
+                    None => empty_node_board(mobile_grid.is_some(), running),
                 }),
             )
             .when_some(sources, |v, c| v.child(c))
@@ -614,9 +750,9 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
         HashMap::new()
     });
 
-    out.child(view().child(dynamic(move || {
+    out.child(board_frame().child(dynamic(move || {
         if group_sources.is_empty() {
-            return card(subtle(gt.none)).into_element();
+            return empty_node_board(mobile_grid.is_some(), running);
         }
         let mine = custom::group_names();
         let picked_name = i.selected_group.get();
@@ -633,7 +769,19 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             .gap(px(8.))
             .pt(px(2.))
             .pb(px(6.));
-        let scrollable = group_sources.len() > 5;
+        let mobile = cfg!(target_os = "android");
+        let total = group_sources
+            .iter()
+            .map(|src| group_button_width(&src.group().name))
+            .sum::<f32>()
+            + 8. * group_sources.len().saturating_sub(1) as f32;
+        #[cfg(target_os = "android")]
+        let scrollable = total > i.mobile_width.get() - 40.;
+        #[cfg(not(target_os = "android"))]
+        let scrollable = {
+            let _ = total;
+            group_sources.len() > 5
+        };
         for (idx, src) in group_sources.iter().enumerate() {
             let g = src.group();
             keycap_row = keycap_row.child(group_keycap(
@@ -648,7 +796,10 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
                 mine.contains(&g.name),
             ));
         }
-        let keycaps: AnyElement = if scrollable {
+        let keycaps: AnyElement = if mobile && scrollable {
+            horizontal_choices(keycap_row.w(px(total)).flex_shrink(0.), total, backdrop())
+                .into_element()
+        } else if scrollable {
             scroll()
                 .horizontal()
                 .w_full()
@@ -658,13 +809,13 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
             keycap_row.w_full().into_element()
         };
 
-        view()
+        board_frame()
             .gap(px(6.))
             .child(keycaps)
             .child(group_board(
                 i,
                 active_source,
-                running,
+                mobile_grid,
                 s.clone(),
                 delay_snap,
                 delay_flags,
@@ -675,6 +826,23 @@ pub(in crate::ui) fn proxies(i: Inputs, page: Signal<Page>) -> impl IntoElement 
     .when_some(sources, |v, c| v.child(c))
     .child(proxy_management_modal(i))
     .child(detail)
+}
+
+fn group_button_width(name: &str) -> f32 {
+    (name
+        .chars()
+        .map(|c| {
+            if c.is_ascii() {
+                8.5
+            } else if c as u32 > 0xffff {
+                19.
+            } else {
+                14.
+            }
+        })
+        .sum::<f32>()
+        + 50.)
+        .clamp(104., 240.)
 }
 
 /// Independent thin mechanical keycap without a gray tray base.
@@ -736,6 +904,11 @@ fn group_keycap(
     let stamp = tone(0x84bdfd, 0x1c67ca);
     let hover_edge = tone(0x7595ba, 0x90aacc);
 
+    let (rec_edge, stamp, recess) = if cfg!(target_os = "android") {
+        (selected_edge(), accent(), selected_fill())
+    } else {
+        (rec_edge, stamp, recess)
+    };
     let select_name = g_name.clone();
     let icon_markup = group_keycap_icon(g);
     let cap_btn = button()
@@ -788,6 +961,9 @@ fn group_keycap(
                 ))
                 .child(
                     text(g.name.clone())
+                        .when(cfg!(target_os = "android"), |v| {
+                            v.min_w(px(0.)).flex_shrink(1.)
+                        })
                         .number_of_lines(1)
                         .text_size(px(TEXT_BODY))
                         .font_weight(if chosen {
@@ -800,8 +976,21 @@ fn group_keycap(
 
     let keycap = view()
         .h(px(41.))
-        .when(scrollable, |v| v.min_w(px(128.)).flex_shrink(0.))
-        .when(!scrollable, |v| v.flex_1().min_w(px(104.)))
+        .when(scrollable && !cfg!(target_os = "android"), |v| {
+            v.min_w(px(128.)).flex_shrink(0.)
+        })
+        .when(scrollable && cfg!(target_os = "android"), |v| {
+            v.w(px(group_button_width(&g.name)))
+                .flex_shrink(0.)
+                .overflow_hidden()
+        })
+        .when(!scrollable, |v| {
+            v.flex_1().min_w(px(if cfg!(target_os = "android") {
+                group_button_width(&g.name)
+            } else {
+                104.
+            }))
+        })
         // Bottom ~2px solid keycap thickness layer underneath the cap face.
         .child(
             view()
@@ -823,7 +1012,7 @@ fn group_keycap(
     let copy_now = g.now.clone();
     let edit_id = g_name.clone();
     let has_now = !g.now.is_empty();
-    let can_custom = !status.library.busy;
+    let can_custom = !status.library.busy && has_active_profile(&status);
 
     nsh_base::context_menu()
         .margin(px(8.))
@@ -832,34 +1021,56 @@ fn group_keycap(
         .popup_starting_style(|s| menu_starting_style(s, false))
         .popup_ending_style(|s| menu_ending_style(s, false))
         .child(ctx_menu_item(
+            "group-menu-test-delay",
             gt.test_delay,
             can_test && !status.testing(),
             move || session::send(Message::Proxy(Request::Delay(test_id.clone()))),
         ))
         .when(g.fixed && running, |m| {
-            m.child(ctx_menu_item(gt.unpin, true, move || {
-                session::send(Message::Proxy(Request::Unpin(unpin_id.clone())))
-            }))
+            m.child(ctx_menu_item(
+                "group-menu-unpin",
+                gt.unpin,
+                true,
+                move || session::send(Message::Proxy(Request::Unpin(unpin_id.clone()))),
+            ))
         })
         .child(ctx_separator())
         .when(has_now, |m| {
-            m.child(ctx_menu_item(gt.copy_current_node, true, move || {
-                copy_node_name(i, copy_now.clone())
-            }))
+            m.child(ctx_menu_item(
+                "group-menu-copy-current-node",
+                gt.copy_current_node,
+                true,
+                move || copy_node_name(i, copy_now.clone()),
+            ))
         })
-        .child(ctx_menu_item(t().custom.new_group, can_custom, move || {
-            i.proxy_modal.set(Some(1));
-            custom::new_group(i, None)
-        }))
-        .child(ctx_menu_item(t().custom.new_chain, can_custom, move || {
-            i.proxy_modal.set(Some(0));
-            custom::new_chain(i)
-        }))
-        .when(is_custom, |m| {
-            m.child(ctx_menu_item(t().common.edit, can_custom, move || {
+        .child(ctx_menu_item(
+            "group-menu-new-group",
+            t().custom.new_group,
+            can_custom,
+            move || {
                 i.proxy_modal.set(Some(1));
-                custom::edit_group(i, &edit_id)
-            }))
+                custom::new_group(i, None)
+            },
+        ))
+        .child(ctx_menu_item(
+            "group-menu-new-chain",
+            t().custom.new_chain,
+            can_custom,
+            move || {
+                i.proxy_modal.set(Some(0));
+                custom::new_chain(i)
+            },
+        ))
+        .when(is_custom, |m| {
+            m.child(ctx_menu_item(
+                "group-menu-edit",
+                t().common.edit,
+                can_custom,
+                move || {
+                    i.proxy_modal.set(Some(1));
+                    custom::edit_group(i, &edit_id)
+                },
+            ))
         })
 }
 
@@ -925,12 +1136,14 @@ fn region_counts_follow_snapshot_changes_between_searches() {
 fn group_board(
     i: Inputs,
     source: GroupSource,
-    running: bool,
+    mobile_grid: Option<(Signal<bool>, Signal<f32>)>,
     status: Arc<clashlite::service::Status>,
     delay_snap: Signal<Arc<Snapshot>>,
     delay_flags: Signal<(Option<String>, Option<String>)>,
     delay_settle_rev: Signal<u64>,
 ) -> impl IntoElement {
+    let running = status.phase == Phase::Running;
+    let mobile = mobile_grid.is_some();
     let gt = &t().groups;
     let snapshot = Arc::clone(source.snapshot());
     let g = source.group();
@@ -951,7 +1164,7 @@ fn group_board(
             let q_clear_run = g_name.clone();
             view()
                 .flex_1()
-                .min_w(px(160.))
+                .min_w(px(if mobile { 72. } else { 160. }))
                 .flex_row()
                 .items_center()
                 .gap(px(8.))
@@ -963,7 +1176,7 @@ fn group_board(
                 .bg(surface())
                 .child(symbol(SEARCH, 15., muted()))
                 .child(
-                    nsh_base::input()
+                    crate::ui::components::themed_input()
                         .key(format!("proxy-node-search-{g_name}-{focus_rev}"))
                         .test_id("proxy-node-search")
                         .auto_focus(auto_focus)
@@ -1128,6 +1341,7 @@ fn group_board(
     });
 
     let toolbar = view()
+        .when(mobile, |v| v.flex_wrap())
         .flex_row()
         .items_center()
         .gap(px(12.))
@@ -1141,7 +1355,7 @@ fn group_board(
                 .child(fav_btn)
                 .child(sort_btn)
                 .child(hide_btn)
-                .child(layout_btn)
+                .when(!mobile, |v| v.child(layout_btn))
                 .child(view().w(px(1.)).h(px(17.)).bg(edge()).mx(px(4.)))
                 .child(test_btn),
         );
@@ -1152,8 +1366,14 @@ fn group_board(
     let body = dynamic(move || {
         let g = source.group();
         let chains = custom::chain_names();
-        let list_view = i.node_list_view.get();
-        let cols = if list_view { 1 } else { i.columns.get() };
+        let list_view = !mobile && i.node_list_view.get();
+        let cols = match mobile_grid {
+            Some((grid, width)) if grid.get() && width.get() >= 350. => 2,
+            Some(_) => 1,
+            None if list_view => 1,
+            None => i.columns.get(),
+        };
+        let compact_grid = mobile && cols == 2;
         let all = i.more.get();
         let by_delay = i.group_sort.get().contains(&g.name);
         let hide = i.group_hide_timeouts.get().contains(&g.name);
@@ -1198,7 +1418,7 @@ fn group_board(
         let total_filtered = members.len();
         let any_filter = !group_q.is_empty() || hide || only_fav || region.is_some();
 
-        let mut body = view().gap(px(12.));
+        let mut body = board_frame_for(mobile).gap(px(if mobile { 10. } else { 12. }));
 
         if regions.len() > 1 {
             body = body.child(region_bar::region_filter_bar(
@@ -1215,15 +1435,16 @@ fn group_board(
         } else {
             cols * i.node_rows.get().max(2)
         };
-        let more = members.len() > page_limit;
-        let expanded = all.contains(&g.name);
+        let more = !mobile && members.len() > page_limit;
+        let expanded = mobile || all.contains(&g.name);
+        let mut grid_content = view().w_full();
         if !expanded {
             members.truncate(page_limit);
         }
 
         if members.is_empty() {
             let clear_name = g.name.clone();
-            body = body.child(
+            grid_content = grid_content.child(
                 view()
                     .w_full()
                     .items_center()
@@ -1242,8 +1463,10 @@ fn group_board(
             );
         } else if expanded {
             // Expanded lists can hold thousands of cards: virtualize by row
-            // so only rows near the viewport exist, reusing the page's outer
+            // so only rows near the viewport exist, reusing the enclosing
             // scroll view (`ListViewport::Parent`, as the rules page does).
+            // Each list row is one visual row of `cols` cards at the fixed
+            // 60px or 78px body, 2px border and 8px row gap.
             let names: std::rc::Rc<Vec<String>> =
                 std::rc::Rc::new(members.iter().map(|n| (*n).clone()).collect());
             let row_source = source.clone();
@@ -1290,6 +1513,7 @@ fn group_board(
                             running,
                             &row_status,
                             row_chains.contains(n.as_str()),
+                            compact_grid,
                             delay_snap,
                             delay_flags,
                         ));
@@ -1302,9 +1526,15 @@ fn group_board(
             })
             .key_at(move |idx| key_names.get(idx * cols).cloned().unwrap_or_default())
             .viewport(nsh_core::ListViewport::Parent)
-            .estimated_item_size(px(if list_view { 48. } else { 68. }))
+            .estimated_item_size(px(if list_view {
+                48.
+            } else if compact_grid {
+                88.
+            } else {
+                70.
+            }))
             .w_full();
-            body = body.child(list);
+            grid_content = grid_content.child(list);
         } else if list_view {
             let mut list_col = view().gap(px(6.));
             for n in members {
@@ -1320,7 +1550,7 @@ fn group_board(
                     delay_flags,
                 ));
             }
-            body = body.child(list_col);
+            grid_content = grid_content.child(list_col);
         } else {
             let mut grid = view().gap(px(8.));
             for chunk in members.chunks(cols) {
@@ -1334,6 +1564,7 @@ fn group_board(
                         running,
                         &status,
                         chains.contains(n.as_str()),
+                        compact_grid,
                         delay_snap,
                         delay_flags,
                     ));
@@ -1343,7 +1574,28 @@ fn group_board(
                 }
                 grid = grid.child(row);
             }
-            body = body.child(grid);
+            grid_content = grid_content.child(grid);
+        }
+
+        if mobile {
+            let grid_content = node_card::mobile_provider_list(grid_content, running);
+            // Reset scroll only for a new result set, never for a delay refresh.
+            let list_key = format!(
+                "node-list:{:?}",
+                (&g.name, &group_q, &region, hide, only_fav, by_delay, cols)
+            );
+            body = body.child(
+                scroll()
+                    .key(list_key)
+                    .test_id("proxy-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .scrollbar(true)
+                    .child(grid_content),
+            );
+        } else {
+            body = body.child(grid_content);
         }
 
         if more {
@@ -1357,61 +1609,204 @@ fn group_board(
 
         let now_flag = node_flag(&g.now, snapshot.nodes.get(&g.now).map(|v| v.kind.as_str()));
         let clear_for_now = g.name.clone();
-        let footer = view().mt(px(4.)).child(divider()).child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .h(px(40.))
-                .when(!g.now.is_empty(), |v| {
-                    let shown_now = if now_flag.is_some() {
-                        without_flag(&g.now).to_owned()
-                    } else {
-                        g.now.clone()
-                    };
-                    v.child(
-                        text(gt.current_node)
+        let footer = view()
+            .test_id("node-list-footer")
+            .when(mobile, |v| v.w_full().flex_shrink(0.))
+            .when(!mobile, |v| v.mt(px(4.)))
+            .child(divider())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(40.))
+                    .when(!g.now.is_empty(), |v| {
+                        let shown_now = if now_flag.is_some() {
+                            without_flag(&g.now).to_owned()
+                        } else {
+                            g.now.clone()
+                        };
+                        v.child(
+                            text(gt.current_node)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(muted()),
+                        )
+                        .child(
+                            button()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .h(px(26.))
+                                .when(mobile, |b| {
+                                    b.min_w(px(0.)).flex_shrink(1.).overflow_hidden()
+                                })
+                                .px(px(8.))
+                                .rounded(px(CHIP_RADIUS))
+                                .bg(selected_fill())
+                                .text_color(accent())
+                                .cursor_pointer()
+                                .transition()
+                                .duration(MOTION_FAST)
+                                .on_press(move || {
+                                    set_map_value(i.group_queries, &clear_for_now, String::new());
+                                    set_map_value(i.group_regions, &clear_for_now, String::new());
+                                    set_remove(i.group_hide_timeouts, &clear_for_now);
+                                    set_remove(i.group_only_favorites, &clear_for_now);
+                                })
+                                .when_some(now_flag, |b, f| b.child(emoji(f, 12.)))
+                                .child(
+                                    text(shown_now)
+                                        .min_w(px(0.))
+                                        .text_size(px(TEXT_SMALL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .number_of_lines(1),
+                                ),
+                        )
+                    })
+                    .child(view().flex_1())
+                    .child(
+                        text(gt.nodes_ratio(total_filtered, g.members.len()))
                             .text_size(px(TEXT_SMALL))
                             .text_color(muted()),
-                    )
-                    .child(
-                        button()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.))
-                            .h(px(26.))
-                            .px(px(8.))
-                            .rounded(px(CHIP_RADIUS))
-                            .bg(selected_fill())
-                            .text_color(accent())
-                            .cursor_pointer()
-                            .transition()
-                            .duration(MOTION_FAST)
-                            .on_press(move || {
-                                set_map_value(i.group_queries, &clear_for_now, String::new());
-                                set_map_value(i.group_regions, &clear_for_now, String::new());
-                                set_remove(i.group_hide_timeouts, &clear_for_now);
-                                set_remove(i.group_only_favorites, &clear_for_now);
-                            })
-                            .when_some(now_flag, |b, f| b.child(emoji(f, 12.)))
-                            .child(
-                                text(shown_now)
-                                    .text_size(px(TEXT_SMALL))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .number_of_lines(1),
-                            ),
-                    )
-                })
-                .child(view().flex_1())
-                .child(
-                    text(gt.nodes_ratio(total_filtered, g.members.len()))
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(muted()),
-                ),
-        );
+                    ),
+            );
 
         body.child(footer)
     });
 
-    view().gap(px(12.)).child(toolbar).child(body)
+    board_frame_for(mobile)
+        .gap(px(12.))
+        .child(toolbar)
+        .child(body)
+}
+
+#[test]
+fn mobile_grid_keeps_footer_and_last_row_reachable_at_both_sizes() {
+    use crate::ui::tests::{install_demo_session, preview_session};
+    use clashlite::proxy::Node;
+    let _guard = preview_session();
+    install_demo_session();
+    for (ms, expected) in [
+        (0, danger_color()),
+        (1, mint()),
+        (99, mint()),
+        (100, accent()),
+        (299, accent()),
+        (300, warn_color()),
+        (500, warn_color()),
+        (501, danger_color()),
+    ] {
+        assert!(latency(ms) == expected, "delay {ms}");
+    }
+    let old = session::groups();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session::bind_commands(tx);
+    #[component]
+    fn GridPreview() -> impl IntoElement {
+        let i = Inputs::new();
+        let grid = signal(false);
+        let s = session::groups().unwrap();
+        let snap = signal_with(s.clone(), nsh_core::element::reactive::SignalEquals::Never);
+        let flags = signal((None, None));
+        let status = Arc::new(clashlite::service::Status {
+            phase: Phase::Running,
+            ..Default::default()
+        });
+        view()
+            .h_full()
+            .w_full()
+            .child(action("grid", true, move || {
+                grid.set(!grid.get_untracked())
+            }))
+            .child(group_board(
+                i,
+                GroupSource::Indexed(s, 0),
+                Some((grid, signal(360.))),
+                status,
+                snap,
+                flags,
+                signal(0),
+            ))
+    }
+    for count in [120, 1200] {
+        let names: Vec<_> = (0..count).map(|n| format!("fixture-{n:04}")).collect();
+        let last = names.last().unwrap().clone();
+        let nodes = names
+            .iter()
+            .enumerate()
+            .map(|(index, n)| {
+                (
+                    n.clone(),
+                    Node {
+                        kind: "ss".into(),
+                        udp: true,
+                        delay: Some([0, 15, 201, 500][index % 4]),
+                    },
+                )
+            })
+            .collect();
+        let group = Group {
+            name: "Fixture".into(),
+            kind: "Selector".into(),
+            now: names[1].clone(),
+            members: names,
+            fixed: false,
+        };
+        session::note_groups(Ok(Snapshot {
+            groups: vec![group],
+            nodes,
+            ..Default::default()
+        }));
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(360.), px(680.)),
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<GridPreview>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        let bounds = |app: &nsh_testing::Headless, id: &str| {
+            app.screen().layout(id).unwrap().unwrap().bounds
+        };
+        for (step, grid) in [false, true, false].into_iter().enumerate() {
+            if step != 0 {
+                app.press("grid").unwrap();
+            }
+            app.wait_for("fixture-0000").unwrap();
+            assert!(!app.shows(&last));
+            let a = bounds(&app, "fixture-0000");
+            let b = bounds(&app, "fixture-0002");
+            assert_eq!(
+                (a.origin.y.0 - b.origin.y.0).abs() < 100.,
+                grid,
+                "{a:?} {b:?}"
+            );
+            let footer = bounds(&app, "id:node-list-footer");
+            let ratio = t().groups.nodes_ratio(count, count);
+            app.wait_for(&ratio).unwrap();
+            assert!(footer.origin.y.0 + footer.size.height.0 <= 681.);
+            // Exercise a small drag, then jump to the end without simulating
+            // thousands of 10-point drag frames in debug builds.
+            app.scroll("id:proxy-scroll", px(30.)).unwrap();
+            app.wheel(
+                "id:proxy-scroll",
+                nsh_core::Point::new(px(0.), px(150_000.)),
+            )
+            .unwrap();
+            app.wait_for(&last).unwrap();
+            let end = bounds(&app, &last);
+            assert!(
+                end.origin.y.0 + end.size.height.0 <= footer.origin.y.0,
+                "{end:?} / {footer:?}"
+            );
+            assert_eq!(footer, bounds(&app, "id:node-list-footer"));
+            app.wait_for(t().groups.current_node).unwrap();
+            app.press(&last).unwrap();
+            assert!(
+                rx.try_iter()
+                    .any(|m| matches!(m, Message::Proxy(Request::Select(group, node))
+                if group == "Fixture" && node == last))
+            );
+            eprintln!("count={count} grid={grid} last={end:?} footer={footer:?}");
+        }
+    }
+    session::note_groups(Ok(old.as_deref().cloned().unwrap_or_default()));
 }

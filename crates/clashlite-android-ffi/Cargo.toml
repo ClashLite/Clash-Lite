@@ -1,0 +1,23 @@
+[package]
+name = "clashlite-android-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+clashlite = { path = "../..", default-features = false, features = ["qr"] }
+async-channel = "2"
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+tempfile.workspace = true
+brotli-decompressor = "6.4.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+brotli-decompressor = "6.4.2"

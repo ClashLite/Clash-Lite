@@ -26,6 +26,7 @@ fn main() {
     println!("cargo:rustc-env=CLASHLITE_DISPLAY_VERSION={display_version}");
 
     println!("cargo:rerun-if-changed=scripts/concord.lock");
+    println!("cargo:rerun-if-changed=scripts/concord-android.lock");
     let target = std::env::var("TARGET").unwrap();
     if target.ends_with("apple-darwin") {
         macos::build(
@@ -33,21 +34,40 @@ fn main() {
             &std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()),
         );
     }
-    let mut entries = include_str!("scripts/concord.lock").lines();
+    let lock_text = if target.ends_with("android") {
+        include_str!("scripts/concord-android.lock")
+    } else {
+        include_str!("scripts/concord.lock")
+    };
+    let mut entries = lock_text.lines();
     let version = entries.next().unwrap();
     let suffix = if target.ends_with("windows-msvc") {
         ".exe"
     } else {
         ""
     };
-    let asset = format!("concord-{}-{target}{suffix}", version.replace('+', "."));
+    let ver_dot = version.replace('+', ".");
+    let exact_asset = format!("concord-{ver_dot}-{target}{suffix}");
+    let fallback_asset = match target.as_str() {
+        "aarch64-linux-android" => Some(format!("concord-{ver_dot}-aarch64-unknown-linux-musl")),
+        "x86_64-linux-android" => Some(format!("concord-{ver_dot}-x86_64-unknown-linux-musl")),
+        _ => None,
+    };
+    let locked_entries: Vec<(&str, &str)> =
+        entries.filter_map(|line| line.split_once(' ')).collect();
+    let lock_sha = locked_entries
+        .iter()
+        .find(|(name, _)| *name == exact_asset)
+        .or_else(|| {
+            fallback_asset
+                .as_deref()
+                .and_then(|fb| locked_entries.iter().find(|(name, _)| *name == fb))
+        })
+        .map(|(_, sha)| *sha);
     println!("cargo:rerun-if-env-changed=CLASHLITE_CONCORD_SHA256");
-    let (_, lock_sha) = entries
-        .filter_map(|line| line.split_once(' '))
-        .find(|(name, _)| *name == asset)
-        .expect("No bundled Concord for target");
     // macOS packaging may ad-hoc sign an unsigned upstream core before building;
     // embed that signed binary's digest so runtime verification matches the app bundle.
+    // Custom/local Android builds may also supply CLASHLITE_CONCORD_SHA256 directly.
     let sha = match std::env::var("CLASHLITE_CONCORD_SHA256") {
         Ok(raw) if !raw.trim().is_empty() => {
             let normalized = raw.trim().to_ascii_lowercase();
@@ -57,17 +77,18 @@ fn main() {
             );
             normalized
         }
-        _ => lock_sha.to_owned(),
+        _ => lock_sha.expect("No bundled Concord for target").to_owned(),
     };
     println!("cargo:rustc-env=CONCORD_VERSION={version}");
     println!("cargo:rustc-env=CONCORD_SHA256={sha}");
     #[cfg(windows)]
-    println!("cargo:rerun-if-changed=icons/icon.ico");
-    #[cfg(windows)]
-    winresource::WindowsResource::new()
-        .set_icon("icons/icon.ico")
-        .compile()
-        .unwrap();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=icons/icon.ico");
+        winresource::WindowsResource::new()
+            .set_icon("icons/icon.ico")
+            .compile()
+            .unwrap();
+    }
 }
 
 /// Formats the current build time in the build host's local timezone (`YYYY-MM-DD HH:MM`),

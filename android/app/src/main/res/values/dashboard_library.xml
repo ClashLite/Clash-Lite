@@ -1,0 +1,9 @@
+<resources>
+    <string name="dashboard_month">Last 30 days</string>
+    <string name="library_remove_last">Removing the last profile leaves no configuration available to connect.</string>
+    <string name="library_remove_inactive">The active profile will stay in use.</string>
+    <string name="network_ip">Current network IP</string>
+    <string name="query_ip">Check IP</string>
+    <string name="traffic_week">Last 7 days</string>
+    <string name="empty_week">No usage recorded yet</string>
+</resources>

@@ -287,6 +287,87 @@ static void lite_apply_tray_speed(void) {
     }
 }
 
+// Rasterize the monochrome cat silhouette directly via CoreGraphics so the
+// standalone macOS agent never loads CoreSVG/libxml2 or retains SVG DOM trees.
+static LiteCGImageBox *lite_rasterize_svg_glyph(const char *svg_utf8) {
+    (void)svg_utf8;
+    static LiteCGImageBox *g_svg_glyph = nil;
+    if (g_svg_glyph) {
+        return g_svg_glyph;
+    }
+    @autoreleasepool {
+        // 2x Retina (36x36 for an 18x18 pt status glyph).
+        const size_t px = 36;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            NULL,
+            px,
+            px,
+            8,
+            px * 4,
+            cs,
+            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+        );
+        CGColorSpaceRelease(cs);
+        if (!ctx) {
+            return nil;
+        }
+        // Map SVG viewBox="48 64 304 282" (top-left origin) into 36x36 px.
+        const CGFloat scale = (CGFloat)px / 304.0;
+        const CGFloat padY = ((CGFloat)px - 282.0 * scale) * 0.5;
+        CGContextTranslateCTM(ctx, 0.0, (CGFloat)px);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+        CGContextTranslateCTM(ctx, -48.0 * scale, padY - 64.0 * scale);
+        CGContextScaleCTM(ctx, scale, scale);
+
+        CGMutablePathRef path = CGPathCreateMutable();
+        // Head silhouette
+        CGPathMoveToPoint(path, NULL, 82, 184);
+        CGPathAddCurveToPoint(path, NULL, 78, 147, 82, 112, 95, 86);
+        CGPathAddQuadCurveToPoint(path, NULL, 100, 74, 111, 82);
+        CGPathAddQuadCurveToPoint(path, NULL, 136, 99, 166, 124);
+        CGPathAddQuadCurveToPoint(path, NULL, 200, 114, 234, 124);
+        CGPathAddQuadCurveToPoint(path, NULL, 264, 99, 289, 82);
+        CGPathAddQuadCurveToPoint(path, NULL, 300, 74, 305, 86);
+        CGPathAddCurveToPoint(path, NULL, 318, 112, 322, 147, 318, 184);
+        CGPathAddCurveToPoint(path, NULL, 332, 204, 340, 219, 340, 238);
+        CGPathAddCurveToPoint(path, NULL, 340, 287, 275, 334, 200, 334);
+        CGPathAddCurveToPoint(path, NULL, 125, 334, 60, 287, 60, 238);
+        CGPathAddCurveToPoint(path, NULL, 60, 219, 68, 204, 82, 184);
+        CGPathCloseSubpath(path);
+        // Left eye cutout (ellipse cx=142 cy=232 rx=18 ry=24)
+        CGPathAddEllipseInRect(path, NULL, CGRectMake(124, 208, 36, 48));
+        // Right wink cutout
+        CGPathMoveToPoint(path, NULL, 230, 239);
+        CGPathAddCurveToPoint(path, NULL, 237, 208, 284, 208, 291, 239);
+        CGPathAddCurveToPoint(path, NULL, 293, 248, 281, 251, 279, 242);
+        CGPathAddCurveToPoint(path, NULL, 274, 224, 247, 224, 242, 242);
+        CGPathAddCurveToPoint(path, NULL, 240, 251, 228, 248, 230, 239);
+        CGPathCloseSubpath(path);
+        // Nose cutout
+        CGPathMoveToPoint(path, NULL, 183, 268);
+        CGPathAddQuadCurveToPoint(path, NULL, 179, 261, 188, 260);
+        CGPathAddQuadCurveToPoint(path, NULL, 200, 258, 212, 260);
+        CGPathAddQuadCurveToPoint(path, NULL, 221, 261, 217, 268);
+        CGPathAddLineToPoint(path, NULL, 205, 280);
+        CGPathAddQuadCurveToPoint(path, NULL, 200, 285, 195, 280);
+        CGPathCloseSubpath(path);
+
+        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+        CGContextAddPath(ctx, path);
+        CGContextEOFillPath(ctx);
+        CGPathRelease(path);
+
+        CGImageRef cg = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        if (cg) {
+            g_svg_glyph = [[LiteCGImageBox alloc] initWithCGImage:cg];
+            CGImageRelease(cg);
+        }
+    }
+    return g_svg_glyph;
+}
+
 // Render the status bar icon from raw SVG bytes via AppKit so the standalone
 // macOS agent process needs no Rust SVG/image crates.
 void lite_set_tray_speed_svg(
@@ -296,8 +377,6 @@ void lite_set_tray_speed_svg(
     const char *down_line
 ) {
     if (icon_state < 0 || icon_state >= LiteTrayIconCount || !svg_utf8) return;
-    static NSImage *g_svg_glyph = nil;
-    NSData *svgData = [NSData dataWithBytes:svg_utf8 length:strlen(svg_utf8)];
     BOOL isLit = (icon_state == 2 || icon_state == 3);
     CGFloat glyphAlpha = isLit ? 1.0 : 0.40;
     NSString *up = up_line ? [NSString stringWithUTF8String:up_line] : nil;
@@ -305,23 +384,24 @@ void lite_set_tray_speed_svg(
 
     dispatch_block_t apply = ^{
         @autoreleasepool {
-            if (!g_svg_glyph && svgData) {
-                g_svg_glyph = [[NSImage alloc] initWithData:svgData];
-            }
+            LiteCGImageBox *glyphBox = lite_rasterize_svg_glyph(svg_utf8);
             BOOL showSpeed = (up != nil && down != nil);
             NSSize canvas = showSpeed ? NSMakeSize(74.0, 22.0) : NSMakeSize(18.0, 18.0);
             NSImage *img = [NSImage imageWithSize:canvas
                                           flipped:NO
                                    drawingHandler:^BOOL(NSRect dstRect) {
                 (void)dstRect;
-                if (g_svg_glyph) {
-                    NSRect iconRect = showSpeed
-                        ? NSMakeRect(0.0, 2.0, 18.0, 18.0)
-                        : NSMakeRect(0.0, 0.0, 18.0, 18.0);
-                    [g_svg_glyph drawInRect:iconRect
-                                   fromRect:NSZeroRect
-                                  operation:NSCompositingOperationSourceOver
-                                   fraction:glyphAlpha];
+                CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+                CGImageRef cg = glyphBox.image;
+                if (cg && ctx) {
+                    CGContextSaveGState(ctx);
+                    CGContextSetAlpha(ctx, glyphAlpha);
+                    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+                    CGRect iconRect = showSpeed
+                        ? CGRectMake(0.0, 2.0, 18.0, 18.0)
+                        : CGRectMake(0.0, 0.0, 18.0, 18.0);
+                    CGContextDrawImage(ctx, iconRect, cg);
+                    CGContextRestoreGState(ctx);
                 }
                 if (showSpeed) {
                     NSDictionary *attrs = lite_tray_speed_attrs();

@@ -17,6 +17,13 @@ pub(crate) struct UiAnimation {
     translating: Vec<u32>,
     /// Views that received `PureTranslation` during the current `write`.
     just_translated: Vec<u32>,
+    /// Views with [`crate::view::ViewState::anim_scaling`] set, drawn once
+    /// more when their scale stops while other drivers still run.
+    /// With how many writes in a row left it alone: a batch may write
+    /// between two ticks.
+    scaling: Vec<(u32, u8)>,
+    /// Views a running driver scaled during the current `write`.
+    just_scaled: Vec<u32>,
     /// True after a running driver changed any view's transform, so
     /// `Surface::write_animations` schedules one coalesced hover/cursor repick
     /// once a driver finishes.
@@ -94,8 +101,11 @@ impl UiAnimation {
         }
 
         self.just_translated.clear();
+        self.just_scaled.clear();
+        // The last frame of the last driver is where everything rests.
+        let running = self.inner.animating();
         let just_translated = &mut self.just_translated;
-        let animating = self.inner.animating();
+        let just_scaled = &mut self.just_scaled;
         let mut geom_changed = false;
         self.inner.write_dirty(
             |id| mounter.views.get(id),
@@ -116,7 +126,13 @@ impl UiAnimation {
                     s.anim = values;
                     let new_mat = s.transform();
                     let mat_changed = old_mat != new_mat;
-                    let is_motion = animating || (had_anim_transform && mat_changed);
+                    let is_motion = running || (had_anim_transform && mat_changed);
+                    s.anim_scaling = running
+                        && transform_changed
+                        && !new_mat.is_none_or(|m| m.is_pure_translation());
+                    if s.anim_scaling {
+                        just_scaled.push(s.id);
+                    }
                     let change = if !transform_changed && !other_changed {
                         AnimChange::None
                     } else if other_changed {
@@ -177,6 +193,22 @@ impl UiAnimation {
                 }
             },
         );
+        self.scaling.retain_mut(|(id, idle)| {
+            if self.just_scaled.contains(id) {
+                return false;
+            }
+            *idle += 1;
+            if running && *idle < 2 {
+                return true;
+            }
+            if let Some(view) = mounter.views.get(*id) {
+                view.state_mut().anim_scaling = false;
+                view.changed();
+            }
+            false
+        });
+        self.scaling
+            .extend(self.just_scaled.drain(..).map(|id| (id, 0)));
         // Decrement countdown for any previously translating view that did not
         // translate this frame, dropping its motion cache once it rests.
         self.translating.retain(|&id| {

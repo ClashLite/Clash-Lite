@@ -12,6 +12,7 @@ pub mod model;
 pub mod regexlite;
 pub mod regions;
 pub mod runtime;
+mod source_refs;
 
 pub use diag::set_translator;
 pub use runtime::Runtime;

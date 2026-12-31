@@ -20,6 +20,16 @@ pub(super) fn handle(
     groups: &impl Fn(crate::proxy::Reply),
 ) -> Option<Message> {
     match msg {
+        #[cfg(any(target_os = "android", test))]
+        Message::StageBackup { links, tx } => {
+            let copy = files.clone();
+            let dir = dir.to_owned();
+            std::thread::spawn(move || {
+                // If the caller went away the temporary file is dropped here.
+                let _ = tx.try_send(crate::backup::mobile::stage(&copy, &dir, links));
+            });
+            None
+        }
         Message::ReadLink(id, tx) => {
             let _ = tx.try_send(files.profiles.link(id));
             None
@@ -40,9 +50,15 @@ pub(super) fn handle(
             None
         }
         Message::RenderConfig(tx) => {
-            let rendered =
-                crate::core::render_redacted_config(files, dir).map_err(|e| e.to_owned());
-            let _ = tx.try_send(rendered);
+            // Rendering may parse the full profile and its route set. Keep VPN
+            // control and traffic samples responsive while the preview is open.
+            let files = files.clone();
+            let dir = dir.to_path_buf();
+            std::thread::spawn(move || {
+                let rendered =
+                    crate::core::render_redacted_config(&files, &dir).map_err(str::to_owned);
+                let _ = tx.try_send(rendered);
+            });
             None
         }
         Message::ReadRules => {
@@ -201,8 +217,8 @@ mod tests {
         assert_eq!(cached.rules.as_ref().map_or(0, Vec::len), 1);
 
         assert!(matches!(
-            handle(Message::DismissRemoval, &files, dir.path(), &groups),
-            Some(Message::DismissRemoval)
+            handle(Message::DismissRemoval(1), &files, dir.path(), &groups),
+            Some(Message::DismissRemoval(1))
         ));
     }
 }

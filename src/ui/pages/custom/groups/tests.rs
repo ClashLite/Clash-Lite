@@ -38,6 +38,7 @@ fn sample_snapshot() -> Snapshot {
 fn sample_lists() -> Lists {
     Lists {
         id: 1,
+        version: 0,
         rules: vec![clashlite::routing::Custom {
             kind: "DOMAIN-SUFFIX".into(),
             value: "example.com".into(),
@@ -228,10 +229,10 @@ fn reorder_and_references_work_accurately() {
     );
 
     let lists = sample_lists();
-    let refs = group_references("AsiaBest", &lists, Some(0));
+    let refs = lists.removal("AsiaBest").references;
     assert_eq!(
         refs,
-        GroupRefs {
+        clashlite::routing::editor::References {
             rules: 1,
             groups: 1,
             chains: 0

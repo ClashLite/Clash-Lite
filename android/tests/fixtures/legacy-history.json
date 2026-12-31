@@ -1,0 +1,12 @@
+[
+  {
+    "updated": 1764393345231,
+    "nodes": 1,
+    "config": "proxies:\n  - {name: US, type: http, server: 127.0.0.1, port: 19183}\n"
+  },
+  {
+    "updated": 1763393345231,
+    "nodes": 1,
+    "config": "proxies:\n  - {name: JP, type: http, server: 127.0.0.1, port: 19184}\n"
+  }
+]

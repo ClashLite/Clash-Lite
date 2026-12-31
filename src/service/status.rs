@@ -17,6 +17,8 @@ pub struct Library {
     /// Name of the card removed last while the service can still put it back.
     #[serde(default)]
     pub removed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_ticket: Option<u64>,
 }
 /// Serialized in lowercase, as the earlier string values were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,10 +31,23 @@ pub enum Phase {
     Starting,
     Running,
 }
+/// Android's first run after an in-place upgrade. Never part of desktop IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyLoad {
+    Reading,
+    Failed(u64),
+    HistoryFailed(u64),
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Status {
+    #[serde(skip)]
+    pub legacy_load: Option<LegacyLoad>,
     #[serde(default)]
     pub started_at: u64,
+    /// Two reloads can share a wall-clock second. Never reuse a pending test on a new core.
+    #[serde(default)]
+    pub core_generation: u64,
     #[serde(default)]
     pub proxy_started_at: u64,
     #[serde(default)]
@@ -69,6 +84,8 @@ pub struct Status {
     pub bypass: Vec<String>,
     #[serde(default)]
     pub notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_success: Option<bool>,
     pub prefs: Preferences,
     pub save_failed: bool,
     pub available: bool,
@@ -100,11 +117,23 @@ pub struct Status {
     pub repair: Option<RepairReport>,
 }
 impl Status {
+    /// The mobile tunnel must keep its listener throughout authorization and recovery.
+    pub fn mobile_port_locked(&self) -> bool {
+        // The TUN can outlive a stopped or failed engine while Android hands it off.
+        self.phase != Phase::Idle
+            || self.network.active()
+            || self.tun_authorizing
+            || self.proxy_authorizing
+            || self.recovery
+    }
+
     /// Equality of everything except the four live traffic fields. The session
     /// wake loop uses this to skip rebuilding UI on traffic-only updates
     /// without cloning the previous status or its sample buffers.
     pub(crate) fn same_without_live_samples(&self, other: &Self) -> bool {
-        self.started_at == other.started_at
+        self.legacy_load == other.legacy_load
+            && self.started_at == other.started_at
+            && self.core_generation == other.core_generation
             && self.proxy_started_at == other.proxy_started_at
             && self.bandwidth == other.bandwidth
             && self.bandwidth_auto == other.bandwidth_auto
@@ -123,6 +152,7 @@ impl Status {
             && self.dns == other.dns
             && self.bypass == other.bypass
             && self.notice == other.notice
+            && self.notice_success == other.notice_success
             && self.prefs == other.prefs
             && self.save_failed == other.save_failed
             && self.available == other.available
@@ -143,8 +173,10 @@ impl Status {
         self.bandwidth.running || self.delay_group.is_some() || self.delay_node.is_some()
     }
     pub(super) fn running(files: &Files, c: &Core) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             started_at: crate::subscriptions::now(),
+            core_generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             phase: Phase::Running,
             version: c.version.clone(),
             mode: c.mode,
@@ -183,6 +215,7 @@ impl Status {
                     .profiles
                     .removed_card()
                     .map(|kept| kept.name().to_owned()),
+                removal_ticket: files.profiles.removed_card().map(|kept| kept.ticket),
                 ..Default::default()
             }),
             phase: Phase::Idle,
@@ -202,13 +235,33 @@ pub enum Action {
 
 #[derive(Serialize, Deserialize)]
 pub enum Message {
+    #[serde(skip)]
+    RetryLegacy {
+        attempt: u64,
+        skip_history: bool,
+    },
     #[cfg(test)]
     #[serde(skip)]
     CrashTestCore,
     Bandwidth(Option<(String, bool)>),
+    /// The in-process Android confirmation must survive the service queue.
+    #[serde(skip)]
+    ReviewedBandwidth(String, bool, crate::bandwidth::Review),
     Update(crate::updater::Action),
     Network(Mode),
+    #[cfg(any(target_os = "android", test))]
+    #[serde(skip)]
+    AndroidVpnStopped(u64),
     ReadRules,
+    /// Rebase idle counters after midnight without a background wakeup timer.
+    #[serde(skip)]
+    RefreshTraffic,
+    #[cfg(any(target_os = "android", test))]
+    #[serde(skip)]
+    StageBackup {
+        links: bool,
+        tx: async_channel::Sender<Result<crate::backup::mobile::Staged, &'static str>>,
+    },
     #[serde(skip)]
     ReadLink(u64, async_channel::Sender<Option<String>>),
     #[serde(skip)]
@@ -223,32 +276,64 @@ pub enum Message {
         tx: async_channel::Sender<Result<String, String>>,
     },
     /// Ends the undo window of the last removal from its strip.
-    DismissRemoval,
+    DismissRemoval(u64),
     #[serde(skip)]
     RenderConfig(async_channel::Sender<Result<String, String>>),
     QuickRepair,
+    /// Only the in-process mobile adapter can send a confirmed maintenance plan.
+    #[serde(skip)]
+    MobileMaintenance(MobileMaintenance, u64),
     Connections(u64),
     CloseConnections(Option<String>),
+    /// A mobile confirmation is only valid for the core that supplied the rows.
+    #[serde(skip)]
+    ProfileCloseConnections {
+        profile: u64,
+        core_generation: u64,
+        id: Option<String>,
+    },
     Subscription(Operation),
+    /// In-process confirmations are bound to the catalog revision visible
+    /// when the mobile panel opened.
+    #[serde(skip)]
+    MobileCatalog(u64, Operation),
+    #[serde(skip)]
+    MobileCancelUpdates(u64),
     /// Stops the running batch refresh after the download in flight.
     CancelUpdates,
     Feature(crate::features::common::FeatureCommand),
+    #[serde(skip)]
+    CheckProfile(crate::features::compat::check::LocalRequest),
+    #[serde(skip)]
+    PrecheckExtensions(crate::features::enhance::review::Request),
+    #[serde(skip)]
+    NodeEditor(
+        crate::features::common::FeatureCommand,
+        async_channel::Sender<crate::features::common::FeatureReply>,
+    ),
 
     #[serde(skip)]
     Prepared(crate::subscriptions::Prepared),
+    /// In-process mobile actions carry the profile seen by the user through
+    /// to the service queue, even if another request changes profiles first.
     #[serde(skip)]
-    EnhanceDrafts(Vec<crate::features::Draft>),
+    ProfileProxy(u64, crate::proxy::Request),
     Proxy(crate::proxy::Request),
     Run(Action),
     Pick(PathBuf),
     Set(Change),
     Dns(crate::dns::Settings),
-    /// Atomic DNS-mode change: the secure-DNS preference and the whole DNS
-    /// settings (with its custom payload retained) persist and restart once.
+    /// Save the secure preset and custom payload together, with one restart.
     DnsMode(bool, crate::dns::Settings),
+    /// Check the mobile editor's snapshot again on the service thread.
+    #[serde(skip)]
+    MobileDnsMode(u64, bool, crate::dns::Settings),
     /// Extra hosts that skip the system proxy, already split by [`crate::network::parse_bypass`].
     Bypass(Vec<String>),
     FlushDns,
+    /// A fixed-target diagnostic. No controller secret or raw error leaves Rust.
+    #[serde(skip)]
+    MobileDiagnosis(crate::diagnose::mobile::Job),
     Backup {
         path: PathBuf,
         links: bool,
@@ -270,6 +355,8 @@ pub enum GeoRequest {
 }
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GeoState {
+    #[serde(default)]
+    pub scheduled: bool,
     pub meta: crate::geo::Meta,
     pub busy: bool,
     pub result: Option<Result<String, String>>,
@@ -315,6 +402,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mobile_listener_stays_locked_until_all_network_transitions_finish() {
+        for phase in [
+            Phase::Idle,
+            Phase::Connecting,
+            Phase::Starting,
+            Phase::Running,
+        ] {
+            for network in [Mode::Local, Mode::Tun, Mode::System, Mode::Both] {
+                for flags in 0..8 {
+                    let status = Status {
+                        phase,
+                        network,
+                        tun_authorizing: flags & 1 != 0,
+                        proxy_authorizing: flags & 2 != 0,
+                        recovery: flags & 4 != 0,
+                        ..Default::default()
+                    };
+                    let editable = matches!((phase, network, flags), (Phase::Idle, Mode::Local, 0));
+                    assert_eq!(
+                        status.mobile_port_locked(),
+                        !editable,
+                        "{phase:?}/{network:?}/{flags}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn live_sample_changes_keep_the_static_status_equal() {
         let base = Status::default();
         let mut live = base.clone();
@@ -342,6 +458,7 @@ mod tests {
         }
 
         changed!(started_at = 1);
+        changed!(core_generation = 1);
         changed!(proxy_started_at = 1);
         changed!(bandwidth_auto = true);
         changed!(delay_group = Some("synthetic-group".into()));
@@ -367,6 +484,7 @@ mod tests {
         );
         changed!(bypass = vec!["localhost".into()]);
         changed!(notice = Some("synthetic notice".into()));
+        changed!(notice_success = Some(false));
         changed!(save_failed = true);
         changed!(available = true);
         changed!(yaml = "synthetic profile".into());

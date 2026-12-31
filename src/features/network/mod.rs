@@ -1,6 +1,8 @@
 //! DNS/TUN advanced settings. The backend owns validation, persistence and
 //! the host adapter; the UI only reads its snapshot and sends intent messages.
 mod actions;
+mod mobile;
+pub use mobile::AdvancedDns;
 mod model;
 mod plan;
 #[cfg(test)]

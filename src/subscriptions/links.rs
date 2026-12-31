@@ -1,58 +1,87 @@
-//! Turns share-link lists (`ss://`, `vmess://`, `vless://`, `trojan://`, `hysteria2://`, `tuic://`),
-//! plain or Base64 encoded, into a minimal Clash profile. Unknown or malformed lines are skipped;
-//! the core still validates the result like any other profile.
-use super::decode_base64;
+//! Convert complete, plain or Base64 share lists. Once a list is identified,
+//! a bad entry invalidates the entire candidate, including during refresh.
+use super::{Result, decode_base64};
 use crate::i18n::t;
 use serde_yaml::{Mapping, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use url::Url;
 
-const SCHEMES: [&str; 7] = [
-    "ss://",
-    "vmess://",
-    "vless://",
-    "trojan://",
-    "hysteria2://",
-    "hy2://",
-    "tuic://",
-];
+fn invalid() -> &'static str {
+    t().subscription.invalid_share_list
+}
 
-/// Returns a Clash profile when `body` is a link list rather than a configuration.
-pub fn convert(body: &str) -> Option<String> {
+/// None means a document for the regular YAML/JSON loader. Errors never fall
+/// through to that loader, which could otherwise accept only part of a list.
+pub(crate) fn convert(body: &str) -> Result<Option<String>> {
+    if body.len() as u64 > super::MAX {
+        return Err(t().subscription.too_large);
+    }
     let body = body.trim_start_matches('\u{feff}').trim();
     if body.is_empty() || is_profile(body) {
-        return None;
+        return Ok(None);
     }
     let decoded;
-    let text = if has_link(body) {
+    let text = if body.contains("://") {
         body
     } else {
         let compact: String = body.split_whitespace().collect();
-        decoded = String::from_utf8(decode_base64(&compact)?).ok()?;
-        &decoded
+        let Some(bytes) = decode_base64(&compact) else {
+            return Ok(None);
+        };
+        let Ok(s) = String::from_utf8(bytes) else {
+            return Ok(None);
+        };
+        decoded = s;
+        decoded.trim_start_matches('\u{feff}').trim()
     };
-    let mut names = HashSet::new();
-    let proxies: Vec<Value> = text
-        .split_whitespace()
-        .filter_map(parse)
-        .map(|mut node| {
-            let base = node["name"].as_str().unwrap_or_default().to_owned();
-            let mut name = base.clone();
-            let mut n = 2;
-            while !names.insert(name.clone()) {
-                name = format!("{base} {n}");
-                n += 1;
+    if !text.contains("://") {
+        return Ok(None);
+    }
+
+    let strings = &t().subscription;
+    let (select, auto) = (strings.links_select, strings.links_auto);
+    let mut names = HashSet::from([
+        select.to_owned(),
+        auto.to_owned(),
+        "DIRECT".into(),
+        "REJECT".into(),
+    ]);
+    let mut suffixes = HashMap::new();
+    let mut proxies = Vec::new();
+    for line in text
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+    {
+        for entry in entries(line) {
+            let mut node = parse(entry).ok_or_else(invalid)?;
+            let base = node["name"].as_str().ok_or_else(invalid)?;
+            if base.is_empty()
+                || base.chars().any(invalid_text)
+                || !node["port"]
+                    .as_u64()
+                    .is_some_and(|p| (1..=65535).contains(&p))
+            {
+                return Err(invalid());
             }
-            node["name"] = name.into();
-            node
-        })
-        .collect();
+            if !names.insert(base.to_owned()) {
+                let n = suffixes.entry(base.to_owned()).or_insert(2usize);
+                let next = loop {
+                    let candidate = format!("{base} {n}");
+                    *n += 1;
+                    if names.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                };
+                node["name"] = next.into();
+            }
+            proxies.push(node);
+        }
+    }
     if proxies.is_empty() {
-        return None;
+        return Err(invalid());
     }
     let names: Vec<Value> = proxies.iter().map(|p| p["name"].clone()).collect();
-    let text = &t().subscription;
-    let (select, auto) = (text.links_select, text.links_auto);
     let mut chosen = vec![Value::from(auto)];
     chosen.extend(names.iter().cloned());
     chosen.push("DIRECT".into());
@@ -79,7 +108,11 @@ pub fn convert(body: &str) -> Option<String> {
         ),
         ("rules", vec![Value::from(format!("MATCH,{select}"))].into()),
     ]);
-    serde_yaml::to_string(&profile).ok()
+    let yaml = serde_yaml::to_string(&profile).map_err(|_| invalid())?;
+    if yaml.len() as u64 > super::MAX {
+        return Err(t().subscription.too_large);
+    }
+    Ok(Some(yaml))
 }
 
 fn is_profile(body: &str) -> bool {
@@ -92,11 +125,26 @@ fn is_profile(body: &str) -> bool {
     })
 }
 
-fn has_link(text: &str) -> bool {
-    text.split_whitespace().any(|l| {
-        let l = l.to_ascii_lowercase();
-        SCHEMES.iter().any(|s| l.starts_with(s))
-    })
+// Older versions also accepted multiple URIs on one line. Only a new
+// scheme starts another entry; spaces in a remark belong to its node.
+pub(super) fn entries(line: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    line.match_indices(char::is_whitespace)
+        .filter_map(|(i, ws)| {
+            let at = i + ws.len();
+            let next = &line[at..];
+            let n = next
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+                .count();
+            (n > 0 && next[n..].starts_with("://")).then_some(at)
+        })
+        .chain(std::iter::once(line.len()))
+        .map(move |end| {
+            let part = line[start..end].trim();
+            start = end;
+            part
+        })
 }
 
 fn map<const N: usize>(pairs: [(&str, Value); N]) -> Value {
@@ -108,10 +156,13 @@ fn map<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     )
 }
 
-fn decode(s: &str) -> String {
-    percent_encoding::percent_decode_str(s)
-        .decode_utf8_lossy()
-        .into_owned()
+fn invalid_text(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+fn decode(s: &str) -> Option<String> {
+    let decoded = String::from_utf8(super::fetch::percent_decode(s)?).ok()?;
+    (!decoded.chars().any(invalid_text)).then_some(decoded)
 }
 
 fn text64(s: &str) -> Option<String> {
@@ -119,28 +170,73 @@ fn text64(s: &str) -> Option<String> {
 }
 
 fn parse(line: &str) -> Option<Value> {
-    let (scheme, _) = line.split_once("://")?;
+    let address = super::input::endpoint(line);
+    if line.chars().any(invalid_text)
+        || address.contains('\\')
+        || address.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let (scheme, _) = address.split_once("://")?;
     match scheme.to_ascii_lowercase().as_str() {
+        "http" => http(line),
         "ss" => shadowsocks(line),
         "vmess" => vmess(line),
-        "vless" | "trojan" | "hysteria2" | "hy2" | "tuic" => standard(line),
+        "vless" | "trojan" | "hysteria2" | "hy2" | "tuic" | "anytls" => standard(line),
         _ => None,
     }
 }
 
 /// Node name from the fragment, falling back to `server:port`.
-fn named(fragment: Option<&str>, server: &str, port: u16) -> Value {
-    fragment
-        .map(decode)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("{server}:{port}"))
-        .into()
+fn named(fragment: Option<&str>, server: &str, port: u16) -> Option<Value> {
+    let value = decode(fragment.unwrap_or_default())?;
+    let name = value.trim();
+    Some(if name.is_empty() {
+        format!("{server}:{port}").into()
+    } else {
+        name.into()
+    })
 }
 
 fn host(u: &Url) -> Option<String> {
-    let h = u.host_str()?;
-    Some(h.trim_start_matches('[').trim_end_matches(']').to_owned())
+    let name = u.host_str()?.trim_start_matches('[').trim_end_matches(']');
+    if name.is_empty() || name.contains(['%', '\\']) || name.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+fn http(line: &str) -> Option<Value> {
+    let (address, fragment) = line
+        .split_once('#')
+        .map_or((line, None), |(base, name)| (base, Some(name)));
+    let (authority, tail) = super::input::authority_and_path(address.split_once("://")?.1);
+    if !matches!(tail, "" | "/") || authority.matches('@').count() > 1 {
+        return None;
+    }
+    let port = super::input::explicit_port(authority)?;
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port.parse::<u16>().ok()?;
+    let u = Url::parse(address).ok()?;
+    let server = host(&u)?;
+    let mut node = map([
+        ("name", named(fragment, &server, port)?),
+        ("type", "http".into()),
+        ("server", server.into()),
+        ("port", port.into()),
+    ]);
+    if authority.contains('@') {
+        let user = decode(u.username())?;
+        let password = decode(u.password()?)?;
+        if user.trim().is_empty() || password.is_empty() {
+            return None;
+        }
+        node["username"] = user.into();
+        node["password"] = password.into();
+    }
+    Some(node)
 }
 
 fn shadowsocks(line: &str) -> Option<Value> {
@@ -165,15 +261,15 @@ fn shadowsocks(line: &str) -> Option<Value> {
     let server = host(&u)?;
     let port = u.port()?;
     let (cipher, password) = if u.password().is_some() {
-        (decode(u.username()), decode(u.password()?))
+        (decode(u.username())?, decode(u.password()?)?)
     } else {
-        let user = decode(u.username());
+        let user = decode(u.username())?;
         let plain = text64(&user)?;
         let (c, p) = plain.split_once(':')?;
         (c.to_owned(), p.to_owned())
     };
     let mut node = map([
-        ("name", named(fragment, &server, port)),
+        ("name", named(fragment, &server, port)?),
         ("type", "ss".into()),
         ("server", server.into()),
         ("port", port.into()),
@@ -212,7 +308,8 @@ fn shadowsocks(line: &str) -> Option<Value> {
 }
 
 fn vmess(line: &str) -> Option<Value> {
-    let json: serde_json::Value = serde_json::from_str(&text64(line[8..].trim())?).ok()?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text64(&super::input::endpoint(line)[8..])?).ok()?;
     let field = |k: &str| match &json[k] {
         serde_json::Value::String(s) => s.trim().to_owned(),
         serde_json::Value::Number(n) => n.to_string(),
@@ -221,7 +318,16 @@ fn vmess(line: &str) -> Option<Value> {
     let server = field("add");
     let port: u16 = field("port").parse().ok()?;
     let uuid = field("id");
-    if server.is_empty() || uuid.is_empty() {
+    if server.is_empty()
+        || server.chars().any(|c| invalid_text(c) || c.is_whitespace())
+        || uuid.is_empty()
+    {
+        return None;
+    }
+    if json["ps"]
+        .as_str()
+        .is_some_and(|n| n.chars().any(invalid_text))
+    {
         return None;
     }
     let name = field("ps");
@@ -229,11 +335,13 @@ fn vmess(line: &str) -> Option<Value> {
     let mut node = map([
         (
             "name",
-            named(
-                Some(&name).filter(|s| !s.is_empty()).map(|s| s.as_str()),
-                &server,
-                port,
-            ),
+            if let Some((_, fragment)) = line.split_once('#') {
+                named(Some(fragment), &server, port)?
+            } else if name.is_empty() {
+                named(None, &server, port)?
+            } else {
+                name.into()
+            },
         ),
         ("type", "vmess".into()),
         ("server", server.into()),
@@ -304,10 +412,19 @@ fn transport(node: &mut Value, network: &str, host: &str, path: &str, service: &
 }
 
 fn standard(line: &str) -> Option<Value> {
+    let (authority, _) =
+        super::input::authority_and_path(super::input::endpoint(line).split_once("://")?.1);
+    if authority.ends_with(':') {
+        return None;
+    }
     let u = Url::parse(line).ok()?;
     let server = host(&u)?;
-    let port = u.port().unwrap_or(443);
-    let user = decode(u.username());
+    let port = if u.scheme() == "anytls" {
+        u.port()?
+    } else {
+        u.port().unwrap_or(443)
+    };
+    let user = decode(u.username())?;
     if user.is_empty() {
         return None;
     }
@@ -332,7 +449,7 @@ fn standard(line: &str) -> Option<Value> {
         s => s,
     };
     let mut node = map([
-        ("name", named(u.fragment(), &server, port)),
+        ("name", named(u.fragment(), &server, port)?),
         ("type", scheme.into()),
         ("server", server.into()),
         ("port", port.into()),
@@ -370,6 +487,23 @@ fn standard(line: &str) -> Option<Value> {
             }
             vless_transport(&mut node, &get);
         }
+        "anytls" => {
+            let password = match u.password() {
+                Some(p) => decode(p)?,
+                None => user.clone(),
+            };
+            if password.is_empty() {
+                return None;
+            }
+            node["username"] = user.into();
+            node["password"] = password.into();
+            if let Some(sni) = sni {
+                node["sni"] = sni.into();
+            }
+            if let Some(pin) = get("hpkp") {
+                node["fingerprint"] = pin.into();
+            }
+        }
         "trojan" => {
             node["password"] = user.into();
             if let Some(sni) = sni {
@@ -383,7 +517,7 @@ fn standard(line: &str) -> Option<Value> {
         "hysteria2" => {
             // `user:pass` is accepted by some servers as a single password.
             node["password"] = match u.password() {
-                Some(p) => format!("{user}:{}", decode(p)),
+                Some(p) => format!("{user}:{}", decode(p)?),
                 None => user,
             }
             .into();
@@ -397,7 +531,7 @@ fn standard(line: &str) -> Option<Value> {
         }
         "tuic" => {
             node["uuid"] = user.into();
-            node["password"] = decode(u.password()?).into();
+            node["password"] = decode(u.password()?)?.into();
             if let Some(sni) = sni {
                 node["sni"] = sni.into();
             }
@@ -426,6 +560,8 @@ fn vless_transport<'a>(node: &mut Value, get: &impl Fn(&str) -> Option<&'a str>)
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "qr")]
+    mod imports;
     use super::*;
 
     fn encode(data: &[u8]) -> String {
@@ -442,17 +578,21 @@ mod tests {
     }
 
     fn one(link: &str) -> Value {
-        let yaml = convert(link).expect("converted");
+        let yaml = convert(link).unwrap().expect("converted");
         let v: Value = serde_yaml::from_str(&yaml).unwrap();
         v["proxies"][0].clone()
     }
 
     #[test]
     fn profiles_are_left_alone() {
-        assert!(convert("proxies: []\nrules: []\n").is_none());
-        assert!(convert("mixed-port: 7890\nproxy-groups: []").is_none());
-        assert!(convert("").is_none());
-        assert!(convert("hello world").is_none());
+        assert!(convert("proxies: []\nrules: []\n").unwrap().is_none());
+        assert!(
+            convert("mixed-port: 7890\nproxy-groups: []")
+                .unwrap()
+                .is_none()
+        );
+        assert!(convert("").unwrap().is_none());
+        assert!(convert("hello world").unwrap().is_none());
     }
 
     #[test]
@@ -544,7 +684,7 @@ mod tests {
              hysteria2://pw@hy.example:443?obfs=salamander&obfs-password=o#H\n\
              tuic://11111111-2222-3333-4444-555555555555:pw@tu.example:443?alpn=h3&congestion_control=bbr#U"
         );
-        let yaml = convert(&list).unwrap();
+        let yaml = convert(&list).unwrap().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let exe = std::path::PathBuf::from(std::env::var_os("CLASHLITE_TEST_EXE").unwrap());
         let nodes = crate::core::inspect(&exe, dir.path(), &yaml, &Default::default()).unwrap();
@@ -552,10 +692,178 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run scripts/android_protocols.py with a trusted local Concord"]
+    fn live_protocol_matrix() {
+        use crate::{
+            core::{Core, Files, inspect},
+            subscriptions::links,
+        };
+        use base64::Engine;
+        use std::{
+            fs,
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+            time::Duration,
+        };
+        const LOCAL: &str = "127.0.0.1";
+        let fixture: serde_json::Value = serde_json::from_slice(
+            &fs::read(std::env::var_os("CLASHLITE_TEST_MATRIX").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let mut failed = Vec::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            // These two destinations live only in Concord's in-memory test stacks.
+            let (host, port) = match name {
+                "wireguard" => ("10.7.0.1", 8080),
+                "masque-h2" | "masque-h3" => ("10.8.0.1", 8080),
+                _ => (LOCAL, fixture["port"].as_u64().unwrap()),
+            };
+            let probe = crate::proxy::Probe {
+                url: Box::leak(format!("http://{host}:{port}/delay").into_boxed_str()),
+                ms: 4000,
+            };
+            let link = case["link"].as_str().unwrap();
+            let mut inputs = vec![(
+                "yaml",
+                format!("proxies: [{}]", case["node"].as_str().unwrap()),
+            )];
+            if !link.is_empty() {
+                inputs.push(("link", link.to_owned()));
+                inputs.push((
+                    "base64",
+                    base64::engine::general_purpose::STANDARD.encode(link),
+                ));
+            }
+            for (kind, text) in inputs {
+                let dir = tempfile::tempdir().unwrap();
+                let yaml = links::convert(&text)
+                    .unwrap()
+                    .unwrap_or_else(|| text.clone());
+                // Exercise both Android entrances. Any parsing difference here must fail
+                // the case before we pin its probe and HTTP destination to loopback.
+                #[cfg(feature = "qr")]
+                {
+                    use crate::subscriptions::{
+                        Operation, Source, read_snapshot, shared_operation,
+                    };
+                    let file = dir.path().join(if kind == "yaml" {
+                        "profile.yaml"
+                    } else {
+                        "shared.txt"
+                    });
+                    fs::write(&file, &text).unwrap();
+                    for input in [format!("text:{text}"), format!("file:{}", file.display())] {
+                        let op =
+                            shared_operation(&input, dir.path()).expect("shared input rejected");
+                        let normalized = match op {
+                            Operation::Import(Source::Local(path)) => read_snapshot(&path).unwrap(),
+                            Operation::Paste(body) => links::convert(&body).unwrap().unwrap(),
+                            _ => panic!("expected a local operation for {name}:{kind}"),
+                        };
+                        assert!(
+                            normalized.trim() == yaml.trim(),
+                            "{name}:{kind} differs in Android import"
+                        );
+                    }
+                    println!("shared input {name} {kind} text=ok file=ok");
+                }
+                let parsed: Value = serde_yaml::from_str(&yaml).unwrap();
+                let node = &parsed["proxies"][0];
+                assert_eq!(node["name"].as_str(), Some(name));
+                if name == "easytier" {
+                    assert!(
+                        node["peers"][0]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("tcp://127.0.0.1:")
+                    );
+                } else {
+                    assert_eq!(node["server"].as_str(), Some("127.0.0.1"));
+                }
+                // Pin MATCH and the delay probe locally. Do not run the default
+                // URL-test group, which would use a public connectivity check.
+                let mixed = TcpListener::bind((LOCAL, 0))
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port();
+                let config = serde_yaml::to_string(&serde_json::json!({
+                    "mixed-port": mixed, "mode": "rule", "proxies": [node],
+                    "rules": [format!("MATCH,{name}")]
+                }))
+                .unwrap();
+                let mut row = format!("matrix {name} {kind} import=ok");
+                if inspect(&files.exe, dir.path(), &config, &Default::default()) != Ok(1) {
+                    eprintln!("{row} check=failed");
+                    failed.push(row);
+                    continue;
+                }
+                let Ok(core) = Core::start_raw(&files, dir.path(), None, &config) else {
+                    eprintln!("{row} start=failed");
+                    failed.push(row);
+                    continue;
+                };
+                row.push_str(" start=ok");
+                let delay = core.controller.measure_node_delay(name, probe);
+                let transfer = (|| -> std::io::Result<bool> {
+                    let mut c = TcpStream::connect((LOCAL, core.http_port.unwrap()))?;
+                    c.set_read_timeout(Some(Duration::from_secs(6)))?;
+                    write!(
+                        c,
+                        concat!(
+                            "GET http://{1}:{0}/data HTTP/1.1\r\n",
+                            "Host: {1}:{0}\r\nConnection: close\r\n\r\n"
+                        ),
+                        port, host
+                    )?;
+                    let since = std::time::Instant::now();
+                    let mut routed = false;
+                    while since.elapsed() < Duration::from_millis(350) {
+                        if crate::connections::fetch(&core.controller).is_ok_and(|flows| {
+                            flows
+                                .iter()
+                                .any(|f| f.chain == name && f.host.ends_with(&format!(":{port}")))
+                        }) {
+                            routed = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    let mut data = Vec::new();
+                    c.read_to_end(&mut data)?;
+                    Ok(routed && data.ends_with(b"loopback-ok"))
+                })()
+                .unwrap_or(false);
+                if matches!(name, "openvpn" | "easytier") {
+                    eprintln!(
+                        "offline {row} delay_failed={} transfer={transfer}",
+                        delay.is_err()
+                    );
+                    if delay.is_ok() || transfer {
+                        failed.push(row);
+                    }
+                    continue;
+                }
+                eprintln!("{row} delay={delay:?} transfer={transfer}");
+                if delay.is_err() || !transfer {
+                    failed.push(row);
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
     fn base64_lists_build_groups_and_unique_names() {
         let list = "trojan://a@one.example:443#Same\ntrojan://b@two.example:443#Same\nnot a link\n";
-        let b64 = encode(list.as_bytes());
-        let yaml = convert(&b64).expect("converted");
+        assert!(convert(&encode(list.as_bytes())).is_err());
+        let b64 = encode(list.replace("not a link", "# ignored").as_bytes());
+        let yaml = convert(&b64).unwrap().expect("converted");
         let v: Value = serde_yaml::from_str(&yaml).unwrap();
         assert_eq!(v["proxies"].as_sequence().unwrap().len(), 2);
         assert_eq!(v["proxies"][1]["name"], "Same 2");

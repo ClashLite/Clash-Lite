@@ -20,6 +20,16 @@ pub(super) struct Revive {
 }
 
 impl Revive {
+    // A disabled preference must not leave a pending timer, even if the user
+    // enables recovery again before the first retry would have been due.
+    pub(super) fn failure(&mut self, enabled: bool, now: Instant) -> Option<Duration> {
+        if enabled {
+            self.crashed(now)
+        } else {
+            self.cancel();
+            None
+        }
+    }
     /// Records an unexpected exit or unresponsive fault and returns the delay before the next start, if any remain.
     pub(super) fn crashed(&mut self, now: Instant) -> Option<Duration> {
         self.unresponsive_strikes = 0;
@@ -56,6 +66,17 @@ impl Revive {
         }
         false
     }
+}
+
+#[test]
+fn disabled_controller_recovery_cannot_leave_an_old_timer_armed() {
+    let now = Instant::now();
+    let mut r = Revive::default();
+    assert_eq!(r.failure(true, now), Some(Duration::from_secs(1)));
+    assert!(r.failure(false, now).is_none());
+    assert!(r.wait(now).is_none());
+    assert!(!r.take_due(now + WINDOW));
+    assert_eq!(r.failure(true, now), Some(Duration::from_secs(5)));
 }
 
 #[test]

@@ -18,6 +18,7 @@ pub const DEV_DIR: &str = "app.clashlite.nsh.dev/core";
 pub const IS_RELEASE: bool = matches!(env!("CLASHLITE_IS_RELEASE").as_bytes(), b"1");
 pub const BUILD_TIME: &str = env!("CLASHLITE_BUILD_TIME");
 pub const DISPLAY_VERSION: &str = env!("CLASHLITE_DISPLAY_VERSION");
+pub const CONCORD_VERSION: &str = env!("CONCORD_VERSION");
 
 pub mod backup;
 pub mod bandwidth;
@@ -42,8 +43,9 @@ pub mod network;
 pub mod platform;
 pub mod portable;
 pub mod preferences;
+pub mod probes;
 pub mod proxy;
-#[cfg(feature = "ui")]
+#[cfg(feature = "qr")]
 pub mod qr;
 pub mod regions;
 pub mod routing;

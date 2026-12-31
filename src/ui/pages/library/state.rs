@@ -1,7 +1,30 @@
 use super::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingCardOp {
+    Update,
+    Select,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct CardError {
+    pub(super) is_switch: bool,
+    pub(super) message: String,
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PickAction {
+    Import,
+    Replace(u64),
+    Image,
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Editor {
+    #[cfg(any(target_os = "android", test))]
+    pub(super) pick_failure: Signal<Option<(PickAction, String)>>,
     pub(super) owner: Owner,
     pub(super) generation: Signal<u64>,
     pub(super) crlf: Signal<bool>,
@@ -48,11 +71,17 @@ pub(in crate::ui) struct Editor {
     pub(super) path: Signal<Option<std::path::PathBuf>>,
     /// `Err` when the source and the document cannot be compared.
     pub(super) compare: Signal<Option<std::result::Result<Vec<String>, ()>>>,
+    /// Card-scoped operation currently in flight (`(kind, card_id, results_at_submit)`).
+    pub(super) pending_op: Signal<Option<(PendingCardOp, u64, u64)>>,
+    /// Per-card last failure reported by the service, cleared on next success or removal.
+    pub(super) card_errors: Signal<HashMap<u64, CardError>>,
 }
 impl Editor {
     pub(in crate::ui) fn new() -> Self {
         Self {
             owner: Owner::current(),
+            #[cfg(any(target_os = "android", test))]
+            pick_failure: signal(None),
             check: Check::new(),
             history: History::new(),
             importing: signal(None),
@@ -92,6 +121,16 @@ impl Editor {
             merge_open: signal(false),
             merge_name: signal(String::new()),
             merge_ids: signal(Vec::new()),
+            pending_op: signal(None),
+            card_errors: signal(HashMap::new()),
+        }
+    }
+    pub(super) fn begin_card_op(self, kind: PendingCardOp, id: u64) {
+        self.pending_op
+            .set(Some((kind, id, session::library_results())));
+        let mut errors = self.card_errors.get_untracked();
+        if errors.remove(&id).is_some() {
+            self.card_errors.set(errors);
         }
     }
     /// `finished` is how many library operations the service has answered so far
@@ -113,6 +152,58 @@ impl Editor {
             {
                 url.set(String::new());
             }
+        }
+        let mut errors = self.card_errors.get_untracked();
+        let mut errors_changed = false;
+        if let Some((kind, id, results)) = self.pending_op.get_untracked()
+            && finished != results
+        {
+            self.pending_op.set(None);
+            match &status.library.result {
+                Some(Err(msg)) => {
+                    errors.insert(
+                        id,
+                        CardError {
+                            is_switch: kind == PendingCardOp::Select,
+                            message: msg.clone(),
+                        },
+                    );
+                    errors_changed = true;
+                }
+                Some(Ok(_)) => {
+                    if errors.remove(&id).is_some() {
+                        errors_changed = true;
+                    }
+                }
+                None => {}
+            }
+        }
+        if !status.library.busy
+            && let Some(batch) = &status.library.updates
+        {
+            for &id in &batch.updated {
+                if errors.remove(&id).is_some() {
+                    errors_changed = true;
+                }
+            }
+            for (id, reason) in &batch.failed {
+                let entry = CardError {
+                    is_switch: false,
+                    message: reason.clone(),
+                };
+                if errors.get(id) != Some(&entry) {
+                    errors.insert(*id, entry);
+                    errors_changed = true;
+                }
+            }
+        }
+        let prev_len = errors.len();
+        errors.retain(|id, _| status.library.cards.iter().any(|c| c.id == *id));
+        if errors.len() != prev_len {
+            errors_changed = true;
+        }
+        if errors_changed {
+            self.card_errors.set(errors);
         }
         if self.saving.get_untracked()
             && !status.library.busy
@@ -141,10 +232,10 @@ impl Editor {
         let Some(original) = self.hash.get_untracked() else {
             return false;
         };
-        let mut text = self.body.get_untracked().to_string();
-        if self.crlf.get_untracked() {
-            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
+        let text = clashlite::subscriptions::document::restore_newlines(
+            self.body.get_untracked().to_string(),
+            self.crlf.get_untracked(),
+        );
         clashlite::subscriptions::file_hash(&text) != original
     }
     /// Shows or hides where the open document differs from the source on disk. The
@@ -269,6 +360,8 @@ impl Editor {
         self.id.set(Some(card.id));
     }
     pub(super) fn close(self) {
+        #[cfg(any(target_os = "android", test))]
+        self.pick_failure.set(None);
         self.conceal();
         self.generation
             .set(self.generation.get_untracked().wrapping_add(1));
@@ -288,6 +381,47 @@ impl Editor {
         self.path.set(None);
         self.compare.set(None);
     }
+    pub(super) fn request_document_close(self) {
+        if self.saving.get_untracked() {
+            return;
+        }
+        // Esc on the question keeps the document. A changed document is never
+        // closed without asking.
+        if self.discard.get_untracked() {
+            self.discard.set(false);
+            return;
+        }
+        if self.dirty() {
+            self.discard.set(true);
+            return;
+        }
+        self.close()
+    }
+
+    pub(in crate::ui) fn back(self) -> bool {
+        #[cfg(any(target_os = "android", test))]
+        if self.pick_failure.get_untracked().is_some() {
+            self.pick_failure.set(None);
+            return true;
+        }
+        if self.is_dismissible() {
+            self.dismiss();
+            return true;
+        }
+        if self.id.get_untracked().is_none() {
+            return false;
+        }
+        if self.saving.get_untracked() {
+            return true;
+        }
+        if self.compare.get_untracked().is_some() && !self.discard.get_untracked() {
+            self.compare.set(None);
+        } else {
+            self.request_document_close();
+        }
+        true
+    }
+
     pub(in crate::ui) fn is_dismissible(self) -> bool {
         !self.saving.get()
             && (self.qr_confirm.get().is_some()
@@ -311,6 +445,7 @@ impl Editor {
         } else if self.merge_open.get_untracked() {
             self.merge_open.set(false);
             self.merge_ids.set(Vec::new());
+            self.merge_name.set(String::new());
         } else if self.id.get_untracked().is_some()
             && self.hash.get_untracked().is_none()
             && !self.loading.get_untracked()
@@ -330,11 +465,7 @@ impl Editor {
         let token = self.generation.get_untracked();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(clashlite::subscriptions::read_snapshot(&path).map(|s| {
-                let crlf = s.contains("\r\n");
-                let hash = clashlite::subscriptions::file_hash(&s);
-                (hash, if crlf { s.replace("\r\n", "\n") } else { s }, crlf)
-            }));
+            let _ = tx.send_blocking(clashlite::subscriptions::document::open(&path));
         });
         run_task(self.owner, async move {
             let deadline = rx.clone();
@@ -366,47 +497,98 @@ impl Editor {
 pub(super) fn submit(op: Operation) {
     session::send(Message::Subscription(op));
 }
-pub(super) fn pick(owner: Owner, replace: Option<(u64, String)>) {
-    run_task(owner, async move {
-        if let Ok(Some(path)) = file_dialog().title(t().files.pick_title).open_file().await {
-            let source = Source::Local(path);
-            submit(match replace {
-                Some((id, name)) => Operation::Edit {
-                    id,
-                    name,
-                    source: Some(source),
-                    interval: None,
-                    via: clashlite::subscriptions::FetchVia::Auto,
-                    user_agent: None,
-                    timeout_secs: None,
-                    transform: None,
-                },
-                None => Operation::Import(source),
-            });
+#[cfg(target_os = "android")]
+fn config_action(replace: Option<&(u64, String)>) -> PickAction {
+    replace.map_or(PickAction::Import, |(id, _)| PickAction::Replace(*id))
+}
+
+pub(super) fn pick(i: Inputs, replace: Option<(u64, String)>) {
+    run_task(i.owner, async move {
+        match crate::ui::platform_io::open_file(Some(t().files.pick_title)).await {
+            Ok(None) => {}
+            Err(reason) => {
+                #[cfg(target_os = "android")]
+                i.files
+                    .pick_failure
+                    .set(Some((config_action(replace.as_ref()), reason)));
+                #[cfg(not(target_os = "android"))]
+                i.notify_warn(&reason);
+            }
+            Ok(Some(path)) => {
+                #[cfg(target_os = "android")]
+                if !path
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "yaml" | "yml" | "json" | "txt" | "conf"
+                        )
+                    })
+                {
+                    clashlite::platform::android::discard_picked_document(&path);
+                    i.files.pick_failure.set(Some((
+                        config_action(replace.as_ref()),
+                        t().files.picker_extension.into(),
+                    )));
+                    return;
+                }
+                let source = Source::Local(path);
+                submit(match replace {
+                    Some((id, name)) => Operation::Edit {
+                        id,
+                        name,
+                        source: Some(source),
+                        interval: None,
+                        via: clashlite::subscriptions::FetchVia::Auto,
+                        user_agent: None,
+                        timeout_secs: None,
+                        transform: None,
+                    },
+                    None => Operation::Import(source),
+                });
+            }
         }
     });
 }
+fn finish_qr(i: Inputs, result: Result<clashlite::qr::Payload, &'static str>) {
+    match result.and_then(clashlite::qr::Payload::into_operation) {
+        Ok(operation) => submit(operation),
+        Err(reason) => i.notify_warn(reason),
+    }
+}
+
 pub(super) fn pick_qr(i: Inputs) {
     run_task(i.owner, async move {
-        let Ok(Some(path)) = file_dialog()
-            .title(t().files.qr_pick_title)
-            .open_file()
-            .await
-        else {
-            return;
+        let path = match crate::ui::platform_io::open_file_filtered(
+            t().files.qr_pick_title,
+            "Image",
+            &["png", "jpg", "jpeg", "bmp", "ico"],
+        )
+        .await
+        {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(reason) => {
+                #[cfg(target_os = "android")]
+                i.files.pick_failure.set(Some((PickAction::Image, reason)));
+                #[cfg(not(target_os = "android"))]
+                i.notify_warn(&reason);
+                return;
+            }
         };
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(clashlite::qr::decode_file(&path));
+            #[cfg(target_os = "android")]
+            let result = clashlite::qr::decode_staged(&path);
+            #[cfg(not(target_os = "android"))]
+            let result = clashlite::qr::decode_file(&path);
+            let _ = tx.send_blocking(result);
         });
-        match rx.recv().await {
-            Ok(Ok(clashlite::qr::Payload::Remote(url))) => {
-                submit(Operation::Import(Source::Remote(url)))
-            }
-            Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
-            Ok(Err(e)) => i.notify_warn(e),
-            Err(_) => i.notify_warn(t().files.qr_invalid_image),
-        }
+        finish_qr(
+            i,
+            rx.recv().await.unwrap_or(Err(t().files.qr_invalid_image)),
+        );
     });
 }
 pub(super) fn paste_clipboard_link(i: Inputs) {
@@ -429,14 +611,10 @@ pub(super) fn paste_qr(i: Inputs) {
         std::thread::spawn(move || {
             let _ = tx.send_blocking(clashlite::qr::decode_clipboard());
         });
-        match rx.recv().await {
-            Ok(Ok(clashlite::qr::Payload::Remote(url))) => {
-                submit(Operation::Import(Source::Remote(url)))
-            }
-            Ok(Ok(clashlite::qr::Payload::Links(links))) => submit(Operation::Paste(links)),
-            Ok(Err(e)) => i.notify_warn(e),
-            Err(_) => i.notify_warn(t().files.qr_clipboard_empty),
-        }
+        finish_qr(
+            i,
+            rx.recv().await.unwrap_or(Err(t().files.qr_clipboard_empty)),
+        );
     });
 }
 #[test]
@@ -483,6 +661,14 @@ fn release_if_clean_drops_only_a_clean_open_document() {
         assert!(e.hash.get_untracked().is_some());
         assert_eq!(e.body.get_untracked().as_str(), "mode: rule\n");
         assert!(e.revealed.get_untracked().is_none());
+        assert!(e.back());
+        assert!(e.discard.get_untracked());
+        assert!(e.back());
+        assert!(!e.discard.get_untracked());
+        assert_eq!(e.id.get_untracked(), Some(3));
+        e.body.set(SharedString::from(clean));
+        assert!(e.back());
+        assert!(!e.back());
         // An open Manage form (no document) is kept intact.
         e.close();
         e.id.set(Some(4));
@@ -494,6 +680,7 @@ fn release_if_clean_drops_only_a_clean_open_document() {
         e.hash.set(Some(clashlite::subscriptions::file_hash(clean)));
         e.body.set(SharedString::from(clean));
         e.saving.set(true);
+        assert!(e.back());
         e.release_if_clean();
         assert_eq!(e.id.get_untracked(), Some(4));
         assert!(e.hash.get_untracked().is_some());
