@@ -102,10 +102,17 @@ def _legacy_badging(apk):
                                    encoding="utf-8", errors="replace")
 
 
-def check_legacy_minimum(apk):
-    """0.1.x only filters by ABI and channel, so its entire API 26+ audience must be eligible."""
-    lines = [line.strip() for line in _legacy_badging(apk).splitlines() if line.strip().startswith("sdkVersion:")]
-    if len(lines) != 1 or lines[0] != "sdkVersion:'26'":
+def check_legacy_minimum(apk, *, android9_handoff=False):
+    """Only the explicitly requested dual 0.6.2 release can retire Android 8."""
+    lines = [line.strip() for line in _legacy_badging(apk).splitlines()]
+    minimum = [line for line in lines if line.startswith("sdkVersion:")]
+    if android9_handoff:
+        identity = "package: name='app.clashlite' versionCode='8' versionName='0.6.2'"
+        if (minimum != ["sdkVersion:'28'"] or not lines[0].startswith(identity)
+                or "application-debuggable" in lines
+                or [line for line in lines if line.startswith("native-code:")] != ["native-code: 'arm64-v8a'"]):
+            raise ValueError("Expected the ARM64 app.clashlite 0.6.2 release for API 28")
+    elif minimum != ["sdkVersion:'26'"]:
         raise ValueError("Refusing legacy Android update: 0.1.x requires an API 26 migration APK")
 
 
@@ -367,15 +374,21 @@ def merge(existing, fresh):
     """Within a release family, stable replaces older entries; a preview keeps the current stable."""
     merged = filter_existing(existing, fresh) + fresh
     # Keep the main download first for readers that only use the first matching ABI.
-    merged.sort(key=lambda e: (version_key(e), e["platform"], e["url"] != HANDOFF_URL, e["url"]),
-                reverse=True)
-    return merged
+    def order(e):
+        return version_key(e), e["platform"], e["url"] != HANDOFF_URL, e["url"]
+
+    if fresh[0]["platform"] == "android":
+        desktop = [e for e in merged if e["platform"] != "android"]
+        return desktop + sorted((e for e in merged if e["platform"] == "android"), key=order, reverse=True)
+    return sorted(merged, key=order, reverse=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Write and verify update.json for the ClashLite-web site.")
     parser.add_argument("--android", action="store_true", help="Generate Android entries instead of desktop entries.")
     parser.add_argument("--legacy-apk", type=Path, help="Also verify the old repository's final ARM64 download.")
+    parser.add_argument("--android9-handoff", action="store_true",
+                        help="Allow the dual-host API 28 release of 0.6.2. Android 8 cannot install it.")
     parser.add_argument("--handoff-only", action="store_true",
                         help="Advertise only the verified legacy ARM64 download for the one-time migration.")
     parser.add_argument("--tag", help="Release tag, e.g. v0.4.1 or v0.5.0-beta.1")
@@ -402,6 +415,9 @@ def main():
     parser.add_argument("--verify-timeout", type=int, default=300, help="Seconds to wait for --verify-live.")
     parser.add_argument("--verify-interval", type=int, default=10, help="Seconds between --verify-live polls.")
     args = parser.parse_args()
+    if args.android9_handoff and (not args.android or args.tag != HANDOFF_TAG or args.handoff_only
+                                  or not args.legacy_apk or not args.merge or args.prune_dead):
+        parser.error("--android9-handoff requires both verified v0.6.2 Android downloads and --merge")
     if args.handoff_only:
         if not args.android or args.tag != HANDOFF_TAG or args.prune_dead:
             parser.error(f"--handoff-only requires --android --tag {HANDOFF_TAG} without --prune-dead")
@@ -425,11 +441,18 @@ def main():
         existing = []
         if args.merge and args.merge.is_file():
             existing = json.loads(args.merge.read_text(encoding="utf-8"))
-        if args.handoff_only:
+        if args.handoff_only or args.android9_handoff:
             if not REQUIRED_PLATFORMS.issubset({row["platform"] for row in existing}):
                 parser.error("The handoff requires the current desktop manifest")
             for row in existing:
-                if row["platform"] == "android" and row["url"] != HANDOFF_URL and version_key(row) >= version_key(fresh[0]):
+                if row["platform"] != "android" or row["url"] == HANDOFF_URL:
+                    continue
+                if args.android9_handoff and any(
+                    all(row.get(k) == candidate[k] for k in ("url", "size", "sha256", "version", "abis"))
+                    for candidate in fresh
+                ):
+                    continue
+                if version_key(row) >= version_key(fresh[0]):
                     parser.error("Refusing to replace a current or newer Android release")
         kept = filter_existing(existing, fresh)
         if args.prune_dead and kept:
@@ -444,7 +467,7 @@ def main():
         # The legacy handoff must not reorder or modify any existing desktop records.
         manifest = kept + fresh if args.handoff_only else merge(kept, fresh)
         if args.legacy_apk:
-            check_legacy_minimum(args.legacy_apk)
+            check_legacy_minimum(args.legacy_apk, android9_handoff=args.android9_handoff)
         args.output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {len(manifest)} entries for {args.tag} to {args.output}.")
 

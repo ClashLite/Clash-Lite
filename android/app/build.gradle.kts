@@ -109,6 +109,7 @@ android {
     defaultConfig {
         applicationId = if (upgradeCode == null) "app.clashlite.android" else "app.clashlite"
         manifestPlaceholders["clashLiteLabel"] = if (upgradeCode == null) "ClashLite Dev" else "ClashLite"
+        manifestPlaceholders["clashLiteUpdates"] = (upgradeCode != null).toString()
         ndk { abiFilters += runtimeAbi }
         minSdk = runtimeApi
         targetSdk = 36

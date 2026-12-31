@@ -216,7 +216,8 @@
 
 - [x] [真机验证](ANDROID.md#062-真机与构建复核) Concord、`VpnService`、应用接管与连接恢复
 - [x] [交叉编译验证](ANDROID.md#062-构建矩阵)共享核心与存储，采用 [Compose + Binder + Rust 服务](ARCHITECTURE.md#android-与桌面端的复用边界)
-- [x] 复核[三种架构的 API 28 构建](ANDROID.md#062-构建矩阵)及旧版更新拦截
+- [x] 复核[三种架构的 API 28 构建](ANDROID.md#062-构建矩阵)及旧版更新的默认拦截
+- [ ] 在正式签名版验证前台重入、后台通知、系统回收后的定时检查与关闭自动检查
 - [ ] 按 [Android 验收清单](ANDROID.md#发布前验收)复核 Android 9 真机与正式签名升级
 
 ### iOS 调研

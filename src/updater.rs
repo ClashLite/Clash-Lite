@@ -54,7 +54,7 @@ fn describe(e: &'static str) -> String {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Action {
     Check,
-    /// UI cold start while the Android background service may already be running.
+    /// Android entered the foreground, possibly with an already running service.
     Foreground,
     Download,
     Cancel,
@@ -545,6 +545,26 @@ impl Meter {
     }
 }
 
+/// Cold Android job. No service, user profile, proxy or download is started.
+#[cfg(target_os = "android")]
+pub fn background_version(cache: &Path, beta: bool) -> Option<String> {
+    if !crate::IS_RELEASE {
+        return None;
+    }
+    let worker = Worker::official(
+        None,
+        beta,
+        Default::default(),
+        mpsc::channel().0,
+        Arc::new(AtomicU8::new(0)),
+    );
+    worker.android_abi?;
+    match worker.query(cache, worker.github_api()).ok()? {
+        State::Available(package) => Some(package.version),
+        _ => None,
+    }
+}
+
 struct Worker {
     port: Option<u16>,
     beta: bool,
@@ -556,6 +576,29 @@ struct Worker {
     cancel: Arc<AtomicU8>,
 }
 impl Worker {
+    fn official(
+        port: Option<u16>,
+        beta: bool,
+        mirror: crate::preferences::UpdateMirror,
+        events: mpsc::Sender<State>,
+        cancel: Arc<AtomicU8>,
+    ) -> Self {
+        Self {
+            port,
+            beta,
+            mirror,
+            manifest: MANIFEST.into(),
+            repository: env!("CARGO_PKG_REPOSITORY").into(),
+            android_abi: if cfg!(target_os = "android") {
+                android_abi(std::env::consts::ARCH)
+            } else {
+                None
+            },
+            events,
+            cancel,
+        }
+    }
+
     fn uses_release_list(&self) -> bool {
         self.beta || self.android_abi.is_some()
     }
@@ -1088,11 +1131,16 @@ impl Worker {
     }
 
     fn check(&self, dir: &Path, api: &str) -> Result<State> {
+        self.resume(dir, self.query(dir, api)?)
+    }
+
+    // Scheduled metadata checks must never touch a partial or verified installer.
+    fn query(&self, dir: &Path, api: &str) -> Result<State> {
         let manifest = self.read_manifest(dir);
         if let Some(state) = &manifest
             && !matches!(state, State::Current)
         {
-            return self.resume(dir, state.clone());
+            return Ok(state.clone());
         }
         // When the website manifest reports no newer version, verify against
         // GitHub so a stale manifest never hides a newly published release.
@@ -1114,7 +1162,7 @@ impl Worker {
         let mut url = api.to_owned();
         for page in 1..=MAX_RELEASE_PAGES {
             if let Some(state) = self.github_page(dir, &url)? {
-                return self.resume(dir, state);
+                return Ok(state);
             }
             url = format!("{api}&page={}", page + 1);
         }
@@ -1476,6 +1524,8 @@ pub struct Manager {
     pub mirror: crate::preferences::UpdateMirror,
     release: bool,
     pending_check: bool,
+    automatic_check: bool,
+    dismissed_version: Option<String>,
     dir: PathBuf,
     next: Option<Instant>,
     job: Option<Job>,
@@ -1506,6 +1556,8 @@ impl Manager {
             mirror: crate::preferences::UpdateMirror::default(),
             release,
             pending_check: false,
+            automatic_check: false,
+            dismissed_version: None,
             dir: dir.join("updates"),
             next: active.then(|| Instant::now() + Duration::from_secs(15)),
             job: None,
@@ -1556,7 +1608,9 @@ impl Manager {
                                 State::Available(_) | State::Ready(_) | State::Downloading { .. }
                             )
                         {
-                            self.prompt = true;
+                            let dismissed = matches!(&state, State::Available(p)
+                                if self.dismissed_version.as_ref() == Some(&p.version));
+                            self.prompt = !self.automatic_check || (enabled && !dismissed);
                         } else if matches!(state, State::Ready(_))
                             && matches!(self.state, State::Downloading { .. } | State::Verifying(_))
                         {
@@ -1598,6 +1652,7 @@ impl Manager {
         }
         if self.job.is_none() && self.next.is_some_and(|t| t <= Instant::now()) {
             self.command(Action::Check);
+            self.automatic_check = true;
             return true;
         }
         changed
@@ -1609,6 +1664,7 @@ impl Manager {
             return false;
         }
         self.beta = beta;
+        self.dismissed_version = None;
         if self.job.is_some() {
             self.command(Action::Cancel);
             self.pending_check = true;
@@ -1663,13 +1719,20 @@ impl Manager {
                         | State::Current
                         | State::Missing(_)
                         | State::Failed(_)
+                        | State::Available(_)
                 )
             {
                 self.command(Action::Check);
+                self.automatic_check = true;
             }
             return;
         }
         if matches!(action, Action::Dismiss | Action::Details) {
+            if matches!(action, Action::Dismiss)
+                && let State::Available(pkg) = &self.state
+            {
+                self.dismissed_version = Some(pkg.version.clone());
+            }
             self.confirm = false;
             self.prompt = matches!(action, Action::Details)
                 && matches!(
@@ -1689,6 +1752,7 @@ impl Manager {
         }
         let package = match action {
             Action::Check => {
+                self.automatic_check = false;
                 self.confirm = false;
                 if self.next.is_some() {
                     self.next = Some(Instant::now() + CHECK_EVERY);
@@ -1752,21 +1816,7 @@ impl Manager {
         let dir = self.dir.clone();
         let (events, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicU8::new(0));
-        let beta = self.beta;
-        let worker = Worker {
-            port: self.port,
-            beta,
-            mirror: self.mirror,
-            manifest: MANIFEST.into(),
-            repository: env!("CARGO_PKG_REPOSITORY").into(),
-            android_abi: if cfg!(target_os = "android") {
-                android_abi(std::env::consts::ARCH)
-            } else {
-                None
-            },
-            events,
-            cancel: cancel.clone(),
-        };
+        let worker = Worker::official(self.port, self.beta, self.mirror, events, cancel.clone());
         let api = worker.github_api();
         #[cfg(test)]
         let (worker, api) = match self.fixture_server.clone() {

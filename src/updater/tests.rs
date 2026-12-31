@@ -900,6 +900,38 @@ fn android_release_list_ignores_desktop_tags_and_other_abis() {
 }
 
 #[test]
+fn android_background_query_only_reads_metadata_even_with_a_partial_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut worker, events, server) = mock_with(|repo| {
+        let rows = serde_json::json!([{
+            "platform":"android", "version":"9.1.0", "abis":["arm64-v8a"], "size":4096,
+            "version_channel":["stable","beta"], "sha256":"ab".repeat(32),
+            "url":format!("{repo}/releases/download/v9.1.0/ClashLite-9.1.0-android-arm64-v8a.apk")
+        }]);
+        vec![full(serde_json::to_vec(&rows).unwrap()); 2]
+    });
+    worker.android_abi = Some("arm64-v8a");
+    worker.manifest = format!("{}/update.json", worker.repository);
+    let State::Available(package) = worker.query(dir.path(), "unused").unwrap() else {
+        panic!("missing Android package");
+    };
+    let partial = package.partial(dir.path());
+    fs::write(&partial, b"unfinished").unwrap();
+    assert!(
+        matches!(worker.query(dir.path(), "unused"), Ok(State::Available(p)) if p.version == "9.1.0")
+    );
+    assert_eq!(fs::read(&partial).unwrap(), b"unfinished");
+    assert!(events.try_recv().is_err());
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|r| r.contains("get /update.json "))
+    );
+}
+
+#[test]
 fn android_current_manifest_survives_a_desktop_only_github_page() {
     let dir = tempfile::tempdir().unwrap();
     let (mut worker, _, server) = mock_with(|repo| {
@@ -1069,6 +1101,53 @@ fn restoring_the_preview_channel_does_not_override_disabled_checks() {
         assert!(!m.tick(false));
         assert!(m.wait().is_none() && m.job.is_none());
     }
+}
+
+#[test]
+fn returning_to_the_app_refreshes_a_dismissed_offer_without_reopening_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (worker, _, server) = mock_with(|repo| {
+        ["9.0.0", "9.0.0", "9.0.1", "9.0.1"]
+            .map(|version| {
+                let mut row = manifest_entry(version, false, &["stable"]);
+                row["url"] = row["url"]
+                    .as_str()
+                    .unwrap()
+                    .replace(env!("CARGO_PKG_REPOSITORY"), repo)
+                    .into();
+                full(serde_json::to_vec(&[row]).unwrap())
+            })
+            .to_vec()
+    });
+    let mut manager = Manager::with_release(dir.path(), true, true);
+    manager.fixture_server = Some(worker.repository.clone());
+    for (action, prompt) in [
+        (Action::Foreground, true),
+        (Action::Foreground, false),
+        (Action::Foreground, true),
+        (Action::Check, true),
+    ] {
+        manager.command(action);
+        assert!(matches!(manager.state, State::Checking));
+        let start = Instant::now();
+        while manager.job.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            thread::sleep(Duration::from_millis(10));
+            manager.tick(true);
+        }
+        assert!(matches!(manager.state, State::Available(_)));
+        assert_eq!(manager.prompt, prompt);
+        if prompt {
+            manager.command(Action::Foreground);
+            assert!(manager.job.is_none());
+            manager.command(Action::Dismiss);
+        }
+    }
+    assert_eq!(server.join().unwrap().len(), 4);
+    manager.state = State::Ready(fixture().2);
+    manager.command(Action::Foreground);
+    assert!(manager.job.is_none());
+    assert!(matches!(manager.state, State::Ready(_)));
 }
 
 #[test]
