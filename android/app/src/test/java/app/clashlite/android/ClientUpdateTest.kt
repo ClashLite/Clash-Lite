@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ClientUpdateTest {
+    @Test fun foregroundCheckWaitsForBinderAndSurvivesRotation() {
+        val entry = UpdateEntry()
+        assertFalse(entry.consume(ready = false, automatic = true))
+        assertTrue(entry.consume(true, true))
+        assertFalse(entry.consume(true, true))
+        entry.stopped(changingConfiguration = true)
+        assertFalse(entry.consume(true, true))
+        entry.stopped(changingConfiguration = false)
+        assertTrue(entry.consume(true, true))
+        entry.stopped(false)
+        assertFalse(entry.consume(true, false))
+        assertFalse(entry.consume(true, true))
+        assertTrue(UpdateEntry().consume(true, true))
+    }
+
     @Test fun devNeverOffersOfficialUpdates() {
         assertFalse(officialBuild)
     }

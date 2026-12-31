@@ -49,12 +49,14 @@ class CoreService : Service() {
 
     override fun onBind(intent: Intent): Binder {
         bound = true
+        if (officialBuild) UpdateJobService.visible(this, true)
         if (online.get()) NativeBridge.uiState(true, false)
         return port
     }
 
     override fun onUnbind(intent: Intent): Boolean {
         bound = false
+        if (officialBuild) UpdateJobService.visible(this, false)
         if (online.get()) NativeBridge.uiState(false, false)
         return false
     }

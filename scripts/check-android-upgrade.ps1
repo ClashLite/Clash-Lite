@@ -4,7 +4,8 @@ param(
     [string]$BuildTools = "$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0",
     [string]$BaselineApk,
     [string]$CandidateApk,
-    [switch]$ApkOnly
+    [switch]$ApkOnly,
+    [switch]$Android9Handoff
 )
 $ErrorActionPreference = 'Stop'
 # ClashLite Android v0.1.2 release certificate, also pinned by the old release workflow.
@@ -43,12 +44,15 @@ function Read-ClashLiteReleaseInfo([string]$Path) {
         throw 'Expected a non-debuggable app.clashlite APK.'
     }
     $code = [long]$Matches[1]
+    $identity = $info[0] -cmatch " versionName='0\.6\.2'"
+    $abis = @($info | Where-Object { $_ -cmatch '^native-code:' })
+    $arm64 = $abis.Count -eq 1 -and $abis[0] -cmatch "^native-code:\s*'arm64-v8a'$"
     $sdk = @($info | Where-Object { $_ -cmatch "^sdkVersion:'[0-9]+'$" })
     if ($sdk.Count -ne 1 -or $sdk[0] -cnotmatch "^sdkVersion:'([0-9]+)'$") {
         throw 'APK must declare a numeric minimum Android API level.'
     }
     $api = [int]$Matches[1]
-    Write-Output ([PSCustomObject]@{ Code = $code; MinApi = $api })
+    Write-Output ([PSCustomObject]@{ Code = $code; MinApi = $api; Handoff = $identity -and $arm64 })
 }
 
 $minimum = 7 # Android 0.1.4
@@ -63,7 +67,12 @@ if ($CandidateApk) {
     $new = Read-ClashLiteReleaseInfo $CandidateApk
     $newCode = $new.Code
     if ($newCode -le $minimum) { throw "Candidate versionCode must exceed $minimum." }
-    if ($new.MinApi -gt $old.MinApi) {
+    if ($Android9Handoff) {
+        if (!$new.Handoff -or $old.MinApi -ne 26 -or $new.MinApi -ne 28 -or $newCode -ne 8) {
+            throw 'Android 9 handoff requires signed ARM64 0.6.2 versionCode 8 and API 26 -> 28.'
+        }
+        Write-Warning 'Android 8 users may see this update but cannot install it. Keep the previous release available.'
+    } elseif ($new.MinApi -gt $old.MinApi) {
         throw "Android API $($old.MinApi) through $($new.MinApi - 1) cannot install this update."
     }
     Write-Output "Upgrade identity verified ($oldCode -> $newCode). Data migration still requires device testing."

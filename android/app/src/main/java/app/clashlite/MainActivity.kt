@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.*
 import androidx.core.content.edit
 import app.clashlite.android.ServiceClient
 import app.clashlite.android.StartedEffect
+import app.clashlite.android.UpdateEntry
 import app.clashlite.android.NodePickerActivity
 import app.clashlite.android.TileEntryActivity
 import app.clashlite.android.IncomingShare
@@ -26,6 +27,7 @@ import app.clashlite.ui.*
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val updateEntry by viewModels<UpdateEntry>()
     private var showNodes by mutableStateOf(false)
     private var tileStart by mutableLongStateOf(0L)
     private var share by mutableStateOf<IncomingShare?>(null)
@@ -55,6 +57,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         tileStart = 0L
+        updateEntry.stopped(isChangingConfigurations)
         super.onStop()
     }
 
@@ -93,7 +96,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalNotice provides client.notices) {
                     NoticeTimeout(client.notices)
                     NoticeOverlay()
-                    AppUpdateDialog(client)
+                    AppUpdateDialog(client, updateEntry)
                     Workspace(client, share, { share = null }, showNodes, { showNodes = false },
                         tileStart, { tileStart = 0L }) {
                         SectionPanel(R.drawable.ic_layers, stringResource(R.string.appearance)) {

@@ -273,6 +273,8 @@ struct Inputs {
     shortcut_failed: Signal<[bool; 4]>,
     bypass: Signal<String>,
     bypass_error: Signal<bool>,
+    default_ua: Signal<String>,
+    default_ua_error: Signal<bool>,
     process: Signal<String>,
     target: Signal<String>,
     port: Signal<String>,
@@ -490,6 +492,7 @@ pub fn App() -> impl IntoElement {
         let mut last_secure = session::status().prefs.secure_dns;
         let mut last_port = None;
         let mut last_bypass = None;
+        let mut last_default_ua: Option<Option<String>> = None;
         let mut last_dark = None;
         let mut last_accent = Some(session::status().prefs.accent);
         let mut last_sidebar_status = SidebarStatusSnapshot::from(&session::status());
@@ -618,6 +621,17 @@ pub fn App() -> impl IntoElement {
                 last_bypass = Some(status.bypass.clone());
                 inputs.bypass.set(status.bypass.join("\n"));
                 inputs.bypass_error.set(false);
+            }
+            if started && last_default_ua.as_ref() != Some(&status.library.default_user_agent) {
+                last_default_ua = Some(status.library.default_user_agent.clone());
+                inputs.default_ua.set(
+                    status
+                        .library
+                        .default_user_agent
+                        .clone()
+                        .unwrap_or_default(),
+                );
+                inputs.default_ua_error.set(false);
             }
             if started && last_dark != Some(status.prefs.dark) {
                 last_dark = Some(status.prefs.dark);
@@ -1747,6 +1761,14 @@ impl Inputs {
             shortcut_failed: signal([false; 4]),
             bypass: signal(session::status().bypass.join("\n")),
             bypass_error: signal(false),
+            default_ua: signal(
+                session::status()
+                    .library
+                    .default_user_agent
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            default_ua_error: signal(false),
             process: signal(String::new()),
             target: signal(String::new()),
             port: signal(
@@ -2286,6 +2308,7 @@ pub fn mobile_app() -> impl IntoElement {
         let mut last_dns = clashlite::dns::Settings::default();
         let mut last_port = None;
         let mut last_bypass = None;
+        let mut last_default_ua: Option<Option<String>> = None;
         let mut last_dark = None;
         // Preferences can finish loading between the initial paint and this task.
         // Apply the initialized snapshot once even if it already contains a saved color.
@@ -2391,6 +2414,17 @@ pub fn mobile_app() -> impl IntoElement {
                 last_bypass = Some(status.bypass.clone());
                 inputs.bypass.set(status.bypass.join(", "));
                 inputs.bypass_error.set(false);
+            }
+            if started && last_default_ua.as_ref() != Some(&status.library.default_user_agent) {
+                last_default_ua = Some(status.library.default_user_agent.clone());
+                inputs.default_ua.set(
+                    status
+                        .library
+                        .default_user_agent
+                        .clone()
+                        .unwrap_or_default(),
+                );
+                inputs.default_ua_error.set(false);
             }
             if started && last_dark != Some(status.prefs.dark) {
                 last_dark = Some(status.prefs.dark);

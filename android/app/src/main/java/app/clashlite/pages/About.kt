@@ -63,8 +63,8 @@ internal fun ProjectLinks(client: ServiceClient) {
             open("https://clashlite.github.io/ClashLite-web/")
         }
         SettingDivider()
-        ProjectLink(R.string.about_source, R.drawable.mark_github, "ClashLite / Clash-Lite · android") {
-            open("https://github.com/ClashLite/Clash-Lite/tree/android")
+        ProjectLink(R.string.about_source, R.drawable.mark_github, "ClashLite / Clash-Lite") {
+            open("https://github.com/ClashLite/Clash-Lite")
         }
         SettingDivider()
         ProjectLink(R.string.about_repository, R.drawable.mark_github, "ClashLite / ClashLite-web") {

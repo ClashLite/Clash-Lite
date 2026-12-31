@@ -708,7 +708,12 @@
       "port_configured": "Configured port {port}",
       "port_change_hint": "Changing the port briefly interrupts connections.",
       "advanced_subtitle": "DNS servers, Fake-IP, TUN stack and excluded routes",
-      "listening_label": "Listening"
+      "listening_label": "Listening",
+      "sub_ua": "Subscription User-Agent",
+      "sub_ua_hint": "Used for new imports and subscriptions without a per-card UA. Leave blank for the default compatible value.",
+      "sub_ua_keywords": "ua user-agent subscription header mihomo clash meta",
+      "sub_ua_save": "Save UA",
+      "sub_ua_reset": "Reset"
     },
     "lan": {
       "mac": "Not supported on macOS yet. System proxy detection requires the port to listen on this computer only.",

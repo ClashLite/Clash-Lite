@@ -180,6 +180,41 @@ class ManifestTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "API 26"):
                     update_manifest.check_legacy_minimum(self.dir / "synthetic.apk")
 
+    def test_android9_handoff_requires_the_exact_release_and_both_hosts(self):
+        info = ("package: name='app.clashlite' versionCode='8' versionName='0.6.2'\n"
+                "sdkVersion:'28'\nnative-code: 'arm64-v8a'\n")
+        for wrong in ("", info.replace("28", "26"), info.replace("28", "29"),
+                      info.replace("0.6.2", "0.6.3"), info.replace("arm64-v8a", "x86_64"),
+                      info.replace("app.clashlite", "app.clashlite.android"),
+                      info + "application-debuggable\n", info + "sdkVersion:'28'\n"):
+            with self.subTest(wrong=wrong), patch.object(update_manifest, "_legacy_badging", return_value=wrong):
+                with self.assertRaisesRegex(ValueError, "API 28"):
+                    update_manifest.check_legacy_minimum("synthetic.apk", android9_handoff=True)
+        desktop = self.release("v0.7.0-alpha.1") + self.release("v0.6.2")[::-1]
+        original = self.dir / "website.json"
+        original.write_text(json.dumps(desktop), encoding="utf-8")
+        name = "ClashLite-0.6.2-android-arm64-v8a.apk"
+        (self.dir / "legacy").mkdir()
+        old = self.dir / "legacy" / name
+        data = b"synthetic" * 40
+        old.write_bytes(data)
+        (self.dir / name).write_bytes(data)
+        sha = hashlib.sha256(data).hexdigest()
+        (self.dir / "SHA256SUMS.txt").write_text(f"{sha}  {name}\n", encoding="utf-8")
+        out = self.dir / "out.json"
+        cmd = ["update_manifest.py", "--android", "--legacy-apk", str(old), "--tag", "v0.6.2",
+               "--android9-handoff", "--dir", str(self.dir), "--merge", str(original), "--output", str(out)]
+        for extra in ("--prune-dead", "--handoff-only"):
+            with patch.object(sys, "argv", cmd + [extra]), patch("sys.stderr"), self.assertRaises(SystemExit):
+                update_manifest.main()
+        with patch.object(sys, "argv", cmd), patch.object(update_manifest, "_legacy_badging", return_value=info):
+            update_manifest.main()
+        merged = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(merged[:-2], desktop)
+        self.assertEqual(merged[-2]["url"], update_manifest.android_url("v0.6.2", "arm64-v8a"))
+        self.assertEqual(merged[-1]["url"], update_manifest.HANDOFF_URL)
+        self.assertEqual({entry["sha256"] for entry in merged[-2:]}, {sha})
+
     def test_android_handoff_uses_identical_bytes_and_preserves_desktop_and_legacy(self):
         desktop = self.release("v0.6.2")
         original = self.dir / "original.json"

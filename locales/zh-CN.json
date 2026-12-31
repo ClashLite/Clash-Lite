@@ -708,7 +708,12 @@
       "port_configured": "配置端口 {port}",
       "port_change_hint": "修改端口会短暂中断连接。",
       "advanced_subtitle": "DNS 服务器、Fake-IP、TUN 协议栈和排除路由",
-      "listening_label": "正在监听"
+      "listening_label": "正在监听",
+      "sub_ua": "订阅请求 User-Agent",
+      "sub_ua_hint": "用于新建导入和未单独设置 UA 的订阅；留空使用兼容性最高的默认值。",
+      "sub_ua_keywords": "ua user-agent 订阅 请求头 mihomo clash meta",
+      "sub_ua_save": "保存 UA",
+      "sub_ua_reset": "恢复默认"
     },
     "lan": {
       "mac": "macOS 暂不支持。系统代理检测要求端口只监听本机。",

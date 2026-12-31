@@ -235,6 +235,10 @@ public final class AndroidBridge {
         ClashLiteVpnService.dispatchBackendStop(context);
     }
 
+    public static void appUpdateStatus(Context context, boolean enabled, boolean preview, String version) {
+        UpdateJobService.changed(context, enabled, preview, version);
+    }
+
     public static void updateNotification(Context context, String title, String subtitle) {
         ClashLiteVpnService.dispatchUpdateNotification(context, title, subtitle);
     }

@@ -50,6 +50,7 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
             // Traffic samples continue even while the UI is detached.
             let notification =
                 std::cell::RefCell::new(platform::android::VpnNotification::default());
+            let last_update = std::cell::RefCell::new(None::<(bool, bool, String)>);
             let tx = service::start_with_paths(
                 paths.data_dir,
                 exe,
@@ -58,6 +59,24 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
                 move |status| {
                     let connected = status.phase == service::Phase::Running && status.network.tun();
                     let rate = status.rate;
+                    if clashlite::IS_RELEASE {
+                        use clashlite::{preferences::UpdateChannel, updater::State};
+                        let enabled = status.prefs.auto_update_check;
+                        let preview = status.prefs.update_channel == UpdateChannel::Beta;
+                        let version = match status.update.as_ref() {
+                            State::Available(p) | State::Ready(p)
+                                if enabled && (status.update_prompt || status.update_confirm) =>
+                                    p.version.as_str(),
+                            _ => "",
+                        };
+                        // Do not cross JNI or allocate per traffic sample.
+                        let mut last = last_update.borrow_mut();
+                        if !matches!(&*last, Some((a, b, v)) if (*a, *b, v.as_str()) == (enabled, preview, version))
+                            && platform::android::app_update_status(enabled, preview, version).is_ok()
+                        {
+                            *last = Some((enabled, preview, version.to_owned()));
+                        }
+                    }
                     session::note_status(status);
                     let mut notification = notification.borrow_mut();
                     if !connected {
@@ -91,6 +110,27 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
             Ok(())
         })
         .clone()
+}
+
+/// Only a cold :vpn process needs a separate query. A live manager owns its own timer.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeBackgroundUpdate(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    cache: JString<'_>,
+    preview: jboolean,
+) -> jni::sys::jstring {
+    if !clashlite::IS_RELEASE || STARTED.get().is_some() {
+        return std::ptr::null_mut();
+    }
+    let Ok(dir) = env.get_string(&cache).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    clashlite::updater::background_version(std::path::Path::new(&dir), preview != 0)
+        .filter(|_| STARTED.get().is_none())
+        .and_then(|version| env.new_string(version).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 #[cfg(target_os = "android")]

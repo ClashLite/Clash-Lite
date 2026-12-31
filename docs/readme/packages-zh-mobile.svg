@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="360" height="428" viewBox="0 0 360 428" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="525" viewBox="0 0 360 525" role="img">
 <title>安装包</title>
 <style>
 text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;fill:#1f2328}
@@ -8,7 +8,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
 text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fill:#30363d}
 .muted{fill:#9da7b3}.accent{fill:#58a6ff}.track{fill:#212830}.bar{fill:#4493f8}.other{fill:#768390}}
 </style>
-<rect x="0.5" y="0.5" width="359" height="427" rx="9" class="panel"/>
+<rect x="0.5" y="0.5" width="359" height="524" rx="9" class="panel"/>
 <rect x="1" y="1" width="358" height="40" rx="8" class="head"/>
 <rect x="1" y="32" width="358" height="9" rx="0" class="head"/>
 <rect x="1" y="40" width="358" height="1" rx="0" class="rule"/>
@@ -44,4 +44,12 @@ text{fill:#e6edf3}.panel{fill:#0d1117;stroke:#30363d}.head{fill:#161b22}.rule{fi
 <text x="346" y="395" font-size="13" font-weight="400" text-anchor="end" class="">DEB · RPM</text>
 <text x="14" y="415" font-size="13" font-weight="400" text-anchor="start" class="muted">便携版</text>
 <text x="346" y="415" font-size="13" font-weight="400" text-anchor="end" class="">AppImage · TAR.GZ · ZIP</text>
+<rect x="14" y="428" width="332" height="1" rx="0" class="rule"/>
+<text x="14" y="451" font-size="14" font-weight="600" text-anchor="start" class="">Android 9+</text>
+<text x="14" y="472" font-size="13" font-weight="400" text-anchor="start" class="muted">架构</text>
+<text x="346" y="472" font-size="13" font-weight="400" text-anchor="end" class="">ARM64</text>
+<text x="14" y="492" font-size="13" font-weight="400" text-anchor="start" class="muted">安装包</text>
+<text x="346" y="492" font-size="13" font-weight="400" text-anchor="end" class="">APK</text>
+<text x="14" y="512" font-size="13" font-weight="400" text-anchor="start" class="muted">便携版</text>
+<text x="346" y="512" font-size="13" font-weight="400" text-anchor="end" class="">—</text>
 </svg>

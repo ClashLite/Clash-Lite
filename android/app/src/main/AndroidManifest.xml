@@ -25,6 +25,12 @@
         android:label="${clashLiteLabel}"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
+        <service
+            android:name=".android.UpdateJobService"
+            android:enabled="${clashLiteUpdates}"
+            android:process=":vpn"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
         <service android:name=".android.CoreService" android:process=":vpn" android:exported="false" />
         <receiver android:name=".android.BootCompletedReceiver" android:process=":vpn" android:exported="false">
             <intent-filter>

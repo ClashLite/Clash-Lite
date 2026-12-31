@@ -4284,7 +4284,17 @@ mod tests {
         let mut h = harness_with_card(vec![], vec![]);
         h.resize(1200, 720);
         h.frame();
-        h.click(Role::Button, clashlite::i18n::t().common.close);
+        let close = clashlite::i18n::t().common.close;
+        // On Windows/Linux the custom titlebar also exposes a "Close" button;
+        // the centered custom dialog's close button sits below it.
+        let dialog_close = h
+            .all(Role::Button)
+            .into_iter()
+            .filter(|w| w.name() == Some(close))
+            .max_by(|a, b| a.center().1.total_cmp(&b.center().1))
+            .expect("custom dialog close button")
+            .center();
+        h.click_at(dialog_close);
         assert!(!h.app.drafts.dialog_open("custom"));
     }
 }

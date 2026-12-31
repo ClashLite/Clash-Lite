@@ -649,6 +649,12 @@ fn search_entries(mobile: bool, release: bool) -> impl Iterator<Item = SearchEnt
             keywords: st.network.sniffer_keywords,
         },
         SearchEntry {
+            tab: 1,
+            section: st.network.traffic,
+            label: st.network.sub_ua,
+            keywords: st.network.sub_ua_keywords,
+        },
+        SearchEntry {
             tab: 2,
             section: st.security.title,
             label: st.system.fail_closed,

@@ -280,6 +280,11 @@ pub fn curl() -> Result<Command> {
     Ok(cmd)
 }
 
+/// Default User-Agent used when neither the subscription nor global settings
+/// specifies one. Avoids legacy client tokens that cause panels to downgrade
+/// responses to empty YAML or Base64 link lists.
+pub const DEFAULT_USER_AGENT: &str = "mihomo/1.19.0 clash.meta/1.19.0 Clash-Meta/1.19.0";
+
 pub fn sanitize_user_agent(ua: Option<String>) -> Result<Option<String>> {
     let Some(raw) = ua else {
         return Ok(None);
@@ -368,15 +373,10 @@ fn download_once(
         };
         let max_time = timeout_secs.unwrap_or(25).clamp(5, 120).to_string();
         let connect_timeout = timeout_secs.unwrap_or(25).clamp(5, 8).to_string();
-        let default_ua = concat!(
-            "mihomo (Clash.Meta compatible) Clash-Lite/",
-            env!("CARGO_PKG_VERSION"),
-            " Concord"
-        );
         let ua = user_agent
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(default_ua);
+            .unwrap_or(DEFAULT_USER_AGENT);
         // Headers go to a private file and only two of them are kept. Cookies are discarded.
         let headers = tempfile::NamedTempFile::new().map_err(|_| io())?;
         let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -466,15 +466,10 @@ fn download_once_android(
         }
     };
     let timeout = timeout_secs.unwrap_or(25).clamp(5, 120);
-    let default_ua = concat!(
-        "mihomo (Clash.Meta compatible) Clash-Lite/",
-        env!("CARGO_PKG_VERSION"),
-        " Concord"
-    );
     let ua = user_agent
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(default_ua);
+        .unwrap_or(DEFAULT_USER_AGENT);
     let response = crate::platform::android::request(
         url,
         proxy_port,
@@ -532,4 +527,22 @@ fn android_request_errors_are_distinct_and_retry_only_transient_failures() {
         assert_eq!(actual, retry);
     }
     assert!(android_status(200, &mut false).is_ok());
+}
+
+#[test]
+fn default_user_agent_is_valid_and_compatible() {
+    let lower = DEFAULT_USER_AGENT.to_ascii_lowercase();
+    assert!(lower.contains("mihomo"));
+    assert!(lower.contains("clash.meta"));
+    assert!(lower.contains("clash-meta"));
+    for downgraded in ["concord", "curl", "mozilla", "clash-lite"] {
+        assert!(
+            !lower.contains(downgraded),
+            "unexpected token: {downgraded}"
+        );
+    }
+    assert_eq!(
+        sanitize_user_agent(Some(DEFAULT_USER_AGENT.to_owned())).unwrap(),
+        Some(DEFAULT_USER_AGENT.to_owned())
+    );
 }
