@@ -40,15 +40,20 @@ internal fun ApplicationRules(
         key(it) { rememberRouteSave(client, it.version) { opened = null } }
     }
     if (save != null && !save.pending && !save.current) ExpiredEditor(client, { opened = null })
-    if (scope.repair) Caption(tr(R.string.mobile_scope_damaged), palette.error)
-    if (draft != null) ScopeActions(client, scope, draft)
-    else if (!supportsAppRoutes) Caption(tr(R.string.mobile_owner_android10))
+    if (!supportsAppRoutes) LaunchedEffect(client) {
+        client.say(context.getString(R.string.mobile_owner_android10))
+    }
     // 编辑 VPN 范围只更换行尾控件。应用目录、分页、搜索和图标继续使用同一个列表。
     AppPicker(client, bottom, draft?.packages ?: targets.keys, draft) { app, icons ->
         if (draft != null) {
             val checked = draft.mode == CaptureMode.All || app.id in draft.packages
             AppRow(app, icons, {
-                if (!scope.saving && !client.state.scopeLocked) scope.draft = scope.draft?.toggle(app.id)
+                if (!scope.saving && !client.state.scopeLocked) {
+                    val next = scope.draft?.toggle(app.id)
+                    if (next?.saveError == R.string.mobile_scope_limit && app.id !in draft.packages) {
+                        client.problem(context.getString(R.string.mobile_scope_limit))
+                    } else scope.draft = next
+                }
             }, checked = checked, enabled = draft.mode != CaptureMode.All && !scope.saving && !client.state.scopeLocked) {
                 if (draft.mode == CaptureMode.All) Glyph(R.drawable.ic_tick_02, size = 18.dp)
                 else LiteSwitch(checked)
@@ -66,24 +71,25 @@ internal fun ApplicationRules(
             }
             val expanded = choice?.name == app.id && save?.current == true && !save.pending
             AppRow(app, icons, show, enabled = enabled) {
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    val label = if (bypassed && target == null) tr(R.string.mobile_scope_bypass) else targetLabel(target)
-                    if (unavailable && target == null) {
-                        when {
-                            scope.repair || captured == null || app.missing -> ValueTag(targetLabel(null), TagTone.Muted)
-                            bypassed -> ValueTag(label, TagTone.Muted)
-                            else -> ValueTag(tr(R.string.mobile_scope_captured), TagTone.Accent)
-                        }
-                    } else Box {
-                        SelectTrigger(label, expanded, enabled = enabled, maxLines = 1, onClick = show)
-                        if (expanded && choices != null) {
-                            AppTargetMenu(client, choice, choices, { opened = null }) { next ->
-                                save.submit("route", "id" to client.state.id, "app" to true,
-                                    "value" to choice.name, "target" to next)
-                            }
+                val label = when {
+                    !bypassed -> targetLabel(target)
+                    target == null -> tr(R.string.mobile_scope_bypass)
+                    else -> tr(R.string.mobile_scope_bypass) + " · " + targetLabel(target)
+                }
+                if (unavailable && target == null) {
+                    when {
+                        scope.repair || captured == null || app.missing -> ValueTag(targetLabel(null), TagTone.Muted)
+                        bypassed -> ValueTag(label, TagTone.Muted)
+                        else -> ValueTag(tr(R.string.mobile_scope_captured), TagTone.Accent)
+                    }
+                } else Box {
+                    SelectTrigger(label, expanded, enabled = enabled, maxLines = 1, onClick = show)
+                    if (expanded && choices != null) {
+                        AppTargetMenu(client, choice, choices, { opened = null }) { next ->
+                            save.submit("route", "id" to client.state.id, "app" to true,
+                                "value" to choice.name, "target" to next)
                         }
                     }
-                    if (bypassed && target != null) Caption(tr(R.string.mobile_scope_bypass))
                 }
             }
         }
@@ -132,7 +138,8 @@ internal fun AppPicker(
     var refresh by remember { mutableIntStateOf(0) }
     val icons = rememberAppIcons(refresh)
     val selection = if (activeOnly) selected else null
-    val pager = remember(client.ready, client.generation, search, system, refresh, editing, selection) {
+    // 仅切换行尾控件时复用已经加载的应用，避免切换范围时列表闪空。
+    val pager = remember(client.ready, client.generation, search, system, refresh, selection) {
         AppPager(selection)
     }
     var pages by remember(pager) { mutableIntStateOf(1) }
@@ -165,19 +172,22 @@ internal fun AppPicker(
     }
     val filtered = listing?.rows.orEmpty()
 
-    if (draft?.suggestPlayServices == true && !(search == PLAY_SERVICES && system && !chosenOnly)) {
-        LiteTool({
-            chosenOnly = false
-            system = true
-            search = PLAY_SERVICES
-        }, tone = Tone.Plain) { Text(tr(R.string.mobile_check_play_services)) }
-    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (editing != CaptureMode.All) Box(Modifier.weight(1f)) {
-            val labels = listOf(tr(R.string.all), tr(if (editing == null) R.string.mobile_hide_app else R.string.mobile_only_selected))
+            val labels = listOfNotNull(tr(R.string.all),
+                tr(if (editing == null) R.string.mobile_hide_app else R.string.mobile_only_selected),
+                if (draft?.suggestPlayServices == true) tr(R.string.mobile_check_play_services) else null)
             ChoiceMenu("", labels, if (activeOnly) 1 else 0, onCanvas = true) {
-                if (editing == null) configuredOnly = it == 1 else chosenOnly = it == 1
+                when {
+                    it == 2 -> {
+                        chosenOnly = false
+                        system = true
+                        search = PLAY_SERVICES
+                    }
+                    editing == null -> configuredOnly = it == 1
+                    else -> chosenOnly = it == 1
+                }
             }
         } else Spacer(Modifier.weight(1f))
         if (!activeOnly) LiteFilter(tr(R.string.mobile_include_system), system, onCanvas = true) { system = !system }
@@ -222,7 +232,8 @@ private fun AppRow(app: AndroidApp, icons: AppIcons, open: () -> Unit,
                 if (app.shared) Caption(tr(if (checked == null) R.string.mobile_shared_uid
                     else R.string.mobile_shared_scope), palette.error)
             }
-            Box(Modifier.widthIn(max = 118.dp)) { tail() }
+            // 与 SelectTrigger 相同的最小触控高度，切换到开关时保持行高。
+            Box(Modifier.widthIn(max = 118.dp).heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) { tail() }
         }
     }
 }

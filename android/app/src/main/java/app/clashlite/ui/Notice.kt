@@ -1,5 +1,6 @@
 package app.clashlite.ui
 
+import android.os.SystemClock
 import android.view.View
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.Crossfade
@@ -14,6 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
@@ -34,6 +37,44 @@ import kotlinx.coroutines.delay
 internal val LocalNotice = staticCompositionLocalOf<State<Notice?>> { mutableStateOf(null) }
 internal val LocalProgress = staticCompositionLocalOf<State<TaskProgress?>> { mutableStateOf(null) }
 
+// 撤销只属于当前页面的一次删除。切页后销毁，不从后台快照或导航保存状态重放。
+internal data class UndoWindow(val ticket: Long = 0, val until: Long = 0) {
+    fun observe(next: Long, now: Long): UndoWindow =
+        if (next <= 0 || ticket == next) this else UndoWindow(next, now + 60_000L)
+
+    fun close(expected: Long) = if (expected == ticket) copy(until = 0) else this
+    fun remaining(now: Long) = (until - now).coerceAtLeast(0L)
+}
+
+@Composable
+internal fun UndoOverlay(ticket: Long, message: String, enabled: Boolean, bottom: Dp,
+    onDismiss: () -> Unit, onUndo: () -> Unit) {
+    if (ticket <= 0 || message.isBlank()) return
+    var window by remember(ticket) { mutableStateOf(UndoWindow().observe(ticket, SystemClock.elapsedRealtime())) }
+    val dismiss by rememberUpdatedState(onDismiss)
+    LaunchedEffect(window, enabled) {
+        if (window.until == 0L) {
+            if (enabled) dismiss()
+        } else {
+            delay(window.remaining(SystemClock.elapsedRealtime()))
+            window = window.close(ticket)
+        }
+    }
+    if (window.until == 0L || !LocalWindowInfo.current.isWindowFocused) return
+    NoticePopup(bottom, fromBottom = true) {
+        Capsule(Notice(message, NoticeKind.Normal), Modifier) {
+            val description = stringResource(R.string.editor_undo)
+            LiteTool({
+                if (window.remaining(SystemClock.elapsedRealtime()) > 0 && enabled) onUndo()
+            }, Modifier.semantics { contentDescription = description }, enabled = enabled, tone = Tone.Accent) {
+                Text(stringResource(R.string.undo), maxLines = 1)
+            }
+            IconTool(R.drawable.ic_cancel_01, stringResource(R.string.mobile_undo_dismiss),
+                compact = true) { window = window.close(ticket) }
+        }
+    }
+}
+
 @Composable
 internal fun NoticeTimeout(notices: MutableState<Notice?>) {
     val current = notices.value ?: return
@@ -43,14 +84,17 @@ internal fun NoticeTimeout(notices: MutableState<Notice?>) {
     }
 }
 
-// Popup 的坐标相对当前窗口。对话框可能只占屏幕中间一小块，提示仍应对齐 Activity 的安全区。
-internal fun noticePosition(safe: IntRect, parent: IntOffset, popup: IntSize, gap: Int) = IntOffset(
-    safe.left + (safe.width - popup.width) / 2 - parent.x,
-    safe.top + gap.coerceIn(0, (safe.height - popup.height).coerceAtLeast(0)) - parent.y
-)
+// 弹窗坐标相对当前窗口。普通提示贴近安全区顶部，含动作的胶囊避开键盘和悬浮导航栏。
+internal fun noticePosition(safe: IntRect, parent: IntOffset, popup: IntSize, gap: Int,
+    fromBottom: Boolean = false): IntOffset {
+    val available = (safe.height - popup.height).coerceAtLeast(0)
+    val inset = gap.coerceIn(0, available)
+    return IntOffset(safe.left + (safe.width - popup.width) / 2 - parent.x,
+        safe.top + (if (fromBottom) available - inset else inset) - parent.y)
+}
 
-private class TopNotice(
-    private val activityRoot: View, private val parent: View, private val gap: Int
+private class NoticePosition(
+    private val activityRoot: View, private val parent: View, private val gap: Int, private val fromBottom: Boolean
 ) : PopupPositionProvider {
     private val xy = IntArray(2)
 
@@ -60,14 +104,16 @@ private class TopNotice(
         val bars = ViewCompat.getRootWindowInsets(activityRoot)?.getInsets(
             WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         )
+        val ime = if (fromBottom) ViewCompat.getRootWindowInsets(parent)
+            ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0 else 0
         activityRoot.getLocationOnScreen(xy)
         val safe = IntRect(
             xy[0] + (bars?.left ?: 0), xy[1] + (bars?.top ?: 0),
             xy[0] + activityRoot.width - (bars?.right ?: 0),
-            xy[1] + activityRoot.height - (bars?.bottom ?: 0)
+            xy[1] + activityRoot.height - maxOf(ime, bars?.bottom ?: 0)
         )
         parent.getLocationOnScreen(xy)
-        return noticePosition(safe, IntOffset(xy[0], xy[1]), popupContentSize, gap)
+        return noticePosition(safe, IntOffset(xy[0], xy[1]), popupContentSize, gap, fromBottom)
     }
 }
 
@@ -89,19 +135,26 @@ internal fun NoticeOverlay(inHeader: Boolean = false) {
     val inline = inHeader && progress != null && progress.title != R.string.task_migration
     if (notice == null && (progress == null || inline)) return
     if (!LocalWindowInfo.current.isWindowFocused) return
+    NoticePopup(8.dp, fromBottom = false) {
+        if (inline) Spacer(Modifier.height(46.dp))
+        else if (progress != null) ProgressCapsule(progress)
+        if (notice != null) key(notice) { Capsule(notice, Modifier) }
+    }
+}
+
+@Composable
+private fun NoticePopup(inset: Dp, fromBottom: Boolean, content: @Composable ColumnScope.() -> Unit) {
     val parent = LocalView.current.rootView
     val activityRoot = LocalActivity.current?.window?.decorView ?: parent
-    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
-    val position = remember(activityRoot, parent, gap) { TopNotice(activityRoot, parent, gap) }
+    val gap = with(LocalDensity.current) { inset.roundToPx() }
+    val position = remember(activityRoot, parent, gap, fromBottom) {
+        NoticePosition(activityRoot, parent, gap, fromBottom)
+    }
     Popup(popupPositionProvider = position,
         properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false)) {
         Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (inline) Spacer(Modifier.height(46.dp))
-            else if (progress != null) ProgressCapsule(progress)
-            if (notice != null) key(notice) { Capsule(notice, Modifier) }
-        }
+            verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
     }
 }
 

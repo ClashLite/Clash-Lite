@@ -30,17 +30,15 @@ internal enum class Tool(val title: Int, val icon: Int, val page: String) {
     Settings(R.string.settings, R.drawable.ic_settings_02, "Settings")
 }
 
-// 本地内核可为订阅、规则和网络测试单独运行，不能据此判断系统 VPN 已连接。
-internal fun Overview.nodeEntryNotice(ready: Boolean): Int? = when {
+// 本地内核可以独立运行，浏览订阅与更改实时出口需要不同的条件。
+internal fun Overview.canBrowseNodes(ready: Boolean) = ready && available && id.isNotBlank()
+
+internal fun Overview.nodeActionBlock(ready: Boolean): Int? = when {
     !ready -> R.string.mobile_service_start
     authorizing || phase == "starting" -> R.string.mobile_connecting
     !connected || phase != "running" -> R.string.mobile_nodes_need_vpn
     else -> null
 }
-
-// 保存分组时内核会重载。期间仍禁止节点操作，但保留已打开的页面与编辑进度。
-internal fun Overview.nodeSessionEnded(ready: Boolean): Boolean =
-    ready && !busy && !authorizing && phase != "starting" && nodeEntryNotice(true) != null
 
 @Composable
 internal fun Workspace(
@@ -81,15 +79,7 @@ internal fun Workspace(
     val saved = rememberSaveableStateHolder()
     val toggle = rememberVpnToggle(client)
     // 展开更多不切换页面，也不让后台停止当前页面的数据订阅。
-    val go: (Page) -> Unit = navigate@{ target ->
-        if (target == Page.Nodes) {
-            val blocked = client.state.nodeEntryNotice(client.ready)
-            if (blocked != null) {
-                menu = false
-                client.say(context.getString(blocked))
-                return@navigate
-            }
-        }
+    val go: (Page) -> Unit = { target ->
         focus.clearFocus()
         if (target == Page.More) menu = !menu else {
             menu = false
@@ -102,13 +92,7 @@ internal fun Workspace(
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(client.ready) { if (client.ready) loaded = true }
     val current = tool
-    // 处理默认启动页、系统恢复以及留在节点页时从磁贴断开等非点击入口。
-    val unavailable = page == Page.Nodes && state.nodeSessionEnded(client.ready)
-    val visiblePage = if (unavailable) Page.Home else page
-    LaunchedEffect(unavailable) {
-        if (unavailable) page = Page.Home
-    }
-    val tab = if (current == null) visiblePage else Page.More
+    val tab = if (current == null) page else Page.More
     BackHandler(current != null || page != Page.Home) {
         if (current != null) tool = null else go(Page.Home)
     }
@@ -158,10 +142,10 @@ internal fun Workspace(
                             if (client.failure) LiteAction(client::retry) { Text(tr(R.string.mobile_retry)) }
                             else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         }
-                    } else saved.SaveableStateProvider(current?.page ?: visiblePage.name) {
+                    } else saved.SaveableStateProvider(current?.page ?: page.name) {
                         when (current) {
                             Tool.Settings -> Settings(client, bottom, appearance)
-                            null -> when (visiblePage) {
+                            null -> when (page) {
                                 Page.Home -> Home(client, bottom, go, toggle)
                                 Page.Nodes -> Nodes(client, bottom, go)
                                 Page.Profiles -> Profiles(client, bottom, share, clearShare)

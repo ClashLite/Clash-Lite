@@ -88,8 +88,8 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
         }
         return
     }
-    val blocked = state.nodeEntryNotice(client.ready)?.let { tr(it) }
-    var expanded by remember(state.id, state.mode, blocked) { mutableStateOf(false) }
+    val browse = state.canBrowseNodes(client.ready)
+    var expanded by remember(state.id, state.mode, browse) { mutableStateOf(false) }
     var traffic by remember { mutableStateOf(false) }
     BackHandler(expanded) { expanded = false }
     // 电源与定位点只在可见的首页共用一条动画，绘制阶段读取，不重组正文。
@@ -163,7 +163,7 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
                     if (showStrip) {
                         Spacer(Modifier.height(NodeStripSpacing))
                         NodeStrip(state, expanded) {
-                            if (blocked == null) expanded = !expanded else client.say(blocked)
+                            if (browse) expanded = !expanded
                         }
                     }
                 }
@@ -177,7 +177,7 @@ private val NodeStripHeight = 48.dp
 private val NodeStripSpacing = 12.dp
 private val MinimumPickerHeight = 204.dp
 
-// 有订阅时节点栏常驻，连接状态只决定能否展开。
+// 有订阅时节点栏常驻，离线可展开浏览，连接后可切换节点。
 internal fun homeStageHeight(available: Dp): Dp =
     (available - NodeStripHeight - NodeStripSpacing).coerceAtLeast(0.dp)
 
@@ -219,7 +219,9 @@ internal fun nodeDetails(protocol: String, udp: Boolean, group: String = ""): St
 @Composable
 private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
     val direct = state.mode == "direct"
+    val live = state.nodeActionBlock(true) == null
     val label = when {
+        !live -> tr(R.string.mobile_browse_nodes)
         direct -> tr(R.string.direct)
         state.node.isNotBlank() -> flaggedNodeLabel(state.node, state.region)
         else -> tr(R.string.mobile_select_exit)
@@ -232,11 +234,15 @@ private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
             role = Role.Button, onClick = click).height(NodeStripHeight)
         .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally)) {
-        RegionBadge(if (direct) "" else state.region)
+        RegionBadge(if (!live || direct) "" else state.region)
         Text(label, Modifier.weight(1f, fill = false), color = ink,
             fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!direct && state.node.isNotEmpty()) DelayLabel(state.nodeDelay)
+        if (live && !direct && state.node.isNotEmpty()) {
+            if (state.testingNode == state.node) {
+                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+            } else DelayLabel(state.nodeDelay)
+        }
         Glyph(if (expanded) R.drawable.ic_arrow_down_01 else R.drawable.ic_arrow_up_01,
             size = 16.dp)
     }

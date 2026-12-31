@@ -402,7 +402,10 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             listeners = obj.text("listeners"), automatic = obj.optBoolean("automatic"))
         val transfer = obj.optJSONObject("transfer")
         if (!state.needsLegacyRetry || state.legacyRetry != previous.legacyRetry) legacyRetrying = false
+        val removed = state.removalTicket > 0 && state.removalTicket != previous.removalTicket
         val notice = statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
+            ?.takeUnless { removed && it.kind == NoticeKind.Success && obj.text("completed_task") == "catalog" }
+        if (removed && notices.value?.kind != NoticeKind.Failure) notices.value = null
         val active = state.currentTask(transfer?.optString("kind").orEmpty(),
             transfer?.optLong("done") ?: 0L, transfer?.optLong("total") ?: 0L)
         val last = progress.value

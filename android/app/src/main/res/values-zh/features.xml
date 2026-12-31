@@ -49,7 +49,7 @@
     <string name="balance">负载均衡</string>
     <string name="confirm_delete">确认删除</string>
     <string name="update_all">全部更新</string>
-    <string name="undo">撤销删除</string>
+    <string name="undo">撤销</string>
     <string name="merge">合并订阅</string>
     <string name="history">历史版本</string>
     <string name="restore">恢复</string>

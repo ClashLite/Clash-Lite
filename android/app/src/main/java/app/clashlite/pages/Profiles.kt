@@ -46,7 +46,17 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
     var requested by remember { mutableIntStateOf(1) }
     val batch = remember(client.generation) { BatchSelection() }
     var global by remember { mutableStateOf(false) }
-    var removed by remember(client.generation) { mutableStateOf<RemovedProfile?>(null) }
+    // 不交给 SaveableStateProvider，离开订阅页即结束这一轮撤销。
+    var requestedAt by remember { mutableStateOf<Long?>(null) }
+    var removed by remember { mutableStateOf<RemovedProfile?>(null) }
+    DisposableEffect(client) {
+        onDispose {
+            val item = removed
+            if (item != null && item.matches(client.state.removalTicket) && client.ready && !client.state.busy) {
+                client.send("dismiss_removal", "ticket" to item.ticket)
+            }
+        }
+    }
     var dialog by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var editing by remember(client.generation) { mutableStateOf<ProfileRow?>(null) }
@@ -99,7 +109,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
                 result.optLong("removal_ticket") != state.removalTicket) return@LaunchedEffect
             if (i == 0) {
                 if (batch.read(result, state.busy)) client.problem(context.getString(R.string.profile_stale))
-                removed = RemovedProfile(result.text("removed"), state.removalTicket)
+                removed = removalForPage(requestedAt, result.text("removed"), state.removalTicket)
             }
             val chunk = result.array("rows").objects()
             next.addAll(chunk.map { ProfileRow.read(it, state.results) })
@@ -116,7 +126,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         else if (!busy) {
             IconTool(R.drawable.ic_code, tr(R.string.enhance_global)) { global = true }
             if (state.count > 1) IconTool(R.drawable.ic_list, tr(R.string.mobile_batch)) { batch.choosing = true }
-            if (batch.remote > 1) IconTool(R.drawable.ic_refresh, tr(R.string.update_all)) { client.send("update_all", "revision" to batch.revision) }
+            ProfileRefresh(client, batch)
         }
     }
     val canUpdate = batch.ids.isNotEmpty() && batch.ids.all { id -> rows.any { it.id == id && it.remote } }
@@ -132,9 +142,6 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
             }
             IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
         }
-        removed?.takeIf { !batch.choosing && client.ready && it.matches(state.removalTicket) }?.let {
-            UndoRemoval(client, it, busy)
-        }
     }) {
         if (rows.isEmpty()) {
             item("empty") {
@@ -142,11 +149,6 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
                     Modifier.fillParentMaxHeight())
             }
             return@Feed
-        }
-        if (batch.failed > 0 && !busy && !batch.choosing) item("retry") {
-            LiteTool({ client.send("retry_failed", "revision" to batch.revision) }, Modifier.fillMaxWidth(), tone = Tone.Accent) {
-                Text(tr(R.string.mobile_batch_retry, batch.failed))
-            }
         }
         items(rows, key = ProfileRow::id) { row ->
             ProfileCard(row, busy, batch, {
@@ -157,6 +159,9 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         if (state.count > rows.size) item("more") {
             LiteTool({ requested++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
         }
+    }
+    removed?.takeIf { it.matches(state.removalTicket) }?.let { item ->
+        ProfileUndo(client, item, bottom) { requestedAt = null; removed = null }
     }
     if (global) EnhanceSheet(client, null, tr(R.string.enhance_global)) { global = false }
     confirmation?.let { pick ->
@@ -184,7 +189,32 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         val close = { dialog = false; initial = "" }
         ImportDialog(client, initial, close) { pick -> close(); document = pick }
     }
-    editing?.let { row -> ProfileDetails(client, row) { editing = null } }
+    editing?.let { row ->
+        ProfileDetails(client, row, onRemove = { requestedAt = client.state.removalTicket }) { editing = null }
+    }
+}
+
+// 重试复用标题栏的刷新入口，批量失败时不在订阅列表前插入操作行。
+@Composable
+private fun ProfileRefresh(client: ServiceClient, batch: BatchSelection) {
+    val all = batch.remote > 1
+    val retry = batch.failed > 0
+    if (!all && !retry) return
+    var opened by remember(batch.revision, all, retry) { mutableStateOf(false) }
+    fun refresh(failedOnly: Boolean) {
+        opened = false
+        client.send(if (failedOnly) "retry_failed" else "update_all", "revision" to batch.revision)
+    }
+    val retryLabel = tr(R.string.mobile_batch_retry, batch.failed)
+    Box {
+        IconTool(R.drawable.ic_refresh, if (all) tr(R.string.update_all) else retryLabel) {
+            if (all && retry) opened = true else refresh(retry)
+        }
+        LitePopupMenu(opened, { opened = false }, actions = true) {
+            LiteMenuAction(R.drawable.ic_refresh, retryLabel) { refresh(true) }
+            LiteMenuAction(R.drawable.ic_refresh, tr(R.string.update_all)) { refresh(false) }
+        }
+    }
 }
 
 @Composable
@@ -278,7 +308,7 @@ private enum class ProfileTask : ProfileDestination {
 }
 
 @Composable
-private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> Unit) {
+private fun ProfileDetails(client: ServiceClient, row: ProfileRow, onRemove: () -> Unit, close: () -> Unit) {
     var page by remember(row.id) { mutableStateOf<ProfileDestination>(ProfileTask.Actions) }
     val scroll = rememberScrollState()
     var reveal by remember { mutableStateOf(false) }
@@ -324,7 +354,10 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, close: () -> 
                 else -> R.string.library_remove_inactive
             }))
             ConfirmActions(tr(R.string.remove), cancel, enabled = client.ready && !client.state.busy,
-                tone = Tone.Danger) { run("remove") }
+                tone = Tone.Danger) {
+                onRemove()
+                run("remove")
+            }
         }
         ProfileTask.Rename -> FormSheet(tr(R.string.rename_profile), close) {
             var name by remember(row.id) { mutableStateOf(row.name) }

@@ -1,4 +1,4 @@
-//! Android service runtime shared by the Compose host and the NSH comparison build.
+//! Android service runtime used by the Compose host.
 //! No UI toolkit is linked when this crate is built with the default features.
 
 pub mod api;
@@ -51,6 +51,7 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
             let notification =
                 std::cell::RefCell::new(platform::android::VpnNotification::default());
             let last_update = std::cell::RefCell::new(None::<(bool, bool, String)>);
+            let exit_probe = std::cell::RefCell::new(api::exit_probe::ExitProbe::default());
             let tx = service::start_with_paths(
                 paths.data_dir,
                 exe,
@@ -81,6 +82,7 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
                     let mut notification = notification.borrow_mut();
                     if !connected {
                         *notification = Default::default();
+                        *exit_probe.borrow_mut() = Default::default();
                         return;
                     }
                     let Some(rate) = rate else {
@@ -90,6 +92,16 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
                     let node = groups
                         .as_ref()
                         .and_then(|snapshot| api::selected_exit(snapshot, snapshot.mode));
+                    // Reuse the notification's exit and the service's sample clock.
+                    // No Activity, timer or second controller is needed after a tile start.
+                    if let (Some(snapshot), Some(name)) = (groups.as_ref(), node.as_deref()) {
+                        let status = session::status();
+                        if let Some(active) = status.library.cards.iter().find(|c| c.active)
+                            && let Some(probe) = exit_probe.borrow_mut().next(&status, active.id, snapshot, name)
+                        {
+                            session::send(probe);
+                        }
+                    }
                     let node = node.as_deref().map(str::trim).filter(|s| !s.is_empty());
                     notification.publish(
                         std::time::Instant::now(),

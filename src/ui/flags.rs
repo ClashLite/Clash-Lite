@@ -219,17 +219,17 @@ mod tests {
             let key = [b'a' + (i / 26) as u8, b'a' + (i % 26) as u8];
             if i == FLAG_CACHE_CAP {
                 // Touch the earliest key right before eviction so [b'a', b'b'] becomes LRU.
-                let _ = cache.get(&[b'a', b'a']);
+                let _ = cache.get(b"aa");
             }
             cache.insert(key, None);
         }
         assert_eq!(cache.map.len(), FLAG_CACHE_CAP);
         assert_eq!(cache.order.len(), FLAG_CACHE_CAP);
         // [b'a', b'a'] was refreshed and survives; [b'a', b'b'] was evicted.
-        assert!(cache.map.contains_key(&[b'a', b'a']));
-        assert!(!cache.map.contains_key(&[b'a', b'b']));
+        assert!(cache.map.contains_key(b"aa"));
+        assert!(!cache.map.contains_key(b"ab"));
         // Clear releases both map and order buffers.
-        FLAG_CACHE.with(|c| c.borrow_mut().insert([b'u', b's'], None));
+        FLAG_CACHE.with(|c| c.borrow_mut().insert(*b"us", None));
         clear_cache();
         FLAG_CACHE.with(|c| {
             let c = c.borrow();

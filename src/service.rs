@@ -1391,6 +1391,7 @@ fn serve_with_geo(
                 );
                 queue_feature(crate::features::Work::Precheck(batch));
             };
+            let exit_delay = matches!(&msg, Message::MobileExitDelay { .. });
             let mobile_reset = matches!(
                 &msg,
                 Message::MobileMaintenance(MobileMaintenance::Reset, _)
@@ -1590,6 +1591,23 @@ fn serve_with_geo(
                     }
                     Message::CloseConnections(id)
                 }
+                Message::MobileExitDelay {
+                    profile,
+                    core_generation,
+                    node,
+                } => {
+                    if !view.network.tun()
+                        || view.phase != Phase::Running
+                        || view.core_generation != core_generation
+                        || files.profiles.active_id() != Some(profile)
+                        || pending.is_some()
+                        || view.testing()
+                        || view.tun_authorizing
+                    {
+                        continue;
+                    }
+                    Message::Proxy(crate::proxy::Request::NodeDelay(node))
+                }
                 Message::ProfileProxy(id, req) => {
                     if files.profiles.active_id() != Some(id) {
                         continue;
@@ -1630,6 +1648,7 @@ fn serve_with_geo(
                 | Message::MobileCatalog(..)
                 | Message::MobileCancelUpdates(_)
                 | Message::ProfileCloseConnections { .. }
+                | Message::MobileExitDelay { .. }
                 | Message::ProfileProxy(..) => {
                     unreachable!("normalized before dispatch")
                 }
@@ -2237,9 +2256,14 @@ fn serve_with_geo(
                             });
                             std::thread::spawn(move || {
                                 if single {
-                                    let _ = tx.send(DelayUpdate::Done(
-                                        controller.test_node(&group, probe),
-                                    ));
+                                    let result = controller.test_node(&group, probe);
+                                    // Automatic timeouts are shown in the latency badge.
+                                    // Only an explicit test should raise an additional toast.
+                                    let _ = tx.send(DelayUpdate::Done(if exit_delay {
+                                        Ok(())
+                                    } else {
+                                        result
+                                    }));
                                     return;
                                 }
                                 if members.is_empty() {

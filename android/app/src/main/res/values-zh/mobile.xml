@@ -54,7 +54,7 @@
     <string name="mobile_single">切换为单列</string>
     <string name="mobile_status">运行状态</string>
     <string name="mobile_timeout">暂未收到响应，请重试</string>
-    <string name="mobile_empty_allowlist">仅代理所选应用时，请至少选择一个应用。</string>
+    <string name="mobile_empty_allowlist">请先选择应用</string>
     <string name="mobile_vpn_all">全部应用</string>
     <string name="mobile_vpn_include">仅接管所选应用</string>
     <string name="mobile_vpn_exclude">排除所选应用</string>
@@ -232,13 +232,17 @@
     <string name="mobile_licenses">第三方许可</string>
     <string name="mobile_license_source">查看声明</string>
     <string name="mobile_license_failed">无法读取许可文本</string>
-    <string name="mobile_nodes_need_vpn">请先连接 VPN 再查看节点</string>
+    <string name="mobile_nodes_need_vpn">连接 VPN 后可切换节点</string>
+    <string name="mobile_browse_nodes">查看节点</string>
+    <string name="mobile_preview_empty">暂无本地节点，连接 VPN 后查看节点源</string>
     <string name="mobile_auto_group">本组由内核自动调度，无法手动切换</string>
     <string name="mobile_same_node">已选择该节点</string>
     <string name="mobile_auto_exit">自动调度</string>
     <string name="mobile_no_exit">暂无可用节点</string>
     <string name="mobile_scope_captured">已接管</string>
     <string name="mobile_scope_bypass">未接管</string>
+    <string name="mobile_scope_include_count">仅接管 · %1$d</string>
+    <string name="mobile_scope_exclude_count">排除 · %1$d</string>
     <string name="mobile_scope_edit">编辑 VPN 范围</string>
     <string name="mobile_scope_applied">VPN 接管范围已保存</string>
     <string name="mobile_auto_ip_note">连接后通过 api.ipquery.io 查询出口，本机加密缓存 15 分钟。关闭后仍可手动刷新。</string>

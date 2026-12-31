@@ -466,6 +466,9 @@ impl State {
 /// retain connection lists, parsed rules, provider lists, or debug core logs.
 pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
+    // Drop the query cache outside the session lock, just like detached windows.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    crate::service::invalidate_rules_cache();
     crate::delay_cache::flush_and_unload();
     crate::platform::trim_memory();
 }
@@ -1785,8 +1788,13 @@ fn unchanged_connection_reuses_row_after_reordering() {
     assert!(Arc::ptr_eq(&merged[1], &row));
 }
 
+// These tests publish or drop the same process-wide rule snapshot.
+#[cfg(test)]
+pub(crate) static RULES_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn note_groups_skips_rules_channel_bump_when_unchanged() {
+    let _guard = RULES_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let sample_rule = crate::routing::Rule {
         scope: String::new(),
         index: 1,

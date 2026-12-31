@@ -566,14 +566,17 @@ internal fun noticeColors(kind: NoticeKind, dark: Boolean): NoticeColors = if (d
 }
 
 @Composable
-internal fun Capsule(notice: Notice, modifier: Modifier) {
+internal fun Capsule(notice: Notice, modifier: Modifier, actions: (@Composable RowScope.() -> Unit)? = null) {
     val colors = noticeColors(notice.kind, palette.isDark)
-    val shape = RoundedCornerShape(21.dp)
+    val shape = if (actions == null) RoundedCornerShape(21.dp) else CircleShape
     Surface(modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = shape,
         color = colors.background, contentColor = colors.text,
         border = BorderStroke(1.dp, colors.badge.copy(.14f)), shadowElevation = 5.dp) {
-        Row(Modifier.heightIn(min = 42.dp).padding(start = 9.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        val padding = if (actions == null) PaddingValues(start = 9.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
+            else PaddingValues(start = 10.dp, end = 4.dp)
+        Row(Modifier.heightIn(min = 42.dp).padding(padding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (actions == null) 9.dp else 6.dp)) {
             Box(Modifier.size(24.dp).background(colors.badge, CircleShape), contentAlignment = Alignment.Center) {
                 when (notice.kind) {
                     NoticeKind.Success -> Glyph(R.drawable.ic_tick_02, size = 15.dp, onFill = colors.badge)
@@ -582,7 +585,9 @@ internal fun Capsule(notice: Notice, modifier: Modifier) {
                 }
             }
             Text(notice.message, Modifier.weight(1f, fill = false), fontSize = 13.5.sp,
+                maxLines = if (actions == null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
                 lineHeight = 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Start)
+            actions?.invoke(this)
         }
     }
 }

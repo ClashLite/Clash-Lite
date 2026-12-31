@@ -23,6 +23,8 @@ pub(crate) mod config_check;
 pub(crate) mod diagnosis;
 pub(crate) mod document;
 pub(crate) mod enhance;
+#[cfg(any(target_os = "android", test))]
+pub(super) mod exit_probe;
 mod geodata;
 pub(crate) mod links;
 #[cfg(any(target_os = "android", test))]
@@ -687,10 +689,10 @@ fn completed_task(s: &Status, message: &str) -> Option<&'static str> {
 
 fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
     let active = s.library.cards.iter().find(|p| p.active);
-    // 测速页沿用节点列表的首个可见分组。出口仍按真实路由解析，不能切换代理。
+    // 测速页跟随默认标签。排序只影响浏览，通知、测速出口和 IP 查询仍按实际路径解析。
     let group = groups
         .filter(|_| s.mode != ProxyMode::Direct)
-        .and_then(|snapshot| snapshot.groups.iter().find(|g| g.shown(s.mode)));
+        .and_then(|snapshot| node_tabs(snapshot, s.mode).next());
     let node = groups.and_then(|snapshot| selected_exit(snapshot, s.mode));
     // The selected group may refer to another selector. Report the final exit.
     let detail = node.as_ref().and_then(|name| groups?.nodes.get(name));
@@ -752,8 +754,48 @@ struct NodeFilters<'a> {
     country: Option<&'a str>,
 }
 
+// Concord reports Selector while the offline YAML preview retains type: select.
+// Move one group, leaving all other tabs and the routing snapshot in their original order.
+fn node_tabs(
+    snapshot: &clashlite::proxy::Snapshot,
+    mode: ProxyMode,
+) -> impl Iterator<Item = &clashlite::proxy::Group> {
+    let visible = snapshot.groups.iter().filter(move |g| g.shown(mode));
+    let first = visible.clone().min_by_key(|g| {
+        if g.name == clashlite::proxy::GLOBAL {
+            return 0;
+        }
+        if !g.kind.eq_ignore_ascii_case("select") && !g.kind.eq_ignore_ascii_case("selector") {
+            return 4;
+        }
+        if g.members.is_empty() && !snapshot.local_groups.contains_key(&g.name) {
+            return 3;
+        }
+        // Common display name is only a tie-breaker between manual selectors.
+        // Mirror the decorative globe stripping in Compose without renaming the group.
+        let label = g.name.trim_end().trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '🌐' | '🌍' | '🌎' | '🌏' | '\u{fe0f}')
+        });
+        if label == "选择代理节点" || label.eq_ignore_ascii_case("Select proxy node") {
+            1
+        } else {
+            2
+        }
+    });
+    first
+        .into_iter()
+        .chain(visible.filter(move |g| !first.is_some_and(|first| std::ptr::eq(first, *g))))
+}
+
 fn group_label(group: &clashlite::proxy::Group) -> Value {
-    json!({"name":group.name,"kind":group.kind})
+    let kind = match group.kind.as_str() {
+        "select" => "Selector",
+        "url-test" => "URLTest",
+        "load-balance" => "LoadBalance",
+        "fallback" => "Fallback",
+        other => other,
+    };
+    json!({"name":group.name,"kind":kind})
 }
 
 // Bound UTF-8 and escaped JSON, not just the number of entries. Long labels
@@ -785,11 +827,26 @@ fn node_page(
         favorites_only,
         country,
     } = filters;
-    let groups = snapshot
-        .groups
-        .iter()
-        .filter(|g| g.shown(snapshot.mode))
-        .collect::<Vec<_>>();
+    let mut groups = node_tabs(snapshot, snapshot.mode).collect::<Vec<_>>();
+    // Match the desktop's read-only All nodes view for a plain proxies list.
+    // This virtual label never enters the profile or becomes a controller target.
+    let all;
+    if groups.is_empty() {
+        let members: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.is_endpoint())
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !members.is_empty() {
+            all = clashlite::proxy::Group {
+                name: clashlite::i18n::t().groups.all_nodes.into(),
+                members,
+                ..Default::default()
+            };
+            groups.push(&all);
+        }
+    }
     let current = groups
         .iter()
         .find(|g| !group.is_empty() && g.name == group)
@@ -797,7 +854,7 @@ fn node_page(
     let Some(current) = current else {
         return Ok(json!({"groups":[],"count":0,"rows":[]}));
     };
-    let empty = current.members.iter().all(|n| placeholder(snapshot, n));
+    let mut empty = true;
     let query = members::lower_query(search.trim());
     let region = (!query.is_empty())
         .then(|| clashlite::regions::query_region(&query))
@@ -808,9 +865,8 @@ fn node_page(
     let collect = !pinned && offset == 0;
     // A repeated name is the same selector target and would duplicate a Compose key.
     let mut seen = std::collections::HashSet::new();
-    let mut names: Vec<_> = current
-        .members
-        .iter()
+    let mut names: Vec<_> = snapshot
+        .listed_members(current)
         .filter(|name| {
             let node = snapshot.nodes.get(*name);
             if node.is_some_and(clashlite::proxy::Node::is_internal_policy)
@@ -818,6 +874,7 @@ fn node_page(
             {
                 return false;
             }
+            empty = false;
             let kind = node.map(|v| v.kind.as_str());
             let code = if collect || country.is_some() || region.is_some() {
                 clashlite::regions::node_region_cow(name, kind)
@@ -1439,10 +1496,7 @@ fn dispatch(call: Call) -> Result<Value> {
             let (groups, revision) = session::groups_view();
             let rows = groups.as_ref().map_or_else(Vec::new, |snapshot| {
                 node_slice(
-                    snapshot
-                        .groups
-                        .iter()
-                        .filter(|g| g.shown(snapshot.mode))
+                    node_tabs(snapshot, snapshot.mode)
                         .skip(offset)
                         .map(group_label),
                     LIMIT - 256,
@@ -1462,7 +1516,16 @@ fn dispatch(call: Call) -> Result<Value> {
         } => {
             let (snapshot, revision) = session::groups_view();
             let Some(snapshot) = snapshot else {
-                return Ok(json!({"rows":[],"groups":[],"count":0,"revision":revision}));
+                // A normal Refresh command can start the core. Ask the shared service
+                // for a local preview only on first use, then wait for its revision.
+                let preview = s.library.cards.iter().find(|p| p.active).filter(|_| {
+                    offset == 0 && s.phase == Phase::Idle && session::error().is_none()
+                });
+                if let Some(profile) = preview {
+                    session::send(Message::ProfileProxy(profile.id, Request::Refresh));
+                }
+                return Ok(json!({"rows":[],"groups":[],"count":0,"revision":revision,
+                    "pending":preview.is_some() || s.phase == Phase::Starting}));
             };
             let mut result = node_page(
                 &snapshot,
@@ -2517,7 +2580,7 @@ mod tests {
     }
 
     #[test]
-    fn default_tab_is_first_visible_group_without_changing_the_route() {
+    fn default_tab_prefers_a_manual_selector_without_changing_the_route() {
         use clashlite::proxy::{Group, Snapshot};
         let mut snapshot = Snapshot::default();
         for (name, kind, now) in [
@@ -2537,18 +2600,181 @@ mod tests {
         for pinned in [false, true] {
             for tab in ["", "removed"] {
                 let view = nodes(&snapshot, tab, "", 0, false, false, pinned).unwrap();
-                assert_eq!(view["group"], "Balance");
+                assert_eq!(view["group"], "Manual");
                 assert_eq!(view["groups"][0]["name"], view["group"]);
             }
         }
         let summary = overview(&Status::default(), Some(&snapshot));
-        assert_eq!(summary["group"], "Balance");
+        assert_eq!(summary["group"], "Manual");
         assert_eq!(summary["node"], "B");
         let manual = nodes(&snapshot, "Manual", "", 0, false, false, false).unwrap();
         assert_eq!(manual["current"], "B");
         snapshot.mode = ProxyMode::Global;
         let global = nodes(&snapshot, "", "", 0, false, false, false).unwrap();
         assert_eq!(global["group"], "GLOBAL");
+    }
+
+    #[test]
+    fn offline_nodes_use_the_real_yaml_groups_and_preserve_explicit_tabs() {
+        let yaml = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            yaml.path(),
+            r#"
+proxies:
+  - {name: JP, type: http, server: private.invalid, password: private-token}
+  - {name: HK, type: ss}
+proxy-groups:
+  - {name: Pool, type: load-balance, proxies: [HK, JP]}
+  - {name: Auto, type: url-test, proxies: [JP, HK]}
+  - {name: 🌍 选择代理节点, type: select, proxies: [Auto, HK, JP]}
+  - {name: Backup, type: fallback, proxies: [JP]}
+"#,
+        )
+        .unwrap();
+        let preview = clashlite::proxy::preview(yaml.path()).unwrap();
+        for quick in [false, true] {
+            let view = nodes(&preview, "", "", 0, false, false, quick).unwrap();
+            assert_eq!(view["group"], "🌍 选择代理节点");
+            assert_eq!(view["count"], 3);
+            assert_eq!(view["selectable"], false);
+            assert!(!view.to_string().contains("private"));
+            assert_eq!(view["groups"][1]["name"], "Pool");
+            assert_eq!(view["groups"][2]["name"], "Auto");
+            assert_eq!(view["groups"][3]["name"], "Backup");
+            let pool = nodes(&preview, "Pool", "hk", 0, false, false, quick).unwrap();
+            assert_eq!(pool["group"], "Pool");
+            assert_eq!(pool["count"], 1);
+            assert_eq!(pool["rows"][0]["name"], "HK");
+            assert_eq!(pool["rows"][0]["selected"], false);
+        }
+        assert_eq!(preview.groups[0].name, "Pool");
+    }
+
+    #[test]
+    fn offline_local_collections_follow_merged_yaml_without_expanding_remote_feeds() {
+        let yaml = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            yaml.path(),
+            r#"
+template: &manual { type: select, include-all: true }
+proxies:
+  - { name: Osaka, type: http, server: private.invalid }
+  - { name: Berlin, type: http }
+proxy-groups:
+  - { name: Pool, type: load-balance, proxies: [Osaka, Berlin] }
+  - { name: PROXY, <<: *manual }
+  - { name: Combined, type: select, include-all-proxies: true, proxies: [Pool, Osaka] }
+  - { name: Remote, type: select, include-all-providers: true }
+  - { name: Filtered, <<: *manual, filter: "^Osaka" }
+  - { name: Excluded, <<: *manual, exclude-filter: "Osaka" }
+  - { name: NoHttp, <<: *manual, exclude-type: "HTTP|ss" }
+  - { name: Unsupported, <<: *manual, exclude-filter: "(?=all)" }
+"#,
+        )
+        .unwrap();
+        let preview = clashlite::proxy::preview(yaml.path()).unwrap();
+        for quick in [false, true] {
+            let page = nodes(&preview, "", "", 0, false, false, quick).unwrap();
+            assert_eq!(page["group"], "PROXY");
+            assert_eq!(page["count"], 2);
+            assert_eq!(page["rows"][0]["name"], "Osaka");
+            assert_eq!(page["rows"][1]["name"], "Berlin");
+            assert_eq!(page["selectable"], false);
+            let mixed = nodes(&preview, "Combined", "", 0, false, false, quick).unwrap();
+            assert_eq!(mixed["count"], 3);
+            assert_eq!(mixed["rows"][0]["name"], "Pool");
+            for (group, name) in [("Filtered", "Osaka"), ("Excluded", "Berlin")] {
+                let page = nodes(&preview, group, "", 0, false, false, quick).unwrap();
+                assert_eq!(page["count"], 1);
+                assert_eq!(page["rows"][0]["name"], name);
+            }
+            for group in ["Remote", "NoHttp", "Unsupported"] {
+                let group = nodes(&preview, group, "", 0, false, false, quick).unwrap();
+                assert_eq!(group["count"], 0);
+                assert_eq!(group["empty"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn offline_include_all_pages_keep_original_order_and_hide_credentials() {
+        let mut data = String::from("proxies:\n");
+        for i in (0..1200).rev() {
+            data.push_str(&format!(
+                "  - {{name: QA-{i:04}, type: http, server: private.invalid, password: private-token}}\n"
+            ));
+        }
+        data.push_str("proxy-groups: [{name: PROXY, type: select, include-all: true}]\n");
+        let yaml = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(yaml.path(), data).unwrap();
+        let snapshot = clashlite::proxy::preview(yaml.path()).unwrap();
+        let mut offset = 0;
+        while offset < 1200 {
+            let page = nodes(&snapshot, "", "", offset, false, false, false).unwrap();
+            assert_eq!(page["count"], 1200);
+            let rows = page["rows"].as_array().unwrap();
+            assert!(!rows.is_empty() && rows.len() <= PAGE_SIZE);
+            assert!(!page.to_string().contains("private"));
+            for row in rows {
+                assert_eq!(row["name"], format!("QA-{:04}", 1199 - offset));
+                offset += 1;
+            }
+        }
+        assert_eq!(offset, 1200);
+        let quick = nodes(&snapshot, "", "qa-0856", 0, false, false, true).unwrap();
+        assert_eq!(quick["count"], 1);
+        assert_eq!(quick["rows"][0]["name"], "QA-0856");
+    }
+
+    #[test]
+    fn named_selector_breaks_ties_only_among_nonempty_real_selectors() {
+        let mut snapshot = Snapshot::default();
+        for (name, kind) in [
+            ("General", "Selector"),
+            ("选择代理节点", "LoadBalance"),
+            ("🌍 选择代理节点", "Selector"),
+        ] {
+            snapshot.groups.push(Group {
+                name: name.into(),
+                kind: kind.into(),
+                members: vec!["A".into()],
+                ..Default::default()
+            });
+        }
+        let page = nodes(&snapshot, "", "", 0, false, false, false).unwrap();
+        assert_eq!(page["group"], "🌍 选择代理节点");
+        assert_eq!(page["groups"][1]["name"], "General");
+        assert_eq!(page["groups"][2]["name"], "选择代理节点");
+        snapshot.groups[2].members.clear();
+        assert_eq!(
+            nodes(&snapshot, "", "", 0, false, false, false).unwrap()["group"],
+            "General"
+        );
+    }
+
+    #[test]
+    fn offline_nodes_without_a_group_are_browsable_but_never_a_selector() {
+        let yaml = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            yaml.path(),
+            "proxies: [{name: Tokyo, type: socks5}, {name: London, type: http}]",
+        )
+        .unwrap();
+        let preview = clashlite::proxy::preview(yaml.path()).unwrap();
+        let page = nodes(&preview, "", "", 0, false, false, false).unwrap();
+        assert_eq!(page["count"], 2);
+        assert_eq!(page["selectable"], false);
+        assert!(selected_exit(&preview, ProxyMode::Rule).is_none());
+        let mut automatic = preview;
+        automatic.groups.push(Group {
+            name: "Pool".into(),
+            kind: "LoadBalance".into(),
+            members: vec!["Tokyo".into()],
+            ..Default::default()
+        });
+        let page = nodes(&automatic, "", "", 0, false, false, false).unwrap();
+        assert_eq!(page["group"], "Pool");
+        assert_eq!(page["selectable"], false);
     }
 
     #[test]

@@ -9,26 +9,39 @@ import org.junit.Test
 class NodeAccessTest {
     private val online = Overview(phase = "running", connected = true)
 
-    @Test fun runningCoreAloneDoesNotUnlockNodes() {
-        assertEquals(R.string.mobile_service_start, online.nodeEntryNotice(false))
-        assertEquals(R.string.mobile_connecting, online.copy(authorizing = true).nodeEntryNotice(true))
-        assertEquals(R.string.mobile_connecting, Overview(phase = "starting").nodeEntryNotice(true))
-        assertEquals(R.string.mobile_nodes_need_vpn, online.copy(connected = false).nodeEntryNotice(true))
-        assertEquals(R.string.mobile_nodes_need_vpn, online.copy(phase = "idle").nodeEntryNotice(true))
-        assertNull(online.nodeEntryNotice(true))
+    @Test fun inactiveVpnAndLocalCoreExposeReadOnlyGroups() {
+        for (state in listOf(Overview(phase = "idle", id = "1"), online.copy(connected = false, id = "1"))) {
+            assertEquals(true, state.canBrowseNodes(true))
+            assertEquals(false, state.canBrowseNodes(false))
+            assertEquals(false, state.copy(id = "").canBrowseNodes(true))
+            assertEquals(R.string.mobile_nodes_need_vpn, state.nodeActionBlock(true))
+            assertEquals(R.string.mobile_nodes_need_vpn, nodeActionNotice(state, true, true, false))
+        }
+        assertEquals(R.string.mobile_service_start, online.nodeActionBlock(false))
+        assertEquals(R.string.mobile_nodes_need_vpn, online.copy(phase = "idle").nodeActionBlock(true))
+        assertNull(online.nodeActionBlock(true))
     }
 
-    @Test fun restartingForAnEditKeepsThePageWithoutUnlockingActions() {
+    @Test fun restartingForAnEditKeepsBrowsingWithoutUnlockingActions() {
         for (transition in listOf(
             online.copy(phase = "starting"), online.copy(authorizing = true),
             online.copy(busy = true, connected = false, phase = "idle")
         )) {
-            assertEquals(false, transition.nodeSessionEnded(true))
-            assertEquals(true, transition.nodeEntryNotice(true) != null)
+            assertEquals(true, transition.copy(id = "1").canBrowseNodes(true))
+            assertEquals(true, transition.nodeActionBlock(true) != null)
         }
-        assertEquals(false, online.nodeSessionEnded(true))
-        assertEquals(true, online.copy(connected = false).nodeSessionEnded(true))
-        assertEquals(true, online.copy(phase = "idle").nodeSessionEnded(true))
+        assertEquals(R.string.mobile_connecting, online.copy(authorizing = true).nodeActionBlock(true))
+        assertEquals(R.string.mobile_connecting, Overview(phase = "starting").nodeActionBlock(true))
+        assertEquals(false, Overview(id = "1", phase = "legacy").canBrowseNodes(true))
+    }
+
+    @Test fun offlinePreviewDoesNotReportAnUntestedOrUnreachableNodeAsLive() {
+        val node = Server("one", "HTTP", 37, false, "JP", false)
+        assertEquals(37, node.visibleDelay(false))
+        for (ms in listOf(-1, 0)) {
+            assertNull(node.copy(ms = ms).visibleDelay(false))
+            assertEquals(ms, node.copy(ms = ms).visibleDelay(true))
+        }
     }
 
     @Test fun onlyLiveManualChangesReachTheCore() {

@@ -55,7 +55,7 @@
     <string name="mobile_single">Switch to one column</string>
     <string name="mobile_status">Status</string>
     <string name="mobile_timeout">No response. Try again.</string>
-    <string name="mobile_empty_allowlist">Select at least one app before enabling this mode.</string>
+    <string name="mobile_empty_allowlist">Select an app first.</string>
     <string name="mobile_vpn_all">All apps</string>
     <string name="mobile_vpn_include">Selected only</string>
     <string name="mobile_vpn_exclude">Exclude selected</string>
@@ -236,13 +236,17 @@
     <string name="mobile_licenses">Third-party licenses</string>
     <string name="mobile_license_source">View notices</string>
     <string name="mobile_license_failed">Could not load the license text</string>
-    <string name="mobile_nodes_need_vpn">Connect VPN to access nodes</string>
+    <string name="mobile_nodes_need_vpn">Connect the VPN to switch nodes</string>
+    <string name="mobile_browse_nodes">View nodes</string>
+    <string name="mobile_preview_empty">No local nodes. Connect the VPN to load providers.</string>
     <string name="mobile_auto_group">This group manages its nodes automatically</string>
     <string name="mobile_same_node">This node is already selected</string>
     <string name="mobile_auto_exit">Automatic</string>
     <string name="mobile_no_exit">No active node</string>
     <string name="mobile_scope_captured">In VPN</string>
     <string name="mobile_scope_bypass">Outside VPN</string>
+    <string name="mobile_scope_include_count">Only · %1$d</string>
+    <string name="mobile_scope_exclude_count">Except · %1$d</string>
     <string name="mobile_scope_edit">Edit VPN scope</string>
     <string name="mobile_scope_applied">VPN scope saved</string>
     <string name="mobile_auto_ip_note">Check the VPN exit via api.ipquery.io when connected. Results are encrypted on this device for 15 minutes. Manual refresh remains available.</string>

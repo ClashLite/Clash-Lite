@@ -229,7 +229,10 @@ mod tests {
 
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     #[test]
-    fn agent_close_releases_cached_profile() {
+    fn closing_the_desktop_window_releases_cached_profile() {
+        let _guard = crate::session::RULES_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let files = Files {
             yaml: dir.path().join("profile.yaml"),
@@ -241,12 +244,18 @@ mod tests {
             let cache = RULES_CACHE.lock().unwrap();
             Arc::downgrade(&cache.entry.as_ref().unwrap().3)
         };
+        #[cfg(target_os = "macos")]
         crate::session::set_remote_visibility(false, None);
+        #[cfg(not(target_os = "macos"))]
+        crate::session::release_ui_caches();
         assert!(cached.upgrade().is_none());
     }
 
     #[test]
     fn read_rules_publishes_the_parsed_profile_and_other_messages_pass_through() {
+        let _guard = crate::session::RULES_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let yaml = dir.path().join("profile.yaml");
         std::fs::write(&yaml, "mode: rule\nrules:\n  - MATCH,DIRECT\n").unwrap();

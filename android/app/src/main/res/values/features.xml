@@ -51,7 +51,7 @@
     <string name="balance">Load balance</string>
     <string name="confirm_delete">Confirm deletion</string>
     <string name="update_all">Update all</string>
-    <string name="undo">Undo deletion</string>
+    <string name="undo">Undo</string>
     <string name="merge">Merge</string>
     <string name="history">History</string>
     <string name="restore">Restore</string>

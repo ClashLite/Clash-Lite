@@ -10,7 +10,6 @@ import app.clashlite.R
 import app.clashlite.android.*
 import app.clashlite.ui.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material3.LinearProgressIndicator
 import org.json.JSONObject
 
 @Composable
@@ -25,62 +24,75 @@ internal fun NodeEditor(client: ServiceClient, source: DraftSource? = null, clos
     DisposableEffect(editor) { onDispose { editor.release() } }
     key(editor) {
         editor.LoadPage()
-        LiteSheet(tr(R.string.editor_title), close, leading = {
-            IconTool(R.drawable.ic_refresh, tr(R.string.refresh), enabled = !editor.locked,
-                compact = true, loading = editor.busy || editor.loading, onClick = editor::retry)
-        }, secure = true) {
-            Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val meta = editor.meta
-                if (meta != null) {
-                    if (editor.active.isNotEmpty()) {
-                        SettingAction(meta.text("name"), tr(R.string.editor_apply),
-                            tr(R.string.editor_counts, meta.optInt("node_count"), meta.optInt("group_count"),
-                                meta.optInt("rule_count")), enabled = !editor.locked && meta.optBoolean("publishable")) {
-                            editor.show(DraftForm.Activate)
-                        }
-                        ScrollableSegments(DraftPage.entries.map { tr(it.title) }, editor.page.ordinal,
-                            enabled = !editor.locked, fitLabels = true) { editor.navigate(DraftPage.entries[it]) }
-                    }
-                    EditorToolbar(editor)
-                    if (editor.page != DraftPage.Copies || meta.optInt("count") > 1 || editor.query.isNotEmpty()) {
-                        Entry(editor.query, R.string.search, update = editor::search)
-                    }
-                    val page = editor.rows
-                    if (page != null) {
-                        val rows = page.array("rows").objects()
-                        val total = page.optInt("count")
-                        if (rows.isEmpty()) Caption(tr(if (editor.active.isEmpty()) R.string.editor_start else R.string.editor_empty))
-                        rows.forEach { row ->
-                            key(editor.page, row.text("id"), row.text("name"), row.optInt("index", -1)) {
-                                DraftRow(editor, row)
-                            }
-                        }
-                        ResultPaging(editor.window, rows.size, total, editor::move)
-                    }
-                }
-                if (editor.busy || editor.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else if (editor.rows == null) Caption(tr(R.string.editor_reload))
-            }
-        }
-        editor.dialog?.let { dialog ->
-            key(dialog) {
-                when (dialog.form) {
-                    DraftForm.Create -> DraftCopy(editor, dialog.row)
-                    DraftForm.NodeActions -> DraftNodeActions(editor, dialog.row)
-                    DraftForm.Node -> EditDraftNode(editor, dialog.row)
-                    DraftForm.GroupActions -> DraftGroupActions(editor, dialog.row)
-                    DraftForm.Group -> EditDraftGroup(editor, dialog.row)
-                    DraftForm.Rule -> EditDraftRule(editor, dialog.row)
-                    DraftForm.Bulk -> DraftBulk(editor)
-                    DraftForm.Delete -> DraftDelete(editor, dialog.row)
-                    DraftForm.Probe -> DraftProbe(editor, dialog.row)
-                    DraftForm.Members -> DraftMembers(editor, dialog.row)
-                    DraftForm.Activate -> DraftActivate(editor)
-                }
-            }
-        }
-        editor.preview?.let { DraftReview(editor, it) }
+        EditorSurface(editor, close)
     }
+}
+
+@Composable
+private fun EditorSurface(editor: DraftWorkspace, close: () -> Unit) {
+    LiteSheet(tr(R.string.editor_title), close, leading = {
+        IconTool(R.drawable.ic_refresh, tr(R.string.refresh), enabled = !editor.locked,
+            compact = true, loading = editor.busy || editor.loading, onClick = editor::retry)
+    }, secure = true) {
+        val ticket = editor.undoRevision
+        if (ticket > 0 && editor.meta?.optLong("revision") == ticket) {
+            UndoOverlay(ticket, tr(R.string.mobile_removed, editor.meta?.text("undo").orEmpty()),
+                !editor.locked, bottom = 12.dp, onDismiss = editor::closeUndo) {
+                if (ticket == editor.undoRevision && editor.meta?.optLong("revision") == ticket && !editor.locked) {
+                    editor.submit("undo")
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val meta = editor.meta
+            if (meta != null) {
+                if (editor.active.isNotEmpty()) {
+                    SettingAction(meta.text("name"), tr(R.string.editor_apply),
+                        tr(R.string.editor_counts, meta.optInt("node_count"), meta.optInt("group_count"),
+                            meta.optInt("rule_count")), enabled = !editor.locked && meta.optBoolean("publishable")) {
+                        editor.show(DraftForm.Activate)
+                    }
+                    ScrollableSegments(DraftPage.entries.map { tr(it.title) }, editor.page.ordinal,
+                        enabled = !editor.locked, fitLabels = true) { editor.navigate(DraftPage.entries[it]) }
+                }
+                EditorToolbar(editor)
+                if (editor.page != DraftPage.Copies || meta.optInt("count") > 1 || editor.query.isNotEmpty()) {
+                    Entry(editor.query, R.string.search, update = editor::search)
+                }
+                val page = editor.rows
+                if (page != null) {
+                    val rows = page.array("rows").objects()
+                    val total = page.optInt("count")
+                    if (rows.isEmpty()) Caption(tr(if (editor.active.isEmpty()) R.string.editor_start else R.string.editor_empty))
+                    rows.forEach { row ->
+                        key(editor.page, row.text("id"), row.text("name"), row.optInt("index", -1)) {
+                            DraftRow(editor, row)
+                        }
+                    }
+                    ResultPaging(editor.window, rows.size, total, editor::move)
+                }
+            }
+            if (!editor.busy && !editor.loading && editor.rows == null) Caption(tr(R.string.editor_reload))
+        }
+    }
+    editor.dialog?.let { dialog ->
+        key(dialog) {
+            when (dialog.form) {
+                DraftForm.Create -> DraftCopy(editor, dialog.row)
+                DraftForm.NodeActions -> DraftNodeActions(editor, dialog.row)
+                DraftForm.Node -> EditDraftNode(editor, dialog.row)
+                DraftForm.GroupActions -> DraftGroupActions(editor, dialog.row)
+                DraftForm.Group -> EditDraftGroup(editor, dialog.row)
+                DraftForm.Rule -> EditDraftRule(editor, dialog.row)
+                DraftForm.Bulk -> DraftBulk(editor)
+                DraftForm.Delete -> DraftDelete(editor, dialog.row)
+                DraftForm.Probe -> DraftProbe(editor, dialog.row)
+                DraftForm.Members -> DraftMembers(editor, dialog.row)
+                DraftForm.Activate -> DraftActivate(editor)
+            }
+        }
+    }
+    editor.preview?.let { DraftReview(editor, it) }
 }
 
 @Composable
@@ -111,8 +123,6 @@ private fun EditorToolbar(editor: DraftWorkspace) {
     if (editor.running && batch != null) {
         Caption(tr(R.string.editor_progress, batch.optInt("done"), batch.optInt("total")))
     }
-    val undo = editor.meta?.text("undo").orEmpty()
-    if (undo.isNotBlank()) SettingAction(undo, tr(R.string.editor_undo), enabled = enabled) { editor.submit("undo") }
 }
 
 @Composable

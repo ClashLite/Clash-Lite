@@ -1,9 +1,69 @@
 //! Shared node search, latency ordering and region ranking. No layout or paging policy.
-use super::{Group, Node};
+use super::{Group, Node, Snapshot};
+use clashlite_nodes::regexlite::Regex;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
 };
+
+/// Only the local candidates of an offline include-all group. All groups share
+/// one ordered list. Never copy the whole subscription into every group.
+#[derive(Clone)]
+pub struct LocalGroup {
+    names: Arc<[String]>,
+    include: String,
+    exclude: String,
+    exclude_type: String,
+}
+
+impl LocalGroup {
+    pub(super) fn new(group: &serde_json::Value, names: &Arc<[String]>) -> Self {
+        let pattern = |key: &str| group[key].as_str().unwrap_or_default().to_owned();
+        Self {
+            names: Arc::clone(names),
+            include: pattern("filter"),
+            exclude: pattern("exclude-filter"),
+            exclude_type: pattern("exclude-type"),
+        }
+    }
+
+    fn matching<'a>(
+        &'a self,
+        nodes: &'a BTreeMap<String, Node>,
+    ) -> impl Iterator<Item = &'a String> {
+        // Compile just the requested group's bounded filters. If Concord needs
+        // features the local matcher lacks, never show an unfiltered expansion.
+        let compile = |text: &str| (!text.is_empty()).then(|| Regex::compile(text)).transpose();
+        let include = compile(&self.include);
+        let exclude = compile(&self.exclude);
+        self.names.iter().filter(move |name| {
+            let (Ok(include), Ok(exclude)) = (&include, &exclude) else {
+                return false;
+            };
+            include.as_ref().is_none_or(|re| re.is_match(name))
+                && !exclude.as_ref().is_some_and(|re| re.is_match(name))
+                && (self.exclude_type.is_empty()
+                    || !nodes.get(*name).is_some_and(|node| {
+                        self.exclude_type
+                            .split('|')
+                            .any(|t| t.trim().eq_ignore_ascii_case(&node.kind))
+                    }))
+        })
+    }
+}
+
+impl Snapshot {
+    /// Display only. Mutations and route resolution still require Concord's live members.
+    pub fn listed_members<'a>(&'a self, group: &'a Group) -> impl Iterator<Item = &'a String> {
+        group.members.iter().chain(
+            self.local_groups
+                .get(&group.name)
+                .into_iter()
+                .flat_map(|local| local.matching(&self.nodes)),
+        )
+    }
+}
 
 // Measured nodes first by delay, then timeouts, then untested. Ties keep profile order.
 pub fn sort_members(members: &mut [&String], nodes: &BTreeMap<String, Node>, by_delay: bool) {

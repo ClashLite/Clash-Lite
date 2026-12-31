@@ -115,6 +115,35 @@ impl Node {
     pub fn is_internal_policy(&self) -> bool {
         matches!(self.kind.as_str(), "Compatible" | "PassRule")
     }
+
+    /// A concrete proxy, excluding controller policies and group aliases.
+    pub fn is_endpoint(&self) -> bool {
+        !self.is_internal_policy()
+            && !matches!(
+                self.kind.as_str(),
+                "Direct"
+                    | "Reject"
+                    | "RejectDrop"
+                    | "Reject-Drop"
+                    | "—"
+                    | "Pass"
+                    | "Selector"
+                    | "Fallback"
+                    | "URLTest"
+                    | "LoadBalance"
+                    | "Relay"
+                    | "direct"
+                    | "reject"
+                    | "reject-drop"
+                    | "pass"
+                    | "select"
+                    | "fallback"
+                    | "url-test"
+                    | "load-balance"
+                    | "relay"
+                    | ""
+            )
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -148,6 +177,9 @@ pub struct Snapshot {
     #[serde(skip)]
     pub provider_update: bool,
     pub groups: Vec<Group>,
+    /// Offline-only expansions. Never serialized or applied as a manual configuration.
+    #[serde(skip)]
+    pub local_groups: BTreeMap<String, members::LocalGroup>,
     /// The controller may keep a manual pin while routing through a healthy
     /// fallback. Keep the preference distinct from Group::now (live traffic).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -283,25 +315,7 @@ fn global_binding<'a>(
         // A missing explicit choice must never silently turn into DIRECT.
         return member(saved).map(|n| (global, n.as_str()));
     }
-    let available = |name: &str| {
-        snapshot.nodes.get(name).is_some_and(|n| {
-            !n.is_internal_policy()
-                && !matches!(
-                    n.kind.as_str(),
-                    "Direct"
-                        | "Reject"
-                        | "RejectDrop"
-                        | "Reject-Drop"
-                        | "—"
-                        | "Pass"
-                        | "Selector"
-                        | "Fallback"
-                        | "URLTest"
-                        | "LoadBalance"
-                        | "Relay"
-                )
-        })
-    };
+    let available = |name: &str| snapshot.nodes.get(name).is_some_and(Node::is_endpoint);
     let usable = |g: &&Group| {
         g.name != GLOBAL
             && member(&g.name).is_some()
@@ -446,9 +460,18 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
     if buf.len() > 8388608 {
         return Err(crate::i18n::t().proxy.too_large.into());
     }
-    let mut value: Value =
-        serde_yaml::from_slice(&buf).map_err(|_| crate::i18n::t().proxy.parse_failed)?;
+    // Resolve inherited fields exactly like the core. Preserve the single-pass
+    // JSON projection for ordinary files with no YAML merge keys.
+    let parse_error = || crate::i18n::t().proxy.parse_failed;
+    let mut value: Value = if buf.windows(2).any(|key| key == b"<<") {
+        let text = std::str::from_utf8(&buf).map_err(|_| parse_error())?;
+        let merged = crate::core::merged_profile(text).map_err(|_| parse_error())?;
+        serde_json::to_value(merged).map_err(|_| parse_error())?
+    } else {
+        serde_yaml::from_slice(&buf).map_err(|_| parse_error())?
+    };
     drop(buf);
+    let mut local_names = None;
     let mut data = Snapshot {
         rules: rules.then(|| Arc::new(crate::routing::imported_owned(&mut value))),
         mode: value["mode"]
@@ -472,6 +495,22 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
                 },
             );
             if key == "proxy-groups" {
+                if !rules && (p["include-all"] == true || p["include-all-proxies"] == true) {
+                    let names = local_names.get_or_insert_with(|| {
+                        value["proxies"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|proxy| proxy["name"].as_str())
+                            .filter(|name| data.nodes.get(*name).is_some_and(Node::is_endpoint))
+                            .map(str::to_owned)
+                            .collect::<std::sync::Arc<[String]>>()
+                    });
+                    if !names.is_empty() {
+                        data.local_groups
+                            .insert(name.to_owned(), members::LocalGroup::new(p, names));
+                    }
+                }
                 data.groups.push(Group {
                     name: name.to_owned(),
                     kind,
