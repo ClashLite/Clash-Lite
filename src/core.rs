@@ -856,6 +856,8 @@ pub struct Core {
     pub http_port: Option<u16>,
     /// Actual mapping after subscription, user and platform preparation.
     pub(crate) uses_fake_ip: bool,
+    #[cfg(target_os = "android")]
+    pub(crate) tun_ipv6: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) tun_dns_snapshot: Vec<String>,
     #[cfg(target_os = "linux")]
@@ -870,6 +872,13 @@ fn android_conditions(line: &str) -> impl Iterator<Item = (&str, &str)> {
         let (kind, args) = part.split_once(',')?;
         Some((kind.trim(), args.split([',', ')']).next()?.trim()))
     })
+}
+
+// Concord defaults the top-level IPv6 flag to true. DNS AAAA filtering is
+// separate: apps can dial literals even when they never ask the resolver.
+#[cfg(any(target_os = "android", test))]
+fn android_tun_ipv6(config: &Value) -> bool {
+    config["ipv6"].as_bool().unwrap_or(true)
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -1522,6 +1531,8 @@ impl Core {
                         .and_then(crate::proxy::ProxyMode::parse)
                         .unwrap_or_default(),
                     endpoint,
+                    #[cfg(target_os = "android")]
+                    tun_ipv6: android_tun_ipv6(&v),
                     uses_fake_ip: v["dns"]["enable"].as_bool() == Some(true)
                         && v["dns"]["enhanced-mode"].as_str() == Some("fake-ip"),
                     http_port: ["mixed-port", "port"]
@@ -2036,6 +2047,32 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             } else if explicit {
                 assert!(dns.get("fake-ip-range").is_none());
                 assert!(dns.get("fake-ip-filter").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn android_tun_follows_effective_ipv6_not_the_dns_switch() {
+        for (user, root, dns, expected) in [
+            (false, "", "", false),
+            (false, "ipv6: true", "ipv6: true", false),
+            (true, "", "", true),
+            (true, "ipv6: false", "ipv6: true", false),
+            (true, "ipv6: true", "ipv6: false", true),
+        ] {
+            let prefs = Preferences {
+                ipv6: user,
+                ..Default::default()
+            };
+            let raw = format!(
+                "{root}\ndns: {{enable: true, {dns}}}\nrules: ['PROCESS-NAME,app.test,DIRECT']"
+            );
+            let (mut config, _, hints) =
+                prepare(&raw, 1, "test", prefs, &crate::dns::Settings::default()).unwrap();
+            prepare_android_dns(&mut config, hints);
+            assert_eq!(android_tun_ipv6(&config), expected, "{user} {raw}");
+            if !expected {
+                assert_eq!(config["dns"]["ipv6"], false);
             }
         }
     }

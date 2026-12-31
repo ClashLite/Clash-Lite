@@ -82,8 +82,8 @@ final class Concord {
 
     private void startTunnel(ParcelFileDescriptor iface, int mtu, boolean ipv6) throws Exception {
         try (ParcelFileDescriptor dup = ParcelFileDescriptor.dup(iface.getFileDescriptor())) {
-            JSONArray addresses = new JSONArray().put("172.19.0.1/30");
-            if (ipv6) addresses.put("fdfe:dcba:9876::1/126");
+            JSONArray addresses = new JSONArray().put(VpnAddresses.V4 + "/" + VpnAddresses.V4_PREFIX);
+            if (ipv6) addresses.put(VpnAddresses.V6 + "/" + VpnAddresses.V6_PREFIX);
             long handle = adopt(dup.detachFd());
             if (handle == 0) throw new IllegalStateException("adopt");
             call("tun.start", obj("source", obj("kind", "inherited", "handle", handle),

@@ -231,6 +231,7 @@ pub fn set_tun(core: &Core, enable: bool) -> Result<(), &'static str> {
     let cfg = VpnConfig {
         mixed_port: port,
         mtu: saved.clamped_mtu(),
+        ipv6: core.tun_ipv6,
         per_app_enable: saved.per_app_enable,
         per_app_whitelist: saved.per_app_whitelist,
         per_app_packages: saved.per_app_packages,

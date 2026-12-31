@@ -31,6 +31,7 @@ public final class ClashLiteVpnService extends VpnService {
 
     public static final String EXTRA_PORT = "port";
     public static final String EXTRA_MTU = "mtu";
+    private static final String EXTRA_IPV6 = "ipv6";
     public static final String EXTRA_PER_APP_ENABLE = "per_app_enable";
     public static final String EXTRA_PER_APP_WHITELIST = "per_app_whitelist";
     public static final String EXTRA_PER_APP_PACKAGES = "per_app_packages";
@@ -119,7 +120,8 @@ public final class ClashLiteVpnService extends VpnService {
             String[] packages = intent.getStringArrayExtra(EXTRA_PER_APP_PACKAGES);
             VpnPackageScope scope = new VpnPackageScope(
                     getPackageName(), perAppEnable, perAppWhitelist, packages);
-            startVpn(intent.getLongExtra(EXTRA_GENERATION, 0L), port, mtu, scope);
+            startVpn(intent.getLongExtra(EXTRA_GENERATION, 0L), port, mtu,
+                    intent.getBooleanExtra(EXTRA_IPV6, false), scope);
             return START_STICKY;
         }
         return START_NOT_STICKY;
@@ -154,7 +156,8 @@ public final class ClashLiteVpnService extends VpnService {
         packageWatch = null;
     }
 
-    private void startVpn(long generation, int port, int mtu, VpnPackageScope scope) {
+    private void startVpn(long generation, int port, int mtu, boolean requestIpv6,
+                          VpnPackageScope scope) {
         try {
             // startForegroundService requires promotion even if validation fails
             // (for example when every allowed application has been removed).
@@ -175,14 +178,15 @@ public final class ClashLiteVpnService extends VpnService {
             // Subscribe before looking up names so a concurrent install is not lost.
             stopWatchingPackages();
             VpnPackageWatch watch = new VpnPackageWatch(this, scope, main, () -> {
-                if (vpnInterface != null && pendingStop == null) startVpn(generation, port, mtu, scope);
+                if (vpnInterface != null && pendingStop == null) {
+                    startVpn(generation, port, mtu, requestIpv6, scope);
+                }
             });
             packageWatch = watch;
             watch.start();
             Builder builder = new Builder()
                     .setSession("Clash Lite")
-                    .setMtu(mtu)
-                    .addAddress("172.19.0.1", 30);
+                    .setMtu(mtu);
 
             if (!configureApps(scope, name -> {
                 // Some ROMs still accept a removed package in Builder.
@@ -197,16 +201,7 @@ public final class ClashLiteVpnService extends VpnService {
                 stopSelf();
                 return;
             }
-            builder.addRoute("0.0.0.0", 0);
-            boolean ipv6 = false;
-            // If IPv6 is unsupported, leave that family blocked by VpnService.
-            try {
-                builder.addRoute("::", 0);
-                builder.addAddress("fdfe:dcba:9876::1", 126);
-                ipv6 = true;
-            } catch (IllegalArgumentException ignored) {
-                // IPv4-only TUN.
-            }
+            boolean ipv6 = VpnAddresses.configure(requestIpv6, builder::addAddress, builder::addRoute);
             if (core != null) {
                 builder.addDnsServer("172.19.0.2");
             } else {
@@ -262,7 +257,7 @@ public final class ClashLiteVpnService extends VpnService {
             if (core != null) {
                 core.attach(this, newIface, mtu, ipv6, started, failed);
             } else {
-                Tun2SocksBridge.startAsync(writeTun2SocksConfig(port, mtu), newIface, started, failed);
+                Tun2SocksBridge.startAsync(writeTun2SocksConfig(port, mtu, ipv6), newIface, started, failed);
             }
         } catch (Throwable t) {
             stopVpn("start exception");
@@ -287,11 +282,11 @@ public final class ClashLiteVpnService extends VpnService {
         });
     }
 
-    private String writeTun2SocksConfig(int port, int mtu) throws Exception {
+    private String writeTun2SocksConfig(int port, int mtu, boolean ipv6) throws Exception {
         String yaml = "tunnel:\n"
                 + "  mtu: " + mtu + "\n"
-                + "  ipv4: 172.19.0.1\n"
-                + "  ipv6: 'fdfe:dcba:9876::1'\n"
+                + "  ipv4: " + VpnAddresses.V4 + "\n"
+                + (ipv6 ? "  ipv6: '" + VpnAddresses.V6 + "'\n" : "")
                 + "socks5:\n"
                 + "  port: " + port + "\n"
                 + "  address: 127.0.0.1\n"
@@ -471,6 +466,7 @@ public final class ClashLiteVpnService extends VpnService {
             long generation,
             int port,
             int mtu,
+            boolean ipv6,
             boolean perAppEnable,
             boolean perAppWhitelist,
             String[] packages) {
@@ -479,6 +475,7 @@ public final class ClashLiteVpnService extends VpnService {
                 .putExtra(EXTRA_GENERATION, generation)
                 .putExtra(EXTRA_PORT, port)
                 .putExtra(EXTRA_MTU, mtu)
+                .putExtra(EXTRA_IPV6, ipv6)
                 .putExtra(EXTRA_PER_APP_ENABLE, perAppEnable)
                 .putExtra(EXTRA_PER_APP_WHITELIST, perAppWhitelist)
                 .putExtra(EXTRA_PER_APP_PACKAGES, packages);
