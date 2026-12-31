@@ -446,10 +446,11 @@ pub fn read_profile(path: &Path, rules: bool) -> Reply {
     if buf.len() > 8388608 {
         return Err(crate::i18n::t().proxy.too_large.into());
     }
-    let value: Value =
+    let mut value: Value =
         serde_yaml::from_slice(&buf).map_err(|_| crate::i18n::t().proxy.parse_failed)?;
+    drop(buf);
     let mut data = Snapshot {
-        rules: rules.then(|| Arc::new(crate::routing::imported(&value))),
+        rules: rules.then(|| Arc::new(crate::routing::imported_owned(&mut value))),
         mode: value["mode"]
             .as_str()
             .and_then(ProxyMode::parse)
@@ -1596,6 +1597,39 @@ rules:
         assert_eq!(rules[0].line, "MATCH,DIRECT");
         let encoded = serde_json::to_string(&snap).unwrap();
         assert!(encoded.contains("\"rules\":[{\"scope\":\"\""), "{encoded}");
+    }
+    #[test]
+    fn owned_rules_keep_mode_nodes_and_groups() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            f.path(),
+            "mode: global\nproxies: [{name: A, type: ss, udp: true}, {name: B, type: vmess}]\nproxy-groups: [{name: G, type: select, proxies: [A, 7, B]}]\nrules: ['  DOMAIN,example.org,DIRECT  ', 7, 'MATCH,G']\nsub-rules: {S: [' PROCESS-NAME, app.exe,DIRECT ']}\nsecret: private-token",
+        )
+        .unwrap();
+        let data = read_profile(f.path(), true).unwrap();
+        assert_eq!(data.mode, ProxyMode::Global);
+        assert_eq!(data.nodes["A"].kind, "ss");
+        assert!(data.nodes["A"].udp);
+        assert_eq!(data.nodes["B"].kind, "vmess");
+        assert_eq!(data.groups.len(), 1);
+        assert_eq!(data.groups[0].name, "G");
+        assert_eq!(data.groups[0].members, ["A", "B"]);
+        let rules = data.rules.as_ref().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].line, "DOMAIN,example.org,DIRECT");
+        assert_eq!(rules[0].index, 1);
+        // The non-string entry still occupies index 2.
+        assert_eq!(rules[1].line, "MATCH,G");
+        assert_eq!(rules[1].index, 3);
+        assert_eq!(rules[2].scope, "S");
+        assert_eq!(rules[2].index, 1);
+        assert_eq!(rules[2].line, "PROCESS-NAME, app.exe,DIRECT");
+        assert_eq!(rules[2].process(), Some("app.exe"));
+        assert!(
+            !serde_json::to_string(&data)
+                .unwrap()
+                .contains("private-token")
+        );
     }
     #[test]
     fn preview_never_forwards_server_or_password() {
