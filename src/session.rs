@@ -2187,8 +2187,8 @@ pub fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
-struct WireFlow {
-    flow: Flow,
+pub(crate) struct WireFlow<T = Flow> {
+    flow: T,
     // `Flow` marks per-second rates `#[serde(skip)]`; carry them explicitly so
     // the IPC wire format stays strongly typed without intermediate JSON Values.
     download_rate: Option<u64>,
@@ -2257,8 +2257,8 @@ pub(crate) struct LogsMsg {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct FlowsMsg {
-    flows: Vec<WireFlow>,
+pub(crate) struct FlowsMsg<T = Vec<WireFlow>> {
+    flows: T,
     flow_error: Option<String>,
     quiet: u8,
 }
@@ -2348,18 +2348,25 @@ pub(crate) fn logs_channel() -> LogsMsg {
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-pub(crate) fn flows_channel() -> FlowsMsg {
+pub(crate) struct FlowRows(Arc<Vec<Arc<Flow>>>);
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+impl serde::Serialize for FlowRows {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Borrow rows from one immutable snapshot after releasing the session lock.
+        serializer.collect_seq(self.0.iter().map(|flow| WireFlow {
+            flow: flow.as_ref(),
+            download_rate: flow.download_rate,
+            upload_rate: flow.upload_rate,
+        }))
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) fn flows_channel() -> FlowsMsg<FlowRows> {
     let state = state().lock().expect("session");
     FlowsMsg {
-        flows: state
-            .flows
-            .iter()
-            .map(|flow| WireFlow {
-                flow: (**flow).clone(),
-                download_rate: flow.download_rate,
-                upload_rate: flow.upload_rate,
-            })
-            .collect(),
+        flows: FlowRows(Arc::clone(&state.flows)),
         flow_error: state.flow_error.clone(),
         quiet: state.quiet,
     }
@@ -2552,6 +2559,18 @@ fn remote_status_and_flows_roundtrip_skipped_fields() {
         flow_error: None,
         quiet: 2,
     };
+    let mut row = flows_msg.flows[0].flow.clone();
+    row.download_rate = Some(42);
+    row.upload_rate = Some(7);
+    let borrowed = FlowsMsg {
+        flows: FlowRows(Arc::new(vec![Arc::new(row)])),
+        flow_error: None,
+        quiet: 2,
+    };
+    assert_eq!(
+        serde_json::to_vec(&borrowed).unwrap(),
+        serde_json::to_vec(&flows_msg).unwrap()
+    );
     let wire_flows = serde_json::to_string(&flows_msg).expect("encode flows");
     let decoded_flows: FlowsMsg = serde_json::from_str(&wire_flows).expect("decode flows");
     assert_eq!(decoded_flows.flows.len(), 1);
