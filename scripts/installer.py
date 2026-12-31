@@ -960,10 +960,14 @@ def resolve_formats(system, requested):
     supported = PLATFORM_FORMATS[system]
     if not requested or requested == "all":
         return list(supported)
-    chosen = [item.strip().lower() for item in requested.split(",") if item.strip()]
-    unknown = [item for item in chosen if item not in supported]
+    canonical = {item.casefold(): item for item in supported}
+    tokens = [item.strip().casefold() for item in requested.split(",")]
+    unknown = [item for item in tokens if item not in canonical]
     if unknown:
         raise ValueError(f"Unsupported format(s) for {system}: {unknown} (supported: {supported})")
+    chosen = [canonical[item] for item in tokens]
+    if len(set(chosen)) != len(chosen):
+        raise ValueError(f"Duplicate formats for {system}: {requested}")
     return chosen
 
 

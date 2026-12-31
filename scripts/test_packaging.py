@@ -22,6 +22,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import android_compose
+import desktop_ci
 import installer
 import misans_subset
 import package
@@ -659,6 +660,11 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertEqual(installer.resolve_formats("darwin", "all"), ["dmg"])
         self.assertEqual(installer.resolve_formats("windows", "all"), ["exe"])
         self.assertEqual(installer.resolve_formats("linux", "deb, tar.gz"), ["deb", "tar.gz"])
+        for fmt in ("AppImage", "appimage", "APPIMAGE"):
+            self.assertEqual(installer.resolve_formats("linux", fmt), ["AppImage"])
+        for fmt in ("appimage,AppImage", "deb,", ","):
+            with self.assertRaises(ValueError):
+                installer.resolve_formats("linux", fmt)
         with self.assertRaises(ValueError):
             installer.resolve_formats("linux", "dmg")
 
@@ -964,6 +970,79 @@ class InstallerBuilderTests(unittest.TestCase):
         self.assertIn("LanguageName=简体中文", isl)
         self.assertIn("VersionInfoVersion={#FileVersion}", iss)
         self.assertIn("recursesubdirs createallsubdirs", iss)
+
+
+class SelectivePackageTests(unittest.TestCase):
+    def test_every_desktop_artifact_is_individually_selectable(self):
+        self.assertEqual(len(release_matrix.matrix()["include"]), 6)
+        defaults = release_matrix.matrix(arch="default")["include"]
+        self.assertEqual([(job["name"], job["fetch_depth"]) for job in defaults],
+                         [("windows-x64", 1), ("macos-arm64", 1), ("linux-x64", 0)])
+        suffixes = []
+        for target in release_matrix.TARGETS:
+            platform, arch = target["platform"], target["arch"]
+            jobs = release_matrix.matrix(platform, arch)["include"]
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["formats"], list(release_matrix.FORMATS[platform]))
+            for fmt in release_matrix.FORMATS[platform]:
+                with self.subTest(platform=platform, arch=arch, fmt=fmt):
+                    job, = release_matrix.matrix(platform, arch, fmt)["include"]
+                    self.assertEqual(job["formats"], [fmt])
+                    for name in ("name", "runner", "rust"):
+                        self.assertEqual(job[name], target[name])
+                    suffixes.append(release_matrix.suffix(job, fmt))
+        self.assertEqual(suffixes, release_matrix.expected_suffixes())
+        self.assertEqual(len(release_matrix.matrix("linux", "all", "tar.gz")["include"]), 2)
+        self.assertEqual(len(release_matrix.matrix("all", "arm64")["include"]), 3)
+
+    def test_rejects_unknown_arch_or_cross_platform_format(self):
+        for choice in [("windows", "arm64", "dmg"), ("linux", "x86", "rpm"), ("all", "all", "zip"),
+                       ("", "x64", "zip"), ("macos", "x64", ""), ("android", "arm64", "apk"),
+                       ("linux", "x64", "zip,deb"), ("windows", "x64", "../exe")]:
+            with self.subTest(choice=choice), self.assertRaises(ValueError):
+                release_matrix.matrix(*choice)
+        with mock.patch.object(package, "package") as builder, self.assertRaises(ValueError):
+            desktop_ci.build("windows", "all", "zip", Path("unused"))
+        builder.assert_not_called()
+
+    def test_real_zip_and_tarball_omit_unrequested_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = root / "input.zip"
+            make_synthetic_linux_zip(payload)
+            with zipfile.ZipFile(payload, "a") as z:
+                z.writestr("fixture", os.urandom(1024 * 1024))
+            for fmt in ("zip", "tar.gz"):
+                job, = release_matrix.matrix("linux", "x64", fmt)["include"]
+                folder = root / fmt
+                folder.mkdir()
+                with self.subTest(fmt=fmt), mock.patch.dict(installer.BUILDERS, {
+                    key: mock.Mock(side_effect=AssertionError(key)) for key in installer.BUILDERS
+                    if key != ("linux", "tar.gz")
+                }):
+                    files = desktop_ci.stage(job, payload, folder, "ClashLite-dev-linux-x64", "0.1.0-dev.1")
+                    self.assertEqual(list(folder.iterdir()), files)
+                    self.assertEqual([f.name for f in files], [f"ClashLite-dev-linux-x64.{fmt}"])
+                    if fmt == "zip":
+                        self.assertEqual(package.sha256_file(files[0]), package.sha256_file(payload))
+                    else:
+                        installer.verify_tarball(files[0], "ClashLite-dev-linux-x64")
+
+    def test_rejects_missing_stale_or_invalid_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            payload = folder / "payload.zip"
+            payload.write_bytes(b"not an archive")
+            job, = release_matrix.matrix("windows", "x64", "exe")["include"]
+            with mock.patch.object(installer, "build_installers"), self.assertRaises(ValueError):
+                desktop_ci.stage(job, payload, folder, "sample", "1.0.0")
+            job, = release_matrix.matrix("windows", "x64", "zip")["include"]
+            with self.assertRaisesRegex(ValueError, "Unexpected output"):
+                desktop_ci.stage(job, payload, folder, "sample", "1.0.0")
+            out = folder / "fresh"
+            out.mkdir()
+            with self.assertRaisesRegex(ValueError, "too small"):
+                desktop_ci.stage(job, payload, out, "sample", "1.0.0")
 
 
 class ReleaseMatrixTests(unittest.TestCase):

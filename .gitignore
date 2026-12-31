@@ -19,6 +19,7 @@ __pycache__/
 /.vscode/
 /dist/
 /artifacts/
+/verified/
 /coverage/
 *.bak
 *.tmp

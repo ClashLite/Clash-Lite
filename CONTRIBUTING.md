@@ -93,6 +93,10 @@ cargo dev
 - 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
 - Alpha、Beta、RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
 
+### 单包验证
+
+用 `python3 scripts/desktop_ci.py plan --platform linux --arch arm64 --format deb` 查看将要构建的目标。把 `plan` 换成 `build`，在对应架构的本机生成安装包。默认输出到新目录 `verified/`，也可以通过 `--out` 指定空闲路径。选 `zip` 只保留便携包，选单种安装包只保留该格式。一次构建一组平台和架构，格式可选 `all`。
+
 ### 手动发布
 
 在 Actions → Desktop release → Run workflow 选择含有本工作流的分支。推送分支或标签不会发版。先用默认的 `preview` 核对版本、目标和说明。仅 `build` 可单独构建 Windows、Linux 或 macOS，也可构建全部。预演和仅构建均不会回写仓库。
