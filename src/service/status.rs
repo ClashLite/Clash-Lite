@@ -19,6 +19,8 @@ pub struct Library {
     pub removed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal_ticket: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_user_agent: Option<String>,
 }
 /// Serialized in lowercase, as the earlier string values were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +218,7 @@ impl Status {
                     .removed_card()
                     .map(|kept| kept.name().to_owned()),
                 removal_ticket: files.profiles.removed_card().map(|kept| kept.ticket),
+                default_user_agent: files.profiles.default_user_agent().map(str::to_owned),
                 ..Default::default()
             }),
             phase: Phase::Idle,
@@ -277,6 +280,7 @@ pub enum Message {
     },
     /// Ends the undo window of the last removal from its strip.
     DismissRemoval(u64),
+    SubscriptionUserAgent(Option<String>),
     #[serde(skip)]
     RenderConfig(async_channel::Sender<Result<String, String>>),
     QuickRepair,

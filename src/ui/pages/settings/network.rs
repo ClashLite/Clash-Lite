@@ -93,6 +93,7 @@ fn network_view(
                 )))
             },
         ))
+        .child(subscription_ua_row(i, s))
         .child(b4_nav_sub(
             t().studio.network,
             Some(st.network.advanced_subtitle.to_owned()),
@@ -144,6 +145,101 @@ fn bypass_entry_count(text: &str) -> usize {
         }
     }
     seen.len()
+}
+
+/// Global default User-Agent applied to new imports and subscriptions without
+/// a per-card User-Agent override.
+fn subscription_ua_row(i: Inputs, s: &clashlite::service::Status) -> AnyElement {
+    let n = &t().settings.network;
+    let value = i.default_ua;
+    let saved = s.library.default_user_agent.clone().unwrap_or_default();
+    let ua_shake = feedback::field_shake_motion(i.feedback, "settings-sub-ua");
+    view()
+        .gap(px(2.))
+        .child(
+            text(n.sub_ua)
+                .text_size(px(TEXT_BODY))
+                .text_color(ink())
+                .number_of_lines(1),
+        )
+        .child(subtle(n.sub_ua_hint))
+        .child(
+            view()
+                .test_id("settings-sub-ua")
+                .w_full()
+                .relative()
+                .bind_motion(&ua_shake)
+                .child(field(value, clashlite::subscriptions::DEFAULT_USER_AGENT)),
+        )
+        .child(dynamic(move || {
+            let current = value.get();
+            let dirty = current.trim() != saved.trim();
+            let can_reset = !saved.is_empty() || !current.trim().is_empty();
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .when(dirty || i.feedback.is_saved("settings-sub-ua"), |v| {
+                    v.child(view().flex_1())
+                        .when(can_reset, |v| {
+                            v.child(action(n.sub_ua_reset, true, move || {
+                                value.set(String::new());
+                                i.default_ua_error.set(false);
+                                i.clear_field_warn("settings-sub-ua");
+                                session::send(Message::SubscriptionUserAgent(None));
+                                i.feedback.mark_saved("settings-sub-ua");
+                            }))
+                        })
+                        .child(action(t().common.cancel, true, {
+                            let original = saved.clone();
+                            move || {
+                                value.set(original.clone());
+                                i.default_ua_error.set(false);
+                                i.clear_field_warn("settings-sub-ua");
+                                i.feedback.clear_saved("settings-sub-ua");
+                            }
+                        }))
+                        .child(feedback::save_feedback_button(
+                            n.sub_ua_save,
+                            t().common.saved,
+                            true,
+                            false,
+                            i.feedback.is_saved("settings-sub-ua"),
+                            96.,
+                            move || match clashlite::subscriptions::sanitize_user_agent(Some(
+                                value.get_untracked(),
+                            )) {
+                                Ok(ua) => {
+                                    i.default_ua_error.set(false);
+                                    i.clear_field_warn("settings-sub-ua");
+                                    session::send(Message::SubscriptionUserAgent(ua));
+                                    i.feedback.mark_saved("settings-sub-ua");
+                                }
+                                Err(err) => {
+                                    i.default_ua_error.set(true);
+                                    i.notify_field_warn("settings-sub-ua", err, true);
+                                }
+                            },
+                        ))
+                })
+                .when(
+                    !dirty && !i.feedback.is_saved("settings-sub-ua") && !saved.is_empty(),
+                    |v| {
+                        v.child(view().flex_1())
+                            .child(action(n.sub_ua_reset, true, move || {
+                                value.set(String::new());
+                                i.default_ua_error.set(false);
+                                i.clear_field_warn("settings-sub-ua");
+                                session::send(Message::SubscriptionUserAgent(None));
+                                i.feedback.mark_saved("settings-sub-ua");
+                            }))
+                    },
+                )
+        }))
+        .when(i.default_ua_error.get(), |v| {
+            v.child(warning(t().subscription.invalid_user_agent))
+        })
+        .into_element()
 }
 
 /// Hosts that skip the system proxy; saving re-applies a system proxy that is on.
