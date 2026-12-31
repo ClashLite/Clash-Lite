@@ -918,6 +918,7 @@ fn android_current_manifest_survives_a_desktop_only_github_page() {
             full(serde_json::to_vec(&releases).unwrap()),
         ]
     });
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android_abi = Some("arm64-v8a");
     worker.manifest = format!("{}/update.json", worker.repository);
     let api = format!("{}/releases?per_page=8", worker.repository);
@@ -941,6 +942,7 @@ fn android_checksums_follow_the_matching_apk_when_latest_is_desktop_only() {
         full(sums.into_bytes()),
     ]);
     assert_eq!(worker.github_api(), API);
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android_abi = Some("arm64-v8a");
     assert_eq!(
         worker.github_api(),
@@ -980,6 +982,7 @@ fn android_pages_past_desktop_only_releases_and_stops_at_an_installed_apk() {
         full(apk_page("9.2.1")),
         full(apk_page(version)),
     ]);
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android_abi = Some("arm64-v8a");
     let api = format!("{}/releases?per_page=8", worker.repository);
     assert!(
@@ -991,6 +994,7 @@ fn android_pages_past_desktop_only_releases_and_stops_at_an_installed_apk() {
     assert!(calls[2].starts_with("get /releases?per_page=8 "));
 
     let (mut worker, _, server) = mock(vec![full(desktop_page); 4]);
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android_abi = Some("arm64-v8a");
     let api = format!("{}/releases?per_page=8", worker.repository);
     assert!(matches!(worker.check(dir.path(), &api), Ok(State::Empty)));
