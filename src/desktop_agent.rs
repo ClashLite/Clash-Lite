@@ -653,7 +653,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -668,7 +668,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -683,7 +683,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -709,7 +709,7 @@ fn handle_client_message(req: ClientReq, writer: &Writer) {
                 return;
             }
             let writer = Arc::clone(writer);
-            std::thread::spawn(move || {
+            crate::platform::spawn_compact("agent-ipc-reply", 256 * 1024, move || {
                 if let Ok(result) = response.recv_blocking() {
                     send_reply(&writer, id, &result);
                 }
@@ -965,7 +965,7 @@ pub fn connect(dir: &Path) -> Result<(), String> {
             Ok(stream) => {
                 let writer = stream.try_clone_box().map_err(|error| error.to_string())?;
                 let _ = CLIENT.set(Mutex::new(writer));
-                std::thread::spawn(move || {
+                crate::platform::spawn_compact("agent-ipc-client", 512 * 1024, move || {
                     let reader = BufReader::new(stream);
                     for line in reader.lines().map_while(Result::ok) {
                         if line.trim().is_empty() {

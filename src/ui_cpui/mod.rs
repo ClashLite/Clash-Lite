@@ -323,6 +323,10 @@ impl App for CpuiApp {
             if clashlite::session::is_helper() {
                 clashlite::desktop_agent::client_visible(is_visible, self.page);
             }
+            if !is_visible {
+                crate::ui_shared::raster::clear_cache();
+                clashlite::session::release_ui_caches();
+            }
         }
         self.sync_status();
         if app.reopened() {

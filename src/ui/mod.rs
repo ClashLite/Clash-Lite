@@ -461,7 +461,9 @@ pub fn App() -> impl IntoElement {
             inputs.files.release_if_clean();
             #[cfg(any(windows, target_os = "macos"))]
             icons::clear_native_cache();
+            flags::clear_cache();
             region_map::clear_cache();
+            crate::ui_shared::raster::clear_cache();
             session::release_ui_caches();
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {

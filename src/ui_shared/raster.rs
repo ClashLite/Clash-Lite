@@ -15,7 +15,7 @@ pub struct RgbaBuffer {
 
 type CacheKey = (String, u32, u32, [u8; 4]);
 
-const CACHE_CAP: usize = 256;
+const CACHE_CAP: usize = 128;
 
 struct Cache {
     map: HashMap<CacheKey, Arc<RgbaBuffer>>,
@@ -38,12 +38,19 @@ pub fn cached_len() -> usize {
     cache().lock().map_or(0, |c| c.map.len())
 }
 
-#[cfg(test)]
-pub fn clear_for_tests() {
+#[allow(dead_code)]
+pub fn clear_cache() {
     if let Ok(mut c) = cache().lock() {
         c.map.clear();
+        c.map.shrink_to_fit();
         c.order.clear();
+        c.order.shrink_to_fit();
     }
+}
+
+#[cfg(test)]
+pub fn clear_for_tests() {
+    clear_cache();
 }
 
 /// Rasterizes `svg` fit into `width_px` x `height_px`. When `tint` is set,
@@ -217,5 +224,17 @@ mod tests {
         assert!(Arc::ptr_eq(&plain, &again));
         assert!(rasterize_svg("bad", "not svg", 10, 10, None).is_none());
         assert!(rasterize_svg("zero", SQUARE, 0, 10, None).is_none());
+    }
+
+    #[test]
+    fn cache_evicts_past_cap_and_clears() {
+        clear_for_tests();
+        for i in 0..(CACHE_CAP + 8) {
+            let key = format!("cap-test-{i}");
+            assert!(rasterize_svg(&key, SQUARE, 4, 4, None).is_some());
+        }
+        assert_eq!(cached_len(), CACHE_CAP);
+        clear_cache();
+        assert_eq!(cached_len(), 0);
     }
 }

@@ -375,40 +375,66 @@ pub fn mobile_page_visible(page: crate::preferences::Page) -> bool {
 
 pub fn set_page(page: crate::preferences::Page) {
     use crate::preferences::Page;
-    let mut state = state().lock().expect("session");
-    state.page = page;
-    // Helper-only: page-scoped snapshots mirror agent state and resync on
-    // re-entry (see set_remote_visibility), so holding them on other pages
-    // only keeps their heap alive. The agent process keeps its copies for
-    // the tray and service decisions.
-    if !HELPER.load(Ordering::Acquire) {
-        return;
+    let mut dropped = false;
+    {
+        let mut state = state().lock().expect("session");
+        state.page = page;
+        // Helper-only: page-scoped snapshots mirror agent state and resync on
+        // re-entry (see set_remote_visibility), so holding them on other pages
+        // only keeps their heap alive. The agent process keeps its copies for
+        // the tray and service decisions.
+        if !HELPER.load(Ordering::Acquire) {
+            return;
+        }
+        if page != Page::Links && (!state.flows.is_empty() || state.flow_error.is_some()) {
+            state.flows = Arc::default();
+            state.flow_error = None;
+            state.last = None;
+            dropped = true;
+        }
+        if !matches!(page, Page::Logs | Page::Test)
+            && (!state.events.is_empty() || !state.core_logs.is_empty())
+        {
+            state.events = Arc::default();
+            state.core_logs = Arc::default();
+            dropped = true;
+        }
+        // Only flows, logs, and providers are dropped on page switch; rules stay cached
+        // until the window closes (see release_ui_caches) so switching back
+        // to Rules or Files does not trigger a full IPC resync.
+        if page != Page::Proxy {
+            if state.providers.is_some() {
+                dropped = true;
+            }
+            state.providers = None;
+            state.providers_requested = false;
+        }
     }
-    if page != Page::Links {
-        state.flows = Arc::default();
-        state.flow_error = None;
-        state.last = None;
-    }
-    if !matches!(page, Page::Logs | Page::Test) {
-        state.events = Arc::default();
-        state.core_logs = Arc::default();
-    }
-    // Only flows and logs are dropped on page switch; rules stay cached
-    // until the window closes (see release_ui_caches) so switching back
-    // to Rules or Files does not trigger a full IPC resync.
-    if page != Page::Proxy {
-        state.providers = None;
-        state.providers_requested = false;
+    if dropped {
+        crate::platform::trim_memory_throttled();
     }
 }
 
 const IDLE_CORE_LOG_LIMIT: usize = 64;
+
+fn shrink_if_sparse_vec<T>(v: &mut Vec<T>) {
+    if v.capacity() > v.len().saturating_mul(2) + 32 {
+        v.shrink_to_fit();
+    }
+}
+
+fn shrink_if_sparse_deque<T>(v: &mut std::collections::VecDeque<T>) {
+    if v.capacity() > v.len().saturating_mul(2) + 32 {
+        v.shrink_to_fit();
+    }
+}
 
 impl State {
     fn release_ui_caches(&mut self) {
         // A frozen list cannot outlive its snapshot. On resume, accept the first
         // fresh response even when Android reuses the previous activity.
         PAUSED.store(false, Ordering::Relaxed);
+        self.pending.shrink_to_fit();
         self.flows = Arc::default();
         self.flow_error = None;
         self.last = None;
@@ -420,9 +446,12 @@ impl State {
         if self.provider_progress.busy.is_none() {
             self.provider_progress = ProviderProgress::default();
         }
+        if let Some(events) = Arc::get_mut(&mut self.events) {
+            events.shrink_to_fit();
+        }
         // Drop noisy Debug/Info core logs when no window is visible while
         // keeping recent Warning/Error entries for Diagnostics (`Page::Test`).
-        let kept: std::collections::VecDeque<_> = self
+        let mut kept: std::collections::VecDeque<_> = self
             .core_logs
             .iter()
             .filter(|entry| {
@@ -437,6 +466,7 @@ impl State {
         self.core_logs = if kept.is_empty() {
             Arc::default()
         } else {
+            kept.shrink_to_fit();
             Arc::new(kept)
         };
     }
@@ -816,6 +846,7 @@ impl State {
         self.log_heads[0] = self.log_heads[0].wrapping_add(1);
         events.truncate(299);
         events.push_front((crate::subscriptions::now(), level.to_owned(), msg));
+        shrink_if_sparse_deque(events);
         bump(&CH_LOGS);
     }
 
@@ -831,6 +862,7 @@ impl State {
             pushed = true;
         }
         if pushed {
+            shrink_if_sparse_deque(logs);
             bump(&CH_LOGS);
         }
     }
@@ -1193,12 +1225,13 @@ pub fn note_flows(reply: crate::connections::Response) {
     match reply.1 {
         Ok(flows) => {
             let elapsed = s.last.map_or(0., |t| now.duration_since(t).as_secs_f64());
-            let flows = merge_flows(&s.flows, flows, elapsed);
+            let mut flows = merge_flows(&s.flows, flows, elapsed);
             if s.flows.as_slice() == flows.as_slice() && s.flow_error.is_none() {
                 s.last = Some(now);
                 s.quiet = (s.quiet + 1).min(9);
                 return;
             }
+            shrink_if_sparse_vec(&mut flows);
             s.quiet = 0;
             s.flows = Arc::new(flows);
             s.flow_error = None;
