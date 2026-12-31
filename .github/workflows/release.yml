@@ -38,7 +38,7 @@ on:
         default: false
 
 concurrency:
-  group: ${{ (inputs.mode == 'publish' || inputs.mode == 'draft') && 'desktop-release' || github.run_id }}
+  group: ${{ (inputs.mode == 'publish' || inputs.mode == 'draft') && format('desktop-release-{0}', inputs.channel) || github.run_id }}
   cancel-in-progress: false
 
 permissions:
@@ -222,6 +222,9 @@ jobs:
     name: Verify & publish ${{ needs.validate.outputs.tag }}
     if: inputs.mode == 'draft' || inputs.mode == 'publish'
     environment: desktop-release
+    concurrency:
+      group: desktop-release-publish
+      cancel-in-progress: false
     env:
       TAG: ${{ needs.validate.outputs.tag }}
       VERSION: ${{ needs.validate.outputs.version }}
