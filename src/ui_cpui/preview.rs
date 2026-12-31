@@ -241,6 +241,7 @@ fn fixture(dir: &std::path::Path, options: &PreviewOptions) -> Result<(), String
             "printer.local".into(),
         ];
         status.dns = clashlite::dns::Settings {
+            explicit_mode: true,
             custom: true,
             nameserver: vec![
                 "https://1.1.1.1/dns-query".into(),

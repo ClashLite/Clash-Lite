@@ -435,6 +435,7 @@ pub fn seed_preview_ip(s: &Status) {
         state.ip_key = key;
         state.ip_retried = true;
         state.ip_result = Some(Ok(clashlite::ipinfo::IpInfo {
+            map_point: None,
             ip: "203.0.113.4".parse().expect("static ip"),
             city: "Shanghai".to_owned(),
             country: "CN".to_owned(),
