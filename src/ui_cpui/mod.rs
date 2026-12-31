@@ -70,15 +70,20 @@ impl CpuiApp {
         clashlite::session::set_page(page);
         #[cfg(target_os = "macos")]
         clashlite::mac_lite::client_visible(visible, page);
+        #[cfg(any(windows, target_os = "linux"))]
+        if clashlite::session::is_helper() {
+            clashlite::desktop_agent::client_visible(visible, page);
+        }
         app.last_visible = Some(visible);
         // Apply saved language immediately so CPUI renders in the chosen locale.
         apply_language(app.status.prefs.language);
         // A live CPUI window is running CPUI even when launched via `--ui cpui`
         // while the saved preference is still NSH.
         app.drafts.ui_engine_index = 1;
-        #[cfg(target_os = "macos")]
-        {
-            // Every macOS window process attaches to `clashlite-agent`.
+        if clashlite::session::is_helper() {
+            // Window processes attached to a background agent (macOS
+            // `clashlite-agent`, Windows/Linux `clashlite-agent`) never
+            // own the service or the tray.
             app.helper_mode = true;
         }
         app
@@ -134,6 +139,11 @@ impl CpuiApp {
             {
                 let vis = clashlite::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
                 clashlite::mac_lite::client_visible(vis, page);
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            if clashlite::session::is_helper() {
+                let vis = clashlite::session::VISIBLE.load(std::sync::atomic::Ordering::Relaxed);
+                clashlite::desktop_agent::client_visible(vis, page);
             }
             clashlite::session::send(Message::Set(Change::Open(page)));
         }
@@ -308,6 +318,10 @@ impl App for CpuiApp {
             clashlite::session::VISIBLE.store(is_visible, std::sync::atomic::Ordering::Relaxed);
             #[cfg(target_os = "macos")]
             clashlite::mac_lite::client_visible(is_visible, self.page);
+            #[cfg(any(windows, target_os = "linux"))]
+            if clashlite::session::is_helper() {
+                clashlite::desktop_agent::client_visible(is_visible, self.page);
+            }
         }
         self.sync_status();
         if app.reopened() {
@@ -329,7 +343,9 @@ impl App for CpuiApp {
         }
         if tray_quit {
             self.quit_requested = true;
-            clashlite::session::send(Message::Quit);
+            if !self.helper_mode {
+                clashlite::session::send(Message::Quit);
+            }
             app.quit();
             return;
         }

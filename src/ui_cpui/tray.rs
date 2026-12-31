@@ -20,16 +20,29 @@ fn apply_host_event(
     state: &mut HostState,
 ) -> bool {
     match event {
-        TrayHostEvent::PrimaryClick => show_main(app, status),
+        TrayHostEvent::PrimaryClick => {
+            show_main(app, status);
+            state.main_visible = true;
+        }
         TrayHostEvent::ShowPage(page) => {
             state.page = Some(page);
             show_main(app, status);
+            state.main_visible = true;
         }
         TrayHostEvent::ToggleLite => {
-            if app.windows().contains(&cpui::Window::MAIN) {
+            if clashlite::session::is_helper() {
+                // Agent-client mode: exit only this UI process (no
+                // Message::Quit reaches the agent's service).
+                state.quit = true;
+                return true;
+            } else if state.main_visible {
+                // `hide_window` keeps MAIN in `app.windows()`, so track
+                // visibility explicitly instead of probing the window list.
                 app.hide_window(cpui::Window::MAIN);
+                state.main_visible = false;
             } else {
                 show_main(app, status);
+                state.main_visible = true;
             }
         }
         TrayHostEvent::Quit => {
@@ -44,11 +57,23 @@ fn apply_host_event(
 }
 
 #[cfg(not(target_os = "macos"))]
-#[derive(Default)]
 struct HostState {
     quit: bool,
     page: Option<Page>,
     notify: Option<(bool, String)>,
+    main_visible: bool,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Default for HostState {
+    fn default() -> Self {
+        Self {
+            quit: false,
+            page: None,
+            notify: None,
+            main_visible: true,
+        }
+    }
 }
 
 /// Small wake adapter: a `cpui::Waker` behind the std `Wake` trait so the
@@ -99,6 +124,10 @@ mod imp {
         }
 
         pub fn sync(&mut self, app: &mut AppControl<'_>, status: &Status) {
+            if clashlite::session::is_helper() {
+                // The agent process owns the single native tray icon.
+                return;
+            }
             if self.native.is_none() {
                 match NativeTray::new() {
                     Ok(mut native) => {

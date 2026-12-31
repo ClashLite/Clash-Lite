@@ -553,7 +553,7 @@ pub(crate) fn handle(command: crate::features::common::FeatureCommand) -> Featur
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn store_remote(request_id: String, outcome: CheckOutcome) {
     let mut results = RESULTS.lock().unwrap_or_else(|e| e.into_inner());
     if results.iter().any(|(id, _)| id == &request_id) {

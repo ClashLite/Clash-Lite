@@ -386,7 +386,11 @@ pub(super) fn drain_native_tray(
                 show_panel();
             }
             Some(TrayHostEvent::ToggleLite) => {
-                if open.get_untracked() {
+                if session::is_helper() {
+                    // Agent-client mode: exit only this UI process; the
+                    // agent keeps the core, proxy/TUN and tray alive.
+                    session::request_local_quit();
+                } else if open.get_untracked() {
                     open.set(false);
                 } else {
                     show_panel();

@@ -95,7 +95,7 @@ pub(crate) fn host_adopt_final(
 /// Pure read. With no backend yet it returns a navigable empty description
 /// so the workbench can render before the first context request.
 pub fn snapshot() -> serde_json::Value {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     if let Some(snapshot) = super::remote_snapshot("network") {
         return snapshot;
     }
