@@ -55,7 +55,7 @@ dirs = "7"
 nsh-core = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", features = ["svg"], optional = true }
 nsh-base = { git = "https://github.com/ClashLite/nsh.git", rev = "48db4e032b49c69be5243b01857f5afd9f3f07b8", default-features = false, features = ["editor"], optional = true }
 async-channel = "2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
 socket2 = { version = "0.6", features = ["all"] }
