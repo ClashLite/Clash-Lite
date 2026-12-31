@@ -30,13 +30,12 @@ internal enum class Tool(val title: Int, val icon: Int, val page: String) {
     Settings(R.string.settings, R.drawable.ic_settings_02, "Settings")
 }
 
-// 本地内核可以独立运行，浏览订阅与更改实时出口需要不同的条件。
+// 已停机时可以预选和按需测速。授权、启动和重载期间只能浏览。
 internal fun Overview.canBrowseNodes(ready: Boolean) = ready && available && id.isNotBlank()
 
 internal fun Overview.nodeActionBlock(ready: Boolean): Int? = when {
-    !ready -> R.string.mobile_service_start
-    authorizing || phase == "starting" -> R.string.mobile_connecting
-    !connected || phase != "running" -> R.string.mobile_nodes_need_vpn
+    !ready || !available -> R.string.mobile_service_start
+    authorizing || phase == "starting" || (connected && phase != "running") -> R.string.mobile_connecting
     else -> null
 }
 
@@ -130,23 +129,24 @@ internal fun Workspace(
         .windowInsetsPadding(if (tab == Page.Home)
             WindowInsets.systemBars.union(WindowInsets.displayCutout) else WindowInsets.safeDrawing)) {
         DockFrame(tab, go, menu) { bottom ->
-            BoxWithConstraints(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
-                val edge = if (maxWidth < 350.dp) 14.dp else 20.dp
+            BoxWithConstraints(Modifier.fillMaxSize()) {
                 val showBrand = tab == Page.Home && (maxHeight >= 460.dp || headerTaskVisible())
-                Column(Modifier.fillMaxSize().padding(horizontal = edge)) {
+                Column(Modifier.fillMaxSize()) {
                     if (showBrand) HomeHeader()
                     if (client.failure || !loaded) {
                         if (tab != Page.Home) PageHeader(current?.title ?: tab.title)
-                        EmptyHint(tr(if (client.failure) R.string.mobile_service_failed else R.string.mobile_service_start),
-                            Modifier.weight(1f).padding(bottom = bottom)) {
-                            if (client.failure) LiteAction(client::retry) { Text(tr(R.string.mobile_retry)) }
-                            else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        PageBody {
+                            EmptyHint(tr(if (client.failure) R.string.mobile_service_failed else R.string.mobile_service_start),
+                                Modifier.weight(1f).padding(bottom = bottom)) {
+                                if (client.failure) LiteAction(client::retry) { Text(tr(R.string.mobile_retry)) }
+                                else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            }
                         }
                     } else saved.SaveableStateProvider(current?.page ?: page.name) {
                         when (current) {
                             Tool.Settings -> Settings(client, bottom, appearance)
                             null -> when (page) {
-                                Page.Home -> Home(client, bottom, go, toggle)
+                                Page.Home -> PageBody { Home(client, bottom, go, toggle) }
                                 Page.Nodes -> Nodes(client, bottom, go)
                                 Page.Profiles -> Profiles(client, bottom, share, clearShare)
                                 Page.Rules -> Rules(client, bottom, go)
@@ -154,7 +154,7 @@ internal fun Workspace(
                             }
                             else -> {
                                 PageHeader(current.title)
-                                Diagnostics(client, bottom, current)
+                                PageBody { Diagnostics(client, bottom, current) }
                             }
                         }
                     }

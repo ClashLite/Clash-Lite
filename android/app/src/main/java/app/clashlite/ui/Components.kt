@@ -28,6 +28,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
@@ -628,6 +631,17 @@ internal fun SettingDivider() {
     HorizontalDivider(thickness = 1.dp, color = palette.outlineVariant)
 }
 
+internal fun brandSize(rail: Boolean, about: Boolean) = when {
+    about -> if (rail) 56.dp else 48.dp
+    rail -> 30.dp
+    else -> 25.dp
+}
+
+@Composable
+internal fun BrandMark(about: Boolean = false) {
+    Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.requiredSize(brandSize(LocalPageFrame.current.rail, about)))
+}
+
 @Composable
 internal fun PageHeader(page: Page, actions: @Composable RowScope.() -> Unit = {}) {
     PageHeader(page.title, actions)
@@ -637,14 +651,15 @@ internal fun PageHeader(page: Page, actions: @Composable RowScope.() -> Unit = {
 internal fun PageHeader(title: Int, actions: @Composable RowScope.() -> Unit = {}) {
     val label = stringResource(title)
     val task = headerTaskVisible()
+    val windowWidth = if (task) LocalWindowInfo.current.containerSize.width else 0
     val style = LocalTextStyle.current.copy(color = LocalContentColor.current, fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp, lineHeight = 27.sp, letterSpacing = (-.4).sp)
     val minimum = if (task) with(LocalDensity.current) { 172.dp.roundToPx() }
         else rememberTextMeasurer().measure(label, style, maxLines = 1, softWrap = false).size.width
     // Preserve full touch targets. Only move tools below the heading when the
     // translated title cannot fit at the minimum font size, including font scale.
-    Layout(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), content = {
-        Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
+    Layout(modifier = Modifier.pageHeaderInsets().fillMaxWidth().heightIn(min = 52.dp), content = {
+        BrandMark()
         if (task) HeaderTask()
         else BasicText(label, Modifier.semantics { heading() }, style = style,
             autoSize = TextAutoSize.StepBased(18.sp, 21.sp, .5.sp),
@@ -666,10 +681,13 @@ internal fun PageHeader(title: Int, actions: @Composable RowScope.() -> Unit = {
         layout(width, height) {
             val center = (if (stacked) height - tools.height else height) / 2
             logo.placeRelative(0, center - logo.height / 2)
-            // A long-running update occupies the title slot. Keep the logo and
-            // action targets clear even on pages with multiple tools.
-            val start = if (task) ((width - heading.width) / 2)
-                .coerceIn(leading, leading + textWidth - heading.width) else leading
+            // 按实际窗口定位。侧栏、分屏和单侧开孔都可能让页头中心偏离窗口中心。
+            val start = if (task) {
+                val left = coordinates?.positionInWindow()?.x?.roundToInt()
+                val origin = if (left != null && layoutDirection == LayoutDirection.Rtl) windowWidth - left - width else left
+                val middle = if (origin != null && windowWidth > 0) windowWidth / 2 - origin else width / 2
+                centeredStart(middle, heading.width, leading, leading + textWidth)
+            } else leading
             heading.placeRelative(start, center - heading.height / 2)
             tools.placeRelative(width - tools.width, if (stacked) height - tools.height else (height - tools.height) / 2)
         }

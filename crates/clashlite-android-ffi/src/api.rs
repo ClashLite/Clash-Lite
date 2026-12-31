@@ -580,6 +580,14 @@ fn require_active(s: &Status, id: &str) -> Result<u64> {
     Ok(active_card(s, id)?.id)
 }
 
+fn node_profile(s: &Status, id: &str) -> Result<u64> {
+    if s.phase == Phase::Idle && s.library.cards.iter().any(|p| p.active) {
+        let profile = card(s, id)?;
+        return profile.active.then_some(profile.id).ok_or("profile");
+    }
+    require_active(s, id)
+}
+
 fn active_card<'a>(s: &'a Status, id: &str) -> Result<&'a Card> {
     if s.phase != Phase::Running {
         return Err("offline");
@@ -693,7 +701,13 @@ fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
     let group = groups
         .filter(|_| s.mode != ProxyMode::Direct)
         .and_then(|snapshot| node_tabs(snapshot, s.mode).next());
-    let node = groups.and_then(|snapshot| selected_exit(snapshot, s.mode));
+    let node = if s.phase == Phase::Idle {
+        group
+            .filter(|g| g.can_preselect() && !g.now.is_empty())
+            .map(|g| g.now.clone())
+    } else {
+        groups.and_then(|snapshot| selected_exit(snapshot, s.mode))
+    };
     // The selected group may refer to another selector. Report the final exit.
     let detail = node.as_ref().and_then(|name| groups?.nodes.get(name));
     let kind = detail.map(|n| n.kind.as_str());
@@ -729,18 +743,18 @@ fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
 }
 
 fn can_unpin(snapshot: &clashlite::proxy::Snapshot, group: &str) -> bool {
-    snapshot.groups.iter().any(|g| {
-        g.shown(snapshot.mode)
-            && g.name == group
-            && g.fixed
-            && matches!(g.kind.as_str(), "URLTest" | "Fallback")
-    })
+    snapshot
+        .groups
+        .iter()
+        .any(|g| g.shown(snapshot.mode) && g.name == group && g.fixed && g.can_pin())
 }
 
 fn has_member(snapshot: &clashlite::proxy::Snapshot, group: &str, node: &str) -> bool {
     !placeholder(snapshot, node)
         && snapshot.groups.iter().any(|g| {
-            g.shown(snapshot.mode) && g.name == group && g.members.iter().any(|n| n == node)
+            g.shown(snapshot.mode)
+                && g.name == group
+                && snapshot.listed_members(g).any(|n| n == node)
         })
 }
 
@@ -855,6 +869,7 @@ fn node_page(
         return Ok(json!({"groups":[],"count":0,"rows":[]}));
     };
     let mut empty = true;
+    let mut endpoints = false;
     let query = members::lower_query(search.trim());
     let region = (!query.is_empty())
         .then(|| clashlite::regions::query_region(&query))
@@ -875,6 +890,7 @@ fn node_page(
                 return false;
             }
             empty = false;
+            endpoints |= node.is_some_and(clashlite::proxy::Node::is_endpoint);
             let kind = node.map(|v| v.kind.as_str());
             let code = if collect || country.is_some() || region.is_some() {
                 clashlite::regions::node_region_cow(name, kind)
@@ -907,7 +923,8 @@ fn node_page(
     };
     let mut result = json!({"group":current.name,"empty":empty,"exit":group_exit(snapshot, current),
         "fixed":current.fixed,"fixed_target":snapshot.fixed_targets.get(&current.name),"countries":countries, "country_counts":counts,
-        "current":(!placeholder(snapshot, &current.now)).then_some(&current.now),"selectable":current.selectable() && !empty,
+        "current":(!placeholder(snapshot, &current.now)).then_some(&current.now),"selectable":(current.selectable() || current.can_preselect()) && !empty,
+        "endpoints":endpoints,
         "group_count":groups.len(), "groups":labels,"count":count});
     let budget = LIMIT.saturating_sub(result.to_string().len() + 256);
     let candidates = names
@@ -916,6 +933,7 @@ fn node_page(
         .map(|name| {
             let node = snapshot.nodes.get(name);
             json!({"name":name,"delay":node.and_then(|v|v.delay), "favorite":favorite(name),
+            "endpoint":node.is_some_and(clashlite::proxy::Node::is_endpoint),
             "kind":node.map(|v| &v.kind), "selected":current.now==*name, "udp":node.is_some_and(|v|v.udp),
             "region":clashlite::regions::node_region(name,node.map(|v|v.kind.as_str()))})
         });
@@ -1083,7 +1101,26 @@ fn dispatch(call: Call) -> Result<Value> {
             None => Message::Subscription(op),
         }))
     };
-    let for_profile = |id, request| Ok(send(Message::ProfileProxy(id, request)));
+    let for_profile = |profile, request| {
+        if matches!(request, Request::CancelDelay) {
+            return Ok(send(Message::ProfileProxy(profile, request)));
+        }
+        if s.tun_authorizing || s.library.busy {
+            return Err("busy");
+        }
+        if s.phase == Phase::Idle {
+            if session::groups_stale() {
+                return Err("profile");
+            }
+            Ok(send(Message::MobilePreview {
+                profile,
+                revision: library_version,
+                request,
+            }))
+        } else {
+            Ok(send(Message::ProfileProxy(profile, request)))
+        }
+    };
     let proxy = |op| {
         if s.phase != Phase::Running {
             return Err("offline");
@@ -1577,6 +1614,15 @@ fn dispatch(call: Call) -> Result<Value> {
                 // Rules are read from the current subscription, even before VPN startup.
                 session::send(Message::ReadRules);
             }
+            if s.phase == Phase::Idle
+                && page == Page::Home
+                && session::groups().is_none()
+                && let Some(profile) = s.library.cards.iter().find(|p| p.active)
+            {
+                // Restore the saved chip after a cold launch. Never invoke Call::Refresh
+                // (which would also start the local proxy).
+                session::send(Message::ProfileProxy(profile.id, Request::Refresh));
+            }
             if s.phase == Phase::Running {
                 match page {
                     Page::Home | Page::Proxy | Page::Test => {
@@ -1704,23 +1750,23 @@ fn dispatch(call: Call) -> Result<Value> {
             }
         }
         Call::Select { id, group, node } => {
-            let profile = require_active(&s, &id)?;
+            let profile = node_profile(&s, &id)?;
             if s.library.busy {
                 return Err("busy");
             }
             let snapshot = session::groups().ok_or("offline")?;
             if !has_member(&snapshot, &group, &node)
-                || !snapshot
-                    .groups
-                    .iter()
-                    .any(|g| g.name == group && g.selectable())
+                || !snapshot.groups.iter().any(|g| {
+                    g.name == group
+                        && (g.selectable() || (s.phase == Phase::Idle && g.can_preselect()))
+                })
             {
                 return Err("invalid");
             }
             for_profile(profile, Request::Select(group, node))
         }
         Call::Unpin { id, group } => {
-            let profile = require_active(&s, &id)?;
+            let profile = node_profile(&s, &id)?;
             if s.library.busy || !can_unpin(session::groups().as_deref().ok_or("offline")?, &group)
             {
                 return Err("busy");
@@ -1733,7 +1779,7 @@ fn dispatch(call: Call) -> Result<Value> {
             node,
             enabled,
         } => {
-            let profile = require_active(&s, &id)?;
+            let profile = node_profile(&s, &id)?;
             let snapshot = session::groups().ok_or("offline")?;
             if s.library.busy || !has_member(&snapshot, &group, &node) {
                 return Err("busy");
@@ -1745,27 +1791,35 @@ fn dispatch(call: Call) -> Result<Value> {
         }
         Call::Delay { .. } | Call::DelayNode { .. } if s.testing() || s.library.busy => Err("busy"),
         Call::Delay { id, group } => {
-            let profile = require_active(&s, &id)?;
+            let profile = node_profile(&s, &id)?;
             let current = session::groups().ok_or("offline")?;
-            if !current.groups.iter().any(|g| {
-                g.name == group
-                    && g.shown(current.mode)
-                    && g.members.iter().any(|n| !placeholder(&current, n))
-            }) {
+            let available = if s.phase == Phase::Idle {
+                !current.preview_targets(&group).is_empty()
+            } else {
+                current.groups.iter().any(|g| {
+                    g.name == group
+                        && g.shown(current.mode)
+                        && g.members.iter().any(|n| !placeholder(&current, n))
+                })
+            };
+            if !available {
                 return Err("invalid");
             }
             for_profile(profile, Request::Delay(group))
         }
         Call::DelayNode { id, node } => {
-            let profile = require_active(&s, &id)?;
+            let profile = node_profile(&s, &id)?;
             let current = session::groups().ok_or("offline")?;
-            if !current.nodes.contains_key(&node) || placeholder(&current, &node) {
+            if !current.nodes.contains_key(&node)
+                || placeholder(&current, &node)
+                || (s.phase == Phase::Idle && !current.nodes[&node].is_endpoint())
+            {
                 return Err("invalid");
             }
             for_profile(profile, Request::NodeDelay(node))
         }
         Call::CancelDelay { id } => {
-            let profile = require_active(&s, &id)?;
+            let profile = node_profile(&s, &id)?;
             for_profile(profile, Request::CancelDelay)
         }
         Call::Mode { mode } => proxy(Request::Mode(mode)),
@@ -2636,7 +2690,8 @@ proxy-groups:
             let view = nodes(&preview, "", "", 0, false, false, quick).unwrap();
             assert_eq!(view["group"], "🌍 选择代理节点");
             assert_eq!(view["count"], 3);
-            assert_eq!(view["selectable"], false);
+            assert_eq!(view["selectable"], true);
+            assert_eq!(view["endpoints"], true);
             assert!(!view.to_string().contains("private"));
             assert_eq!(view["groups"][1]["name"], "Pool");
             assert_eq!(view["groups"][2]["name"], "Auto");
@@ -2679,7 +2734,9 @@ proxy-groups:
             assert_eq!(page["count"], 2);
             assert_eq!(page["rows"][0]["name"], "Osaka");
             assert_eq!(page["rows"][1]["name"], "Berlin");
-            assert_eq!(page["selectable"], false);
+            assert_eq!(page["selectable"], true);
+            assert!(has_member(&preview, "PROXY", "Berlin"));
+            assert!(!has_member(&preview, "Filtered", "Berlin"));
             let mixed = nodes(&preview, "Combined", "", 0, false, false, quick).unwrap();
             assert_eq!(mixed["count"], 3);
             assert_eq!(mixed["rows"][0]["name"], "Pool");

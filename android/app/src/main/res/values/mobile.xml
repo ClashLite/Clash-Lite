@@ -236,7 +236,8 @@
     <string name="mobile_licenses">Third-party licenses</string>
     <string name="mobile_license_source">View notices</string>
     <string name="mobile_license_failed">Could not load the license text</string>
-    <string name="mobile_nodes_need_vpn">Connect the VPN to switch nodes</string>
+    <string name="mobile_preselection">Next node</string>
+    <string name="mobile_node_preselected">Node saved for the next connection</string>
     <string name="mobile_browse_nodes">View nodes</string>
     <string name="mobile_preview_empty">No local nodes. Connect the VPN to load providers.</string>
     <string name="mobile_auto_group">This group manages its nodes automatically</string>

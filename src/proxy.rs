@@ -159,6 +159,16 @@ impl Group {
     pub fn selectable(&self) -> bool {
         matches!(self.kind.as_str(), "Selector" | "URLTest" | "Fallback")
     }
+    /// A profile preference only. Concord revalidates membership on restore.
+    pub fn can_preselect(&self) -> bool {
+        matches!(self.kind.as_str(), "select" | "url-test" | "fallback")
+    }
+    pub fn can_pin(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "URLTest" | "Fallback" | "url-test" | "fallback"
+        )
+    }
     /// Whether the group applies under `mode`; GLOBAL is hidden outside global mode.
     pub fn shown(&self, mode: ProxyMode) -> bool {
         self.name != GLOBAL || mode == ProxyMode::Global
@@ -273,6 +283,33 @@ impl Choices {
     pub fn saved_mode(&self) -> Option<ProxyMode> {
         self.mode.as_deref().and_then(ProxyMode::parse)
     }
+    // Populate only saved, still-listed choices. An untested automatic group
+    // must never look as though Concord has already selected a healthy exit.
+    pub(crate) fn restore_preview(&self, snapshot: &mut Snapshot) {
+        if let Some(mode) = self.saved_mode() {
+            snapshot.mode = mode;
+        }
+        snapshot.fixed_targets.clear();
+        for i in 0..snapshot.groups.len() {
+            let group = &snapshot.groups[i];
+            if !group.can_preselect() {
+                continue;
+            }
+            let chosen = self
+                .pinned
+                .get(&group.name)
+                .filter(|node| snapshot.listed_members(group).any(|member| member == *node));
+            let group = &mut snapshot.groups[i];
+            group.now = chosen.cloned().unwrap_or_default();
+            group.fixed = group.can_pin() && chosen.is_some();
+            if group.fixed {
+                snapshot
+                    .fixed_targets
+                    .insert(group.name.clone(), group.now.clone());
+            }
+        }
+    }
+
     pub fn restore(&self, controller: &Controller, mode: ProxyMode) -> Result<(), &'static str> {
         if self.pinned.is_empty() {
             return Ok(());

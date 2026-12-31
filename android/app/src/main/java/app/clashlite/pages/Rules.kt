@@ -68,61 +68,63 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         ScrollableSegments(listOf(tr(R.string.mobile_smart), tr(R.string.apps), tr(R.string.sites)), page,
             enabled = scope?.saving != true, onCanvas = true) { page = it }
     }
-    if (page == 0 && state.id.isNotEmpty() && !failed && policies != null) {
-        SmartRules(client, policies, bottom, tabs)
-        return
-    }
-    Column(Modifier.fillMaxWidth(), content = tabs)
-    Spacer(Modifier.height(12.dp))
-    if (state.id.isEmpty()) {
-        if (scope == null) NoProfile(bottom, go)
-        else ApplicationRules(client, bottom, scope)
-        return
-    }
-    if (failed) {
-        LiteTool({ retry++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_retry)) }
-        return
-    }
-    if (policies == null) {
-        EmptyHint(tr(R.string.mobile_loading), Modifier.fillMaxSize().padding(bottom = bottom))
-        return
-    }
-    if (scope != null) {
-        val apps = rememberOverrides(client, true, "", 1)
-        if (apps == null) EmptyHint(tr(R.string.mobile_loading), Modifier.fillMaxSize().padding(bottom = bottom))
-        else ApplicationRules(client, bottom, scope, apps, policies.targets)
-        return
-    }
-    var query by remember { mutableStateOf("") }
-    var pages by remember(query) { mutableIntStateOf(1) }
-    val overrides = rememberOverrides(client, false, query.trim(), pages)
-    Feed(bottom, floatingBar = {
-        LiteField(query, tr(R.string.search), search = true, onCanvas = true) { query = it }
-    }) {
-        if (overrides == null || overrides.rows.isEmpty()) {
-            item {
-                EmptyHint(tr(when {
-                    overrides == null -> R.string.mobile_loading
-                    query.isBlank() -> R.string.mobile_no_rules
-                    else -> R.string.mobile_none
-                }), Modifier.fillParentMaxHeight())
-            }
-            return@Feed
+    PageBody {
+        if (page == 0 && state.id.isNotEmpty() && !failed && policies != null) {
+            SmartRules(client, policies, bottom, tabs)
+            return@PageBody
         }
-        val matches = overrides.rows
-        items(matches.keys.toList(), key = { it }) { name ->
-            Panel(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                SettingRow(name, tr(R.string.mobile_address), open = { edit = name }) {
-                    ValueTag(targetLabel(matches[name]), arrow = R.drawable.ic_arrow_right_01)
+        Column(Modifier.fillMaxWidth(), content = tabs)
+        Spacer(Modifier.height(12.dp))
+        if (state.id.isEmpty()) {
+            if (scope == null) NoProfile(bottom, go)
+            else ApplicationRules(client, bottom, scope)
+            return@PageBody
+        }
+        if (failed) {
+            LiteTool({ retry++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_retry)) }
+            return@PageBody
+        }
+        if (policies == null) {
+            EmptyHint(tr(R.string.mobile_loading), Modifier.fillMaxSize().padding(bottom = bottom))
+            return@PageBody
+        }
+        if (scope != null) {
+            val apps = rememberOverrides(client, true, "", 1)
+            if (apps == null) EmptyHint(tr(R.string.mobile_loading), Modifier.fillMaxSize().padding(bottom = bottom))
+            else ApplicationRules(client, bottom, scope, apps, policies.targets)
+            return@PageBody
+        }
+        var query by remember { mutableStateOf("") }
+        var pages by remember(query) { mutableIntStateOf(1) }
+        val overrides = rememberOverrides(client, false, query.trim(), pages)
+        Feed(bottom, floatingBar = {
+            LiteField(query, tr(R.string.search), search = true, onCanvas = true) { query = it }
+        }) {
+            if (overrides == null || overrides.rows.isEmpty()) {
+                item {
+                    EmptyHint(tr(when {
+                        overrides == null -> R.string.mobile_loading
+                        query.isBlank() -> R.string.mobile_no_rules
+                        else -> R.string.mobile_none
+                    }), Modifier.fillParentMaxHeight())
+                }
+                return@Feed
+            }
+            val matches = overrides.rows
+            items(matches.keys.toList(), key = { it }) { name ->
+                Panel(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                    SettingRow(name, tr(R.string.mobile_address), open = { edit = name }) {
+                        ValueTag(targetLabel(matches[name]), arrow = R.drawable.ic_arrow_right_01)
+                    }
                 }
             }
+            if (overrides.count > matches.size) item {
+                LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+            }
         }
-        if (overrides.count > matches.size) item {
-            LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+        if (overrides != null) edit?.let { name ->
+            RouteEditor(client, name, false, policies.targets, overrides.rows[name], state.id, overrides.version) { edit = null }
         }
-    }
-    if (overrides != null) edit?.let { name ->
-        RouteEditor(client, name, false, policies.targets, overrides.rows[name], state.id, overrides.version) { edit = null }
     }
 }
 

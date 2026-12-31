@@ -32,9 +32,9 @@ internal fun HomeHeader() {
         PageHeader(Page.Home)
         return
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.pageHeaderInsets().fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
+        BrandMark()
         Text("Clash Lite", Modifier.semantics { heading() }, fontSize = 16.5.sp,
             fontWeight = FontWeight.SemiBold, letterSpacing = (-.3).sp)
     }
@@ -106,7 +106,7 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
     } else null
     val available = client.ready && (state.connected || state.canRequestVpn)
     BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {
-        val width = minOf(maxWidth, 436.dp)
+        val width = maxWidth
         val stage = homeStageHeight(maxHeight)
         Box(Modifier.width(width).fillMaxHeight()) {
             BoxWithConstraints(Modifier.fillMaxWidth().height(stage), contentAlignment = Alignment.Center) {
@@ -218,10 +218,10 @@ internal fun nodeDetails(protocol: String, udp: Boolean, group: String = ""): St
 @Composable
 private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
     val direct = state.mode == "direct"
-    val live = state.nodeActionBlock(true) == null
+    val ready = state.nodeActionBlock(true) == null
     val label = when {
-        !live -> tr(R.string.mobile_browse_nodes)
-        direct -> tr(R.string.direct)
+        !ready -> tr(R.string.mobile_browse_nodes)
+        direct && state.phase == "running" -> tr(R.string.direct)
         state.node.isNotBlank() -> flaggedNodeLabel(state.node, state.region)
         else -> tr(R.string.mobile_select_exit)
     }
@@ -233,14 +233,14 @@ private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
             role = Role.Button, onClick = click).height(NodeStripHeight)
         .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally)) {
-        RegionBadge(if (!live || direct) "" else state.region)
+        RegionBadge(if (!ready || direct) "" else state.region)
         Text(label, Modifier.weight(1f, fill = false), color = ink,
             fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (live && !direct && state.node.isNotEmpty()) {
+        if (ready && !direct && state.node.isNotEmpty()) {
             if (state.testingNode == state.node) {
                 CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
-            } else DelayLabel(state.nodeDelay)
+            } else if (state.nodeDelay >= 0 || state.phase == "running") DelayLabel(state.nodeDelay)
         }
         Glyph(if (expanded) R.drawable.ic_arrow_down_01 else R.drawable.ic_arrow_up_01,
             size = 16.dp)

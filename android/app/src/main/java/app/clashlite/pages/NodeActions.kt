@@ -221,7 +221,8 @@ internal fun NodeActions(
                 SheetAction(R.drawable.ic_tick_02, tr(R.string.node_choose)) { close(); select() }
                 SettingDivider()
             }
-            if (!client.state.testing) {
+            if (!client.state.testing && !client.state.bandwidth && !client.state.busy &&
+                (client.state.phase == "running" || node.endpoint)) {
                 SheetAction(R.drawable.ic_flash, tr(R.string.ping)) {
                     close()
                     client.send("delay_node", "id" to profileId, "node" to node.name)

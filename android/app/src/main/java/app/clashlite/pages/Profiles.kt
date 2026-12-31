@@ -130,34 +130,36 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         }
     }
     val canUpdate = batch.ids.isNotEmpty() && batch.ids.all { id -> rows.any { it.id == id && it.remote } }
-    Feed(bottom, floatingBar = {
-        BatchBar(client, batch, canUpdate, busy)
-        if (!batch.choosing && !batch.updating) Row(Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LiteAction({ draft("") }, Modifier.weight(1f), !busy, icon = R.drawable.ic_link_01) {
-                Text(tr(R.string.remote), maxLines = 1)
+    PageBody {
+        Feed(bottom, floatingBar = {
+            BatchBar(client, batch, canUpdate, busy)
+            if (!batch.choosing && !batch.updating) Row(Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LiteAction({ draft("") }, Modifier.weight(1f), !busy, icon = R.drawable.ic_link_01) {
+                    Text(tr(R.string.remote), maxLines = 1)
+                }
+                LiteAction(pickLocal, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_folder_open) {
+                    Text(tr(R.string.local_yaml), maxLines = 1)
+                }
+                IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
             }
-            LiteAction(pickLocal, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_folder_open) {
-                Text(tr(R.string.local_yaml), maxLines = 1)
+        }) {
+            if (rows.isEmpty()) {
+                item("empty") {
+                    EmptyHint(tr(if (busy || state.count > 0) R.string.mobile_loading else R.string.mobile_no_profile),
+                        Modifier.fillParentMaxHeight())
+                }
+                return@Feed
             }
-            IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
-        }
-    }) {
-        if (rows.isEmpty()) {
-            item("empty") {
-                EmptyHint(tr(if (busy || state.count > 0) R.string.mobile_loading else R.string.mobile_no_profile),
-                    Modifier.fillParentMaxHeight())
+            items(rows, key = ProfileRow::id) { row ->
+                ProfileCard(row, busy, batch, {
+                    if (batch.choosing) batch.toggle(row.id)
+                    else if (!busy && !row.active) client.send("select_profile", "id" to row.id)
+                }, { editing = row })
             }
-            return@Feed
-        }
-        items(rows, key = ProfileRow::id) { row ->
-            ProfileCard(row, busy, batch, {
-                if (batch.choosing) batch.toggle(row.id)
-                else if (!busy && !row.active) client.send("select_profile", "id" to row.id)
-            }, { editing = row })
-        }
-        if (state.count > rows.size) item("more") {
-            LiteTool({ requested++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+            if (state.count > rows.size) item("more") {
+                LiteTool({ requested++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+            }
         }
     }
     removed?.takeIf { it.matches(state.removalTicket) }?.let { item ->

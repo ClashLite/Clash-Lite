@@ -761,8 +761,8 @@ fn cross_check(pre: &State, action: Action, post: &State, delivery: Delivery) {
                     assert_eq!(snap.nodes["N"].delay, Some(10 + u64::from(nonce)));
                     Delivery::Progress(nonce)
                 }
-                Some(DelayPoll::Done(Ok(()))) => panic!("fixture only queues Err done"),
-                Some(DelayPoll::Done(Err(message))) => {
+                Some(DelayPoll::Done(Ok(()), _)) => panic!("fixture only queues Err done"),
+                Some(DelayPoll::Done(Err(message), _)) => {
                     match message.strip_prefix("delay-").and_then(|r| r.parse().ok()) {
                         Some(nonce) => Delivery::Value(nonce),
                         // Worker-exit interruption text comes from the locale.

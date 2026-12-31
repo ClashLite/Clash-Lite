@@ -36,6 +36,23 @@ class OverviewTest {
         assertTrue(ready.canResumeGrant("1"))
     }
 
+    @Test fun nodeActionsOnlyResampleUntilTheCurrentCommandIsVisible() {
+        val before = Overview(phase = "idle", id = "7", revision = 4, results = 3)
+        for (op in listOf("delay", "delay_node", "select", "unpin")) {
+            assertTrue(before.waitingForNodeResult(op, before))
+            assertFalse(before.copy(id = "8").waitingForNodeResult(op, before))
+            assertFalse(before.copy(phase = "running").waitingForNodeResult(op, before))
+            assertFalse(before.copy(revision = 5).waitingForNodeResult(op, before))
+            assertFalse(before.copy(results = 4).waitingForNodeResult(op, before))
+        }
+        val active = before.copy(testing = true)
+        assertFalse(active.waitingForNodeResult("delay", before))
+        assertTrue(active.waitingForNodeResult("cancel_delay", active))
+        assertFalse(before.waitingForNodeResult("cancel_delay", active))
+        assertFalse(before.copy(saveFailed = true).waitingForNodeResult("select", before))
+        assertFalse(before.waitingForNodeResult("import", before))
+    }
+
     @Test fun idleSamplingSlowsDownAfterTheFirstSnapshot() {
         assertEquals(200L, Overview().sampleInterval)
         assertEquals(300L, Overview(phase = "running", testing = true).sampleInterval)

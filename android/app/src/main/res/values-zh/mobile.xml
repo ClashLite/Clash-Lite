@@ -232,7 +232,8 @@
     <string name="mobile_licenses">第三方许可</string>
     <string name="mobile_license_source">查看声明</string>
     <string name="mobile_license_failed">无法读取许可文本</string>
-    <string name="mobile_nodes_need_vpn">连接 VPN 后可切换节点</string>
+    <string name="mobile_preselection">预选节点</string>
+    <string name="mobile_node_preselected">已预选节点，下次连接时生效</string>
     <string name="mobile_browse_nodes">查看节点</string>
     <string name="mobile_preview_empty">暂无本地节点，连接 VPN 后查看节点源</string>
     <string name="mobile_auto_group">本组由内核自动调度，无法手动切换</string>

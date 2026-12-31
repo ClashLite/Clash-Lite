@@ -7,7 +7,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -24,9 +23,9 @@ internal fun SoftwareInfo(client: ServiceClient) {
     val state = client.state
     var licenses by remember { mutableStateOf(false) }
     Panel(contentPadding = SettingInsets) {
-        Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(vertical = 3.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(vertical = if (LocalPageFrame.current.rail) 10.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(48.dp))
+            BrandMark(about = true)
             Column(Modifier.weight(1f)) {
                 Text("ClashLite", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 val label = if (officialBuild) R.string.mobile_release_version else R.string.mobile_app_version

@@ -84,12 +84,17 @@ internal fun NoticeTimeout(notices: MutableState<Notice?>) {
     }
 }
 
+// 页头和浮层共享水平定位。空间不足时先保护安全区和两侧的操作按钮。
+internal fun centeredStart(center: Int, size: Int, left: Int, right: Int): Int =
+    if (right - left < size) left + (right - left - size) / 2
+    else (center - size / 2).coerceIn(left, right - size)
+
 // 弹窗坐标相对当前窗口。普通提示贴近安全区顶部，含动作的胶囊避开键盘和悬浮导航栏。
 internal fun noticePosition(safe: IntRect, parent: IntOffset, popup: IntSize, gap: Int,
-    fromBottom: Boolean = false): IntOffset {
+    fromBottom: Boolean = false, windowCenter: Int = safe.center.x): IntOffset {
     val available = (safe.height - popup.height).coerceAtLeast(0)
     val inset = gap.coerceIn(0, available)
-    return IntOffset(safe.left + (safe.width - popup.width) / 2 - parent.x,
+    return IntOffset(centeredStart(windowCenter, popup.width, safe.left, safe.right) - parent.x,
         safe.top + (if (fromBottom) available - inset else inset) - parent.y)
 }
 
@@ -107,13 +112,14 @@ private class NoticePosition(
         val ime = if (fromBottom) ViewCompat.getRootWindowInsets(parent)
             ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0 else 0
         activityRoot.getLocationOnScreen(xy)
+        val windowCenter = xy[0] + activityRoot.width / 2
         val safe = IntRect(
             xy[0] + (bars?.left ?: 0), xy[1] + (bars?.top ?: 0),
             xy[0] + activityRoot.width - (bars?.right ?: 0),
             xy[1] + activityRoot.height - maxOf(ime, bars?.bottom ?: 0)
         )
         parent.getLocationOnScreen(xy)
-        return noticePosition(safe, IntOffset(xy[0], xy[1]), popupContentSize, gap, fromBottom)
+        return noticePosition(safe, IntOffset(xy[0], xy[1]), popupContentSize, gap, fromBottom, windowCenter)
     }
 }
 

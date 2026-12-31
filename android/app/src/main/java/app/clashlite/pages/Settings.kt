@@ -83,50 +83,52 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
         if (client.ready && needsPolicy) policy.value = client.request("vpn", "summary" to true)
     }
     LaunchedEffect(tab, searching, text) { list.scrollToItem(0) }
-    Feed(bottom, state = list, spacing = 12.dp, floatingBar = {
-        Spacer(Modifier.height(6.dp))
-        if (searching) LiteField(query, tr(R.string.pref_search), search = true, onCanvas = true) { query = it.take(80) }
-        else AdaptiveTabs(titles.map { tr(it) }, tab) { tab = it }
-    }) {
-        if (matched.isEmpty()) item("empty") { EmptyHint(tr(R.string.no_results), Modifier.fillParentMaxHeight(.7f)) }
-        items(matched, key = { it.name }) { section ->
-            when (section) {
-                Section.Appearance -> appearance()
-                Section.Startup -> StartupControls(client, policy)
-                Section.System -> SystemControls(client)
-                Section.Reports -> Reports(client, report, archive, migration)
-                Section.Network -> SectionPanel(R.drawable.ic_shield, tr(R.string.pref_network)) {
-                    val editable = client.ready && state.networkEditable
-                    Toggle(tr(R.string.mobile_ip6), state.ipv6, enabled = editable) {
-                        client.send("ipv6", "enabled" to it)
+    PageBody {
+        Feed(bottom, state = list, spacing = 12.dp, floatingBar = {
+            Spacer(Modifier.height(6.dp))
+            if (searching) LiteField(query, tr(R.string.pref_search), search = true, onCanvas = true) { query = it.take(80) }
+            else AdaptiveTabs(titles.map { tr(it) }, tab) { tab = it }
+        }) {
+            if (matched.isEmpty()) item("empty") { EmptyHint(tr(R.string.no_results), Modifier.fillParentMaxHeight(.7f)) }
+            items(matched, key = { it.name }) { section ->
+                when (section) {
+                    Section.Appearance -> appearance()
+                    Section.Startup -> StartupControls(client, policy)
+                    Section.System -> SystemControls(client)
+                    Section.Reports -> Reports(client, report, archive, migration)
+                    Section.Network -> SectionPanel(R.drawable.ic_shield, tr(R.string.pref_network)) {
+                        val editable = client.ready && state.networkEditable
+                        Toggle(tr(R.string.mobile_ip6), state.ipv6, enabled = editable) {
+                            client.send("ipv6", "enabled" to it)
+                        }
+                        SettingDivider()
+                        Toggle(tr(R.string.net_sniffer), state.sniffer, tr(R.string.net_sniffer_hint), enabled = editable) {
+                            client.send("sniffer", "enabled" to it)
+                        }
+                        SettingDivider()
+                        SettingRow(tr(R.string.match_dns), open = { dns = true }) {
+                            val mode = DnsMode.of(state.customDns, state.secureDns)
+                            ValueTag(tr(mode.label), if (mode == DnsMode.Follow) TagTone.Muted else TagTone.Accent,
+                                R.drawable.ic_arrow_right_01)
+                        }
+                        SettingDivider()
+                        PortControl(client)
+                        SettingDivider()
+                        Toggle(tr(R.string.net_port_fallback), state.portFallback, tr(R.string.net_port_fallback_hint),
+                            enabled = editable && !state.portLocked) {
+                            client.send("port_fallback", "enabled" to it)
+                        }
+                        SettingDivider()
+                        MtuControl(client, policy)
+                        SettingDivider()
+                        SettingAction(tr(R.string.dns_tun), tr(R.string.dns_inspect), enabled = client.ready) {
+                            tunnel = true
+                        }
                     }
-                    SettingDivider()
-                    Toggle(tr(R.string.net_sniffer), state.sniffer, tr(R.string.net_sniffer_hint), enabled = editable) {
-                        client.send("sniffer", "enabled" to it)
-                    }
-                    SettingDivider()
-                    SettingRow(tr(R.string.match_dns), open = { dns = true }) {
-                        val mode = DnsMode.of(state.customDns, state.secureDns)
-                        ValueTag(tr(mode.label), if (mode == DnsMode.Follow) TagTone.Muted else TagTone.Accent,
-                            R.drawable.ic_arrow_right_01)
-                    }
-                    SettingDivider()
-                    PortControl(client)
-                    SettingDivider()
-                    Toggle(tr(R.string.net_port_fallback), state.portFallback, tr(R.string.net_port_fallback_hint),
-                        enabled = editable && !state.portLocked) {
-                        client.send("port_fallback", "enabled" to it)
-                    }
-                    SettingDivider()
-                    MtuControl(client, policy)
-                    SettingDivider()
-                    SettingAction(tr(R.string.dns_tun), tr(R.string.dns_inspect), enabled = client.ready) {
-                        tunnel = true
-                    }
+                    Section.Engine -> EngineControls(client)
+                    Section.Software -> SoftwareInfo(client)
+                    Section.Links -> ProjectLinks(client)
                 }
-                Section.Engine -> EngineControls(client)
-                Section.Software -> SoftwareInfo(client)
-                Section.Links -> ProjectLinks(client)
             }
         }
     }
