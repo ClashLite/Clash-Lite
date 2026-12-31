@@ -656,10 +656,21 @@ fn shell_sidebar_and_home_status_states() {
         "sidebar collapse to settle",
         std::time::Duration::from_secs(2),
         |a| {
-            a.layout("id:sidebar-status-card")
-                .ok()
-                .flatten()
-                .is_some_and(|n| n.bounds.size.width.0 <= 44.)
+            let Some(card) = a.layout("id:sidebar-status-card").ok().flatten() else {
+                return false;
+            };
+            let Some(down) = a.layout("id:sidebar-download").ok().flatten() else {
+                return false;
+            };
+            let Some(up) = a.layout("id:sidebar-upload").ok().flatten() else {
+                return false;
+            };
+            let down_cx = down.bounds.origin.x.0 + down.bounds.size.width.0 / 2.;
+            let up_cx = up.bounds.origin.x.0 + up.bounds.size.width.0 / 2.;
+            card.bounds.size.width.0 <= 44.
+                && down.bounds.origin.y.0 + down.bounds.size.height.0 <= up.bounds.origin.y.0
+                && (down_cx - 33.).abs() <= 1.
+                && (up_cx - 33.).abs() <= 1.
         },
     )
     .unwrap();
@@ -675,8 +686,14 @@ fn shell_sidebar_and_home_status_states() {
     assert!(down_compact.origin.y.0 + down_compact.size.height.0 <= up_compact.origin.y.0);
     let down_cx = down_compact.origin.x.0 + down_compact.size.width.0 / 2.;
     let up_cx = up_compact.origin.x.0 + up_compact.size.width.0 / 2.;
-    assert!((down_cx - 33.).abs() <= 1.);
-    assert!((up_cx - 33.).abs() <= 1.);
+    assert!(
+        (down_cx - 33.).abs() <= 1.,
+        "expected sidebar download center near 33, got {down_cx}"
+    );
+    assert!(
+        (up_cx - 33.).abs() <= 1.,
+        "expected sidebar upload center near 33, got {up_cx}"
+    );
 
     app.press(t().nav.expand).unwrap();
     app.wait_for(t().nav.collapse).unwrap();
