@@ -127,6 +127,11 @@ fn command(exe: &Path, dir: &Path) -> Command {
     if std::env::var_os("MallocMaxMagazines").is_none() {
         cmd.env("MallocMaxMagazines", "2");
     }
+    #[cfg(target_os = "macos")]
+    crate::mac_lite::remove_injected_agent_malloc(
+        &mut cmd,
+        std::env::var_os(crate::mac_lite::AGENT_MALLOC_MARKER).as_deref(),
+    );
     cmd
 }
 
