@@ -579,31 +579,37 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
 
     // Header row: page title + card-editor toggle (NSH has no start/stop here).
-    ui.container(Style::row().w(Sizing::FILL).items_center().gap(8.0))
-        .children(|ui| {
-            c::page_title(ui, pal, strings.pages.home);
-            ui.spacer();
-            let editor_open = with_home(|state| state.editor_open);
-            if c::ghost_icon_action(
-                ui,
-                pal,
-                &mut app.assets,
-                "sliders-horizontal",
-                include_str!("../../../assets/ui/sliders-horizontal.svg"),
-                strings.shell.edit_cards,
-                true,
-            ) {
-                with_home(|state| {
-                    state.editor_open = !state.editor_open;
-                    state.dashboard_draft = if state.editor_open {
-                        Some(s.prefs.dashboard)
-                    } else {
-                        None
-                    };
-                });
-                let _ = editor_open;
-            }
-        });
+    ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .h(c::PAGE_HEADER_H)
+            .items_center()
+            .gap(8.0),
+    )
+    .children(|ui| {
+        c::page_title(ui, pal, strings.pages.home);
+        ui.spacer();
+        let editor_open = with_home(|state| state.editor_open);
+        if c::ghost_icon_action(
+            ui,
+            pal,
+            &mut app.assets,
+            "sliders-horizontal",
+            include_str!("../../../assets/ui/sliders-horizontal.svg"),
+            strings.shell.edit_cards,
+            true,
+        ) {
+            with_home(|state| {
+                state.editor_open = !state.editor_open;
+                state.dashboard_draft = if state.editor_open {
+                    Some(s.prefs.dashboard)
+                } else {
+                    None
+                };
+            });
+            let _ = editor_open;
+        }
+    });
 
     if with_home(|state| state.editor_open) {
         card_editor(ui, app, pal, dashboard);

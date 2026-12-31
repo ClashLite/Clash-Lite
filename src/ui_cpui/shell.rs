@@ -9,7 +9,9 @@ use crate::ui_cpui::theme::{Palette, weight_bold, weight_medium, weight_semibold
 use crate::ui_cpui::{CpuiApp, pages, toast};
 use crate::ui_shared::{ids, tokens};
 use clashlite::preferences::Page;
-use cpui::{Bitmap, Color, FontWeight, Key, Rect, Sizing, Style, Ui};
+use cpui::{
+    Bitmap, Color, FillRule, FontWeight, Key, LineCap, Path, Rect, Sizing, StrokeStyle, Style, Ui,
+};
 use std::sync::LazyLock;
 
 const GLYPH_HOME: &str = include_str!("../../assets/ui/home.svg");
@@ -23,6 +25,12 @@ const GLYPH_SETTINGS: &str = include_str!("../../assets/ui/settings.svg");
 const GLYPH_TOGGLE: &str = include_str!("../../assets/ui/panel-left.svg");
 const GLYPH_CHEVRON_DOWN: &str = include_str!("../../assets/ui/chevron-down.svg");
 const GLYPH_ARROW_UP: &str = include_str!("../../assets/ui/arrow-up.svg");
+#[cfg(not(target_os = "macos"))]
+const GLYPH_WIN_MIN: &str = include_str!("../../assets/ui/window-minimize.svg");
+#[cfg(not(target_os = "macos"))]
+const GLYPH_WIN_MAX: &str = include_str!("../../assets/ui/window-maximize.svg");
+#[cfg(not(target_os = "macos"))]
+const GLYPH_WIN_CLOSE: &str = include_str!("../../assets/ui/window-close.svg");
 
 fn app_icon_bitmap() -> &'static Bitmap {
     static ICON: LazyLock<Bitmap> = LazyLock::new(|| {
@@ -56,16 +64,24 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             } else {
                 24.0
             };
-            ui.container(
-                Style::row()
-                    .w(Sizing::FILL)
-                    .h(tokens::TITLE_BAR_HEIGHT)
-                    .pl(toggle_pl)
-                    .pr(insets.right + 12.0)
-                    .items_center()
-                    .bg(pal.rail),
-            )
-            .children(|ui| {
+            let bar_style = Style::row()
+                .w(Sizing::FILL)
+                .h(tokens::TITLE_BAR_HEIGHT)
+                .pl(toggle_pl)
+                .pr(if cfg!(target_os = "macos") {
+                    insets.right + 12.0
+                } else {
+                    4.0
+                })
+                .items_center()
+                .bg(pal.rail);
+            let bar = ui.container(bar_style);
+            let bar = if cfg!(target_os = "windows") {
+                bar.drag_window()
+            } else {
+                bar
+            };
+            bar.children(|ui| {
                 if let Some(bitmap) =
                     app.assets
                         .bitmap("panel-left", GLYPH_TOGGLE, 32, Some(pal.muted))
@@ -92,6 +108,11 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                             app.sidebar_collapsed = !app.sidebar_collapsed;
                         }
                     });
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    ui.spacer();
+                    window_buttons(ui, app, pal);
                 }
             });
 
@@ -416,22 +437,140 @@ fn compact_rate_parts(value: u64) -> (String, &'static str) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn window_buttons(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
+    let t = clashlite::i18n::t();
+    let maxed = ui.window_maximized();
+    let items: [(&str, &str, &str, bool); 3] = [
+        ("win-min", GLYPH_WIN_MIN, t.common.minimize, false),
+        (
+            "win-max",
+            GLYPH_WIN_MAX,
+            if maxed {
+                t.common.restore
+            } else {
+                t.common.maximize
+            },
+            false,
+        ),
+        ("win-close", GLYPH_WIN_CLOSE, t.common.close, true),
+    ];
+    for (key, svg, label, danger) in items {
+        let hover_bg = if danger {
+            Color::hex(0xe81123)
+        } else {
+            pal.rail_hover
+        };
+        let icon = app.assets.bitmap(key, svg, 24, Some(pal.muted));
+        let mut clicked = false;
+        crate::ui_cpui::components::hover_look(
+            ui.container(
+                Style::row()
+                    .w(40.0)
+                    .h(tokens::TITLE_BAR_HEIGHT)
+                    .items_center()
+                    .justify_center(),
+            ),
+            hover_bg,
+            Some(tokens::PRESSED_OPACITY),
+        )
+        .children(|ui| {
+            if let Some(bitmap) = &icon {
+                ui.image(bitmap).size(12.0, 12.0).alt(label.to_owned());
+            }
+            clicked = crate::ui_cpui::components::overlay_click(ui, label, true);
+        });
+        if clicked {
+            match key {
+                "win-min" => ui.minimize_window(),
+                "win-max" => ui.set_window_maximized(!maxed),
+                _ => ui.close_window(),
+            }
+        }
+    }
+}
+
+fn draw_rate_sparkline(
+    ui: &mut Ui<'_>,
+    samples: Option<&std::collections::VecDeque<(u64, u64)>>,
+    down: bool,
+    color: Color,
+    live: bool,
+) {
+    const W: f32 = 54.0;
+    const H: f32 = 18.0;
+    const MAX_SAMPLES: usize = 18;
+    const FLOOR_BPS: f64 = 4096.0;
+    let base_y = H - 1.5;
+    let mut vals: Vec<f64> = if live && let Some(samples) = samples {
+        samples
+            .iter()
+            .rev()
+            .take(MAX_SAMPLES)
+            .map(|&(d, u)| if down { d } else { u } as f64)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    vals.reverse();
+    let all_zero = vals.len() < 2 || vals.iter().all(|&v| v <= 0.0);
+    let pts: Vec<(f32, f32)> = if all_zero {
+        Vec::new()
+    } else {
+        let peak = vals.iter().copied().fold(FLOOR_BPS, f64::max);
+        let top_y = 2.0;
+        let span_y = base_y - top_y;
+        let span_x = W - 1.5;
+        let denom = (vals.len() - 1) as f32;
+        vals.into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let x = 0.75 + span_x * (i as f32 / denom);
+                let norm = (v / peak).clamp(0.0, 1.0) as f32;
+                let y = base_y - norm * span_y;
+                (x, y)
+            })
+            .collect()
+    };
+    ui.canvas(W, H).paint(move |p| {
+        if pts.is_empty() {
+            let line_color = if live { color } else { color.alpha(0.35) };
+            p.line((0.75, base_y), (W - 0.75, base_y), 1.5, line_color);
+            return;
+        }
+        let mut stroke = Path::new();
+        let mut fill = Path::new();
+        stroke.move_to(pts[0].0, pts[0].1);
+        fill.move_to(pts[0].0, H);
+        fill.line_to(pts[0].0, pts[0].1);
+        for &(x, y) in &pts[1..] {
+            stroke.line_to(x, y);
+            fill.line_to(x, y);
+        }
+        if let Some(&(x, _)) = pts.last() {
+            fill.line_to(x, H);
+        }
+        fill.close();
+        p.fill_path(&fill, FillRule::NonZero, color.alpha(0.14));
+        p.stroke_path(&stroke, StrokeStyle::new(1.5).cap(LineCap::Round), color);
+    });
+}
+
 fn status_block(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bool) {
     let status = &app.status;
     let strings = clashlite::i18n::t();
     let dot = status_dot_color(status, pal);
+    let live = status.phase == clashlite::service::Phase::Running;
+    let (down, up) = if live {
+        status.rate.map_or((0, 0), |r| (r.down, r.up))
+    } else {
+        (0, 0)
+    };
     if collapsed {
         ui.container(Style::column().w(Sizing::FILL).gap(6.0).items_center())
             .children(|ui| {
                 crate::ui_cpui::components::status_dot(ui, dot, 8.0);
-                // NSH compact lanes: chevron over the number, unit below,
-                // one centered column per direction (down lane first).
-                let live = status.phase == clashlite::service::Phase::Running;
-                let (down, up) = if live {
-                    status.rate.map_or((0, 0), |r| (r.down, r.up))
-                } else {
-                    (0, 0)
-                };
+                // Always show compact rate lanes; zero when idle.
                 for (value, key, svg, color) in [
                     (down, "chevron-down", GLYPH_CHEVRON_DOWN, pal.accent),
                     (up, "arrow-up", GLYPH_ARROW_UP, pal.mint),
@@ -446,7 +585,7 @@ fn status_block(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bo
                             .text_size(13.0)
                             .font_weight(weight_semibold())
                             .tabular_nums(true)
-                            .text_color(pal.ink);
+                            .text_color(if live { pal.ink } else { pal.muted });
                         ui.text(unit.to_owned())
                             .text_size(10.0)
                             .text_color(pal.muted);
@@ -455,7 +594,13 @@ fn status_block(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bo
             });
         return;
     }
-    ui.container(Style::column().w(Sizing::FILL).min_h(128.0).gap(4.0))
+    let traffic = if live {
+        Some(clashlite::session::home_traffic())
+    } else {
+        None
+    };
+    let samples = traffic.as_ref().map(|t| t.samples.as_ref());
+    ui.container(Style::column().w(Sizing::FILL).gap(4.0))
         .children(|ui| {
             // Header: hairline, halo dot + phase label, hairline.
             ui.row()
@@ -512,22 +657,13 @@ fn status_block(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bo
                             .text_color(if on { pal.mint } else { pal.muted });
                     });
             }
-            // Live rates: two centered lanes (NSH `sidebar_status` expanded
-            // geometry — lanes at the sidebar quarters). Each lane stacks
-            // chevron + bold number on top and the unit caption centered
-            // below; never crammed onto one line.
-            let live = status.phase == clashlite::service::Phase::Running && status.rate.is_some();
-            let (down, up) = status.rate.map_or((0, 0), |r| (r.down, r.up));
+            // Live rates: always visible with 0 B/s + flat baseline when idle/zero.
             ui.row().w(Sizing::FILL).gap(0.0).children(|ui| {
-                for (value, key, svg, color) in [
-                    (down, "chevron-down", GLYPH_CHEVRON_DOWN, pal.accent),
-                    (up, "arrow-up", GLYPH_ARROW_UP, pal.mint),
+                for (value, is_down, key, svg, color) in [
+                    (down, true, "chevron-down", GLYPH_CHEVRON_DOWN, pal.accent),
+                    (up, false, "arrow-up", GLYPH_ARROW_UP, pal.mint),
                 ] {
-                    let (num, unit) = if live {
-                        compact_rate_parts(value)
-                    } else {
-                        ("—".to_owned(), "")
-                    };
+                    let (num, unit) = compact_rate_parts(value);
                     let chevron = app.assets.bitmap(key, svg, 32, Some(color));
                     ui.column().fill().gap(1.0).items_center().children(|ui| {
                         ui.row().gap(3.0).items_center().children(|ui| {
@@ -543,6 +679,7 @@ fn status_block(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, collapsed: bo
                         ui.text(unit.to_owned())
                             .text_size(10.0)
                             .text_color(pal.muted);
+                        draw_rate_sparkline(ui, samples, is_down, color, live);
                     });
                 }
             });

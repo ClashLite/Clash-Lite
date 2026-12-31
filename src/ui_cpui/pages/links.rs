@@ -440,6 +440,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     // Header: page title + count subtitle (left), pause / close-all (right).
     ui.row()
         .w(Sizing::FILL)
+        .h(c::PAGE_HEADER_H)
         .gap(8.0)
         .items_center()
         .children(|ui| {

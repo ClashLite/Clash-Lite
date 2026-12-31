@@ -450,6 +450,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     // with the sliders icon, control fill, 1px edge border, muted label.
     ui.row()
         .w(Sizing::FILL)
+        .h(c::PAGE_HEADER_H)
         .gap(8.0)
         .items_center()
         .children(|ui| {

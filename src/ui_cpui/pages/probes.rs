@@ -547,11 +547,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             // Header: sites title + scope, inverse run-all button (right).
             ui.row()
                 .w(Sizing::FILL)
+                .h(c::PAGE_HEADER_H)
                 .gap(12.0)
                 .items_center()
-                .pt(12.0)
-                .pb(8.0)
-                .min_h(52.0)
                 .children(|ui| {
                     c::page_title(ui, pal, p.sites);
                     ui.container(Style::column().w(1.0).h(14.0).bg(pal.edge))

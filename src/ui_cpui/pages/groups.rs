@@ -554,7 +554,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let mode = if running { s.mode } else { snapshot.mode };
 
     if s.yaml.is_empty() {
-        c::page_title(ui, pal, strings.groups.title);
+        ui.row()
+            .w(Sizing::FILL)
+            .h(c::PAGE_HEADER_H)
+            .items_center()
+            .children(|ui| {
+                c::page_title(ui, pal, strings.groups.title);
+            });
         no_subscription(ui, app, pal);
         return;
     }
@@ -574,6 +580,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     };
     ui.row()
         .w(Sizing::FILL)
+        .h(c::PAGE_HEADER_H)
         .gap(8.0)
         .items_center()
         .children(|ui| {

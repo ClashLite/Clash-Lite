@@ -105,6 +105,9 @@ impl IconCache {
 // role pins size *and* weight, so headings never fall back to the thin
 // uniform Regular the framework defaults to.
 
+/// Shared page header row height so switching tabs never shifts the title.
+pub const PAGE_HEADER_H: f32 = 36.0;
+
 /// Page title: `TEXT_PAGE` (20) SemiBold in ink (NSH page headers).
 pub fn page_title(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
     ui.text(text.to_owned())
@@ -805,10 +808,15 @@ pub fn dropdown_w(
     options: &[(usize, String)],
     width: f32,
 ) -> bool {
-    ui.select(value, options)
+    let r = ui
+        .select(value, options)
         .w(width)
         .aria_label(aria_label.to_owned())
-        .changed()
+        .response();
+    if r.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    r.changed()
 }
 
 /// NSH-exact toggle switch (`toggle_track` in `src/ui/components.rs`):

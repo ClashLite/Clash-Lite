@@ -122,7 +122,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         strings.custom.sets_title,
         strings.smart.title,
     ];
-    c::page_title(ui, pal, strings.pages.rules);
+    ui.row()
+        .w(Sizing::FILL)
+        .h(c::PAGE_HEADER_H)
+        .items_center()
+        .children(|ui| {
+            c::page_title(ui, pal, strings.pages.rules);
+        });
     let mut tab = with_state(|s| s.tab);
     if c::segmented_bar(ui, pal, r.title, &mut tab, &tabs) {
         with_state(|s| s.tab = tab);

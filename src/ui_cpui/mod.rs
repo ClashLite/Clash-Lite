@@ -211,7 +211,7 @@ impl CpuiApp {
     }
 }
 
-fn apply_language(lang: clashlite::i18n::Language) {
+fn system_locales() -> Vec<String> {
     let mut system = Vec::new();
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(key) {
@@ -221,6 +221,36 @@ fn apply_language(lang: clashlite::i18n::Language) {
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    if system.is_empty() {
+        // Windows does not populate POSIX locale env vars; query the user UI locale directly.
+        unsafe extern "system" {
+            fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
+        }
+        let mut buf = [0u16; 85];
+        let written = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+        if written > 1 {
+            let tag = String::from_utf16_lossy(&buf[..(written as usize - 1)]);
+            if !tag.is_empty() {
+                system.push(tag);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if system.is_empty() {
+        let langs = objc2_foundation::NSLocale::preferredLanguages();
+        for lang in langs.iter() {
+            let tag = lang.to_string();
+            if !tag.is_empty() {
+                system.push(tag);
+            }
+        }
+    }
+    system
+}
+
+fn apply_language(lang: clashlite::i18n::Language) {
+    let system = system_locales();
     let _ = clashlite::i18n::apply(lang, system.iter().map(String::as_str));
 }
 
@@ -347,7 +377,8 @@ pub fn window_options(dark: Option<bool>, accent: Option<u32>, visible: bool) ->
             crate::ui_shared::tokens::MIN_WINDOW_WIDTH,
             crate::ui_shared::tokens::MIN_WINDOW_HEIGHT,
         )),
-        integrated_title_bar: true,
+        decorations: !cfg!(target_os = "windows"),
+        integrated_title_bar: cfg!(target_os = "macos"),
         appearance: theme::appearance(dark),
         themes: theme::build_themes(accent),
         fonts: theme::fonts(),

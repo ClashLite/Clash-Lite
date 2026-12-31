@@ -1566,65 +1566,75 @@ mod enhance {
         let stored_source = with_state(|s| s.enhance.selected_source.clone());
         let selected = resolve_source_id(app, &stored_source);
         // Header: title, Undo, more-tools, New.
-        ui.row().gap(8.0).items_center().children(|ui| {
-            ui.text(enh("enhance.v4.title").to_owned())
-                .text_size(17.0)
-                .font_weight(crate::ui_cpui::theme::weight_semibold())
-                .text_color(pal.ink);
-            ui.spacer();
-            if c::compact(ui, enh("enhance.v4.undo"), get_bool(snap, "can_undo")) {
-                send_feature("enhance", "undo", None, revision, json!({}));
-            }
-            if c::compact(ui, enh("enhance.v4.more_tools"), true) {
-                with_state(|s| {
-                    s.enhance.overlay = if s.enhance.overlay == "menu" {
-                        String::new()
-                    } else {
-                        "menu".into()
-                    };
-                });
-            }
-            if !items.is_empty() && c::action(ui, enh("enhance.v4.new_extension"), items.len() < 64)
-            {
-                with_state(|s| {
-                    s.enhance.overlay = "new".into();
-                    s.enhance.new_global = false;
-                });
-            }
-        });
-        // Source selector toolbar.
-        ui.row().gap(8.0).items_center().flex_wrap().children(|ui| {
-            hint(ui, pal, enh("enhance.v4.preview_source"));
-            if !sources.is_empty() {
-                let opts: Vec<(usize, String)> = sources
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, n, _))| (i, n.clone()))
-                    .collect();
-                let mut sel = sources
-                    .iter()
-                    .position(|(id, _, _)| id.to_string() == selected)
-                    .unwrap_or(0);
-                if c::dropdown_w(
-                    ui,
-                    pal,
-                    enh("enhance.v4.preview_source"),
-                    &mut sel,
-                    &opts,
-                    136.0,
-                ) {
-                    let id = sources[sel].0.to_string();
-                    with_state(|s| s.enhance.selected_source = id);
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .children(|ui| {
+                ui.text(enh("enhance.v4.title").to_owned())
+                    .text_size(17.0)
+                    .font_weight(crate::ui_cpui::theme::weight_semibold())
+                    .text_color(pal.ink);
+                ui.spacer();
+                if c::compact(ui, enh("enhance.v4.undo"), get_bool(snap, "can_undo")) {
+                    send_feature("enhance", "undo", None, revision, json!({}));
                 }
-            }
-            ui.spacer();
-            let count_text = if items.is_empty() {
-                format!("{} / 64", items.len())
-            } else {
-                format!("{} / 64  {}", items.len(), enh("enhance.v4.order_hint"))
-            };
-            c::muted_caption(ui, pal, &count_text);
-        });
+                if c::compact(ui, enh("enhance.v4.more_tools"), true) {
+                    with_state(|s| {
+                        s.enhance.overlay = if s.enhance.overlay == "menu" {
+                            String::new()
+                        } else {
+                            "menu".into()
+                        };
+                    });
+                }
+                if !items.is_empty()
+                    && c::action(ui, enh("enhance.v4.new_extension"), items.len() < 64)
+                {
+                    with_state(|s| {
+                        s.enhance.overlay = "new".into();
+                        s.enhance.new_global = false;
+                    });
+                }
+            });
+        // Source selector toolbar.
+        ui.row()
+            .w(Sizing::FILL)
+            .gap(8.0)
+            .items_center()
+            .flex_wrap()
+            .children(|ui| {
+                hint(ui, pal, enh("enhance.v4.preview_source"));
+                if !sources.is_empty() {
+                    let opts: Vec<(usize, String)> = sources
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, n, _))| (i, n.clone()))
+                        .collect();
+                    let mut sel = sources
+                        .iter()
+                        .position(|(id, _, _)| id.to_string() == selected)
+                        .unwrap_or(0);
+                    if c::dropdown_w(
+                        ui,
+                        pal,
+                        enh("enhance.v4.preview_source"),
+                        &mut sel,
+                        &opts,
+                        136.0,
+                    ) {
+                        let id = sources[sel].0.to_string();
+                        with_state(|s| s.enhance.selected_source = id);
+                    }
+                }
+                ui.spacer();
+                let count_text = if items.is_empty() {
+                    format!("{} / 64", items.len())
+                } else {
+                    format!("{} / 64  {}", items.len(), enh("enhance.v4.order_hint"))
+                };
+                c::muted_caption(ui, pal, &count_text);
+            });
         if sources.is_empty() {
             ui.row().gap(8.0).items_center().flex_wrap().children(|ui| {
                 ui.text(enh("enhance.v4.source_global_only").to_owned())
@@ -1650,17 +1660,26 @@ mod enhance {
                 .text_color(pal.warn);
         }
         if items.is_empty() {
-            // NSH 2x2 empty state.
+            // NSH 2x2 empty state: centered layers icon + heading + 2x2 full-card horizontal buttons.
             ui.container(
                 Style::column()
                     .w(Sizing::FILL)
-                    .gap(6.0)
+                    .gap(8.0)
                     .items_center()
                     .justify_center()
-                    .py(24.0)
+                    .pt(24.0)
+                    .pb(12.0)
                     .px(16.0),
             )
             .children(|ui| {
+                c::svg_icon(
+                    ui,
+                    &mut app.assets,
+                    "enhance-empty-layers",
+                    include_str!("../../../assets/ui/layers.svg"),
+                    30,
+                    Some(pal.muted),
+                );
                 ui.text(enh("enhance.v4.empty_title").to_owned())
                     .text_size(17.0)
                     .font_weight(crate::ui_cpui::theme::weight_semibold())
@@ -1670,51 +1689,94 @@ mod enhance {
                     .text_color(pal.muted);
             });
             for row_kinds in [[0usize, 3], [1, 2]] {
-                ui.row().gap(10.0).children(|ui| {
+                ui.row().w(Sizing::FILL).gap(10.0).children(|ui| {
                     for kind in row_kinds {
-                        let (title_key, sub_key) = match kind {
-                            0 => ("enhance.v4.kind_rule", "enhance.v4.kind_rule_sub"),
-                            3 => ("enhance.v4.kind_nodes", "enhance.v4.kind_nodes_sub"),
-                            1 => ("enhance.v4.kind_config", "enhance.v4.kind_config_sub"),
-                            _ => ("enhance.v4.kind_script", "enhance.v4.kind_script_sub"),
+                        let (title_key, sub_key, icon_key, icon_svg) = match kind {
+                            0 => (
+                                "enhance.v4.kind_rule",
+                                "enhance.v4.kind_rule_sub",
+                                "enhance-kind-rule",
+                                include_str!("../../../assets/ui/route.svg"),
+                            ),
+                            3 => (
+                                "enhance.v4.kind_nodes",
+                                "enhance.v4.kind_nodes_sub",
+                                "enhance-kind-nodes",
+                                include_str!("../../../assets/ui/wifi.svg"),
+                            ),
+                            1 => (
+                                "enhance.v4.kind_config",
+                                "enhance.v4.kind_config_sub",
+                                "enhance-kind-config",
+                                include_str!("../../../assets/ui/sliders-horizontal.svg"),
+                            ),
+                            _ => (
+                                "enhance.v4.kind_script",
+                                "enhance.v4.kind_script_sub",
+                                "enhance-kind-script",
+                                include_str!("../../../assets/ui/code.svg"),
+                            ),
                         };
-                        ui.container(
-                            Style::column()
-                                .fill()
-                                .gap(4.0)
-                                .p(16.0)
-                                .rounded(10.0)
-                                .border(1.0, pal.edge),
+                        let title = enh(title_key);
+                        let mut clicked = false;
+                        c::hover_look(
+                            ui.container(
+                                Style::row()
+                                    .fill()
+                                    .min_h(72.0)
+                                    .p(16.0)
+                                    .gap(12.0)
+                                    .items_center()
+                                    .rounded(10.0)
+                                    .bg(pal.surface)
+                                    .border(1.0, pal.edge),
+                            ),
+                            pal.hover_fill,
+                            Some(tokens::PRESSED_OPACITY),
                         )
                         .children(|ui| {
-                            if c::compact(ui, enh(title_key), true) {
-                                let global = sources.is_empty();
-                                with_state(|s| {
-                                    open_new(&mut s.enhance, kind, global);
-                                    if !global {
-                                        s.enhance.profile_id = format!("native-{selected}");
-                                        s.enhance.scope_idx = 1;
-                                        let sig = draft_sig(&s.enhance);
-                                        s.enhance.opened_sig = sig;
-                                    }
+                            c::svg_icon(
+                                ui,
+                                &mut app.assets,
+                                icon_key,
+                                icon_svg,
+                                20,
+                                Some(pal.muted),
+                            );
+                            ui.container(Style::column().fill().gap(2.0))
+                                .children(|ui| {
+                                    ui.text(title.to_owned())
+                                        .text_size(13.5)
+                                        .font_weight(crate::ui_cpui::theme::weight_semibold())
+                                        .text_color(pal.ink)
+                                        .truncate();
+                                    ui.text(enh(sub_key).to_owned())
+                                        .text_size(tokens::TEXT_CAPTION)
+                                        .text_color(pal.muted)
+                                        .truncate();
                                 });
-                            }
-                            hint(ui, pal, enh(sub_key));
-                            ui.row().gap(8.0).justify_end().children(|ui| {
-                                if c::compact(ui, "+", true) {
-                                    let global = sources.is_empty();
-                                    with_state(|s| {
-                                        open_new(&mut s.enhance, kind, global);
-                                        if !global {
-                                            s.enhance.profile_id = format!("native-{selected}");
-                                            s.enhance.scope_idx = 1;
-                                            let sig = draft_sig(&s.enhance);
-                                            s.enhance.opened_sig = sig;
-                                        }
-                                    });
+                            c::svg_icon(
+                                ui,
+                                &mut app.assets,
+                                "enhance-empty-plus",
+                                include_str!("../../../assets/ui/plus.svg"),
+                                14,
+                                Some(pal.muted),
+                            );
+                            clicked = c::overlay_click(ui, title, true);
+                        });
+                        if clicked {
+                            let global = sources.is_empty();
+                            with_state(|s| {
+                                open_new(&mut s.enhance, kind, global);
+                                if !global {
+                                    s.enhance.profile_id = format!("native-{selected}");
+                                    s.enhance.scope_idx = 1;
+                                    let sig = draft_sig(&s.enhance);
+                                    s.enhance.opened_sig = sig;
                                 }
                             });
-                        });
+                        }
                     }
                 });
             }
@@ -1876,42 +1938,47 @@ mod enhance {
             .iter()
             .filter(|i| get_bool(i, "enabled") && get_bool(i, "trusted"))
             .count();
-        ui.row().gap(8.0).items_center().children(|ui| {
-            c::muted_caption(
-                ui,
-                pal,
-                &format!(
-                    "{} · {}",
-                    fmt(
-                        feature_locales::ENHANCE,
-                        "enhance.v4.footer_active",
-                        &[("count", &active_count.to_string())]
+        ui.row()
+            .w(Sizing::FILL)
+            .pt(8.0)
+            .gap(8.0)
+            .items_center()
+            .children(|ui| {
+                c::muted_caption(
+                    ui,
+                    pal,
+                    &format!(
+                        "{} · {}",
+                        fmt(
+                            feature_locales::ENHANCE,
+                            "enhance.v4.footer_active",
+                            &[("count", &active_count.to_string())]
+                        ),
+                        enh("enhance.v4.footer_trust_note")
                     ),
-                    enh("enhance.v4.footer_trust_note")
-                ),
-            );
-            ui.spacer();
-            let numeric_id: u64 = selected.parse().unwrap_or(0);
-            let source_nm = source_name_of(app, &selected);
-            if c::primary_action(
-                ui,
-                enh("enhance.v4.preview_btn"),
-                !items.is_empty() && !selected.is_empty(),
-            ) {
-                send_feature(
-                    "enhance",
-                    "preview_native",
-                    Some(format!("native-{selected}")),
-                    revision,
-                    json!({"id": numeric_id, "name": source_nm}),
                 );
-                with_state(|s| {
-                    s.enhance.view = EnhanceView::Preview;
-                    s.enhance.preview_filter = 0;
-                    s.enhance.publish_confirm = false;
-                });
-            }
-        });
+                ui.spacer();
+                let numeric_id: u64 = selected.parse().unwrap_or(0);
+                let source_nm = source_name_of(app, &selected);
+                if c::primary_action(
+                    ui,
+                    enh("enhance.v4.preview_btn"),
+                    !items.is_empty() && !selected.is_empty(),
+                ) {
+                    send_feature(
+                        "enhance",
+                        "preview_native",
+                        Some(format!("native-{selected}")),
+                        revision,
+                        json!({"id": numeric_id, "name": source_nm}),
+                    );
+                    with_state(|s| {
+                        s.enhance.view = EnhanceView::Preview;
+                        s.enhance.preview_filter = 0;
+                        s.enhance.publish_confirm = false;
+                    });
+                }
+            });
     }
 
     fn render_editor(

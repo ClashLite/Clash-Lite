@@ -307,6 +307,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     // pause/export/clear actions and the search box (NSH layout).
     ui.row()
         .w(Sizing::FILL)
+        .h(c::PAGE_HEADER_H)
         .gap(8.0)
         .items_center()
         .children(|ui| {

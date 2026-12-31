@@ -659,6 +659,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .children(|ui| {
             ui.row()
                 .w(Sizing::FILL)
+                .h(c::PAGE_HEADER_H)
                 .gap(12.0)
                 .items_center()
                 .children(|ui| {
@@ -2098,73 +2099,80 @@ fn bypass_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                 && !app.status.proxy_authorizing
                 && !app.status.tun_authorizing
                 && !app.status.recovery;
-            ui.row()
-                .w(Sizing::FILL)
-                .gap(8.0)
-                .items_center()
-                .justify_between()
+            ui.container(Style::column().w(Sizing::FILL).gap(8.0).pb(8.0))
                 .children(|ui| {
-                    c::row_label(ui, pal, n.bypass);
-                    ui.text(format!(
-                        "{} / 64",
-                        bypass_entry_count(&app.drafts.bypass_text)
-                    ))
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted)
-                    .tabular_nums(true);
-                });
-            subtle(ui, pal, n.bypass_tun_hint);
-            c::multiline_field(
-                ui,
-                pal,
-                &mut app.drafts.bypass_text,
-                n.bypass_placeholder,
-                4,
-                true,
-            );
-            let edited = app.drafts.bypass_text != saved;
-            if edited {
-                ui.row()
-                    .w(Sizing::FILL)
-                    .gap(8.0)
-                    .items_center()
-                    .children(|ui| {
-                        if active {
-                            subtle(ui, pal, n.bypass_apply);
-                        }
-                        ui.container(Style::row().fill()).children(|_| {});
-                        if c::action(ui, strings.common.cancel, true) {
-                            app.drafts.bypass_text.clone_from(&saved);
-                            set_store(app, "settings:bypass_error", "");
-                        }
-                        if c::primary_action(ui, n.bypass_save, ready) {
-                            let text = app.drafts.bypass_text.clone();
-                            if bypass_entry_count(&text) > 64 {
-                                set_store(app, "settings:bypass_error", "too_many");
-                                app.notify(ToastLevel::Warn, n.bypass_too_many);
-                            } else {
-                                match clashlite::network::parse_bypass(&text) {
-                                    Ok(list) => {
-                                        set_store(app, "settings:bypass_error", "");
-                                        clashlite::session::send(Message::Bypass(list));
-                                        app.notify(ToastLevel::Success, strings.common.saved);
-                                    }
-                                    Err(_) => {
-                                        set_store(app, "settings:bypass_error", "invalid");
-                                        app.notify(ToastLevel::Warn, n.bypass_invalid);
+                    ui.row()
+                        .w(Sizing::FILL)
+                        .gap(8.0)
+                        .items_center()
+                        .justify_between()
+                        .children(|ui| {
+                            c::row_label(ui, pal, n.bypass);
+                            ui.text(format!(
+                                "{} / 64",
+                                bypass_entry_count(&app.drafts.bypass_text)
+                            ))
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted)
+                            .tabular_nums(true);
+                        });
+                    subtle(ui, pal, n.bypass_tun_hint);
+                    c::multiline_field(
+                        ui,
+                        pal,
+                        &mut app.drafts.bypass_text,
+                        n.bypass_placeholder,
+                        4,
+                        true,
+                    );
+                    let edited = app.drafts.bypass_text != saved;
+                    if edited {
+                        ui.row()
+                            .w(Sizing::FILL)
+                            .pt(4.0)
+                            .gap(8.0)
+                            .items_center()
+                            .children(|ui| {
+                                if active {
+                                    subtle(ui, pal, n.bypass_apply);
+                                }
+                                ui.container(Style::row().fill()).children(|_| {});
+                                if c::action(ui, strings.common.cancel, true) {
+                                    app.drafts.bypass_text.clone_from(&saved);
+                                    set_store(app, "settings:bypass_error", "");
+                                }
+                                if c::primary_action(ui, n.bypass_save, ready) {
+                                    let text = app.drafts.bypass_text.clone();
+                                    if bypass_entry_count(&text) > 64 {
+                                        set_store(app, "settings:bypass_error", "too_many");
+                                        app.notify(ToastLevel::Warn, n.bypass_too_many);
+                                    } else {
+                                        match clashlite::network::parse_bypass(&text) {
+                                            Ok(list) => {
+                                                set_store(app, "settings:bypass_error", "");
+                                                clashlite::session::send(Message::Bypass(list));
+                                                app.notify(
+                                                    ToastLevel::Success,
+                                                    strings.common.saved,
+                                                );
+                                            }
+                                            Err(_) => {
+                                                set_store(app, "settings:bypass_error", "invalid");
+                                                app.notify(ToastLevel::Warn, n.bypass_invalid);
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
-                    });
-            } else {
-                subtle(ui, pal, n.bypass_format_hint);
-            }
-            match get_store(app, "settings:bypass_error").as_str() {
-                "too_many" => warning(ui, pal, n.bypass_too_many),
-                "invalid" => warning(ui, pal, n.bypass_invalid),
-                _ => {}
-            }
+                            });
+                    } else {
+                        subtle(ui, pal, n.bypass_format_hint);
+                    }
+                    match get_store(app, "settings:bypass_error").as_str() {
+                        "too_many" => warning(ui, pal, n.bypass_too_many),
+                        "invalid" => warning(ui, pal, n.bypass_invalid),
+                        _ => {}
+                    }
+                });
         },
     );
 }
