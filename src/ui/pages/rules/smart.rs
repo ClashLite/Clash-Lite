@@ -164,11 +164,7 @@ pub(super) fn panel(
                             )))
                         }
                     }))
-                    .child(subtle(if cfg!(target_os = "android") {
-                        tr.apps_android
-                    } else {
-                        tr.apps_hint
-                    })),
+                    .child(subtle(tr.apps_hint)),
             )
             .child(divider())
             .child(

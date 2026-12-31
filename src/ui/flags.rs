@@ -16,12 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read as _;
 
-#[cfg(not(target_os = "android"))]
 include!(concat!(env!("OUT_DIR"), "/flags.rs"));
-#[cfg(target_os = "android")]
-const FLAG_INDEX: &[([u8; 2], u32, u32)] = &[];
-#[cfg(target_os = "android")]
-const FLAGS_BLOB: &[u8] = &[];
 
 /// Logical display dimensions for inline 4:3 region flags.
 pub(super) const FLAG_W: f32 = 16.;

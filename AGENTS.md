@@ -23,7 +23,7 @@
 | 改动 | 入口与约束 |
 | --- | --- |
 | 订阅、规则、节点、测速、流量 | 先查共享 Rust 服务及业务 crate。通用缺陷在共享层复现并修复，同时验证桌面入口和关闭默认 UI 特性的库。禁止在 Kotlin 维护第二套解析或分流规则 |
-| 页面和组件 | 从 [MainActivity](android/app/src/main/java/app/clashlite/MainActivity.kt) 进入。复用 [ui](android/app/src/main/java/app/clashlite/ui) 组件和主题，首页在 home，其余页面在 pages。文案与占位符同步更新 values 和 values-zh。旧 NSH 移动壳仅供历史对照 |
+| 页面和组件 | 从 [MainActivity](android/app/src/main/java/app/clashlite/MainActivity.kt) 进入。复用 [ui](android/app/src/main/java/app/clashlite/ui) 组件和主题，首页在 home，其余页面在 pages。文案与占位符同步更新 values 和 values-zh |
 | 命令和状态 | 沿 [ServiceClient](android/app/src/main/java/app/clashlite/android/ServiceClient.kt) → Binder → [CoreService](android/app/src/main/java/app/clashlite/android/CoreService.kt) → [Android FFI](crates/clashlite-android-ffi/src) 核对。操作完成以服务快照为准。重绑、取消和切换订阅后丢弃过期响应 |
 | 系统能力 | [系统适配](android/java/src/app/clashlite/android) 负责授权、TUN、包名与 UID、通知和磁贴。内核由 `:vpn` 管理，UI 离开后停止采样，保留用户连接。文件只读用户选定的文档。日志、测试和截图不得包含订阅凭据、完整 IP 或个人应用清单 |
 

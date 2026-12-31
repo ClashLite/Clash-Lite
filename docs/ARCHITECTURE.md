@@ -70,7 +70,7 @@
 
 ## 多入口依赖图与共享库边界
 
-当前 Cargo 工作区包含根包 `clashlite`（一个共享库目标加两个二进制目标）与十个成员 crate（含 Compose 适配层与旧 NSH 移动壳）：
+当前 Cargo 工作区包含根包 `clashlite`（一个共享库目标加两个二进制目标）与九个成员 crate（含 Compose 适配层）：
 
 ```mermaid
 flowchart TD
@@ -80,7 +80,6 @@ flowchart TD
     VPN -->|JNI| FFI["crates/clashlite-android-ffi (cdylib)"]
     VPN --> ANDROID_GLUE["android/java · VpnService / Permission / Tile"]
     FFI --> LIB
-    ANDROID_LIB["crates/clashlite-android · 旧 NSH 入口"] -.-> UI
     AGENT_BIN["clashlite-agent (--no-default-features, macOS)"] --> LIB
     UI --> LIB
     LIB --> COMPAT["crates/clashlite-compat (兼容筛查/差异/脱敏)"]
@@ -104,7 +103,7 @@ flowchart TD
 - 八个独立 crate 均为根包的路径依赖，不反向依赖根包，均可单独执行 `cargo test --locked -p <crate>`：
   - 基础叶 crate：`clashlite-regions`（零外部依赖）、`clashlite-yaml`（受限 YAML 前端）、`clashlite-js`（JS 子集解释器）、`clashlite-common`（共享特征契约、摘要与 raw DEFLATE 解码）。
   - 独立业务引擎 crate：`clashlite-compat`（兼容筛查、差异与脱敏）、`clashlite-enhance`（配置增强运行期与脚本执行）、`clashlite-nodes`（自定义节点与分组编辑引擎）、`clashlite-migration`（迁移来源分类、ZIP 读取与纯 Rust SQLite 解析）。
-- [clashlite-android-ffi](../crates/clashlite-android-ffi/Cargo.toml) 关闭根库默认特性并单独开启 `qr`。Android 通过 JNI 进入 Rust 服务。[Gradle](../android/app/build.gradle.kts) 打包 Compose、系统适配代码、Geo 和指定 ABI 的运行库。`crates/clashlite-android` 与 [shell_mobile.rs](../src/ui/shell_mobile.rs) 是旧 NSH 路径，单独保留。
+- [clashlite-android-ffi](../crates/clashlite-android-ffi/Cargo.toml) 关闭根库默认特性并单独开启 `qr`。Android 通过 JNI 进入 Rust 服务。[Gradle](../android/app/build.gradle.kts) 打包 Compose、系统适配代码、Geo 和指定 ABI 的运行库。桌面 NSH 不参与 Android 构建。
 
 ### Android 与桌面端的复用边界
 

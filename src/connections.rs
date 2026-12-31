@@ -199,6 +199,41 @@ pub fn flow_package(process: &str, unique_owner: impl FnOnce(&str) -> bool) -> O
 }
 
 #[test]
+fn flow_rules_need_a_unique_installed_package() {
+    let unique = |id: &str| id == "org.demo.app";
+    assert_eq!(
+        flow_package("org.demo.app:worker", unique).as_deref(),
+        Some("org.demo.app")
+    );
+    for invalid in [
+        "",
+        "unknown",
+        ":worker",
+        "org.missing",
+        "org.demo.app/invalid",
+    ] {
+        assert!(flow_package(invalid, unique).is_none());
+    }
+    assert!(flow_package("org.demo.app", |_| false).is_none());
+}
+
+#[test]
+fn exact_package_requires_complete_segments() {
+    assert!(package_candidate("app.clashlite.qa.alpha"));
+    for invalid in [
+        "",
+        "com",
+        "com.",
+        ".app",
+        "com..app",
+        "com.0",
+        "app/foo.bar",
+    ] {
+        assert!(!package_candidate(invalid));
+    }
+}
+
+#[test]
 fn mobile_route_candidates_use_the_same_display_fields() {
     let flow = Flow {
         host: "example.test:8443".into(),

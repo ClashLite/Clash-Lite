@@ -428,13 +428,13 @@ fn identical_log_runs_expand_independently() {
 }
 
 #[test]
-fn android_logs_filter_and_footer_stay_reachable_with_repeats() {
+fn desktop_logs_filter_and_footer_stay_reachable_with_repeats() {
     #[component]
-    fn MobileLogs() -> impl IntoElement {
+    fn RepeatedLogs() -> impl IntoElement {
         let i = Inputs::new();
         view()
             .size_full()
-            .child(dynamic(move || pages::logs::logs_layout(i, Some(86.))))
+            .child(pages::logs::logs_with(i, signal(0)))
     }
     let _guard = preview_session();
     session::clear();
@@ -449,12 +449,10 @@ fn android_logs_filter_and_footer_stay_reachable_with_repeats() {
     );
     let config = nsh_engine::EngineConfig {
         ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileLogs>())
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RepeatedLogs>())
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
-    app.set_environment("Android", |env| env.os = nsh_core::platform::Os::Android)
-        .unwrap();
-    for width in [320., 393.] {
+    for width in [860., 1100.] {
         app.set_viewport(nsh_core::Size::new(px(width), px(800.)))
             .unwrap();
         app.wait_for("×100").unwrap();
@@ -476,7 +474,7 @@ fn android_logs_filter_and_footer_stay_reachable_with_repeats() {
                     && !layout.clipped
                     && b.origin.x.0 >= 0.
                     && b.origin.x.0 + b.size.width.0 <= width
-                    && b.origin.y.0 + b.size.height.0 <= 714.,
+                    && b.origin.y.0 + b.size.height.0 <= 800.,
                 "{id}: {b:?}"
             );
         }
@@ -3448,7 +3446,7 @@ fn logs_toolbar_combines_source_levels_and_search_on_one_row() {
 }
 
 #[test]
-fn mobile_ip_follows_tun_node_changes_and_rejects_stale_retries() {
+fn exit_ip_follows_tun_node_changes_and_rejects_stale_retries() {
     use clashlite::{
         ipinfo::{IpInfo, Route},
         network::Mode,
@@ -3462,7 +3460,7 @@ fn mobile_ip_follows_tun_node_changes_and_rejects_stale_retries() {
     REQUESTS.store(0, Ordering::SeqCst);
 
     #[component]
-    fn MobileExit() -> impl IntoElement {
+    fn ExitPreview() -> impl IntoElement {
         let mut i = Inputs::new();
         let stage = signal(0u8);
         i.ip.fetch = |route| {
@@ -3507,13 +3505,13 @@ fn mobile_ip_follows_tun_node_changes_and_rejects_stale_retries() {
                     s.network = Mode::Tun;
                     s.http_port = Some(7891);
                 }
-                dashboard::minimal_region(i, &s)
+                dashboard::ip(i, &s)
             }))
     }
     let config = nsh_engine::EngineConfig {
         viewport: nsh_core::Size::new(px(360.), px(800.)),
         ui_sets: vec![widget_registry()],
-        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileExit>())
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ExitPreview>())
     };
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for("0 / 100").unwrap();
@@ -3521,11 +3519,11 @@ fn mobile_ip_follows_tun_node_changes_and_rejects_stale_retries() {
     app.wait_for("21 / 100").unwrap();
     app.press("B").unwrap();
     app.wait_for("fixture timeout").unwrap();
-    app.press("id:mobile-ip-refresh").unwrap();
+    app.press("id:home-ip-refresh").unwrap();
     app.wait_for("77 / 100").unwrap();
     // Pump NSH after the failed attempt's delay to detect an obsolete retry.
     std::thread::sleep(std::time::Duration::from_millis(2100));
-    app.press("id:mobile-ip-mask").unwrap();
+    app.press("id:home-ip-mask-toggle").unwrap();
     app.wait_for("203.0.113.7").unwrap();
     assert_eq!(REQUESTS.load(Ordering::SeqCst), 4);
     app.press("Off").unwrap();
@@ -4914,7 +4912,7 @@ fn links_redraw_only_the_changed_sparkline() {
     assert!(notified, "sample history changed at equal current rate");
 }
 
-fn mobile_library_state() -> clashlite::service::Status {
+fn catalog_fixture() -> clashlite::service::Status {
     let mut state = clashlite::service::Status {
         available: true,
         phase: Phase::Idle,
@@ -4944,117 +4942,11 @@ fn mobile_library_state() -> clashlite::service::Status {
 }
 
 #[test]
-fn android_library_card_taps_keep_switch_manage_and_refresh_separate() {
+fn library_batch_and_merge_controls_follow_the_catalog() {
     let _guard = preview_session();
     install_demo_session();
     let initial = session::status();
-    let mut state = mobile_library_state();
-    state.library.cards[1].name = "长名称测试 · QA Subscription ".repeat(6);
-    session::note_status(state);
-    let (tx, rx) = std::sync::mpsc::channel();
-    session::bind_commands(tx);
-    let operations = || {
-        rx.try_iter()
-            .filter_map(|m| match m {
-                Message::Subscription(op) => Some(op),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let _ = operations();
-
-    #[component]
-    fn CardPreview() -> impl IntoElement {
-        let i = Inputs::new();
-        i.profile_cols.set(1);
-        let selected = signal(None);
-        view().size_full().p_3().child(dynamic(move || {
-            pages::library::files_layout(i, selected, true)
-        }))
-    }
-
-    for width in [320., 393.] {
-        let config = nsh_engine::EngineConfig {
-            ui_sets: vec![widget_registry()],
-            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CardPreview>())
-        };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.set_environment("Android", |env| env.os = nsh_core::platform::Os::Android)
-            .unwrap();
-        app.set_viewport(nsh_core::Size::new(px(width), px(800.)))
-            .unwrap();
-        app.wait_for("id:library-card-padding-2").unwrap();
-        let bounds = |id: &str| {
-            let layout = app
-                .screen()
-                .layout(&format!("id:library-{id}-2"))
-                .unwrap()
-                .unwrap();
-            assert!(!layout.hidden && !layout.clipped, "{id}");
-            layout.bounds
-        };
-        let card = bounds("card");
-        let padding = bounds("card-padding");
-        assert!(padding.size.width.0 >= card.size.width.0 - 3.);
-        assert!(padding.size.height.0 >= card.size.height.0 - 3.);
-        let mut left = card.origin.x.0;
-        for id in ["card-title", "update", "card-menu"] {
-            let control = bounds(id);
-            assert!(
-                control.origin.x.0 >= left - 1. && control.size.width.0 >= 28.,
-                "{id}: {control:?}"
-            );
-            left = control.origin.x.0 + control.size.width.0;
-        }
-        assert!(left <= card.origin.x.0 + card.size.width.0 && left <= width);
-        let tap = |app: &mut nsh_testing::Headless, id: &str| {
-            let selector = format!("id:{id}");
-            if id.contains("padding") {
-                app.press_at(&selector, nsh_core::Point::new(px(7.), px(16.)))
-                    .unwrap();
-            } else {
-                app.press(&selector).unwrap();
-            }
-        };
-        for id in [
-            "library-card-padding-2",
-            "library-card-title-2",
-            "library-card-body-2",
-        ] {
-            tap(&mut app, id);
-            assert!(matches!(&*operations(), [Operation::Select(2)]), "{id}");
-        }
-        tap(&mut app, "library-update-2");
-        assert!(matches!(&*operations(), [Operation::Update(2)]));
-        tap(&mut app, "library-card-menu-2");
-        app.wait_for(t().files.history_title).unwrap();
-        assert!(operations().is_empty());
-        app.back().unwrap();
-        app.wait_for_gone(t().files.history_title, std::time::Duration::from_secs(1))
-            .unwrap();
-        tap(&mut app, "library-card-padding-1");
-        app.wait_for("id:library-manage-form").unwrap();
-        assert!(operations().is_empty());
-        let form = app
-            .screen()
-            .layout("id:library-manage-form")
-            .unwrap()
-            .unwrap()
-            .bounds;
-        assert!(form.size.height.0 > 100. && form.size.width.0 <= width);
-        app.back().unwrap();
-        app.wait_for_gone("id:library-manage-form", std::time::Duration::from_secs(1))
-            .unwrap();
-    }
-    session::note_status((*initial).clone());
-}
-
-#[test]
-fn mobile_library_batch_and_merge_controls_follow_the_catalog() {
-    let _guard = preview_session();
-    install_demo_session();
-    let initial = session::status();
-    let mut state = mobile_library_state();
+    let mut state = catalog_fixture();
     let original = state.library.cards.clone();
     #[component]
     fn LibraryControlsPreview() -> impl IntoElement {

@@ -76,11 +76,9 @@ pub(super) fn update_controls() -> impl IntoElement {
                     .child(subtle(hint))
                     .child(primary_action(label, true, install));
             }
-            update.when(!cfg!(target_os = "android"), |v| {
-                v.child(action(u.open_folder, true, || {
-                    session::send(Message::Update(Update::Open))
-                }))
-            })
+            update.child(action(u.open_folder, true, || {
+                session::send(Message::Update(Update::Open))
+            }))
         }
         State::Verifying(_) => update.child(subtle(u.verify_package)),
         // Checking and retry live in the About header. One-shot results use the
@@ -184,8 +182,6 @@ fn installer(pkg: &Package) -> Option<(&'static str, &'static str)> {
     let u = &t().update;
     if !pkg.installer {
         None
-    } else if cfg!(target_os = "android") {
-        Some((u.android_hint, u.install))
     } else if cfg!(windows) {
         Some((u.install_hint, u.install))
     } else if cfg!(target_os = "macos") {
@@ -201,12 +197,7 @@ fn installer(pkg: &Package) -> Option<(&'static str, &'static str)> {
     }
 }
 fn install() {
-    #[cfg(any(
-        windows,
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android"
-    ))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     session::send(Message::Update(Update::Install));
 }
 fn update_channel(
@@ -508,13 +499,8 @@ pub(in crate::ui) fn update_dialog(expanded: Signal<Option<usize>>) -> impl Into
     if s.update_confirm
         && let State::Ready(pkg) = s.update.as_ref()
     {
-        let installs = pkg.installer
-            && cfg!(any(
-                windows,
-                target_os = "macos",
-                target_os = "linux",
-                target_os = "android"
-            ));
+        let installs =
+            pkg.installer && cfg!(any(windows, target_os = "macos", target_os = "linux"));
         return modal_shell(
             370.,
             None,
@@ -528,9 +514,7 @@ pub(in crate::ui) fn update_dialog(expanded: Signal<Option<usize>>) -> impl Into
                     u.downloaded
                 }))
                 .child(subtle(if installs {
-                    if cfg!(target_os = "android") {
-                        u.android_hint
-                    } else if cfg!(windows) {
+                    if cfg!(windows) {
                         u.windows_confirm
                     } else if cfg!(target_os = "linux") {
                         if pkg.appimage() {
@@ -612,7 +596,6 @@ pub(in crate::ui) fn update_dialog(expanded: Signal<Option<usize>>) -> impl Into
         State::Ready(pkg) => {
             let mut buttons = vec![
                 action(u.later, true, close).into_element(),
-                #[cfg(not(target_os = "android"))]
                 action(u.open_folder, true, || {
                     session::send(Message::Update(Update::Open))
                 })

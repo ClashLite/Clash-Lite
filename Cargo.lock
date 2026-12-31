@@ -384,7 +384,6 @@ dependencies = [
  "nsh-base",
  "nsh-core",
  "nsh-engine",
- "nsh-platform-android",
  "nsh-platform-linux",
  "nsh-platform-macos",
  "nsh-platform-windows",
@@ -410,27 +409,6 @@ dependencies = [
  "windows 0.101.0",
  "windows-sys 0.101.0",
  "winresource",
-]
-
-[[package]]
-name = "clashlite-android"
-version = "0.6.2"
-dependencies = [
- "async-channel",
- "clashlite",
- "clashlite-android-ffi",
- "dirs",
- "flate2",
- "image",
- "jni 0.21.1",
- "ndk-context",
- "nsh-base",
- "nsh-core",
- "nsh-platform-android",
- "resvg",
- "serde_json",
- "tempfile",
- "url",
 ]
 
 [[package]]
@@ -2276,24 +2254,6 @@ dependencies = [
  "skrifa 0.50.0",
  "syn 2.0.119",
  "wuff",
-]
-
-[[package]]
-name = "nsh-platform-android"
-version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
-dependencies = [
- "jni 0.21.1",
- "libc",
- "log",
- "ndk-context",
- "nsh-base",
- "nsh-core",
- "nsh-engine",
- "rustc-hash 2.1.5",
- "serde_json",
- "skrifa 0.50.0",
- "tokio",
 ]
 
 [[package]]

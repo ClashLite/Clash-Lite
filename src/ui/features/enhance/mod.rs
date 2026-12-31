@@ -89,69 +89,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn mobile_back_preserves_extension_draft_and_returns_to_files() {
-        #[component]
-        fn BackPreview() -> impl IntoElement {
-            use crate::ui::{Inputs, Page, features::Tab, mobile_nav};
-            let page = signal(Page::Files);
-            let section = signal(Some(Tab::Enhance));
-            let st = state::EnhanceState::new(Some(("7".into(), "Sample".into())));
-            state::register_active_state(st);
-            st.open_new(state::DisplayKind::Script, false);
-            st.draft_name.set("pending".into());
-            mobile_nav::listen_back(
-                page,
-                Inputs::new(),
-                signal(false),
-                signal(false),
-                [section, signal(None)],
-            );
-            view()
-                .size_full()
-                .child(dynamic(move || {
-                    text(if page.get() == Page::Home {
-                        "returned-home"
-                    } else if section.get().is_none() {
-                        "returned-files"
-                    } else if matches!(st.overlay.get(), Some(state::Overlay::DiscardConfirm)) {
-                        "confirm-discard"
-                    } else if st.view.get() == state::EnhanceView::List {
-                        "extension-list"
-                    } else if st.draft_name.get() == "pending" {
-                        "editing-pending"
-                    } else {
-                        "editing-clean"
-                    })
-                }))
-                .child(
-                    view()
-                        .w(px(80.))
-                        .h(px(50.))
-                        .test_id("clear-edit")
-                        .on_press(move || st.draft_name.set(String::new())),
-                )
-        }
-        let _guard = crate::ui::tests::preview_session();
-        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<BackPreview>());
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.set_environment("Android back", |env| {
-            env.os = nsh_core::platform::Os::Android
-        })
-        .unwrap();
-        app.wait_for("editing-pending").unwrap();
-        for expected in ["confirm-discard", "editing-pending"] {
-            app.back().unwrap();
-            assert!(app.shows(expected), "expected {expected}");
-        }
-        app.press("id:clear-edit").unwrap();
-        app.wait_for("editing-clean").unwrap();
-        for expected in ["extension-list", "returned-files", "returned-home"] {
-            app.back().unwrap();
-            assert!(app.shows(expected), "expected {expected}");
-        }
-    }
-
-    #[test]
     fn clicked_source_crosses_the_panel_handoff_once() {
         open(Some(("7".into(), "Work".into())));
         assert_eq!(state::take_open_source(), Some(("7".into(), "Work".into())));

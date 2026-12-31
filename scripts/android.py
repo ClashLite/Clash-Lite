@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare, validate, and package Clash Lite Android builds.
-
-Subcommands:
-  prepare        Compile clashlite-vpn.jar, optionally stage the legacy hev relay,
-                 validate an optional Bionic Android Concord binary into
-                 concord-bundle.aar, and stage geodata into geodata-bundle.aar.
-  build-concord  Cross-compile Concord's CLI and embedded library for
-                 Android (requires cmake, ninja, clang/libclang, and Android NDK).
-  build          Invoke `nsh package --target android` and verify the output
-                 APK's native libraries, exported JNI symbols, assets, dex files,
-                 and manifest entries.
-"""
+"""Prepare Java, Concord and Geo inputs for the Compose Gradle build."""
 
 from __future__ import annotations
 
@@ -18,7 +7,6 @@ import argparse
 import hashlib
 import http.client
 import io
-import json
 import os
 import re
 import shutil
@@ -42,11 +30,8 @@ ANDROID_JAVA_DIR = ROOT / "android" / "java" / "src"
 ANDROID_BUILD_DIR = ROOT / "android" / "build"
 ANDROID_LIBS_DIR = ROOT / "android" / "libs"
 VPN_JAR = ANDROID_LIBS_DIR / "clashlite-vpn.jar"
-HEV_AAR = ANDROID_LIBS_DIR / "hev-socks5-tunnel.aar"
 CONCORD_AAR = ANDROID_LIBS_DIR / "concord-bundle.aar"
 GEODATA_AAR = ANDROID_LIBS_DIR / "geodata-bundle.aar"
-HEV_URL = "https://github.com/heiher/hev-socks5-tunnel/releases/download/2.21.0/hev-socks5-tunnel.aar"
-HEV_SHA256 = "1bbdf035cf1185bcff63a3c8396b4949cff8cf385023d3f4d16dff786902ad34"
 DEFAULT_SDK = Path.home() / "dev" / "android-sdk"
 GEO_SOURCE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/ad186cc553e5e0a9158cc2cb0174d50696516b9d"
 CONCORD_CA_URL = "https://curl.se/ca/cacert-2026-09-25.pem"
@@ -74,7 +59,6 @@ SHARED_JNI_SYMBOLS = (
     "Java_app_clashlite_android_NativeBridge_nativeOnFilePickerResult",
 )
 
-REQUIRED_JNI_SYMBOLS = ("Java_com_longbridge_nsh_Native_runRust", *SHARED_JNI_SYMBOLS)
 
 ABI_TARGETS = {
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
@@ -196,16 +180,6 @@ def validate_android_concord_elf(readelf_output: str, abi: str) -> None:
         )
 
 
-def validate_libnsh_jni_symbols(readelf_dynsym: str) -> None:
-    missing = [
-        sym
-        for sym in REQUIRED_JNI_SYMBOLS
-        if not re.search(rf"\b{re.escape(sym)}\b", readelf_dynsym)
-    ]
-    if missing:
-        raise SystemExit(f"libnsh.so missing required exported JNI symbols: {missing}")
-
-
 def verify_concord_binary(path: Path, abi: str, ndk: Path) -> str:
     if not path.is_file():
         raise SystemExit(f"Concord binary not found: {path}")
@@ -232,43 +206,28 @@ def package_runtime(binary: Path, abi: str, ndk: Path, *, out_aar: Path = CONCOR
             "-Wl,-z,max-page-size=16384", "-Wl,-z,defs", "-Wl,-soname,liblite.so",
             str(ROOT / "android/native/concord.c"), f"-L{tmp}", "-lconcord_mobile", "-o", str(bridge),
         ])
-        launcher = Path(tmp) / "libenhance.so"
-        subprocess.check_call([
-            str(clang), f"--target={ABI_TARGETS[abi][1]}{MIN_API}", "-fPIE", "-pie", "-Os", "-s",
-            "-Wall", "-Wextra", "-Werror", "-Wl,-z,max-page-size=16384", "-Wl,-z,defs",
-            str(ROOT / "android/native/enhance.c"), "-ldl", "-o", str(launcher),
-        ])
-        package_concord_aar(binary, abi, out_aar, runtime, bridge, launcher)
+        package_concord_aar(binary, abi, out_aar, runtime, bridge)
 
 
-def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, bridge: Path, launcher: Path) -> None:
+def package_concord_aar(binary: Path, abi: str, out_aar: Path, runtime: Path, bridge: Path) -> None:
     out_aar.parent.mkdir(parents=True, exist_ok=True)
     manifest = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
         '    package="app.clashlite.concord">\n'
         f'    <uses-sdk android:minSdkVersion="{MIN_API}" />\n'
-        '    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />\n'
-        '    <permission android:name="app.clashlite.android.permission.AUTOMATION" android:protectionLevel="normal" />\n'
-        '    <uses-permission android:name="app.clashlite.android.permission.AUTOMATION" />\n'
         "</manifest>\n"
     )
     tmp = out_aar.with_suffix(".aar.tmp")
-    tile_icon = ROOT / "android" / "res" / "drawable" / "ic_qs_tile.xml"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("AndroidManifest.xml", manifest)
         zf.writestr("classes.jar", _empty_jar_bytes())
-        if tile_icon.is_file():
-            zf.write(tile_icon, "res/drawable/ic_qs_tile.xml")
-            # NSH links AAR resources using Android's symbol table.
-            zf.writestr("R.txt", "int drawable ic_qs_tile 0x0\n")
         info = zipfile.ZipInfo(f"jni/{abi}/libconcord.so")
         info.external_attr = 0o755 << 16
         info.compress_type = zipfile.ZIP_DEFLATED
         zf.writestr(info, binary.read_bytes())
         zf.write(runtime, f"jni/{abi}/libconcord_mobile.so")
         zf.write(bridge, f"jni/{abi}/liblite.so")
-        zf.write(launcher, f"jni/{abi}/libenhance.so")
     tmp.replace(out_aar)
 
 
@@ -323,39 +282,6 @@ def package_geodata_aar(
     finally:
         # Windows 要求先关闭压缩包，再清理未完成的文件。
         tmp.unlink(missing_ok=True)
-
-
-def verify_hev_aar(path: Path) -> list[str]:
-    with zipfile.ZipFile(path, "r") as zf:
-        names = zf.namelist()
-    has_jar = "classes.jar" in names
-    sos = [n for n in names if n.endswith("libhev-socks5-tunnel.so")]
-    if not (has_jar and sos):
-        raise SystemExit(f"Invalid hev-socks5-tunnel.aar: has_jar={has_jar}, sos={sos}")
-    return sos
-
-
-def checked_hev_aar(path: Path) -> list[str]:
-    if sha256_file(path) != HEV_SHA256:
-        raise SystemExit("Tunnel AAR digest mismatch. Re-run prepare with the pinned input.")
-    return verify_hev_aar(path)
-
-
-def ensure_hev_aar() -> None:
-    if HEV_AAR.is_file():
-        sos = checked_hev_aar(HEV_AAR)
-        print(f"Verified existing {HEV_AAR.relative_to(ROOT)}: {sos}")
-        return
-    ANDROID_LIBS_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = HEV_AAR.with_suffix(".aar.tmp")
-    print(f"Downloading {HEV_URL}")
-    try:
-        download_file(HEV_URL, tmp, timeout=120)
-        sos = checked_hev_aar(tmp)
-        tmp.replace(HEV_AAR)
-    finally:
-        tmp.unlink(missing_ok=True)
-    print(f"Downloaded {HEV_AAR.relative_to(ROOT)}: {sos}")
 
 
 def ensure_concord_ca_bundle(src_dir: Path) -> None:
@@ -505,136 +431,9 @@ def stage_geodata(*, compact: bool = False) -> None:
     print(f"Packaged {GEODATA_AAR.relative_to(ROOT)} ({len(names)} files)")
 
 
-def check_launcher(xmltree: str, package: str) -> None:
-    activities = re.split(r"(?m)^\s*E: activity\b", xmltree)[1:]
-    launchers = [block for block in activities if '"com.longbridge.nsh.AppActivity"' in block]
-    if len(launchers) != 1 or not re.search(r"android:launchMode\([^)]*\)=(?:0x0*)?2\b", launchers[0]):
-        raise SystemExit("NSH launcher must use singleTask")
-    if not re.search(r'android:scheme\([^)]*\)="' + re.escape(package) + '"', launchers[0]):
-        raise SystemExit("Unexpected launcher scheme")
-
-
-def inspect_apk(
-    apk_path: Path,
-    abi: str,
-    sdk: Path,
-    ndk: Path,
-    require_concord: bool,
-    require_geodata: bool = False,
-    package: str = DEV_PACKAGE,
-    version_code: int | None = None,
-) -> dict[str, object]:
-    libnsh_entry = f"lib/{abi}/libnsh.so"
-    with zipfile.ZipFile(apk_path, "r") as zf:
-        names = set(zf.namelist())
-        dex = sorted(n for n in names if re.fullmatch(r"classes\d*\.dex", n))
-        expected_sos = [libnsh_entry, f"lib/{abi}/libhev-socks5-tunnel.so"]
-        if require_concord:
-            expected_sos.extend(f"lib/{abi}/{name}" for name in (
-                "libconcord.so", "libconcord_mobile.so", "liblite.so", "libenhance.so",
-            ))
-        missing_sos = [s for s in expected_sos if s not in names]
-        if not dex:
-            raise SystemExit(f"APK has no dex files: {apk_path}")
-        if missing_sos:
-            raise SystemExit(f"APK missing required native libs: {missing_sos}")
-        if require_geodata:
-            expected_geo = [f"assets/geo/{name}" for name, _ in _read_geodata_lock()]
-            missing_geo = [g for g in expected_geo if g not in names]
-            if missing_geo:
-                raise SystemExit(f"APK missing required geodata assets: {missing_geo}")
-        readelf = find_readelf(ndk)
-        if readelf is None:
-            raise SystemExit("Cannot find llvm-readelf or readelf to verify libnsh.so JNI symbols")
-        with tempfile.TemporaryDirectory() as tmp:
-            for entry in expected_sos:
-                tmp_so = Path(tmp) / Path(entry).name
-                with zf.open(entry) as src, tmp_so.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                header = subprocess.check_output([str(readelf), "-h", "-d", str(tmp_so)], text=True)
-                try:
-                    validate_android_concord_elf(header, abi)
-                except SystemExit as error:
-                    raise SystemExit(f"{entry}: {error}") from error
-                if entry == libnsh_entry:
-                    dynsym = subprocess.check_output(
-                        [str(readelf), "--dyn-syms", "-W", str(tmp_so)], text=True,
-                    )
-                    validate_libnsh_jni_symbols(dynsym)
-                if tmp_so.name == "liblite.so" and "libconcord_mobile.so" not in parse_readelf_needed(header):
-                    raise SystemExit("JNI bridge must link the Android runtime, not the CLI")
-        native_libs = sorted(n for n in names if n.startswith(f"lib/{abi}/"))
-        geo_assets = sorted(n for n in names if n.startswith("assets/geo/"))
-
-    aapt2 = find_build_tool(sdk, "aapt2")
-    xmltree = subprocess.check_output(
-        [str(aapt2), "dump", "xmltree", str(apk_path), "--file", "AndroidManifest.xml"],
-        text=True,
-    )
-    identity = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
-    match = re.search(r"^package: name='([^']+)' versionCode='(\d+)'", identity, re.M)
-    if not match or match[1] != package or (version_code is not None and int(match[2]) != version_code):
-        raise SystemExit("APK identity does not match the requested package and version code")
-    check_launcher(xmltree, package)
-    for token in (
-        "app.clashlite.android.VpnPermissionActivity",
-        "app.clashlite.android.NodePickerActivity",
-        "app.clashlite.android.ShareActivity",
-        "app.clashlite.android.UpdateProvider",
-        f"{package}.updates",
-        "android.permission.REQUEST_INSTALL_PACKAGES",
-        "app.clashlite.android.FilePickerActivity",
-        "app.clashlite.android.ClashLiteVpnService",
-        "app.clashlite.android.ClashLiteTileService",
-        "app.clashlite.android.BootCompletedReceiver",
-        "app.clashlite.android.AutomationCommandReceiver",
-        "android.permission.BIND_VPN_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
-        "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.QUERY_ALL_PACKAGES",
-        "com.android.permission.GET_INSTALLED_APPS",
-        f"{package}.permission.AUTOMATION",
-        "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
-    ):
-        if token not in xmltree:
-            raise SystemExit(f"APK AndroidManifest.xml missing required entry: {token}")
-    return {
-        "apk": str(apk_path),
-        "package": package,
-        "version_code": int(match[2]),
-        "size_bytes": apk_path.stat().st_size,
-        "dex": dex,
-        "native_libs": native_libs,
-        "geo_assets": geo_assets,
-    }
-
-
-def resolve_nsh_cli(explicit: str | None) -> str:
-    if explicit:
-        path = Path(explicit)
-        if not path.is_file():
-            raise SystemExit(f"Specified --nsh binary not found: {path}")
-        return str(path)
-    env_bin = os.environ.get("NSH_BIN")
-    if env_bin:
-        path = Path(env_bin)
-        if not path.is_file():
-            raise SystemExit(f"NSH_BIN binary not found: {path}")
-        return str(path)
-    found = shutil.which("nsh")
-    if found:
-        return found
-    fallback = Path.home() / ".cargo" / "bin" / "nsh"
-    if fallback.is_file():
-        return str(fallback)
-    raise SystemExit("Missing `nsh` CLI (pass --nsh or set NSH_BIN)")
-
-
 def cmd_prepare(args: argparse.Namespace) -> None:
     sdk, ndk = resolve_sdk_and_ndk()
     compile_vpn_jar(sdk)
-    if not args.compose:
-        ensure_hev_aar()
     if args.concord:
         binary = Path(args.concord).resolve()
         digest = verify_concord_binary(binary, args.abi, ndk)
@@ -690,134 +489,6 @@ def cmd_build_concord(args: argparse.Namespace) -> None:
     print(f"Built and packaged {CONCORD_AAR.relative_to(ROOT)} (sha256={digest})")
 
 
-def configure_identity(cfg: dict, upgrade_code: int | None) -> None:
-    if cfg["id"] != DEV_PACKAGE:
-        raise SystemExit("Keep the checked-in nsh.json on the independent Dev identity")
-    if upgrade_code is None:
-        return
-    if not LAST_RELEASE_CODE < upgrade_code <= 2_100_000_000:
-        raise SystemExit("Upgrade versionCode must exceed the latest Android release")
-    cfg["id"] = UPGRADE_PACKAGE
-    cfg["build"] = upgrade_code
-    # Keep JNI and Java class names stable. Custom permissions must be unique
-    # across the two installed apps, even when they have different signers.
-    cfg["android"]["application"] = [
-        item.replace(f"{DEV_PACKAGE}.permission.", f"{UPGRADE_PACKAGE}.permission.")
-            .replace(f"{DEV_PACKAGE}.updates", f"{UPGRADE_PACKAGE}.updates")
-        for item in cfg["android"]["application"]
-    ]
-
-
-def upgrade_aar(source: Path, output: Path) -> None:
-    with zipfile.ZipFile(source) as src, zipfile.ZipFile(output, "w") as dst:
-        for item in src.infolist():
-            data = src.read(item)
-            if item.filename == "AndroidManifest.xml":
-                old = f"{DEV_PACKAGE}.permission.AUTOMATION".encode()
-                if data.count(old) != 2:
-                    raise SystemExit("Unexpected Android automation permission declaration")
-                data = data.replace(old, f"{UPGRADE_PACKAGE}.permission.AUTOMATION".encode())
-            dst.writestr(item, data)
-
-
-def cmd_build(args: argparse.Namespace) -> None:
-    if args.package_only and args.upgrade_code is not None:
-        raise SystemExit("Upgrade candidates require immediate inspection")
-    sdk, ndk = resolve_sdk_and_ndk()
-    nsh = resolve_nsh_cli(args.nsh)
-    if not VPN_JAR.is_file() or not HEV_AAR.is_file():
-        raise SystemExit("Run `python3 scripts/android.py prepare` first")
-    has_concord = CONCORD_AAR.is_file()
-    if not has_concord and not args.allow_missing_concord:
-        raise SystemExit("Missing concord-bundle.aar; pass --allow-missing-concord for UI/shell APK checks")
-    has_geodata = GEODATA_AAR.is_file()
-
-    cfg_path = ROOT / "nsh.json"
-    original_cfg = cfg_path.read_text(encoding="utf-8")
-    cfg = json.loads(original_cfg)
-    configure_identity(cfg, args.upgrade_code)
-    # NSH uses singleTask for link-enabled launchers. Keep launch-only
-    # links scoped to this package. Android settings and notifications can
-    # otherwise stack multiple NSH windows consuming the same UI wakeups.
-    cfg["schemes"] = [cfg["id"]]
-    upgrade = args.upgrade_code is not None
-    if upgrade and (not args.out or not has_concord or not has_geodata or not args.concord_sha256):
-        raise SystemExit("Upgrade candidate requires a separate --out, Concord hash, runtime and Geo assets")
-    if upgrade and (Path(args.out).resolve() == (ROOT / ".nsh/out").resolve() or any(Path(args.out).glob("*.apk"))):
-        raise SystemExit("Use an empty candidate output directory, separate from the Dev build")
-    libs = list(cfg["android"]["libraries"])
-    extras: list[str] = []
-    if has_concord:
-        if upgrade:
-            candidate_aar = ANDROID_LIBS_DIR / "concord-upgrade.aar"
-            upgrade_aar(CONCORD_AAR, candidate_aar)
-            extras.append(candidate_aar.relative_to(ROOT).as_posix())
-        else:
-            extras.append("android/libs/concord-bundle.aar")
-    if has_geodata:
-        extras.append("android/libs/geodata-bundle.aar")
-    changed = upgrade or cfg["schemes"] != json.loads(original_cfg).get("schemes")
-    for rel in extras:
-        if rel not in libs:
-            libs.append(rel)
-            changed = True
-    out_dir = Path(args.out).resolve() if args.out else ROOT / ".nsh" / "out"
-    previous = {p: p.stat().st_mtime_ns for p in out_dir.glob("*.apk")}
-    if changed:
-        cfg["android"]["libraries"] = libs
-        cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-
-    env = os.environ.copy()
-    env["ANDROID_HOME"] = str(sdk)
-    env["ANDROID_NDK_HOME"] = str(ndk)
-    env["CLASHLITE_OFFICIAL_RELEASE"] = "1" if upgrade else "0"
-    if args.concord_sha256:
-        env["CLASHLITE_CONCORD_SHA256"] = args.concord_sha256
-
-    try:
-        cmd = [nsh, "package", "--target", "android", "--abi", args.abi]
-        if args.out:
-            cmd.extend(["--out", args.out])
-        subprocess.check_call(cmd, cwd=ROOT, env=env)
-    finally:
-        if cfg_path.read_text(encoding="utf-8") != original_cfg:
-            cfg_path.write_text(original_cfg, encoding="utf-8")
-
-    apk = single_apk(out_dir, previous)
-    if args.package_only:
-        print(f"Packaged {apk}", flush=True)
-        return
-    report = inspect_apk(
-        apk,
-        args.abi,
-        sdk,
-        ndk,
-        require_concord=has_concord,
-        require_geodata=has_geodata,
-        package=cfg["id"],
-        version_code=cfg["build"],
-    )
-    print(json.dumps(report, indent=2))
-
-
-def single_apk(directory: Path, previous: dict[Path, int] | None = None) -> Path:
-    apks = [p for p in directory.glob("*.apk") if not previous or previous.get(p) != p.stat().st_mtime_ns]
-    if len(apks) != 1:
-        raise SystemExit(f"Expected one new APK in {directory}, found {len(apks)}")
-    return apks[0]
-
-
-def cmd_inspect(args: argparse.Namespace) -> None:
-    sdk, ndk = resolve_sdk_and_ndk()
-    cfg = json.loads((ROOT / "nsh.json").read_text(encoding="utf-8"))
-    configure_identity(cfg, None)
-    report = inspect_apk(
-        single_apk(Path(args.out)), args.abi, sdk, ndk,
-        require_concord=True, require_geodata=True, package=cfg["id"], version_code=cfg["build"],
-    )
-    print(json.dumps(report, indent=2))
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Clash Lite Android helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -827,7 +498,8 @@ def main(argv: list[str] | None = None) -> None:
     p_prep.add_argument("--concord", help="Path to Android concord binary with libconcord.so beside it")
     p_prep.add_argument("--allow-missing-concord", action="store_true")
     p_prep.add_argument("--compact-geo", action="store_true", help="Compress offline assets with Python brotli")
-    p_prep.add_argument("--compose", action="store_true", help="Prepare Compose without the legacy API 29 relay")
+    # Older setup commands explicitly select Compose. It is now the only frontend.
+    p_prep.add_argument("--compose", action="store_true", help=argparse.SUPPRESS)
     p_prep.add_argument("--skip-geodata", action="store_true")
     p_prep.set_defaults(func=cmd_prepare)
 
@@ -837,21 +509,6 @@ def main(argv: list[str] | None = None) -> None:
     p_concord.add_argument("--runtime-dir", type=Path,
                            help="Build into this Cargo directory without replacing the prepared runtime AAR")
     p_concord.set_defaults(func=cmd_build_concord)
-
-    p_build = sub.add_parser("build", help="Package and inspect Android APK via nsh")
-    p_build.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
-    p_build.add_argument("--upgrade-code", type=int, help="Stage the legacy app identity for offline upgrade checks only")
-    p_build.add_argument("--out", help="Output directory (defaults to .nsh/out)")
-    p_build.add_argument("--nsh", help="Path to nsh CLI executable (or set NSH_BIN)")
-    p_build.add_argument("--concord-sha256", help="Override CLASHLITE_CONCORD_SHA256")
-    p_build.add_argument("--allow-missing-concord", action="store_true")
-    p_build.add_argument("--package-only", action="store_true", help="Defer Dev verification to the CI inspect step")
-    p_build.set_defaults(func=cmd_build)
-
-    p_inspect = sub.add_parser("inspect", help="Check a complete Dev APK independently")
-    p_inspect.add_argument("--abi", default="arm64-v8a", choices=tuple(ABI_TARGETS))
-    p_inspect.add_argument("--out", default=str(ROOT / ".nsh/out"))
-    p_inspect.set_defaults(func=cmd_inspect)
 
     args = parser.parse_args(argv)
     args.func(args)

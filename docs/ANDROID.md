@@ -1476,8 +1476,7 @@ if ($LASTEXITCODE) { throw "Debug signing failed" }
 if ($LASTEXITCODE) { throw "Verification failed" }
 & "$bt/zipalign.exe" -c 4 $dst
 if ($LASTEXITCODE) { throw "Alignment failed" }
-python scripts/android.py inspect --abi arm64-v8a --out .local/shared-packed
-python scripts/android_audit.py $dst
+python scripts/android_audit.py --compose --declared-range $dst
 ```
 
 对比两份 APK 的调试证书、条目清单与所有解压后字节。重压缩改变了压缩流、签名块和整包 SHA-256，应重新生成校验文件。

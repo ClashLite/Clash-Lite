@@ -104,11 +104,7 @@ fn label(s: impl Into<String>) -> AnyElement {
 }
 
 pub(crate) fn panel(warn: impl Fn(&str) + Copy + 'static) -> AnyElement {
-    panel_for(cfg!(target_os = "android"), warn)
-}
-
-fn panel_for(files_only: bool, warn: impl Fn(&str) + Copy + 'static) -> AnyElement {
-    dynamic(move || content(with_ui(|ui| ui.remote), files_only, warn)).into_element()
+    dynamic(move || content(with_ui(|ui| ui.remote), warn)).into_element()
 }
 
 fn picked(
@@ -123,11 +119,7 @@ fn picked(
     }
 }
 
-fn content(
-    remote: Signal<bool>,
-    files_only: bool,
-    warn: impl Fn(&str) + Copy + 'static,
-) -> AnyElement {
+fn content(remote: Signal<bool>, warn: impl Fn(&str) + Copy + 'static) -> AnyElement {
     let snap = clashlite::features::migration::snapshot();
     let rev = snap["revision"].as_u64().unwrap_or(0);
     let busy = snap["busy"].as_bool().unwrap_or(false) || clashlite::session::status().library.busy;
@@ -236,14 +228,8 @@ fn content(
         let mut imp = view()
             .flex_col()
             .gap_3()
-            .child(label(tr(if files_only {
-                "ui.file_intro"
-            } else {
-                "ui.intro"
-            })))
-            .when(!files_only, |v| {
-                v.child(field(src_sig, tr_static("ui.path_hint")))
-            })
+            .child(label(tr("ui.intro")))
+            .child(field(src_sig, tr_static("ui.path_hint")))
             .child(
                 view()
                     .flex_row()
@@ -254,27 +240,21 @@ fn content(
                             picked(crate::ui::platform_io::open_file(None).await, warn, scan);
                         });
                     }))
-                    .when(!files_only, |v| {
-                        v.child(action(&tr("ui.pick_source_folder"), !busy, move || {
-                            run_dialog(async move {
-                                picked(crate::ui::platform_io::open_folder(None).await, warn, scan);
-                            });
-                        }))
-                        .child(dynamic(move || {
-                            action(
-                                &tr("ui.load"),
-                                !busy && !src_sig.get().trim().is_empty(),
-                                move || {
-                                    confirm_sig.set(false);
-                                    send(
-                                        rev,
-                                        "scan",
-                                        json!({"path": src_sig.get_untracked().trim()}),
-                                    );
-                                },
-                            )
-                        }))
-                    })
+                    .child(action(&tr("ui.pick_source_folder"), !busy, move || {
+                        run_dialog(async move {
+                            picked(crate::ui::platform_io::open_folder(None).await, warn, scan);
+                        });
+                    }))
+                    .child(dynamic(move || {
+                        action(
+                            &tr("ui.load"),
+                            !busy && !src_sig.get().trim().is_empty(),
+                            move || {
+                                confirm_sig.set(false);
+                                send(rev, "scan", json!({"path": src_sig.get_untracked().trim()}));
+                            },
+                        )
+                    }))
                     .child(action(&tr("ui.clear_plan"), !busy, move || {
                         src_sig.set(String::new());
                         confirm_sig.set(false);
@@ -770,7 +750,7 @@ mod tests {
     use super::*;
     #[component]
     fn MigrationPreview() -> impl IntoElement {
-        panel_for(false, |_| {})
+        panel(|_| {})
     }
     #[test]
     fn import_and_webdav_are_separate() {
@@ -787,42 +767,5 @@ mod tests {
         assert!(!app.shows(&tr("ui.pick_source")));
         app.press(&tr("ui.heading")).unwrap();
         app.wait_for(&tr("ui.pick_source")).unwrap();
-    }
-
-    #[component]
-    fn MobileMigration() -> impl IntoElement {
-        panel_for(true, |_| {})
-    }
-
-    #[test]
-    fn mobile_migration_only_offers_files_and_preserves_preview_on_cancel() {
-        let config = nsh_engine::EngineConfig {
-            viewport: nsh_core::Size::new(px(360.), px(800.)),
-            ui_sets: vec![crate::ui::widget_registry()],
-            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileMigration>())
-        };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for(&tr("ui.pick_source")).unwrap();
-        assert!(app.shows(&tr("ui.file_intro")));
-        for key in [
-            "ui.pick_source_folder",
-            "ui.path_hint",
-            "ui.load",
-            "ui.intro",
-        ] {
-            assert!(!app.shows(&tr(key)), "{key}");
-        }
-        let mut previous = "old.zip".to_owned();
-        let mut error = String::new();
-        for result in [Ok(None), Err("timeout".into()), Ok(Some("new.yaml".into()))] {
-            let cancelled = matches!(result, Ok(None));
-            let failed = result.is_err();
-            picked(result, |s| error = s.to_owned(), |path| previous = path);
-            if cancelled || failed {
-                assert_eq!(previous, "old.zip");
-                assert_eq!(error, if cancelled { "" } else { "timeout" });
-            }
-        }
-        assert_eq!(previous, "new.yaml");
     }
 }

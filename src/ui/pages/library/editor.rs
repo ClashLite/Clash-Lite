@@ -143,7 +143,7 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
         .items_center()
         .gap_3()
         .flex_wrap()
-        .when(!cfg!(target_os = "android"), |v| v.child(title(ed.title)))
+        .child(title(ed.title))
         .child(
             text(language.to_uppercase())
                 .text_size(px(TEXT_CAPTION))
@@ -243,11 +243,6 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
         Some(Err(())) => conflict_card.child(subtle(ed.compare_unreadable)),
         None => conflict_card,
     };
-    #[cfg(target_os = "android")]
-    let header = view()
-        .gap_2()
-        .child(modal_header_close(ed.title, close))
-        .child(header);
     let body = if loading {
         view()
             .flex_1()
@@ -426,16 +421,7 @@ mod tests {
     fn a_changed_document_is_closed_only_after_its_question_is_answered() {
         #[component]
         fn DirtyDocument() -> impl IntoElement {
-            use crate::ui::{Inputs, Page, mobile_nav};
             let inputs = Inputs::new();
-            let page = signal(Page::Files);
-            mobile_nav::listen_back(
-                page,
-                inputs,
-                signal(false),
-                signal(false),
-                [signal(None), signal(None)],
-            );
             let e = inputs.files;
             e.id.set(Some(4));
             e.name.set("demo".into());
@@ -444,28 +430,11 @@ mod tests {
             e.body.set(SharedString::from("mode: global\n"));
             assert!(e.dirty());
             // As on the page: built inside a dynamic view, shown while a document is open.
-            dynamic(move || {
-                view()
-                    .child(text(format!("destination-{:?}", page.get())))
-                    .when(e.hash.get().is_some(), |v| v.child(document(e, true)))
-            })
+            dynamic(move || view().when(e.hash.get().is_some(), |v| v.child(document(e, true))))
         }
         let _guard = crate::ui::tests::preview_session();
         let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DirtyDocument>());
         let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("document-text").unwrap();
-        app.set_environment("Android back", |env| {
-            env.os = nsh_core::platform::Os::Android
-        })
-        .unwrap();
-        app.back().unwrap();
-        app.wait_for("document-discard-question").unwrap();
-        app.back().unwrap();
-        app.wait_for_gone(
-            "document-discard-question",
-            std::time::Duration::from_secs(2),
-        )
-        .unwrap();
         app.wait_for("document-text").unwrap();
         let ed = &t().files.editor;
         app.press(t().common.cancel).unwrap();
@@ -483,9 +452,6 @@ mod tests {
         app.press(ed.discard).unwrap();
         app.wait_for_gone("document-text", std::time::Duration::from_secs(2))
             .unwrap();
-        app.wait_for("destination-Files").unwrap();
-        app.back().unwrap();
-        app.wait_for("destination-Home").unwrap();
     }
 
     #[test]

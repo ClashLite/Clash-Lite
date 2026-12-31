@@ -509,25 +509,13 @@ fn rescan_view(
 
 pub(in crate::ui) fn logs_with(i: Inputs, rev: Signal<u64>) -> impl IntoElement {
     let cache = std::rc::Rc::new(std::cell::RefCell::new(LogViewCache::default()));
-    dynamic(move || {
-        #[cfg(target_os = "android")]
-        let dock = Some(crate::ui::mobile_nav::dock_space());
-        #[cfg(not(target_os = "android"))]
-        let dock = None;
-        logs(i, rev, cache.clone(), dock)
-    })
-}
-
-#[cfg(test)]
-pub(in crate::ui) fn logs_layout(i: Inputs, dock: Option<f32>) -> impl IntoElement {
-    logs(i, signal(0), Default::default(), dock)
+    dynamic(move || logs(i, rev, cache.clone()))
 }
 
 fn logs(
     i: Inputs,
     rev: Signal<u64>,
     cache: std::rc::Rc<std::cell::RefCell<LogViewCache>>,
-    dock: Option<f32>,
 ) -> impl IntoElement {
     let f = i.logs;
     let l = &t().logs;
@@ -604,11 +592,11 @@ fn logs(
         i.logs.page.set(0);
     });
 
-    let mobile = dock.is_some();
     let search_box = view()
-        .when(!mobile, |v| v.w(px(210.)).min_w(px(140.)).ml(px(10.)))
-        .when(mobile, |v| v.flex_1().min_w(px(0.)))
-        .h(px(if mobile { 34. } else { 30. }))
+        .w(px(210.))
+        .min_w(px(140.))
+        .ml(px(10.))
+        .h(px(30.))
         .px(px(8.))
         .rounded(px(CONTROL_RADIUS))
         .bg(surface())
@@ -648,7 +636,7 @@ fn logs(
             (17. + 7. + text_w + 6.).ceil().max(84.)
         })
         .collect();
-    let source_gap = if mobile { 16. } else { 25_f32 };
+    let source_gap = 25_f32;
     let source_active_idx = usize::from(!core);
     let source_indicator_x = if source_active_idx == 0 {
         0.
@@ -905,52 +893,26 @@ fn logs(
         .border_color(edge())
         .child(source_tabs)
         .child(view().flex_1());
-    let (header_bar, tab_bar) = if mobile {
-        (
-            view()
-                .pt_3()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(search_box)
-                        .child(level_menu),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(pause_btn)
-                        .child(export_btn)
-                        .child(clear_btn),
-                ),
-            tab_bar,
-        )
-    } else {
-        (
-            view()
-                .h(px(66.))
-                .flex_row()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    text(t().pages.logs)
-                        .number_of_lines(1)
-                        .font_weight(crate::ui::components::weight_semibold())
-                        .text_size(px(TEXT_PAGE))
-                        .text_color(ink()),
-                )
-                .child(view().flex_1().min_w(px(8.)))
-                .child(pause_btn)
-                .child(export_btn)
-                .child(clear_btn)
-                .child(search_box),
-            tab_bar.child(level_menu),
-        )
-    };
+    let (header_bar, tab_bar) = (
+        view()
+            .h(px(66.))
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                text(t().pages.logs)
+                    .number_of_lines(1)
+                    .font_weight(crate::ui::components::weight_semibold())
+                    .text_size(px(TEXT_PAGE))
+                    .text_color(ink()),
+            )
+            .child(view().flex_1().min_w(px(8.)))
+            .child(pause_btn)
+            .child(export_btn)
+            .child(clear_btn)
+            .child(search_box),
+        tab_bar.child(level_menu),
+    );
     // Log list rows
     let row_border = edge();
     let cells = nsh_core::element::list(
@@ -1008,7 +970,7 @@ fn logs(
                             .flex_1()
                             .min_w(px(0.))
                             .flex_row()
-                            .gap(px(if mobile { 8. } else { 16. }))
+                            .gap(px(16.))
                             .items_center()
                             .px(px(4.))
                             .py(px(8.))
@@ -1140,47 +1102,43 @@ fn logs(
         })
     };
     let summary = view()
-        .when(mobile, |v| {
-            v.flex_1().min_w(px(0.)).items_start().gap_1().py_2()
-        })
-        .when(!mobile, |v| v.flex_row().items_center().gap(px(12.)))
+        .flex_row()
+        .items_center()
+        .gap(px(12.))
         .child(status)
-        .when(!mobile, |v| v.child(view().w(px(1.)).h(px(11.)).bg(edge())))
+        .child(view().w(px(1.)).h(px(11.)).bg(edge()))
         .child(
             text(count_text)
                 .test_id("logs-count")
                 .text_size(px(TEXT_CAPTION))
                 .text_color(muted()),
         );
-    let footer = view()
-        .px(px(if mobile { 0. } else { 24. }))
-        .items_center()
-        .child(
-            view()
-                .w_full()
-                .max_w(px(CONTENT_MAX_WIDTH))
-                .min_h(px(49.))
-                .flex_row()
-                .items_center()
-                .gap(px(12.))
-                .border_t_1()
-                .border_color(edge())
-                .child(summary)
-                .when(!mobile, |v| v.child(view().flex_1()))
-                .child(
-                    chip_action(
-                        if ascending { l.oldest } else { l.newest },
-                        Some(ICON_SORT),
-                        false,
-                        true,
-                        move || {
-                            i.log_ascending.set(!ascending);
-                            f.page.set(0);
-                        },
-                    )
-                    .test_id("logs-order-toggle"),
-                ),
-        );
+    let footer = view().px(px(24.)).items_center().child(
+        view()
+            .w_full()
+            .max_w(px(CONTENT_MAX_WIDTH))
+            .min_h(px(49.))
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .border_t_1()
+            .border_color(edge())
+            .child(summary)
+            .child(view().flex_1())
+            .child(
+                chip_action(
+                    if ascending { l.oldest } else { l.newest },
+                    Some(ICON_SORT),
+                    false,
+                    true,
+                    move || {
+                        i.log_ascending.set(!ascending);
+                        f.page.set(0);
+                    },
+                )
+                .test_id("logs-order-toggle"),
+            ),
+    );
 
     // Subtle 110px blue-gray top gradient wash across header and tab bar
     let top_gradient = view()
@@ -1194,25 +1152,6 @@ fn logs(
         .gradient_from(with_alpha(accent(), 10))
         .gradient_to(rgba(0));
 
-    let (list, footer) = if let Some(space) = dock {
-        let card = view()
-            .child(
-                view()
-                    .w_full()
-                    .rounded(px(CARD_RADIUS))
-                    .bg(surface())
-                    .border_1()
-                    .border_color(edge())
-                    .mt_3()
-                    .px_3()
-                    .child(list)
-                    .child(footer),
-            )
-            .pb(px(space));
-        (card.into_element(), None)
-    } else {
-        (list.into_element(), Some(footer))
-    };
     let pane = view()
         .flex_1()
         .child(top_gradient)
@@ -1238,36 +1177,9 @@ fn logs(
                         .child(view().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(list)),
                 ),
         );
-    pane.when_some(footer, |v, f| v.child(f))
+    pane.child(footer)
 }
 
-/// Saves every line of the chosen source, ignoring the level and search filters.
-#[cfg(target_os = "android")]
-pub(in crate::ui) fn diagnostic(i: Inputs, source: Option<bool>) {
-    let app = session::events();
-    let core = session::core_logs();
-    let mut entries: Vec<_> = app
-        .iter()
-        .filter(|_| source != Some(true))
-        .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str(), false))
-        .chain(
-            core.iter()
-                .filter(|_| source != Some(false))
-                .map(|e| (e.time, e.level.badge(), e.text.as_str(), true)),
-        )
-        .collect();
-    entries.sort_by_key(|e| e.0);
-    let count = entries.len();
-    let text = clashlite::logs::diagnostic(&session::status(), entries);
-    save_report(i, text, count);
-}
-
-#[cfg(target_os = "android")]
-fn export(i: Inputs, core: bool) {
-    diagnostic(i, Some(core))
-}
-
-#[cfg(not(target_os = "android"))]
 fn export(i: Inputs, core: bool) {
     let text = if core {
         let entries = session::core_logs();

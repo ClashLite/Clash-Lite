@@ -12,8 +12,6 @@ pub(super) use custom::CustomForm;
 pub(super) use home::home;
 #[cfg(test)]
 pub(super) use home::system_proxy_status;
-#[cfg(target_os = "android")]
-pub(super) use home::toggle_android_vpn;
 pub(super) use library::{Editor, age, files, profile_columns, usage_line};
 pub(super) use links::links;
 pub(super) use probes::{Checks, SITES, site_columns, tests};
@@ -40,13 +38,6 @@ impl Filter {
     }
     pub(in crate::ui) fn clear(self) {
         self.query.set(String::new());
-    }
-}
-pub(super) fn dialog_title(label: impl Into<String>, close: impl Fn() + 'static) -> AnyElement {
-    if cfg!(target_os = "android") {
-        modal_header_close(label, close).into_element()
-    } else {
-        title(label).into_element()
     }
 }
 pub(super) fn title(t: impl Into<String>) -> impl IntoElement {

@@ -84,7 +84,7 @@ Android 使用 [Compose 组件](android/app/src/main/java/app/clashlite/ui)，Wi
 
 ## 桌面 NSH 组件
 
-以下规范适用于 Windows、macOS 和 Linux。先查[相近页面](src/ui/pages)和[控件库](src/ui/components.rs)。[旧移动外壳](src/ui/shell_mobile.rs)与 [NSH 启动入口](crates/clashlite-android/src/lib.rs)供历史对照。
+以下规范适用于 Windows、macOS 和 Linux。先查[相近页面](src/ui/pages)和[控件库](src/ui/components.rs)。Android 使用上面的 Compose 组件规范。
 
 ## 如何选择组件
 

@@ -1,4 +1,4 @@
-"""Build a single-ABI Compose runtime using the same prepared inputs as NSH."""
+"""Build a single-ABI Compose runtime from Gradle's pinned inputs."""
 from __future__ import annotations
 
 import argparse
@@ -237,7 +237,7 @@ def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: in
     if upgrade_code is not None and (not re.fullmatch(r"[0-9a-f]{64}", shared_digest or "")
                                      or sha256_file(shared) != shared_digest):
         raise SystemExit("Shared Concord must match the measured Dev library SHA-256")
-    # Reuse the NSH CLI launcher, JNI bridge and export checks. All generated
+    # Reuse the Concord CLI launcher, JNI bridge and export checks. All generated
     # paths are private to this invocation. Never overwrite android/libs.
     linked = stage / "linked"
     android_compact.link(shared.resolve(strict=True), linked, abi, ndk)
@@ -295,7 +295,7 @@ def build(output: Path, upgrade_code: int | None = None, min_api: int = MIN_API,
         subprocess.run([
             tools / ("clang" + suffix), f"--target={prefix}{min_api}", "-fPIE", "-pie", "-Os", "-s",
             "-Wall", "-Wextra", "-Werror", "-Wl,-z,max-page-size=16384", "-Wl,-z,defs",
-            "-DCLASHLITE_COMPOSE", ROOT / "android/native/enhance.c", "-ldl", "-o", stage / "libenhance.so",
+            ROOT / "android/native/enhance.c", "-ldl", "-o", stage / "libenhance.so",
         ], check=True)
         check_worker_pair((stage / "libenhance.so").read_bytes(), dest.read_bytes())
         (output / abi).mkdir(exist_ok=True)

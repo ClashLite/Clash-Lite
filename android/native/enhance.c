@@ -15,11 +15,7 @@ int main(void) {
     path[len] = '\0';
     char *base = strrchr(path, '/');
     if (!base || strcmp(base + 1, "libenhance.so") != 0) return 2;
-#ifdef CLASHLITE_COMPOSE
     static const char runtime[] = "libclashlite_android_ffi.so";
-#else
-    static const char runtime[] = "libnsh.so";
-#endif
     if (sizeof(runtime) > sizeof(path) - (size_t)(base + 1 - path)) return 2;
     memcpy(base + 1, runtime, sizeof(runtime));
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
