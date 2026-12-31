@@ -477,6 +477,7 @@ fn download_once_android(
         ua,
         timeout,
         20 * 1024 * 1024,
+        Some(crate::platform::android::progress::Kind::Profile),
     )?;
     android_status(response.status, retry)?;
     let body_file = response.body;

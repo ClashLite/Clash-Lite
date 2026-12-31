@@ -111,7 +111,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
 
     val busy = state.busy || importing || (rows.isNotEmpty() && rows.first().revision != state.results)
     PageHeader(Page.Profiles) {
-        if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+        if (busy && !headerTaskVisible()) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         if (batch.choosing) IconTool(R.drawable.ic_cancel_01, tr(R.string.cancel)) { batch.reset() }
         else if (!busy) {
             IconTool(R.drawable.ic_code, tr(R.string.enhance_global)) { global = true }
@@ -120,24 +120,29 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         }
     }
     val canUpdate = batch.ids.isNotEmpty() && batch.ids.all { id -> rows.any { it.id == id && it.remote } }
-    BatchBar(client, batch, canUpdate, busy)
-    if (!batch.choosing && !batch.updating) Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        LiteAction({ draft("") }, Modifier.weight(1f), !busy, icon = R.drawable.ic_link_01) {
-            Text(tr(R.string.remote), maxLines = 1)
+    Feed(bottom, floatingBar = {
+        BatchBar(client, batch, canUpdate, busy)
+        if (!batch.choosing && !batch.updating) Row(Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiteAction({ draft("") }, Modifier.weight(1f), !busy, icon = R.drawable.ic_link_01) {
+                Text(tr(R.string.remote), maxLines = 1)
+            }
+            LiteAction(pickLocal, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_folder_open) {
+                Text(tr(R.string.local_yaml), maxLines = 1)
+            }
+            IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
         }
-        LiteAction(pickLocal, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_folder_open) {
-            Text(tr(R.string.local_yaml), maxLines = 1)
+        removed?.takeIf { !batch.choosing && client.ready && it.matches(state.removalTicket) }?.let {
+            UndoRemoval(client, it, busy)
         }
-        IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
-    }
-    removed?.takeIf { !batch.choosing && client.ready && it.matches(state.removalTicket) }?.let {
-        UndoRemoval(client, it, busy)
-    }
-    if (rows.isEmpty()) {
-        EmptyHint(tr(if (busy || state.count > 0) R.string.mobile_loading else R.string.mobile_no_profile),
-            Modifier.fillMaxSize().padding(bottom = bottom))
-    } else Feed(bottom) {
+    }) {
+        if (rows.isEmpty()) {
+            item("empty") {
+                EmptyHint(tr(if (busy || state.count > 0) R.string.mobile_loading else R.string.mobile_no_profile),
+                    Modifier.fillParentMaxHeight())
+            }
+            return@Feed
+        }
         if (batch.failed > 0 && !busy && !batch.choosing) item("retry") {
             LiteTool({ client.send("retry_failed", "revision" to batch.revision) }, Modifier.fillMaxWidth(), tone = Tone.Accent) {
                 Text(tr(R.string.mobile_batch_retry, batch.failed))
@@ -233,18 +238,16 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
     var input by remember(initial) { mutableStateOf(initial) }
     var submitted by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    FormSheet(tr(R.string.import_title), close, secure = true) {
-        LiteField(input, tr(R.string.mobile_input), minLines = 2, maxLines = 5,
-            icon = R.drawable.ic_link_01, keyboard = KeyboardType.Uri) { input = it }
-        LiteTool({
-            when (val item = IncomingShare.paste(context)) {
-                is IncomingShare.Text -> input = item.value
-                is IncomingShare.Document -> open(item.pick)
-                is IncomingShare.Error -> client.problem(context.getString(item.message))
-            }
-        }, enabled = !submitted) { Text(tr(R.string.mobile_paste)) }
+    fun paste() {
+        when (val item = IncomingShare.paste(context)) {
+            is IncomingShare.Text -> input = item.value
+            is IncomingShare.Document -> open(item.pick)
+            is IncomingShare.Error -> client.problem(context.getString(item.message))
+        }
+    }
+    FormSheet(tr(R.string.import_title), close, secure = true, footer = {
         ConfirmActions(
-            tr(R.string.mobile_import), close,
+            tr(R.string.mobile_import), close, fullWidth = true,
             enabled = client.ready && input.isNotBlank() && !submitted && !client.state.busy
         ) {
             submitted = true
@@ -256,6 +259,15 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
                 else submitted = false
             }
         }
+    }) {
+        LiteField(input, tr(R.string.mobile_input), maxLines = 5, inlineHint = true,
+            icon = R.drawable.ic_link_01, keyboard = KeyboardType.Uri, trailing = {
+                if (input.isEmpty()) {
+                    IconTool(R.drawable.ic_clipboard, tr(R.string.mobile_paste), enabled = !submitted, onClick = ::paste)
+                } else {
+                    IconTool(R.drawable.ic_cancel_01, tr(R.string.clear_filter), enabled = !submitted) { input = "" }
+                }
+            }) { input = it }
     }
 }
 

@@ -401,6 +401,7 @@ fn fetch(path: &str, port: Option<u16>) -> Result<Vec<u8>> {
         concat!("ClashLite/", env!("CARGO_PKG_VERSION")),
         15,
         LIMIT,
+        Some(crate::platform::android::progress::Kind::Smart),
     )
     .map_err(|_| t().smart.failed)?;
     if !(200..=299).contains(&response.status) {

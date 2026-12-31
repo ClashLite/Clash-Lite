@@ -20,6 +20,12 @@ pub fn can_start(s: &Status) -> bool {
     s.phase == Phase::Idle && s.available && !s.yaml.is_empty() && !s.library.busy
 }
 
+/// An automatic refresh prepares a separate candidate. The committed profile
+/// remains usable until the service serially accepts that candidate.
+pub(crate) fn cached_vpn_start(s: &Status, automatic: bool) -> bool {
+    automatic && s.phase == Phase::Idle && s.available && !s.yaml.is_empty()
+}
+
 pub fn can_toggle(s: &Status, key: &str, active: bool) -> bool {
     let platform = if key == "tun" {
         crate::network::tun_supported()
@@ -29,7 +35,13 @@ pub fn can_toggle(s: &Status, key: &str, active: bool) -> bool {
     !s.tun_authorizing
         && !s.proxy_authorizing
         && platform
-        && (active || (!s.recovery && (s.phase == Phase::Running || can_start(s))))
+        && (active
+            || (!s.recovery
+                && (s.phase == Phase::Running
+                    || can_start(s)
+                    || (cfg!(target_os = "android")
+                        && key == "tun"
+                        && cached_vpn_start(s, s.library.automatic)))))
 }
 
 pub fn command(id: &str, s: &Status) -> Option<Message> {
@@ -250,6 +262,25 @@ pub fn phase_label(s: &Status) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vpn_can_use_a_committed_profile_only_during_automatic_refresh() {
+        let mut state = super::Status {
+            phase: super::Phase::Idle,
+            available: true,
+            yaml: "cached.yaml".into(),
+            ..Default::default()
+        };
+        state.library.busy = true;
+        assert!(super::cached_vpn_start(&state, true));
+        assert!(!super::cached_vpn_start(&state, false));
+        assert!(!super::can_start(&state));
+        state.phase = super::Phase::Starting;
+        assert!(!super::cached_vpn_start(&state, true));
+        state.phase = super::Phase::Idle;
+        state.yaml.clear();
+        assert!(!super::cached_vpn_start(&state, true));
+    }
+
     #[cfg(feature = "ui")]
     #[test]
     fn shortcuts_parse_and_only_act_when_ready() {

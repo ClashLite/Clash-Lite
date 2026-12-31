@@ -446,6 +446,8 @@ pub(crate) fn migrate_with_history(
     old.options.apply(&mut files.prefs, site_rules);
     let mode = *ProxyMode::ALL.get(old.mode).ok_or(())?;
     let count = old.profiles.len();
+    #[cfg(target_os = "android")]
+    let _progress = crate::platform::android::progress::Migration::start(count);
     let metadata: Vec<_> = old
         .profiles
         .iter()
@@ -508,6 +510,8 @@ pub(crate) fn migrate_with_history(
         if let Source::Local(path) = &mut profile.source {
             *path = stage("restored", "restored-", bytes)?;
         }
+        #[cfg(target_os = "android")]
+        crate::platform::android::progress::Migration::advance();
     }
     files.yaml = files.profiles.current();
     for file in staged {

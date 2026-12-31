@@ -5,6 +5,23 @@ use super::{Action, Status};
 use crate::core::Files;
 use crate::network::Mode;
 
+/// Updating the inactive Geo slot must not replace an Android VPN in use.
+/// The local core can outlive the tunnel, so remember exactly which core
+/// still has the old files open.
+#[derive(Default)]
+pub(super) struct GeoActivation(Option<u64>);
+
+impl GeoActivation {
+    pub fn installed(&mut self, mobile: bool, scheduled: bool, core: Option<u64>) -> bool {
+        self.0 = core.filter(|_| mobile && scheduled);
+        core.is_some() && self.0.is_none()
+    }
+
+    pub fn reconnect(&self, generation: u64, active: Mode, next: Mode) -> bool {
+        self.0 == Some(generation) && !active.tun() && next.tun()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Decision {
     Stop,
@@ -79,6 +96,22 @@ pub(super) fn restore(action: Action, protecting: bool, retry: bool, manual: boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scheduled_geo_waits_for_the_next_mobile_connection_only() {
+        let mut geo = super::GeoActivation::default();
+        use crate::network::Mode::{Local, Tun};
+        assert!(!geo.installed(true, true, Some(7)));
+        assert!(!geo.reconnect(7, Tun, Tun));
+        assert!(!geo.reconnect(7, Tun, Local));
+        assert!(geo.reconnect(7, Local, Tun));
+        assert!(!geo.reconnect(8, Local, Tun));
+        assert!(geo.installed(true, false, Some(7)));
+        assert!(!geo.reconnect(7, Local, Tun));
+        assert!(geo.installed(false, true, Some(7)));
+        assert!(!geo.installed(true, true, None));
+        assert!(!geo.reconnect(7, Local, Tun));
+    }
+
     use super::*;
 
     #[test]

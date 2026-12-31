@@ -245,6 +245,11 @@ fn download(url: &str, dest: &Path, proxy: Option<u16>) -> Result<()> {
         concat!("ClashLite/", env!("CARGO_PKG_VERSION")),
         120,
         200 * 1024 * 1024,
+        Some(if dest.file_name().is_some_and(|name| name == SITE) {
+            crate::platform::android::progress::Kind::GeoSite
+        } else {
+            crate::platform::android::progress::Kind::GeoIp
+        }),
     )
     .map_err(|_| t().geo.download)?;
     android_download_status(response.status)?;

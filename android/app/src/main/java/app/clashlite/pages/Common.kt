@@ -1,6 +1,7 @@
 package app.clashlite.pages
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
@@ -11,6 +12,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.*
@@ -22,9 +28,60 @@ import app.clashlite.R
 import app.clashlite.ui.*
 
 @Composable
-fun Feed(bottom: Dp, body: LazyListScope.() -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(top = 2.dp, bottom = bottom),
-        verticalArrangement = Arrangement.spacedBy(14.dp), content = body)
+internal fun Feed(
+    bottom: Dp,
+    state: LazyListState = rememberLazyListState(),
+    spacing: Dp = 14.dp,
+    fadeTop: Boolean = false,
+    floatingBar: (@Composable ColumnScope.() -> Unit)? = null,
+    body: LazyListScope.() -> Unit
+) {
+    FloatingList(state, floatingBar = floatingBar, fadeTop = fadeTop) { edge, top ->
+        LazyColumn(modifier = edge, state = state, contentPadding = PaddingValues(top = top, bottom = bottom),
+            verticalArrangement = Arrangement.spacedBy(spacing), content = body)
+    }
+}
+
+// 普通列表和节点瀑布流共享同一个悬浮层。页脚放在外部，只让列表滚入操作栏下方。
+@Composable
+internal fun FloatingList(
+    state: ScrollableState,
+    modifier: Modifier = Modifier,
+    floatingBar: (@Composable ColumnScope.() -> Unit)?,
+    fadeTop: Boolean = false,
+    canvas: Color = palette.background,
+    content: @Composable (edge: Modifier, top: Dp) -> Unit
+) {
+    val overlap = if (floatingBar == null) 0.dp else 30.dp
+    val top = if (floatingBar == null) 2.dp else overlap + 12.dp
+    val fade = when {
+        floatingBar != null -> overlap + 10.dp
+        fadeTop -> 14.dp
+        else -> 0.dp
+    }
+    val edge = if (fade == 0.dp) Modifier else Modifier.drawWithCache {
+        // 遮住卡片两侧的投影，渐隐只覆盖顶部窄条，正文和操作栏都保持清晰。
+        val bleed = 14.dp.toPx()
+        val height = fade.toPx()
+        val brush = Brush.verticalGradient(
+            0f to canvas, .42f to canvas.copy(alpha = .96f),
+            .72f to canvas.copy(alpha = .76f), 1f to canvas.copy(alpha = 0f), endY = height
+        )
+        val origin = Offset(-bleed, 0f)
+        val strip = Size(size.width + bleed * 2, height)
+        onDrawWithContent {
+            drawContent()
+            if (state.canScrollBackward) {
+                val alpha = if (floatingBar == null && state is LazyListState && state.firstVisibleItemIndex == 0)
+                    (state.firstVisibleItemScrollOffset / height).coerceAtMost(1f) else 1f
+                drawRect(brush, origin, strip, alpha)
+            }
+        }
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(-overlap)) {
+        if (floatingBar != null) Column(Modifier.fillMaxWidth().zIndex(1f), content = floatingBar)
+        content(edge, top)
+    }
 }
 
 @Composable

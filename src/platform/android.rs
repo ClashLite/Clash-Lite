@@ -6,6 +6,7 @@
 //! `ClassLoader` so background Rust threads never hit `FindClass` failures.
 
 mod apps;
+pub mod progress;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -77,12 +78,14 @@ pub(crate) fn request(
     user_agent: &str,
     timeout: u32,
     limit: usize,
+    transfer: Option<progress::Kind>,
 ) -> Result<HttpResponse, &'static str> {
     let dir = data_dir().ok_or(crate::i18n::t().subscription.io)?;
     let temp =
         || tempfile::NamedTempFile::new_in(dir).map_err(|_| crate::i18n::t().subscription.io);
     let body = temp()?;
     let headers = temp()?;
+    let _watch = transfer.map(|kind| progress::watch(kind, body.path(), headers.path(), limit));
     let status = http_get(
         url,
         proxy_port,

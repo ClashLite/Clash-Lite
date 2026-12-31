@@ -420,6 +420,10 @@ impl Catalog {
                 .interval
                 .filter(|m| link.is_some() && (1..=10080).contains(m));
             accepted.push((e, link, nodes));
+            #[cfg(target_os = "android")]
+            if links == RestoreLinks::ExistingCards {
+                crate::platform::android::progress::Migration::advance();
+            }
         }
         let mut first = None;
         for (e, link, nodes) in accepted {

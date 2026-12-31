@@ -25,6 +25,29 @@ Android 使用 [Compose 组件](android/app/src/main/java/app/clashlite/ui)，Wi
 | 选择器 | `SelectTrigger` 与 `LiteField` 使用相同底色，文字和箭头为中性色，无描边。按压、聚焦和展开时区分底色 | [下拉菜单](android/app/src/main/java/app/clashlite/ui/SelectDropdown.kt) 锚定触发器，按可用空间上下展开。应用分流的节点菜单可搜索，长名一行省略，列表可滚动 |
 | 触摸与导航 | 底部悬浮导航展示首页、节点、订阅、规则和更多。列表允许滑过导航背景，末行能完整停在导航上方 | 处理状态栏、手势区、键盘与宽屏侧栏。标签溢出时露出相邻选项，选中项自动滚入可见范围。中英文及深浅色分别核对 |
 
+### Android 共享组件索引
+
+修改页面前先查下表和对应的实现。已有组件缺一种状态时，在原组件增加可选参数并保留默认行为。新增公共组件或变体时，在同一笔改动里补齐本表的入口、用途和复用边界。页面只传业务数据和事件，禁止复制控件外壳、另建相同用途的组件或自建计时器。
+
+| 用途 | 共享入口 | 使用规则 |
+| --- | --- | --- |
+| 页面、卡片与图标 | [Components.kt](android/app/src/main/java/app/clashlite/ui/Components.kt) 的 `PageHeader`、`Panel`、`ClickablePanel`、`EmptyHint`、`Glyph` | 使用统一标题、留白、触控区与图标颜色。首页由 `HomeHeader` 接入同一套任务标题 |
+| 按钮与开关 | [Controls.kt](android/app/src/main/java/app/clashlite/ui/Controls.kt) 的 `LiteAction`、`LiteTool`、`IconTool`、`IconToggleTool`、`LiteSwitch`、`ModalClose` | 通过 `Tone`、禁用和加载状态选样式。确认与取消复用 `DialogFooter`、`DialogAction` 或 `ConfirmActions` |
+| 输入与搜索 | [Controls.kt](android/app/src/main/java/app/clashlite/ui/Controls.kt) 的 `LiteField`、`LiteCodeField` | 搜索用 `search`。订阅导入用 `inlineHint = true`，空值时提示从首行光标位置开始，单行左对齐，聚焦后不浮动，输入即消失，清空后恢复。输入内容左对齐，YAML 保留换行，其他字段继续用默认浮动标签 |
+| 选择与标签 | [Controls.kt](android/app/src/main/java/app/clashlite/ui/Controls.kt) 的 `LiteSegments`、`ScrollableSegments`、`LiteFilter`、`StatusTag`、`ValueTag`、`NetworkTag`、`RegionBadge` | 等宽选项与可滚动分组分开使用。下拉选择由 `SelectTrigger` 配合 [SelectDropdown](android/app/src/main/java/app/clashlite/ui/SelectDropdown.kt) 处理锚点、可用高度和上下展开 |
+| 悬浮筛选栏 | [Common.kt](android/app/src/main/java/app/clashlite/pages/Common.kt) 的 `FloatingList`、`Feed` | 普通列表用 `Feed` 的 `floatingBar` 承载分组、搜索、筛选或批量操作。节点单列、双列和首页选节点复用 `FloatingList`，当前节点和计数留在列表外。首卡距操作栏 12 dp，滚动时从操作栏下方淡出。首页选择器使用面板底色，其他页面用页面底色。没有操作栏时用 `fadeTop` |
+| 设置与导航 | [Preferences.kt](android/app/src/main/java/app/clashlite/ui/Preferences.kt) 的 `SettingRow`、`SettingAction`、`SettingSelect`、`AdaptiveTabs` 和 [DockFrame](android/app/src/main/java/app/clashlite/ui/Dock.kt) | 右侧放操作项，空间不足再换行。卡片只在相邻行之间用 `SettingDivider`。底栏与侧栏共用导航状态 |
+| 抽屉、弹窗与菜单 | [Components.kt](android/app/src/main/java/app/clashlite/ui/Components.kt) 的 `LiteSheet`、`FormSheet`、`LiteDialog`、`ToolDialog`、`LitePopupMenu`，以及 [FloatingPicker](android/app/src/main/java/app/clashlite/ui/FloatingPicker.kt) | 表单复用 `FormSheet`。长列表复用 [scrollBar](android/app/src/main/java/app/clashlite/ui/ScrollBar.kt)，拖动把手用 `SheetGrip`。涉及订阅和凭据的表单保留安全窗口 |
+| 瞬时反馈 | [NoticeOverlay](android/app/src/main/java/app/clashlite/ui/Notice.kt)、`NoticeTimeout`、`Capsule` | 普通提示、成功、失败复用现有事件和配色。同一事件只计时一次，弹窗切换时由当前焦点窗口显示 |
+| 持续任务 | [TaskProgress](android/app/src/main/java/app/clashlite/android/Notice.kt)、[HeaderTask 与 ProgressCapsule](android/app/src/main/java/app/clashlite/ui/Notice.kt) | 导入、刷新、迁移和 Geo 下载共享顶部进度。页面禁止另画加载胶囊或叠加第二个转圈。订阅额度使用 `Meter` |
+
+#### 顶部任务进度
+
+- [ServiceClient](android/app/src/main/java/app/clashlite/android/ServiceClient.kt) 按前台快照更新 `LocalProgress`，只有进度组件订阅字节变化。普通页面在原有标题位置显示，保留猫标和工具按钮。迁移页与对话框使用同一个安全区内的悬浮组件。
+- 胶囊沿用普通提示的明暗底色和 21 dp 圆角。左侧 18 dp 转圈，中间显示任务，右侧显示进度，下方为 3 dp 进度条。GeoSite 和 GeoIP 标明当前文件和顺序。按当前文件实际字节或已完成的迁移步骤计算百分比。总量未知时使用不定进度，有数据后显示已接收大小。
+- 只有服务确认任务成功才将进度条走满，左侧转圈在 180 ms 内切换为蓝色对勾。保留同一胶囊约 1.55 秒再恢复标题，不追加绿色成功提示。失败、取消和部分成功均不显示完成对勾。新任务可立即接替，旧任务的计时不得清掉新任务。
+- 自动刷新期间可用已保存的订阅连接。自动 Geo 下载等 VPN 建立后再开始，校验成功后下次连接生效。手动更新仍沿用操作前的重载提示。任务进度不得包含订阅地址、请求头、文件路径或节点信息。
+
 ### 页面与状态
 
 | 页面 | 布局与动作 | 数据与边界 |
@@ -32,7 +55,7 @@ Android 使用 [Compose 组件](android/app/src/main/java/app/clashlite/ui)，Wi
 | 首页 | 首页只保留一种布局，不显示布局名称或切换入口。没有订阅时睡猫与添加按钮居中。有订阅时为当前节点保留固定位置，启动前后不挤动地球和电源。仅连接时允许选中出口。节点列表在胶囊上方悬浮，不参与首页内容排版。断开时移除浮层及输入焦点。地图、IP、网速和电源位置固定。搜索时面板和导航栏一起上移。分组可见区域固定圆角，搜索框右侧的闪电按钮测试当前组。面板顶部短横柄可点击或下拉收起，列表溢出时在右侧显示滚动条。未知地区显示透明底的地球。点击网速查看流量详情，模式选择留在规则页 | 只展示真实会话数据。计时从后台连接时刻起算，IP 默认用星号遮蔽。其他页面保留业务内容 |
 | 图标与节点 | 各页独立操作图标保持透明底，按压与聚焦提供反馈。测速仅显示闪电，进行中显示可点击取消的进度圈 | 节点卡片按内容自然增高，双列优先接在较短列下方。加载更多横跨两列，当前节点和数量固定在导航栏上方 |
 | 节点与应用 | 分组首次打开显示第一个可见项，保留真实代理选择。分组按实际字宽加少量内边距，选中分组滚入可见区域。当前节点以主题强调色标明。应用按包名异步加载本机图标 | 已移除或无权读取图标时显示通用标记。图标留在 UI 进程 |
-| 订阅 | 扫码页同时保留图片入口。订阅更多菜单统一行高、图标、分隔线和危险操作颜色 | 扫码需主动进入，后台立即释放相机。只在内存中处理预览，识别结果进入导入草稿 |
+| 订阅 | 导入抽屉用 `FormSheet` 和 `LiteField`，左右各留 48 dp。左侧为链接图标，右侧 `trailing` 复用 `IconTool`，空值时粘贴，有内容时清空。输入框由一行增长到五行。底部 `ConfirmActions(fullWidth = true)` 等分取消和导入。扫码页同时保留图片入口。订阅更多菜单统一行高、图标、分隔线和危险操作颜色 | 仅点击粘贴才读取剪贴板，保留文本和二维码图片处理。扫码需主动进入，后台立即释放相机。只在内存中处理预览，识别结果进入导入草稿 |
 | 本地订阅 | [文件来源](android/app/src/main/java/app/clashlite/pages/FileSources.kt) 提供手机存储、下载、已挂载的可移除卷、系统选择器及其他管理器。小米入口仅在通用选择器可用时展示 | 起始目录由系统决定。只接受一次选择的单个 `content://` 文档。入口失效时回到系统选择器，取消或读取失败保留当前订阅 |
 | 公网 IP | 默认在首页可见且 VPN 已连接时静默查询，尊重用户已关闭的设置。断开后只接受主动刷新。同一条网络路径复用进行中的请求，手动刷新可跳过已完成的缓存。离开首页停止轮询，返回后继续使用同一个结果并重新遮蔽地址。查询失败后 30 秒内不自动重试 | 仅保留最近一次有效结果，15 分钟内可复用，按设备启动周期、网络和首页实际出口隔离。用 Android Keystore 加密，无法持久化时只保留进程内缓存。关闭自动查询清除缓存 |
 | 出口星图 | 未定位时每 45 秒转一圈。切换节点后沿短弧转向节点地区。查询时向同一方向匀速旋转，每圈 10 秒。拿到结果后地址先更新，地球平滑转到出口再亮起定位点和国旗。未查到出口时不显示节点地区标注 | 复用同一份 IP 查询，使用取整后的出口经纬度。旧缓存和缺少坐标的结果回退到国家或地区中心。查询失败不保留上个出口标注。动画不需要设备位置权限，界面不可见时暂停，系统关闭动画时直接到位 |

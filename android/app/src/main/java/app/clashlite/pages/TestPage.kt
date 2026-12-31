@@ -39,7 +39,7 @@ internal fun TestPage(client: ServiceClient, bottom: Dp) {
     val tools = rememberNetworkTools(client)
     val diagnose = rememberDiagnosis(client, tools.network)
     val browserCheck = rememberBrowserCheck(client)
-    Feed(bottom) {
+    Feed(bottom, fadeTop = true) {
         // Inserting an item above the first visible key makes LazyColumn keep
         // the status card at the top, hiding the probe options on first entry.
         item("probe-options") {

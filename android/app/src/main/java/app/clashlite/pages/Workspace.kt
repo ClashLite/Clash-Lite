@@ -148,7 +148,7 @@ internal fun Workspace(
         DockFrame(tab, go, menu) { bottom ->
             BoxWithConstraints(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
                 val edge = if (maxWidth < 350.dp) 14.dp else 20.dp
-                val showBrand = tab == Page.Home && maxHeight >= 460.dp
+                val showBrand = tab == Page.Home && (maxHeight >= 460.dp || headerTaskVisible())
                 Column(Modifier.fillMaxSize().padding(horizontal = edge)) {
                     if (showBrand) HomeHeader()
                     if (client.failure || !loaded) {

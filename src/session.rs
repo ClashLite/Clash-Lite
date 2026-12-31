@@ -475,7 +475,7 @@ fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'
         return Some((level, msg));
     }
     if !new.library.busy
-        && !new.library.automatic
+        && (!new.library.automatic || (cfg!(target_os = "android") && old.library.busy))
         && (old.library.busy || old.library.result != new.library.result)
         && let Some(result) = &new.library.result
     {
@@ -497,7 +497,7 @@ fn completion_event<'a>(old: &Status, new: &'a Status) -> Option<(ToastLevel, &'
         });
     }
     if !new.geo.busy
-        && !new.geo.scheduled
+        && (!new.geo.scheduled || (cfg!(target_os = "android") && old.geo.busy))
         && new.geo.result != old.geo.result
         && let Some(result) = &new.geo.result
     {

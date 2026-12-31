@@ -28,6 +28,10 @@ import java.util.Locale
 
 @Composable
 internal fun HomeHeader() {
+    if (headerTaskVisible()) {
+        PageHeader(Page.Home)
+        return
+    }
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
@@ -101,7 +105,7 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
         rememberInfiniteTransition(label = "home").animateFloat(0f, 1f,
             infiniteRepeatable(tween(3400, easing = LinearEasing)), label = "breath")
     } else null
-    val available = client.ready && (state.connected || (!state.busy && !state.authorizing && state.phase != "starting"))
+    val available = client.ready && (state.connected || state.canRequestVpn)
     BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {
         val width = minOf(maxWidth, 436.dp)
         val stage = homeStageHeight(maxHeight)

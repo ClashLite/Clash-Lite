@@ -38,7 +38,7 @@ internal data class Overview(
     val legacyRetry: Long = 0L, val legacyHistoryFailed: Boolean = false,
     val removalTicket: Long = 0L,
     val editFloor: Long = results, val coreGeneration: Long = 0L, val groupsReady: Boolean = false,
-    val listeners: String = ""
+    val listeners: String = "", val automatic: Boolean = false
 ) {
     // Only the core can prove that the intervening results belong to other
     // profiles' timers. Missing boundary data keeps the strict revision check.
@@ -55,7 +55,7 @@ internal data class Overview(
         needsLegacyRetry -> 1000L
         migrating -> 400L
         !available -> 200L
-        authorizing || busy || testing || bandwidth || phase == "starting" -> 300L
+        authorizing || busy || geo.busy || testing || bandwidth || phase == "starting" -> 300L
         else -> 1000L
     }
 
@@ -63,8 +63,11 @@ internal data class Overview(
         phase == "running" && id.isNotEmpty() && id == previous.id && coreGeneration > 0L &&
             coreGeneration == previous.coreGeneration && results == previous.results
 
+    val canRequestVpn get() = available && phase != "starting" && !authorizing &&
+        (!busy || (automatic && id.isNotBlank()))
+
     fun canResumeGrant(requested: String) =
-        available && requested.isNotEmpty() && id == requested && !connected && !busy && !authorizing
+        canRequestVpn && requested.isNotEmpty() && id == requested && !connected
 }
 
 /** A late rules reply can only replay read-only operations. */
@@ -108,6 +111,8 @@ internal class ServiceClient(private val context: Context, private val scope: Co
     var generation by mutableLongStateOf(0)
         private set
     val notices = mutableStateOf<Notice?>(null)
+    // Byte changes only invalidate the top overlay, not the workspace.
+    val progress = mutableStateOf<TaskProgress?>(null)
 
     private var binding: ServiceConnection? = null
     private var port: RuntimePort? = null
@@ -178,6 +183,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
     }
 
     private fun detached() {
+        progress.value = null
         legacyRetrying = false
         sampling?.cancel()
         sampling = null
@@ -196,6 +202,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             val deadline = android.os.SystemClock.elapsedRealtime() + 30_000
             while (isActive) {
                 if (!sample() || (state.startupPending && android.os.SystemClock.elapsedRealtime() > deadline)) {
+                    progress.value = null
                     failure = true
                     break
                 }
@@ -392,10 +399,31 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             removalTicket = obj.optLong("removal_ticket"),
             editFloor = obj.optLong("edit_floor", obj.optLong("results")),
             coreGeneration = obj.optLong("core_generation"), groupsReady = obj.optBoolean("groups_ready"),
-            listeners = obj.text("listeners"))
+            listeners = obj.text("listeners"), automatic = obj.optBoolean("automatic"))
+        val transfer = obj.optJSONObject("transfer")
         if (!state.needsLegacyRetry || state.legacyRetry != previous.legacyRetry) legacyRetrying = false
-        statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
-            ?.let { notices.value = it }
+        val notice = statusNotice(previous, state, obj.text("notice"), obj.optInt("notice_level"), context::getString)
+        val active = state.currentTask(transfer?.optString("kind").orEmpty(),
+            transfer?.optLong("done") ?: 0L, transfer?.optLong("total") ?: 0L)
+        val last = progress.value
+        val finished = if (notice?.kind == NoticeKind.Success) last?.finish(obj.text("completed_task")) else null
+        when {
+            // Keep the download identity while the service validates the response.
+            active != null && state.busy && last?.download == true &&
+                last.title in listOf(R.string.task_subscription, R.string.task_smart) &&
+                active.title in listOf(R.string.task_catalog, R.string.task_refresh) ->
+                progress.value = last.copy(done = 0, total = 0)
+            active != null -> progress.value = active
+            finished != null -> {
+                progress.value = finished
+                scope.launch {
+                    delay(1550L)
+                    if (progress.value === finished) progress.value = null
+                }
+            }
+            last?.completed != true || notice?.kind == NoticeKind.Failure -> progress.value = null
+        }
+        if (notice != null && finished == null) notices.value = notice
         ready = state.available
         failure = false
         return true

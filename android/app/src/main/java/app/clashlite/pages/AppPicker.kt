@@ -184,15 +184,17 @@ internal fun AppPicker(
         IconTool(R.drawable.ic_refresh, tr(R.string.refresh)) { refresh++ }
     }
     Spacer(Modifier.height(4.dp))
-    LiteField(search, tr(R.string.mobile_appsearch), search = true, onCanvas = true) { search = it }
-    Spacer(Modifier.height(10.dp))
-    if (failed && filtered.isEmpty()) {
-        LiteTool({ retry++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_retry)) }
-    } else if (filtered.isEmpty()) {
-        EmptyHint(tr(if (listing != null) R.string.mobile_none else R.string.mobile_loading),
-            Modifier.fillMaxSize().padding(bottom = bottom))
-    } else LazyColumn(state = scroll, contentPadding = PaddingValues(bottom = bottom),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Feed(bottom, state = scroll, spacing = 8.dp, floatingBar = {
+        LiteField(search, tr(R.string.mobile_appsearch), search = true, onCanvas = true) { search = it }
+    }) {
+        if (filtered.isEmpty()) {
+            item {
+                if (failed) LiteTool({ retry++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_retry)) }
+                else EmptyHint(tr(if (listing != null) R.string.mobile_none else R.string.mobile_loading),
+                    Modifier.fillParentMaxHeight())
+            }
+            return@Feed
+        }
         items(filtered, key = AndroidApp::id) { app -> item(app, icons) }
         if (listing?.more == true) item("load-more") {
             LiteTool({ if (failed) retry++ else pages++ }, Modifier.fillMaxWidth(), enabled = !loading) {

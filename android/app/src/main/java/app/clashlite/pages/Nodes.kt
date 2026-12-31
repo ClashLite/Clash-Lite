@@ -216,37 +216,41 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                 }
             }
             Column(Modifier.fillMaxSize().padding(bottom = bottom)) {
-                if (search || active.hasGroupChoice) {
-                    Spacer(Modifier.height(6.dp))
-                    if (search) LiteField(text, tr(R.string.search), search = true, onCanvas = true) { text = it }
-                    else GroupTabs(active, onCanvas = true, enabled = pending == null) { group = it }
-                }
-                if (active.fixed) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        if (active.usingFallback) PinFallbackLabel(active, Modifier.weight(1f))
-                        else Box(Modifier.weight(1f)) { Caption(tr(R.string.node_pinned)) }
-                        Spacer(Modifier.width(8.dp))
-                        LiteTool(::restore, enabled = !state.busy && pending == null) { Text(tr(R.string.node_unpin)) }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
                 val lanes = if (columns) 2 else 1
                 val more = active.count > active.rows.size
-                if (filter.collapsed) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    LiteTool({ byGroup[active.group] = filter.copy(collapsed = false) }, icon = R.drawable.ic_arrow_down_01) {
-                        Text(tr(R.string.node_expand))
+                val showBar = search || active.hasGroupChoice || active.fixed
+                FloatingList(scroll, Modifier.weight(1f), floatingBar = if (!showBar) null else ({
+                    if (search || active.hasGroupChoice) {
+                        Spacer(Modifier.height(6.dp))
+                        if (search) LiteField(text, tr(R.string.search), search = true, onCanvas = true) { text = it }
+                        else GroupTabs(active, onCanvas = true, enabled = pending == null) { group = it }
                     }
-                } else if (active.rows.isEmpty()) EmptyHint(tr(if (active.empty) R.string.mobile_group_empty else R.string.mobile_none),
-                    Modifier.weight(1f))
-                else LazyVerticalStaggeredGrid(StaggeredGridCells.Fixed(lanes),
-                    Modifier.fillMaxWidth().weight(1f).scrollBar(scroll, lanes, more),
-                    state = scroll, verticalItemSpacing = 9.dp,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
-                    items(active.rows, key = Server::name) { item ->
-                        NodeCard(client, item, columns, { select(item) }, { selectedName = item.name })
+                    if (active.fixed) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            if (active.usingFallback) PinFallbackLabel(active, Modifier.weight(1f))
+                            else Box(Modifier.weight(1f)) { Caption(tr(R.string.node_pinned)) }
+                            Spacer(Modifier.width(8.dp))
+                            LiteTool(::restore, enabled = !state.busy && pending == null) { Text(tr(R.string.node_unpin)) }
+                        }
                     }
-                    if (more) item(key = 0, span = StaggeredGridItemSpan.FullLine, contentType = "more") {
-                        LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+                }), fadeTop = true) { edge, inset ->
+                    val top = if (showBar) inset else 12.dp
+                    if (filter.collapsed) Box(Modifier.fillMaxSize().padding(top = top), contentAlignment = Alignment.TopCenter) {
+                        LiteTool({ byGroup[active.group] = filter.copy(collapsed = false) }, icon = R.drawable.ic_arrow_down_01) {
+                            Text(tr(R.string.node_expand))
+                        }
+                    } else if (active.rows.isEmpty()) EmptyHint(tr(if (active.empty) R.string.mobile_group_empty else R.string.mobile_none),
+                        Modifier.fillMaxSize().padding(top = top))
+                    else LazyVerticalStaggeredGrid(StaggeredGridCells.Fixed(lanes),
+                        edge.fillMaxSize().scrollBar(scroll, lanes, more),
+                        state = scroll, verticalItemSpacing = 9.dp,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(top = top, bottom = 8.dp)) {
+                        items(active.rows, key = Server::name) { item ->
+                            NodeCard(client, item, columns, { select(item) }, { selectedName = item.name })
+                        }
+                        if (more) item(key = 0, span = StaggeredGridItemSpan.FullLine, contentType = "more") {
+                            LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+                        }
                     }
                 }
                 HorizontalDivider(color = palette.outlineVariant)
@@ -450,37 +454,43 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
             EmptyHint(tr(if (page == null) R.string.mobile_loading else R.string.mobile_no_node))
             return@FloatingPicker
         }
-        if (page.hasGroupChoice) {
-            GroupTabs(page, onCanvas = false, enabled = target == null) { group = it }
-        }
-        if (page.usingFallback) PinFallbackLabel(page, Modifier.fillMaxWidth())
-        if (page.rows.isEmpty()) {
-            EmptyHint(tr(if (page.empty) R.string.mobile_group_empty else R.string.mobile_none))
-            return@FloatingPicker
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).scrollBar(scroll), state = scroll,
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(page.rows, key = Server::name) { node ->
-                val enabled = target == null
-                Row(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                    .background(if (node.selected) palette.primaryContainer else palette.surface)
-                    .semantics { selected = node.selected }.optionHover()
-                    .clickable(enabled = enabled, role = Role.Button) {
-                        val notice = page.noticeFor(client.state, client.ready, node)
-                        if (notice != null) client.say(context.getString(notice))
-                        else client.send("select", "id" to state.id, "group" to page.group, "node" to node.name) {
-                            target = node.name
-                        }
-                    }.heightIn(min = 46.dp).padding(vertical = 6.dp, horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    RegionBadge(node.region)
-                    NodeName(node, Modifier.weight(1f))
-                    if (target == node.name) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
-                    else DelayLabel(node.ms)
+        val showBar = page.hasGroupChoice || page.usingFallback
+        FloatingList(scroll, Modifier.weight(1f, fill = false), canvas = palette.surface,
+            floatingBar = if (!showBar) null else ({
+                if (page.hasGroupChoice) {
+                    GroupTabs(page, onCanvas = false, enabled = target == null) { group = it }
                 }
+                if (page.usingFallback) PinFallbackLabel(page, Modifier.fillMaxWidth())
+            }), fadeTop = true) { edge, top ->
+            if (page.rows.isEmpty()) {
+                EmptyHint(tr(if (page.empty) R.string.mobile_group_empty else R.string.mobile_none),
+                    Modifier.padding(top = top))
+                return@FloatingList
             }
-            if (page.rows.size < page.count) item(0) {
-                LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+            LazyColumn(edge.fillMaxWidth().scrollBar(scroll), state = scroll,
+                contentPadding = PaddingValues(top = top), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(page.rows, key = Server::name) { node ->
+                    val enabled = target == null
+                    Row(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .background(if (node.selected) palette.primaryContainer else palette.surface)
+                        .semantics { selected = node.selected }.optionHover()
+                        .clickable(enabled = enabled, role = Role.Button) {
+                            val notice = page.noticeFor(client.state, client.ready, node)
+                            if (notice != null) client.say(context.getString(notice))
+                            else client.send("select", "id" to state.id, "group" to page.group, "node" to node.name) {
+                                target = node.name
+                            }
+                        }.heightIn(min = 46.dp).padding(vertical = 6.dp, horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RegionBadge(node.region)
+                        NodeName(node, Modifier.weight(1f))
+                        if (target == node.name) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                        else DelayLabel(node.ms)
+                    }
+                }
+                if (page.rows.size < page.count) item(0) {
+                    LiteTool({ pages++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+                }
             }
         }
     }

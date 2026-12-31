@@ -666,6 +666,25 @@ fn put_notice(summary: &mut Value, event: Option<(session::ToastLevel, String)>)
     }
 }
 
+// Attach a typed completion only to the operation that emitted the notice.
+// A concurrent VPN success must not turn a cancelled download into a checkmark.
+fn completed_task(s: &Status, message: &str) -> Option<&'static str> {
+    if !s.geo.busy && s.geo.result.as_ref().and_then(|r| r.as_deref().ok()) == Some(message) {
+        return Some(if s.geo.scheduled { "geo_next" } else { "geo" });
+    }
+    if !s.library.busy
+        && !s.save_failed
+        && s.library.result.as_ref().and_then(|r| r.as_deref().ok()) == Some(message)
+        && s.library
+            .updates
+            .as_ref()
+            .is_none_or(|b| b.failed.is_empty() && b.cancelled.is_empty())
+    {
+        return Some("catalog");
+    }
+    None
+}
+
 fn overview(s: &Status, groups: Option<&clashlite::proxy::Snapshot>) -> Value {
     let active = s.library.cards.iter().find(|p| p.active);
     // 测速页沿用节点列表的首个可见分组。出口仍按真实路由解析，不能切换代理。
@@ -1045,12 +1064,26 @@ fn dispatch(call: Call) -> Result<Value> {
                         Some(attempt)
                     }
                 };
-                return Ok(json!({"phase":"legacy","legacy_retry":retry,
-                   "legacy_history_failed":matches!(progress, LegacyLoad::HistoryFailed(_))}));
+                #[cfg(target_os = "android")]
+                let transfer = clashlite::platform::android::progress::migration();
+                #[cfg(not(target_os = "android"))]
+                let transfer = Value::Null;
+                return Ok(
+                    json!({"phase":"legacy","legacy_retry":retry,"transfer":transfer,
+                   "legacy_history_failed":matches!(progress, LegacyLoad::HistoryFailed(_))}),
+                );
             }
             let (groups, revision) = session::groups_view();
             let mut summary = overview(&s, groups.as_deref());
             summary["geo"] = geodata::state(&s.geo);
+            summary["automatic"] = (s.library.busy && s.library.automatic).into();
+            #[cfg(target_os = "android")]
+            if s.geo.busy || s.library.busy {
+                summary["transfer"] = json!(clashlite::platform::android::progress::current(
+                    s.geo.busy,
+                    s.library.busy,
+                ));
+            }
             if traffic {
                 let day = clashlite::traffic::today();
                 if let Some(daily) = usage::details(&s.traffic, day, cached_day) {
@@ -1071,7 +1104,13 @@ fn dispatch(call: Call) -> Result<Value> {
             summary["removal_ticket"] = s.library.removal_ticket.into();
             summary["last_ok"] =
                 json!(!s.save_failed && s.library.result.as_ref().is_some_and(|r| r.is_ok()));
-            put_notice(&mut summary, session::take_toast_event());
+            let notice = session::take_toast_event();
+            if let Some((session::ToastLevel::Success, message)) = &notice
+                && let Some(task) = completed_task(&s, message)
+            {
+                summary["completed_task"] = task.into();
+            }
+            put_notice(&mut summary, notice);
             Ok(summary)
         }
         Call::Logs {
@@ -2243,6 +2282,22 @@ mod tests {
             assert!(view.get(field).is_none(), "unexpected {field}");
         }
         assert!(view.get("rate").is_some());
+    }
+
+    #[test]
+    fn task_success_must_match_the_completed_operation() {
+        let mut status = Status::default();
+        status.geo.result = Some(Ok("ready".into()));
+        status.geo.scheduled = true;
+        assert_eq!(completed_task(&status, "ready"), Some("geo_next"));
+        status.geo.busy = true;
+        assert_eq!(completed_task(&status, "ready"), None);
+        status.library.result = Some(Ok("done".into()));
+        assert_eq!(completed_task(&status, "connected"), None);
+        assert_eq!(completed_task(&status, "done"), Some("catalog"));
+        status.library.updates = Some(Default::default());
+        status.library.updates.as_mut().unwrap().cancelled.push(1);
+        assert_eq!(completed_task(&status, "done"), None);
     }
 
     #[test]

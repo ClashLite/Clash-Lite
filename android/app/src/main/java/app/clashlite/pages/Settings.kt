@@ -83,11 +83,11 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
         if (client.ready && needsPolicy) policy.value = client.request("vpn", "summary" to true)
     }
     LaunchedEffect(tab, searching, text) { list.scrollToItem(0) }
-    Spacer(Modifier.height(6.dp))
-    if (searching) LiteField(query, tr(R.string.pref_search), search = true, onCanvas = true) { query = it.take(80) }
-    else AdaptiveTabs(titles.map { tr(it) }, tab) { tab = it }
-    LazyColumn(state = list, contentPadding = PaddingValues(top = 12.dp, bottom = bottom),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Feed(bottom, state = list, spacing = 12.dp, floatingBar = {
+        Spacer(Modifier.height(6.dp))
+        if (searching) LiteField(query, tr(R.string.pref_search), search = true, onCanvas = true) { query = it.take(80) }
+        else AdaptiveTabs(titles.map { tr(it) }, tab) { tab = it }
+    }) {
         if (matched.isEmpty()) item("empty") { EmptyHint(tr(R.string.no_results), Modifier.fillParentMaxHeight(.7f)) }
         items(matched, key = { it.name }) { section ->
             when (section) {
