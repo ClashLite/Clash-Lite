@@ -37,7 +37,7 @@ EXE = ".exe" if SYSTEM == "windows" else ""
 VERSION, *ASSETS = (ROOT / "scripts/concord.lock").read_text(encoding="utf-8").splitlines()
 ASSET = f"concord-{VERSION.replace('+', '.')}-{CPU}-{TRIPLE}{EXE}"
 BINARY_SHA = dict(line.split() for line in ASSETS)[ASSET]
-UPSTREAM = "https://github.com/concord-net/concord"
+UPSTREAM = "https://github.com/ClashLite/concord"
 TAG = VERSION.replace("+", "%2B")
 
 GEO_SOURCE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/ad186cc553e5e0a9158cc2cb0174d50696516b9d"

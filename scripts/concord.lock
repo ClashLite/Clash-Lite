@@ -1,7 +1,7 @@
-v0.1.1+3
-concord-v0.1.1.3-aarch64-apple-darwin 63ce5f73edd5478e2ff8ca7e78c97e0e240a9b616a718733059dbdf00830b794
-concord-v0.1.1.3-aarch64-pc-windows-msvc.exe 2f728d214400885da74f040e6cc7a5c3ba019fb9d0cea5b4b2c5351d14a7951a
-concord-v0.1.1.3-aarch64-unknown-linux-gnu 68c0c905060d3ecab303d8a3766e3943fb374873e6f6f5607a98e0e6d923e1a4
-concord-v0.1.1.3-x86_64-apple-darwin c5d2b139020c708194d396a6fe09dbe576999c4ad122b89bb4a5cdf856fd9fb8
-concord-v0.1.1.3-x86_64-pc-windows-msvc.exe f1f4bdc92fa0b06cf4cd639998fe8493a400c2288c431529c981d642d58d674b
-concord-v0.1.1.3-x86_64-unknown-linux-gnu 99494c8e2e63b7ffae1751477dd5ea1575e3290777be8824089998cd4cac9369
+v0.1.1+5
+concord-v0.1.1.5-aarch64-apple-darwin a8cbfd844e5614fc49d47694f41eba5b355be0151166e99887d7e1bf4ec88980
+concord-v0.1.1.5-aarch64-pc-windows-msvc.exe 16c83e348b1e352c51d62b56ab048a8401785b27b85a0c829994db9ecb38bc5f
+concord-v0.1.1.5-aarch64-unknown-linux-gnu e6783d0d0dba6ef2fda9618570d6b75f432c0213f77b83795ac289e01ea3afc6
+concord-v0.1.1.5-x86_64-apple-darwin f79217b24bbbdbffee4a2f9077ba6d8f89d656749327ad923d5aea735ea9f083
+concord-v0.1.1.5-x86_64-pc-windows-msvc.exe 55320193243ca14d679abca1e45eee15a535f138e9f09c0d11188351cc70144d
+concord-v0.1.1.5-x86_64-unknown-linux-gnu 416caa666ad4b0cace4dd49877e6f16ba8e262725f53e6de2d79f11f5d413f2f
