@@ -244,12 +244,10 @@ fn legacy_providers() -> Option<Vec<Provider>> {
 }
 
 fn legacy_rules() -> Vec<Rule> {
-    super::state()
-        .lock()
-        .expect("synthetic state")
-        .rules
-        .items
-        .clone()
+    // The legacy path deep-copied the list; keep measuring that cost even
+    // though the live list now hands out its shared Arc.
+    let state = super::state().lock().expect("synthetic state");
+    (*state.rules.items).clone()
 }
 
 fn legacy_route_targets() -> Vec<(String, bool)> {

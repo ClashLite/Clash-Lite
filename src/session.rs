@@ -15,12 +15,18 @@ use std::{
 pub struct RuleList {
     /// A successfully read profile may legitimately declare zero rules.
     pub loaded: bool,
-    pub items: Vec<crate::routing::Rule>,
+    pub items: Arc<Vec<crate::routing::Rule>>,
     pub processes: std::collections::HashSet<String>,
 }
 
 impl RuleList {
     pub fn new(items: Vec<crate::routing::Rule>) -> Self {
+        Self::from_shared(Arc::new(items))
+    }
+
+    /// Builds the list around an existing allocation (snapshot cache, IPC
+    /// payload) instead of copying it again.
+    pub fn from_shared(items: Arc<Vec<crate::routing::Rule>>) -> Self {
         let processes = items
             .iter()
             .filter_map(|rule| rule.process())
@@ -1015,7 +1021,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             if MOBILE_SUSPENDED.load(Ordering::Acquire) {
                 return;
             }
-            let rules = Arc::new(RuleList::new(items));
+            let rules = Arc::new(RuleList::from_shared(items));
             // Only names declared in the profile pass routing::check_target.
             let groups: std::collections::HashSet<_> = groups.into_iter().map(|g| g.name).collect();
             let mut targets: Vec<_> = nodes
@@ -1700,7 +1706,7 @@ fn mobile_background_discards_late_page_replies_until_resume() {
             ..Default::default()
         }));
         note_groups(Ok(Snapshot {
-            rules: Some(vec![
+            rules: Some(Arc::new(vec![
                 crate::routing::Rule {
                     scope: String::new(),
                     index: 1,
@@ -1708,7 +1714,7 @@ fn mobile_background_discards_late_page_replies_until_resume() {
                     category: 0,
                 };
                 1200
-            ]),
+            ])),
             ..Default::default()
         }));
     };
@@ -1812,10 +1818,10 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
         nodes.insert("Auto".to_owned(), crate::proxy::Node::default());
         Ok(Snapshot {
             providers: None,
-            rules: Some(vec![crate::routing::Rule {
+            rules: Some(Arc::new(vec![crate::routing::Rule {
                 line: line.into(),
                 ..sample_rule.clone()
-            }]),
+            }])),
             groups: vec![crate::proxy::Group {
                 name: "Auto".into(),
                 ..Default::default()
@@ -1844,7 +1850,7 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     let vacant = rules_rev();
     let empty = || {
         Ok(Snapshot {
-            rules: Some(Vec::new()),
+            rules: Some(Arc::new(Vec::new())),
             ..Default::default()
         })
     };
@@ -2243,8 +2249,8 @@ pub(crate) struct ProvidersMsg {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct RulesMsg {
-    rules: Vec<crate::routing::Rule>,
-    targets: Vec<(String, bool)>,
+    rules: Arc<Vec<crate::routing::Rule>>,
+    targets: Arc<Vec<(String, bool)>>,
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -2330,7 +2336,7 @@ pub(crate) fn rules_channel() -> RulesMsg {
     let state = state().lock().expect("session");
     RulesMsg {
         rules: state.rules.items.clone(),
-        targets: (*state.route_targets).clone(),
+        targets: state.route_targets.clone(),
     }
 }
 
@@ -2460,10 +2466,10 @@ pub(crate) fn apply_remote_providers(msg: ProvidersMsg) {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_rules(msg: RulesMsg) {
-    let rules = Arc::new(RuleList::new(msg.rules));
+    let rules = Arc::new(RuleList::from_shared(msg.rules));
     let mut state = state().lock().expect("session");
     state.rules = rules;
-    state.route_targets = Arc::new(msg.targets);
+    state.route_targets = msg.targets;
     drop(state);
     wake_ui();
 }

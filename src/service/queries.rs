@@ -260,12 +260,17 @@ mod tests {
         };
         assert!(handle(Message::ReadRules, &files, dir.path(), &groups).is_none());
         let snap = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-        assert_eq!(snap.rules.as_ref().map_or(0, Vec::len), 1);
+        assert_eq!(snap.rules.as_ref().map_or(0, |rules| rules.len()), 1);
 
         // A second read of the unchanged file is answered from the cache.
         assert!(handle(Message::ReadRules, &files, dir.path(), &groups).is_none());
         let cached = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-        assert_eq!(cached.rules.as_ref().map_or(0, Vec::len), 1);
+        assert_eq!(cached.rules.as_ref().map_or(0, |rules| rules.len()), 1);
+        // A cache hit shares the parsed allocation instead of cloning it.
+        assert!(std::sync::Arc::ptr_eq(
+            snap.rules.as_ref().unwrap(),
+            cached.rules.as_ref().unwrap()
+        ));
 
         assert!(matches!(
             handle(Message::DismissRemoval(1), &files, dir.path(), &groups),
