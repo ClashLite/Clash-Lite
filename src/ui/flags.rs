@@ -16,7 +16,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read as _;
 
+#[cfg(not(target_os = "android"))]
 include!(concat!(env!("OUT_DIR"), "/flags.rs"));
+#[cfg(target_os = "android")]
+const FLAG_INDEX: &[([u8; 2], u32, u32)] = &[];
+#[cfg(target_os = "android")]
+const FLAGS_BLOB: &[u8] = &[];
 
 /// Logical display dimensions for inline 4:3 region flags.
 pub(super) const FLAG_W: f32 = 16.;
@@ -31,9 +36,7 @@ thread_local! {
 fn key_bytes(code: &str) -> Option<[u8; 2]> {
     let b = code.as_bytes();
     if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1].is_ascii_alphabetic() {
-        let key = [b[0].to_ascii_lowercase(), b[1].to_ascii_lowercase()];
-        // Display Taiwan nodes with the China flag while keeping region code `TW`.
-        Some(if key == *b"tw" { *b"cn" } else { key })
+        Some([b[0].to_ascii_lowercase(), b[1].to_ascii_lowercase()])
     } else {
         None
     }
@@ -146,8 +149,8 @@ mod tests {
             let img = lookup(code);
             assert!(img.is_some(), "failed to rasterize flag {code}");
         }
-        assert_eq!(raw_svg("TW"), raw_svg("CN"));
-        assert_eq!(raw_svg("tw"), raw_svg("cn"));
+        assert_ne!(raw_svg("TW"), raw_svg("CN"));
+        assert_ne!(raw_svg("tw"), raw_svg("cn"));
         assert!(lookup("").is_none());
         assert!(lookup("ZZZ").is_none());
         assert!(lookup("ZZ").is_none());

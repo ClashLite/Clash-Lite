@@ -369,7 +369,7 @@ pub struct Preferences {
     pub secure_dns: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault: Option<[u8; 16]>,
-    #[cfg(unix)]
+    #[cfg(any(unix, all(test, windows)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_vault: Option<[u8; 16]>,
     pub startup_proxy: bool,
@@ -422,7 +422,7 @@ impl Preferences {
         self.startup_proxy = false;
         self.startup_tun = false;
         self.startup_running = false;
-        #[cfg(unix)]
+        #[cfg(any(unix, all(test, windows)))]
         {
             self.previous_vault = None;
         }
@@ -432,12 +432,25 @@ impl Preferences {
         }
         self
     }
+    /// Network-only reset on mobile. Keep scheduled jobs, storage, appearance,
+    /// update settings, startup intent and the encrypted subscription vault.
+    pub(crate) fn reset_mobile_network(&mut self) {
+        let defaults = Self::default();
+        self.mixed_port = defaults.mixed_port;
+        self.fallback = defaults.fallback;
+        self.secure_dns = defaults.secure_dns;
+        self.ipv6 = defaults.ipv6;
+        self.sniffer = defaults.sniffer;
+        self.auto_restart = defaults.auto_restart;
+        self.probe_target = defaults.probe_target;
+        self.probe_timeout_ms = defaults.probe_timeout_ms;
+    }
     /// Defaults for the user's choices. Keeps what the service recorded on its
     /// own and the vault key, which still seals the saved subscription links.
     fn reset(self) -> Self {
         Self {
             vault: self.vault,
-            #[cfg(unix)]
+            #[cfg(any(unix, all(test, windows)))]
             previous_vault: self.previous_vault,
             startup_proxy: self.startup_proxy,
             startup_tun: self.startup_tun,
@@ -461,7 +474,7 @@ impl Default for Preferences {
             fail_closed: false,
             secure_dns: false,
             vault: None,
-            #[cfg(unix)]
+            #[cfg(any(unix, all(test, windows)))]
             previous_vault: None,
             startup_proxy: cfg!(windows),
             startup_tun: false,
@@ -507,7 +520,7 @@ pub enum Change {
     Fallback(bool),
     FailClosed(bool),
     SecureDns(bool),
-    #[cfg(unix)]
+    #[cfg(any(unix, all(test, windows)))]
     Vault(Option<[u8; 16]>),
     StartupProxy(bool),
     AutoUpdateCheck(bool),
@@ -545,7 +558,7 @@ impl Preferences {
             Change::Fallback(v) => self.fallback = v,
             Change::FailClosed(v) => self.fail_closed = v,
             Change::SecureDns(v) => self.secure_dns = v,
-            #[cfg(unix)]
+            #[cfg(any(unix, all(test, windows)))]
             Change::Vault(id) => {
                 self.previous_vault = if id.is_none() { self.vault } else { None };
                 self.vault = id;
@@ -744,6 +757,35 @@ fn shortcuts_default_off_roundtrip_and_reset() {
 }
 
 #[cfg(test)]
+#[test]
+fn mobile_network_reset_preserves_update_jobs_and_vault() {
+    let mut p = Preferences {
+        mixed_port: std::num::NonZeroU16::new(10025),
+        fallback: false,
+        secure_dns: true,
+        sniffer: true,
+        ipv6: true,
+        probe_timeout_ms: 8000,
+        auto_restart: false,
+        geo_days: 0,
+        auto_update_check: false,
+        startup_running: false,
+        startup_tun: true,
+        vault: Some([42; 16]),
+        ..Default::default()
+    };
+    p.reset_mobile_network();
+    let expected = Preferences {
+        geo_days: 0,
+        auto_update_check: false,
+        startup_running: false,
+        startup_tun: true,
+        vault: Some([42; 16]),
+        ..Default::default()
+    };
+    assert!(p == expected);
+}
+
 #[test]
 fn reset_keeps_recorded_state_and_vault() {
     let mut prefs = Preferences {

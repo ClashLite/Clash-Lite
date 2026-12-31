@@ -7,17 +7,26 @@ from SHA256SUMS.txt and the files on disk instead of trusting hand edits.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
+from changelog import VERSION, is_preview
 from release_matrix import FORMATS, TARGETS, suffix
 
 REPOSITORY = "https://github.com/ClashLite/Clash-Lite"
+ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
+# The published 0.1.x clients only recognize this repository and file name.
+HANDOFF_TAG = "v0.6.2"
+HANDOFF_URL = ("https://github.com/ClashLite/ClashLite-Android/releases/download/"
+               f"{HANDOFF_TAG}/ClashLite-{HANDOFF_TAG[1:]}-android-arm64-v8a.apk")
 LIVE_MANIFEST_URL = "https://clashlite.github.io/ClashLite-web/update.json"
 USER_AGENT = "Clash-Lite-Release-Sync/1.0"
 REQUIRED_PLATFORMS = frozenset({"windows", "linux", "macos"})
@@ -47,11 +56,105 @@ def read_notes(path):
     return "\n".join(lines)
 
 
+def release_channels(version):
+    return ["beta"] if is_preview(version) else ["stable", "beta"]
+
+
+def android_url(tag, abi):
+    if not tag.startswith("v") or not VERSION.fullmatch(tag[1:]) or abi not in ANDROID_ABIS:
+        raise ValueError("Invalid Android release tag or ABI")
+    return f"{REPOSITORY}/releases/download/{tag}/ClashLite-{tag[1:]}-android-{abi}.apk"
+
+
+def android_entry(tag, abi, size, digest, notes=""):
+    if (not isinstance(size, int) or not 4 <= size <= 256 * 1024 * 1024
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("Invalid Android size or SHA-256")
+    version = tag[1:]
+    return dict(platform="android", version=version, url=android_url(tag, abi),
+                sha256=digest, size=size, abis=[abi], channels=["*"],
+                version_channel=release_channels(version), notes=notes)
+
+
+def is_main_arm64(row):
+    if row.get("platform") != "android" or row.get("abis") != ["arm64-v8a"]:
+        return False
+    expected = android_entry("v" + row["version"], "arm64-v8a", row.get("size"), row.get("sha256"))
+    return all(row.get(key) == value for key, value in expected.items() if key != "notes")
+
+
+def validate_handoff(row):
+    """Only the last 0.1.x-compatible release may be advertised on the old host."""
+    expected = android_entry(HANDOFF_TAG, "arm64-v8a", row.get("size"), row.get("sha256"))
+    expected["url"] = HANDOFF_URL
+    if expected["size"] > 128 * 1024 * 1024 or any(
+        row.get(k) != v for k, v in expected.items() if k != "notes"
+    ):
+        raise ValueError("Invalid legacy Android handoff entry")
+
+
+def _legacy_badging(apk):
+    # Keep Android build tools out of the desktop and normal manifest paths.
+    from android import DEFAULT_SDK, find_build_tool
+
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or DEFAULT_SDK)
+    return subprocess.check_output([find_build_tool(sdk, "aapt"), "dump", "badging", apk],
+                                   encoding="utf-8", errors="replace")
+
+
+def check_legacy_minimum(apk):
+    """0.1.x only filters by ABI and channel, so its entire API 26+ audience must be eligible."""
+    lines = [line.strip() for line in _legacy_badging(apk).splitlines() if line.strip().startswith("sdkVersion:")]
+    if len(lines) != 1 or lines[0] != "sdkVersion:'26'":
+        raise ValueError("Refusing legacy Android update: 0.1.x requires an API 26 migration APK")
+
+
+def _apk_digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(block)
+    return sha.hexdigest()
+
+
+def android_entries(tag, directory, sums, notes="", legacy_apk=None, *, handoff_only=False):
+    """Only verified release artifacts belong here. Signing is a separate preflight."""
+    if not tag.startswith("v") or not VERSION.fullmatch(tag[1:]):
+        raise ValueError("Invalid Android release tag")
+    if handoff_only and legacy_apk is None:
+        raise ValueError("The handoff requires the legacy release download")
+    if legacy_apk is not None and tag != HANDOFF_TAG:
+        raise ValueError(f"The legacy download is only valid for {HANDOFF_TAG}")
+    rows = []
+    for abi in ANDROID_ABIS:
+        name = f"ClashLite-{tag[1:]}-android-{abi}.apk"
+        path = Path(directory) / name
+        if not path.is_file() and name not in sums:
+            continue
+        if handoff_only and abi != "arm64-v8a":
+            raise ValueError("Only ARM64 is published for the Android handoff")
+        size = path.stat().st_size
+        row = android_entry(tag, abi, size, sums.get(name, ""), notes)
+        if _apk_digest(path) != row["sha256"]:
+            raise ValueError(f"SHA-256 mismatch for {name}")
+        if not handoff_only:
+            rows.append(row)
+        if legacy_apk is not None and abi == "arm64-v8a":
+            old = Path(legacy_apk)
+            if (old.name != name or old.samefile(path) or old.stat().st_size != size
+                    or size > 128 * 1024 * 1024 or _apk_digest(old) != row["sha256"]):
+                raise ValueError("Expected a separate, identical ARM64 APK from the legacy release")
+            rows.append(dict(row, url=HANDOFF_URL))
+    if not any(row["abis"] == ["arm64-v8a"] for row in rows):
+        raise ValueError("Missing the signed Android ARM64 package")
+    return rows
+
+
 def entries(tag, directory, sums, notes=""):
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", tag):
         raise ValueError(f"Release tag must look like v1.2.3: {tag!r}")
     version = tag[1:]
-    channels = ["beta"] if "-" in version else ["stable", "beta"]
+    channels = release_channels(version)
     directory = Path(directory)
     result = []
     for target in TARGETS:
@@ -186,6 +289,8 @@ def verify_live_manifest(
     expected,
     *,
     tag=None,
+    android=False,
+    handoff_only=False,
     timeout=300,
     interval=10,
     fetcher=fetch_json,
@@ -193,7 +298,16 @@ def verify_live_manifest(
     clock=time.monotonic,
 ):
     """Poll the published manifest URL until it matches the expected manifest."""
-    if tag:
+    if handoff_only:
+        mobile = [e for e in expected if e.get("platform") == "android"]
+        if not android or tag != HANDOFF_TAG or len(mobile) != 1:
+            raise ValueError("Expected exactly one legacy Android handoff")
+        validate_handoff(mobile[0])
+    elif tag and android:
+        # Desktop and Android versions may advance independently after the handoff.
+        if not any(row.get("version") == tag[1:] and is_main_arm64(row) for row in expected):
+            raise ValueError("Missing main-repository Android ARM64 entry")
+    elif tag:
         validate_platforms(expected, tag=tag)
     deadline = clock() + max(0.0, float(timeout))
     last_reason = "no response received"
@@ -220,10 +334,25 @@ def verify_live_manifest(
 
 def filter_existing(existing, fresh):
     """Select existing entries that survive merging with fresh entries."""
+    mobile = fresh[0]["platform"] == "android"
     newest = max(version_key(e) for e in fresh)
     stable = "stable" in fresh[0]["version_channel"]
     kept = []
     for entry in existing:
+        # Android and desktop have independent release schedules and version numbers.
+        if (entry["platform"] == "android") != mobile:
+            kept.append(entry)
+            continue
+        # Keep the one-time fallback for old clients across subsequent Android releases.
+        if mobile and entry["url"] == HANDOFF_URL:
+            if entry["version"] == fresh[0]["version"] and not any(
+                e["abis"] == ["arm64-v8a"] and e["sha256"] == entry["sha256"]
+                and e["size"] == entry["size"] for e in fresh
+            ):
+                raise ValueError("The published Android handoff cannot change in place")
+            if not any(e["url"] == HANDOFF_URL for e in fresh):
+                kept.append(entry)
+            continue
         if entry["version"] == fresh[0]["version"]:
             continue
         if stable and (version_key(entry) < newest or "stable" in entry["version_channel"]):
@@ -235,14 +364,20 @@ def filter_existing(existing, fresh):
 
 
 def merge(existing, fresh):
-    """A stable release replaces everything older; a preview keeps the current stable."""
+    """Within a release family, stable replaces older entries; a preview keeps the current stable."""
     merged = filter_existing(existing, fresh) + fresh
-    merged.sort(key=lambda e: (version_key(e), e["platform"], e["url"]), reverse=True)
+    # Keep the main download first for readers that only use the first matching ABI.
+    merged.sort(key=lambda e: (version_key(e), e["platform"], e["url"] != HANDOFF_URL, e["url"]),
+                reverse=True)
     return merged
 
 
 def main():
     parser = argparse.ArgumentParser(description="Write and verify update.json for the ClashLite-web site.")
+    parser.add_argument("--android", action="store_true", help="Generate Android entries instead of desktop entries.")
+    parser.add_argument("--legacy-apk", type=Path, help="Also verify the old repository's final ARM64 download.")
+    parser.add_argument("--handoff-only", action="store_true",
+                        help="Advertise only the verified legacy ARM64 download for the one-time migration.")
     parser.add_argument("--tag", help="Release tag, e.g. v0.4.1 or v0.5.0-beta.1")
     parser.add_argument("--dir", type=Path, help="Directory with the verified artifacts.")
     parser.add_argument("--sums", type=Path, help="SHA256SUMS.txt (defaults to the one in --dir).")
@@ -267,26 +402,49 @@ def main():
     parser.add_argument("--verify-timeout", type=int, default=300, help="Seconds to wait for --verify-live.")
     parser.add_argument("--verify-interval", type=int, default=10, help="Seconds between --verify-live polls.")
     args = parser.parse_args()
+    if args.handoff_only:
+        if not args.android or args.tag != HANDOFF_TAG or args.prune_dead:
+            parser.error(f"--handoff-only requires --android --tag {HANDOFF_TAG} without --prune-dead")
+        if args.output and not (args.legacy_apk and args.merge):
+            parser.error("--handoff-only generation requires --legacy-apk and --merge")
+    if args.legacy_apk is not None and not (args.android and args.output):
+        parser.error("--legacy-apk requires --android and --output")
+    if args.android and args.merge and not args.merge.is_file():
+        parser.error("Refusing to replace a missing website manifest")
 
     manifest = None
     if args.output is not None:
         if not args.tag or args.dir is None:
             parser.error("--output requires --tag and --dir")
         sums = read_sums(args.sums or args.dir / "SHA256SUMS.txt")
-        fresh = entries(args.tag, args.dir, sums, read_notes(args.notes))
+        if args.android:
+            fresh = android_entries(args.tag, args.dir, sums, read_notes(args.notes), args.legacy_apk,
+                                    handoff_only=args.handoff_only)
+        else:
+            fresh = entries(args.tag, args.dir, sums, read_notes(args.notes))
         existing = []
         if args.merge and args.merge.is_file():
             existing = json.loads(args.merge.read_text(encoding="utf-8"))
+        if args.handoff_only:
+            if not REQUIRED_PLATFORMS.issubset({row["platform"] for row in existing}):
+                parser.error("The handoff requires the current desktop manifest")
+            for row in existing:
+                if row["platform"] == "android" and row["url"] != HANDOFF_URL and version_key(row) >= version_key(fresh[0]):
+                    parser.error("Refusing to replace a current or newer Android release")
         kept = filter_existing(existing, fresh)
         if args.prune_dead and kept:
-            kept, removed = prune_dead(kept)
+            desktop, removed = prune_dead([e for e in kept if e["platform"] != "android"])
+            kept = desktop + [e for e in kept if e["platform"] == "android"]
             if removed:
                 versions = sorted({e.get("version", "?") for e in removed})
                 print(
                     f"Pruned {len(removed)} dead manifest entries "
                     f"(versions: {', '.join(versions)})."
                 )
-        manifest = merge(kept, fresh)
+        # The legacy handoff must not reorder or modify any existing desktop records.
+        manifest = kept + fresh if args.handoff_only else merge(kept, fresh)
+        if args.legacy_apk:
+            check_legacy_minimum(args.legacy_apk)
         args.output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {len(manifest)} entries for {args.tag} to {args.output}.")
 
@@ -300,6 +458,8 @@ def main():
             args.verify_live,
             manifest,
             tag=args.tag,
+            android=args.android,
+            handoff_only=args.handoff_only,
             timeout=args.verify_timeout,
             interval=args.verify_interval,
         )

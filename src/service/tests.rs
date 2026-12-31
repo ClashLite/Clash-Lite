@@ -1,5 +1,134 @@
 use super::*;
 
+// Windows unit tests use the same app-private file adapter as Android. Each
+// child starts with empty platform and key caches, as a real cold start would.
+#[cfg(windows)]
+#[test]
+fn android_vault_cold_start_and_storage_failure() {
+    use crate::{preferences::Change, subscriptions::vault};
+    const STAGE: &str = "CLASHLITE_VAULT_FIXTURE_STAGE";
+    const RULE: &str = "https://example.invalid/synthetic-rule";
+    const URL: &str = "https://example.invalid/synthetic-profile";
+    let Ok(stage) = std::env::var(STAGE) else {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("files.json");
+        let run = |stage: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service::tests::android_vault_cold_start_and_storage_failure",
+                    "--nocapture",
+                ])
+                .env(STAGE, stage)
+                .current_dir(root.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{stage}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        };
+        run("enable");
+        let protected = std::fs::read_to_string(&path).unwrap();
+        assert!(protected.contains("vault:v1:") && !protected.contains(RULE));
+        let folder = root.path().join("vault");
+        let aside = root.path().join("offline");
+        std::fs::rename(&folder, &aside).unwrap();
+        run("missing");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), protected);
+        std::fs::rename(&aside, &folder).unwrap();
+        run("disable");
+        let plain = std::fs::read_to_string(&path).unwrap();
+        assert!(!plain.contains("vault:v1:") && plain.contains(RULE));
+        run("reenable");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        run("reopen");
+        return;
+    };
+    let root = std::env::current_dir().unwrap();
+    assert!(root.starts_with(std::env::temp_dir()));
+    let path = root.join("files.json");
+    vault::set_android_dir(&root);
+    let (mut files, error) = load_files(&path);
+    assert!(error.is_none());
+    if stage == "missing" {
+        assert_eq!(
+            vault::unlock(&mut files),
+            Err(t().subscription.unlock_failed_android)
+        );
+        assert_eq!(
+            vault::unlock_on_startup(&mut files),
+            Err(t().service.links_locked_android)
+        );
+        assert!(vault::is_locked(&files));
+        assert!(files.profiles.link(1).is_none());
+        return;
+    }
+    vault::unlock_on_startup(&mut files).unwrap();
+    if stage == "enable" {
+        let yaml = root.join("fixture.yaml");
+        std::fs::write(&yaml, "proxies: []").unwrap();
+        files.profiles.migrate(&yaml);
+        let mut data = serde_json::to_value(&files.profiles).unwrap();
+        data["items"][0]["source"] = serde_json::json!({"Remote": URL});
+        data["items"][0]["routes"][":rule-sets"] = serde_json::json!([
+            {"name":"synthetic","url": RULE, "behavior":"domain","format":"text"}
+        ]);
+        files.profiles = serde_json::from_value(data).unwrap();
+    }
+    assert_eq!(files.profiles.link(1).as_deref(), Some(URL));
+    assert!(
+        serde_json::to_string(&files.profiles)
+            .unwrap()
+            .contains(RULE)
+    );
+    match stage.as_str() {
+        "enable" | "reenable" => {
+            let id = vault::create(files.prefs.previous_vault).unwrap();
+            files.prefs.apply(Change::Vault(Some(id)));
+        }
+        "disable" => files.prefs.apply(Change::Vault(None)),
+        "reopen" => {
+            assert!(files.prefs.vault.is_some());
+            return;
+        }
+        _ => panic!("invalid fixture stage"),
+    }
+    persist(&path, &files).unwrap();
+}
+
+#[test]
+fn dashboard_edits_and_reset_survive_reopen_without_changing_minimal_home() {
+    use crate::preferences::{Change, Dashboard};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("files.json");
+    use crate::platform::android::{minimal_home, set_minimal_home};
+    assert!(!minimal_home(dir.path()));
+    set_minimal_home(dir.path(), true).unwrap();
+    let mut files = Files::default();
+    files.prefs.apply(Change::Accent(Some(0xff69b4)));
+    let mut edited = Dashboard::default();
+    edited.sites = !edited.sites;
+    edited.traffic = !edited.traffic;
+    for layout in [edited, Dashboard::default()] {
+        files.prefs.apply(Change::Dashboard(layout));
+        persist(&path, &files).unwrap();
+        assert_eq!(saved_prefs(dir.path()).unwrap().dashboard, layout);
+        let (reopened, error) = load_files(&path);
+        assert!(error.is_none());
+        assert_eq!(reopened.prefs.dashboard, layout);
+        assert_eq!(reopened.prefs.accent, Some(0xff69b4));
+        assert!(minimal_home(dir.path()));
+        files = reopened;
+    }
+    set_minimal_home(dir.path(), false).unwrap();
+    assert!(!minimal_home(dir.path()));
+    set_minimal_home(dir.path(), false).unwrap();
+    assert_eq!(saved_prefs(dir.path()).unwrap().accent, Some(0xff69b4));
+}
+
 #[test]
 fn startup_checkpoint_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
@@ -469,8 +598,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         epoch: epoch1,
         rx,
         cancel: cancel.clone(),
-        snapshot: None,
-        probed: std::collections::HashSet::new(),
+        probed: Default::default(),
     });
     tx.send(DelayUpdate::Done(Err("old-kernel-error".into())))
         .unwrap();
@@ -494,8 +622,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
         epoch: epoch2,
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        snapshot: Some(snap),
-        probed: std::collections::HashSet::new(),
+        probed: Default::default(),
     });
     tx.send(DelayUpdate::Node {
         name: "HK-01".into(),
@@ -503,7 +630,8 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
     })
     .unwrap();
     match poll_delay_task(&mut slot, epoch2) {
-        Some(DelayPoll::Progress(updated)) => {
+        Some(DelayPoll::Progress(updates)) => {
+            let updated = merge_delays(snap, updates).unwrap();
             assert_eq!(updated.nodes["HK-01"].delay, Some(88));
         }
         _ => panic!("expected incremental node delay progress"),
@@ -519,6 +647,39 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
 }
 
 #[test]
+fn delay_progress_changes_only_measured_nodes_in_the_current_group_view() {
+    use crate::proxy::{Group, Node, Snapshot};
+    let mut active = Snapshot {
+        groups: vec![Group {
+            name: "Auto".into(),
+            now: "new".into(),
+            fixed: true,
+            members: vec!["new".into(), "other".into()],
+            ..Default::default()
+        }],
+        mode: crate::proxy::ProxyMode::Global,
+        ..Default::default()
+    };
+    active.fixed_targets.insert("Auto".into(), "new".into());
+    active.nodes.insert(
+        "new".into(),
+        Node {
+            delay: Some(41),
+            ..Default::default()
+        },
+    );
+    active.nodes.insert("other".into(), Node::default());
+    let updated = merge_delays(active, vec![("removed".into(), 14), ("other".into(), 0)]).unwrap();
+    assert_eq!(updated.groups[0].now, "new");
+    assert_eq!(updated.fixed_targets["Auto"], "new");
+    assert_eq!(updated.mode, crate::proxy::ProxyMode::Global);
+    assert_eq!(updated.nodes["new"].delay, Some(41));
+    assert_eq!(updated.nodes["other"].delay, Some(0));
+    assert!(!updated.nodes.contains_key("removed"));
+    assert!(merge_delays(updated, vec![("removed".into(), 50), ("new".into(), 41)]).is_none());
+}
+
+#[test]
 fn cancel_delay_keeps_sibling_replies() {
     let mut tasks = CoreTasks::default();
     let epoch = tasks.epoch;
@@ -530,21 +691,11 @@ fn cancel_delay_keeps_sibling_replies() {
     // Delay progress before cancellation is delivered.
     let (delay_tx, delay_rx) = mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut snap = crate::proxy::Snapshot::default();
-    snap.nodes.insert(
-        "HK-01".into(),
-        crate::proxy::Node {
-            kind: "Trojan".into(),
-            delay: None,
-            udp: true,
-        },
-    );
     tasks.delay = Some(DelayTask {
         epoch,
         rx: delay_rx,
         cancel: cancel.clone(),
-        snapshot: Some(snap),
-        probed: std::collections::HashSet::new(),
+        probed: Default::default(),
     });
     delay_tx
         .send(DelayUpdate::Node {
@@ -610,8 +761,11 @@ fn select_during_delay_probe_preserves_spinners_and_selection() {
         epoch,
         rx,
         cancel,
-        snapshot: Some(active),
-        probed: ["A", "B", "C"].into_iter().map(String::from).collect(),
+        probed: active
+            .nodes
+            .iter()
+            .map(|(name, node)| (name.clone(), node.delay))
+            .collect(),
     });
 
     // Simulate a concurrent Select returning the new node with stale pre-probe delays.
@@ -636,7 +790,7 @@ fn select_during_delay_probe_preserves_spinners_and_selection() {
             },
         );
     }
-    let merged = merge_delay_snapshot(&mut tasks.delay, epoch, fresh);
+    let merged = merge_delay_snapshot(&tasks.delay, epoch, fresh);
     assert_eq!(merged.mode, crate::proxy::ProxyMode::Global);
     assert_eq!(merged.groups[0].now, "B");
     assert!(merged.groups[0].fixed);
@@ -650,9 +804,10 @@ fn select_during_delay_probe_preserves_spinners_and_selection() {
         delay: 55,
     })
     .unwrap();
-    let Some(DelayPoll::Progress(next)) = poll_delay_task(&mut tasks.delay, epoch) else {
+    let Some(DelayPoll::Progress(updates)) = poll_delay_task(&mut tasks.delay, epoch) else {
         panic!("expected delay progress");
     };
+    let next = merge_delays(merged, updates).unwrap();
     assert_eq!(next.mode, crate::proxy::ProxyMode::Global);
     assert_eq!(next.groups[0].now, "B");
     assert!(next.groups[0].fixed);
@@ -666,7 +821,7 @@ fn select_during_delay_probe_preserves_spinners_and_selection() {
         ..Default::default()
     };
     assert!(
-        merge_delay_snapshot(&mut tasks.delay, epoch, providers)
+        merge_delay_snapshot(&tasks.delay, epoch, providers)
             .providers
             .is_some()
     );
@@ -675,21 +830,21 @@ fn select_during_delay_probe_preserves_spinners_and_selection() {
         ..Default::default()
     };
     assert_eq!(
-        merge_delay_snapshot(&mut tasks.delay, epoch.next(), stale_fresh).mode,
+        merge_delay_snapshot(&tasks.delay, epoch.next(), stale_fresh).mode,
         crate::proxy::ProxyMode::Direct
     );
-    assert_eq!(
-        tasks
-            .delay
-            .as_ref()
-            .unwrap()
-            .snapshot
-            .as_ref()
-            .unwrap()
-            .groups[0]
-            .now,
-        "B"
-    );
+    // A later refresh keeps measured values but accepts changes to group
+    // membership. In particular it must not resurrect a removed node.
+    let mut refreshed = next;
+    refreshed.nodes.remove("A");
+    refreshed.groups[0].members.retain(|name| name != "A");
+    refreshed.nodes.get_mut("B").unwrap().delay = Some(888);
+    refreshed.nodes.get_mut("C").unwrap().delay = Some(777);
+    let latest = merge_delay_snapshot(&tasks.delay, epoch, refreshed);
+    assert_eq!(latest.groups[0].now, "B");
+    assert!(!latest.nodes.contains_key("A"));
+    assert_eq!(latest.nodes["B"].delay, Some(55));
+    assert_eq!(latest.nodes["C"].delay, None);
 }
 
 #[test]
@@ -701,8 +856,7 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
         epoch: tasks.epoch,
         rx,
         cancel: cancel.clone(),
-        snapshot: None,
-        probed: std::collections::HashSet::new(),
+        probed: Default::default(),
     });
     let (provider_tx, provider_rx) = mpsc::channel();
     tasks.providers = Some((tasks.epoch, provider_rx));
@@ -733,8 +887,7 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
         epoch: current,
         rx,
         cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        snapshot: None,
-        probed: std::collections::HashSet::new(),
+        probed: Default::default(),
     });
     drop(tx);
     assert!(matches!(
@@ -789,21 +942,11 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                     let id = seq;
                     let (tx, rx) = mpsc::channel();
                     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let mut snap = crate::proxy::Snapshot::default();
-                    snap.nodes.insert(
-                        "N".into(),
-                        crate::proxy::Node {
-                            kind: "Trojan".into(),
-                            delay: None,
-                            udp: true,
-                        },
-                    );
                     tasks.delay = Some(DelayTask {
                         epoch: tasks.epoch,
                         rx,
                         cancel: cancel.clone(),
-                        snapshot: Some(snap),
-                        probed: std::collections::HashSet::new(),
+                        probed: Default::default(),
                     });
                     delay_tx = Some(tx);
                     delay_cancel = Some(cancel);
@@ -999,8 +1142,8 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                             })
                             .unwrap();
                         match poll_delay_task(&mut tasks.delay, tasks.epoch) {
-                            Some(DelayPoll::Progress(snap)) => {
-                                assert_eq!(snap.nodes["N"].delay, Some(id), "step {step}");
+                            Some(DelayPoll::Progress(updates)) => {
+                                assert_eq!(updates, vec![("N".into(), id)], "step {step}");
                                 // Progress may legitimately repeat for one
                                 // id before a later cancel/retire, so only
                                 // the at-this-step check applies here; the
@@ -1147,8 +1290,7 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                     epoch: old_epoch,
                     rx,
                     cancel: stale_cancel.clone(),
-                    snapshot: None,
-                    probed: std::collections::HashSet::new(),
+                    probed: Default::default(),
                 });
                 assert!(
                     poll_delay_task(&mut stale_delay, tasks.epoch).is_none()
@@ -1432,6 +1574,64 @@ fn dns_mode_applies_secure_flag_and_payload_atomically() {
     service.send(Message::Quit).unwrap();
 }
 #[test]
+fn mobile_dns_mode_rechecks_the_queue_and_preserves_state_after_failed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("files.json");
+    let (tx, rx) = mpsc::channel();
+    let service = start(
+        dir.path().into(),
+        move |s| tx.send(s).unwrap(),
+        |_| {},
+        |_| {},
+        |_| {},
+        || {},
+    );
+    let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let form = next();
+    let before = form.dns.revision(form.prefs.secure_dns);
+    let edit = || Message::MobileDnsMode(before, !form.prefs.secure_dns, form.dns.clone());
+    service.send(edit()).unwrap();
+    let saved = next();
+    assert_eq!(saved.prefs.secure_dns, !form.prefs.secure_dns);
+    assert_eq!(saved.dns, form.dns);
+    let after = saved.dns.revision(saved.prefs.secure_dns);
+    assert_ne!(before, after);
+    let custom = crate::dns::Settings {
+        custom: true,
+        nameserver: vec!["192.0.2.53".into()],
+        ..Default::default()
+    };
+    service
+        .send(Message::MobileDnsMode(before, false, custom.clone()))
+        .unwrap();
+    let stale = next();
+    assert_eq!(stale.notice_success, Some(false));
+    assert_eq!(stale.prefs.secure_dns, saved.prefs.secure_dns);
+    assert_eq!(stale.dns, form.dns);
+    let previous = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    service
+        .send(Message::MobileDnsMode(after, false, custom.clone()))
+        .unwrap();
+    let failed = next();
+    assert!(failed.save_failed);
+    assert_eq!(failed.dns, saved.dns);
+    assert_eq!(failed.prefs.secure_dns, saved.prefs.secure_dns);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, previous).unwrap();
+    service
+        .send(Message::MobileDnsMode(after, false, custom.clone()))
+        .unwrap();
+    let retried = next();
+    assert!(!retried.save_failed && !retried.prefs.secure_dns);
+    assert_eq!(retried.dns, custom);
+    let restored = load_files(&path).0;
+    assert!(!restored.prefs.secure_dns);
+    assert_eq!(restored.dns, custom);
+    service.send(Message::Quit).unwrap();
+}
+#[test]
 fn bypass_list_is_validated_and_kept_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let launch = || {
@@ -1666,6 +1866,7 @@ fn check_core_crash(auto_restart: bool, exhaust: bool) {
         prefs: Preferences {
             startup_proxy: false,
             auto_restart,
+            geo_days: 0,
             auto_update_check: false,
             mixed_port: std::num::NonZeroU16::new(port),
             fallback: false,
@@ -1834,6 +2035,7 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(names(&s), [("two".to_owned(), true)]);
     assert_eq!(s.library.removed.as_deref(), Some("one"));
+    let original_ticket = s.library.removal_ticket.unwrap();
     // The cache outlives the removal while it can be undone.
     assert!(kept.is_file());
 
@@ -1863,8 +2065,10 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     .unwrap();
     assert!(until(&vrx).is_err());
 
-    svc.send(Message::Subscription(Operation::UndoRemove))
-        .unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        s.library.removal_ticket.unwrap(),
+    )))
+    .unwrap();
     let (s, result) = settled(&rx);
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -1875,8 +2079,10 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     assert_eq!(s.yaml, "one");
 
     // Nothing is left to put back.
-    svc.send(Message::Subscription(Operation::UndoRemove))
-        .unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        original_ticket,
+    )))
+    .unwrap();
     let (s, result) = settled(&rx);
     assert_eq!(result.unwrap_err(), t().subscription.nothing_to_undo);
     assert_eq!(names(&s).len(), 2);
@@ -1888,9 +2094,37 @@ fn a_removed_card_is_put_back_through_the_service_and_keeps_its_files() {
     assert!(result.is_ok());
     assert_eq!(s.library.removed.as_deref(), Some("one"));
     assert!(kept.is_file());
-    svc.send(Message::DismissRemoval).unwrap();
+    let again = s.library.removal_ticket.unwrap();
+    assert_ne!(original_ticket, again);
+    svc.send(Message::DismissRemoval(original_ticket)).unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        original_ticket,
+    )))
+    .unwrap();
+    let (s, result) = settled(&rx);
+    assert_eq!(result.unwrap_err(), t().subscription.nothing_to_undo);
+    assert_eq!(s.library.removal_ticket, Some(again));
+    assert!(kept.is_file());
+
+    // A directory in place of the saved catalog deterministically refuses
+    // the atomic replace, even on hosts that ignore read-only file attributes.
+    let path = dir.path().join("files.json");
+    let previous = dir.path().join("saved.json");
+    std::fs::rename(&path, &previous).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    svc.send(Message::DismissRemoval(again)).unwrap();
+    let failed = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(failed.save_failed);
+    assert_eq!(failed.library.removal_ticket, Some(again));
+    assert_eq!(failed.library.removed.as_deref(), Some("one"));
+    assert!(kept.is_file());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&previous, &path).unwrap();
+    svc.send(Message::DismissRemoval(again)).unwrap();
     let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(s.library.removed.is_none());
+    assert!(s.library.removal_ticket.is_none());
+    assert!(!s.save_failed);
     assert!(!kept.exists());
     svc.send(Message::Quit).unwrap();
     wait.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1970,8 +2204,10 @@ fn an_undo_that_cannot_read_the_card_back_deletes_nothing() {
     // Something outside the app spoiled the cache while the strip was showing.
     std::fs::write(&kept, [0xff, 0xfe, 0xfd]).unwrap();
 
-    svc.send(Message::Subscription(Operation::UndoRemove))
-        .unwrap();
+    svc.send(Message::Subscription(Operation::UndoRemove(
+        s.library.removal_ticket.unwrap(),
+    )))
+    .unwrap();
     let (s, result) = settled(&rx);
     assert_eq!(result.unwrap_err(), t().subscription.utf8);
     assert_eq!(enabled(&s), ["two"]);
@@ -1980,11 +2216,20 @@ fn an_undo_that_cannot_read_the_card_back_deletes_nothing() {
     assert!(versions.join("kept.yaml").is_file());
 
     // Closing the strip is the one deliberate end, and it still cleans up.
-    svc.send(Message::DismissRemoval).unwrap();
+    svc.send(Message::DismissRemoval(s.library.removal_ticket.unwrap()))
+        .unwrap();
     let s = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(s.library.removed.is_none());
+    assert!(s.library.removal_ticket.is_none());
+    assert!(!s.save_failed);
     assert!(!kept.exists());
     assert!(!versions.exists());
     svc.send(Message::Quit).unwrap();
     wait.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn hidden_log_follow_uses_warning_and_visible_uses_debug() {
+    assert_eq!(log_follow_level(true), crate::logs::Level::Debug);
+    assert_eq!(log_follow_level(false), crate::logs::Level::Warning);
 }

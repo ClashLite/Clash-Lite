@@ -15,7 +15,13 @@ use super::model::*;
 use super::regions::node_region;
 use clashlite_common::Diagnostic;
 
-const TRACKED_KEYS: [&str; 4] = ["proxies", "proxy-groups", "proxy-providers", "rules"];
+const TRACKED_KEYS: [&str; 5] = [
+    "proxies",
+    "proxy-groups",
+    "proxy-providers",
+    "rules",
+    "sub-rules",
+];
 
 fn warn(
     out: &mut Vec<Diagnostic>,
@@ -683,32 +689,10 @@ fn add_rules_and_compose_tree(
         .filter_map(|id| profile.nodes.get(id))
         .filter(|r| r.present && !r.deleted && !r.disabled)
         .collect();
-    let active_names: BTreeSet<String> = active_nodes.iter().map(|r| r.name.clone()).collect();
     let proxies: Vec<Value> = active_nodes.iter().map(|r| r.object.clone()).collect();
     tree.insert("proxies".into(), Value::Array(proxies));
 
-    // Rename/replace mappings for unmanaged groups authored against source
-    // node names.
-    let mut rename: BTreeMap<String, String> = BTreeMap::new();
-    let mut retired: BTreeSet<String> = BTreeSet::new();
-    for record in profile.nodes.values() {
-        if record.origin != NodeOrigin::Subscription {
-            continue;
-        }
-        let base_name = record
-            .baseline
-            .as_ref()
-            .map(node_name)
-            .unwrap_or_else(|| record.name.clone());
-        let active = record.present && !record.deleted && !record.disabled;
-        if active {
-            if base_name != record.name {
-                rename.insert(base_name.clone(), record.name.clone());
-            }
-        } else {
-            retired.insert(base_name);
-        }
-    }
+    let changed = super::source_refs::changes(profile);
     // A local copy has no provider fetch step. Keep its original definitions and references.
     let keep_providers = profile.stage == "custom";
     let mut combined_groups: Vec<Value> = Vec::new();
@@ -727,20 +711,11 @@ fn add_rules_and_compose_tree(
             // Expand provider-backed groups since providers are inlined.
             let mut proxies_out: Vec<Value> = Vec::new();
             if let Some(Value::Array(proxies)) = gobj.get("proxies") {
-                for item in proxies {
-                    let Some(s) = item.as_str() else { continue };
-                    let mapped = rename.get(s).map(String::as_str).unwrap_or(s);
-                    if active_names.contains(mapped)
-                        || !retired.contains(s) && !active_names.contains(s)
-                    {
-                        // Keep unknown references (other module-owned built-ins)
-                        // unless they refer to a retired subscription node.
-                        if retired.contains(s) && !active_names.contains(mapped) {
-                            continue;
-                        }
-                        proxies_out.push(Value::String(mapped.to_owned()));
-                    }
-                }
+                proxies_out.extend(
+                    super::source_refs::members(proxies, &changed)
+                        .into_iter()
+                        .map(Value::from),
+                );
             }
             if !keep_providers && let Some(Value::Array(uses)) = gobj.get("use") {
                 for item in uses {
@@ -759,6 +734,33 @@ fn add_rules_and_compose_tree(
                     }
                 }
                 obj.remove("use");
+            }
+            // A group with no remaining explicit members is only usable when it
+            // can still get members dynamically. Refuse the edit before activation.
+            if proxies_out.is_empty()
+                && !changed.is_empty()
+                && gobj
+                    .get("proxies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                && !gobj
+                    .get("use")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                && ![
+                    "include-all",
+                    "include-all-proxies",
+                    "include-all-providers",
+                ]
+                .iter()
+                .any(|key| gobj.get(*key).and_then(Value::as_bool) == Some(true))
+            {
+                return Err(vec![error(
+                    "group_empty",
+                    "group.members",
+                    "err.group_empty.members_unavailable",
+                    &[],
+                )]);
             }
             obj.insert("proxies".into(), Value::Array(proxies_out));
             combined_groups.push(Value::Object(obj));
@@ -843,9 +845,10 @@ fn add_rules_and_compose_tree(
         tree.remove("proxy-providers");
     }
 
-    // Rules: keep source rules and insert local rules before the first MATCH.
-    let mut rules: Vec<Value> = match source.get("rules") {
-        Some(Value::Array(items)) => items.clone(),
+    // Specific subscription rules keep priority. Resolve their policy IDs first.
+    super::source_refs::render(&changed, &mut tree)?;
+    let mut rules: Vec<Value> = match tree.remove("rules") {
+        Some(Value::Array(items)) => items,
         _ => Vec::new(),
     };
     let mut local_lines: Vec<Value> = Vec::new();
@@ -865,10 +868,20 @@ fn add_rules_and_compose_tree(
             .iter()
             .position(|rule| {
                 rule.as_str()
-                    .map(|s| s.trim_start().to_ascii_uppercase().starts_with("MATCH,"))
-                    .unwrap_or(false)
+                    .and_then(|s| s.split_once(','))
+                    .is_some_and(|(kind, _)| super::source_refs::fallback(kind))
             })
             .unwrap_or(rules.len());
+        // A local fallback supersedes the subscription fallback. Publishing both
+        // would strand a second MATCH/FINAL and can fail core validation.
+        if position < rules.len()
+            && profile
+                .local_rules
+                .last()
+                .is_some_and(|r| r.kind == "MATCH")
+        {
+            rules.remove(position);
+        }
         rules.splice(position..position, local_lines);
     }
     if !rules.is_empty() {
@@ -1585,6 +1598,10 @@ pub fn apply_candidate(
         .local
         .deleted
         .retain(|id| sub_ids.contains(id) && new_profile.nodes.get(id).is_some_and(|r| r.deleted));
+    new_profile
+        .local
+        .source_replacements
+        .retain(|id, _| new_profile.local.deleted.contains(id));
     for record in new_profile.nodes.values_mut() {
         record.disabled = new_profile.local.disabled.contains(&record.node_id);
         if record.origin == NodeOrigin::Subscription {

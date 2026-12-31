@@ -12,7 +12,7 @@ NAMES = ("nsh", "nsh-design-guides")
 
 def revision():
     sources = re.findall(
-        r'git\+https://github\.com/longbridge/nsh\.git\?rev=[0-9a-f]+#([0-9a-f]{40})',
+        r'git\+https://github\.com/ClashLite/nsh\.git\?rev=[0-9a-f]+#([0-9a-f]{40})',
         (ROOT / "Cargo.lock").read_text(encoding="utf-8"),
     )
     if len(set(sources)) != 1:

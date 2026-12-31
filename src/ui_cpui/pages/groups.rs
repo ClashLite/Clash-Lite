@@ -952,13 +952,14 @@ fn direct_mode_view(ui: &mut Ui<'_>, pal: &Palette, running: bool) {
 fn providers_card(ui: &mut Ui<'_>, pal: &Palette) {
     use clashlite::proxy::ProviderKind;
     let gt = &clashlite::i18n::t().groups;
-    let Some(list) = clashlite::session::providers() else {
+    let view = clashlite::session::provider_view();
+    let Some(list) = view.rows else {
         return;
     };
     if list.is_empty() {
         return;
     }
-    let busy = clashlite::session::provider_busy();
+    let busy = view.progress.busy;
     c::card(ui, pal, |ui| {
         ui.row().gap(8.0).items_center().children(|ui| {
             ui.text(gt.providers.to_owned())
@@ -984,7 +985,9 @@ fn providers_card(ui: &mut Ui<'_>, pal: &Palette) {
             } else {
                 gt.updated(&p.updated)
             };
-            let updating = busy.as_deref() == Some(p.name.as_str());
+            let updating = busy
+                .as_ref()
+                .is_some_and(|(k, n)| *k == p.kind && n == &p.name);
             let remote = p.vehicle == "HTTP";
             let (kind_enum, name) = (p.kind, p.name.clone());
             c::divider(ui, pal);

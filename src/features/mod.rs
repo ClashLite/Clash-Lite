@@ -14,6 +14,26 @@ pub(crate) fn init(dir: &std::path::Path) {
     migration::init(dir);
 }
 
+/// Only a regular feature command writes to the shared reply slot. A mobile
+/// review uses its own channel, dropped as soon as the reader leaves.
+pub(crate) enum Work {
+    Command(common::FeatureCommand),
+    Check(common::FeatureCommand, compat::check::LocalReply),
+    Precheck(enhance::review::Batch),
+    Nodes(Box<nodes::Task>),
+}
+
+impl Work {
+    pub(crate) fn run(self) {
+        match self {
+            Self::Command(command) => dispatch(command),
+            Self::Check(command, reply) => reply.finish(&command.payload),
+            Self::Precheck(batch) => batch.run(),
+            Self::Nodes(task) => task.run(),
+        }
+    }
+}
+
 /// Called on the single service thread. A module owns its validation and persists its snapshot before replying.
 pub(crate) fn dispatch(command: common::FeatureCommand) {
     let reply = match command.module.as_str() {

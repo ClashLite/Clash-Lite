@@ -177,6 +177,59 @@ fn fixture(dir: &Path, options: &Options) -> Result<service::Status, String> {
         }))
         .map_err(|e| e.to_string())?,
     );
+    if options.page == Page::Files {
+        let now = subscriptions::now();
+        let gib = 1024_u64 * 1024 * 1024;
+        let long_name = if options.fixture == "long-text" {
+            "Pacific Cloud · International Premium Network Extended Backup Line"
+        } else {
+            "Pacific Cloud"
+        };
+        let cards = match options.state.as_str() {
+            "single" => vec![serde_json::json!({
+                "id": 1, "name": "Alpine Network", "origin": "https://example.invalid/alpine",
+                "remote": true, "active": true, "updated": now.saturating_sub(36 * 60),
+                "nodes": 48, "interval": 1440, "local": path,
+                "usage": { "upload": 45 * gib, "download": 80 * gib, "total": 512 * gib, "expire": now + 90 * 86_400 }
+            })],
+            "no-quota" => vec![
+                serde_json::json!({
+                    "id": 1, "name": "Alpine Network", "origin": "https://example.invalid/alpine",
+                    "remote": true, "active": true, "updated": now.saturating_sub(36 * 60),
+                    "nodes": 48, "interval": 1440, "local": path,
+                    "usage": { "upload": 45 * gib, "download": 80 * gib, "total": 512 * gib, "expire": now + 90 * 86_400 }
+                }),
+                serde_json::json!({
+                    "id": 2, "name": "Merged Backup", "origin": "merged.yaml",
+                    "remote": false, "active": false, "updated": now.saturating_sub(12 * 60),
+                    "nodes": 144, "local": path
+                }),
+            ],
+            _ => vec![
+                serde_json::json!({
+                    "id": 1, "name": "Alpine Network", "origin": "https://example.invalid/alpine",
+                    "remote": true, "active": true, "updated": now.saturating_sub(36 * 60),
+                    "nodes": 48, "interval": 1440, "local": path,
+                    "usage": { "upload": 45 * gib, "download": 80 * gib, "total": 512 * gib, "expire": now + 90 * 86_400 }
+                }),
+                serde_json::json!({
+                    "id": 2, "name": long_name, "origin": "https://example.invalid/pacific",
+                    "remote": true, "active": false, "updated": now.saturating_sub(42 * 60),
+                    "nodes": 96, "local": path,
+                    "usage": { "upload": 48 * gib, "download": 90 * gib, "total": 200 * gib, "expire": now + 123 * 86_400 }
+                }),
+            ],
+        };
+        state.library.cards = cards
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        if options.state == "updating" {
+            state.library.busy = true;
+            state.library.refreshing = Some(2);
+        }
+    }
     state.samples = std::sync::Arc::new(
         (0..61)
             .map(|n| (200 + n * 377 % 6200, 80 + n * 113 % 2200))
@@ -199,6 +252,7 @@ fn fixture(dir: &Path, options: &Options) -> Result<service::Status, String> {
         ];
         state.dns = clashlite::dns::Settings {
             custom: true,
+            explicit_mode: false,
             nameserver: vec![
                 "https://1.1.1.1/dns-query".into(),
                 "tls://1.0.0.1:853".into(),
@@ -301,6 +355,7 @@ fn PreviewWindow() -> impl IntoElement {
                     ip: "203.0.113.4".parse().unwrap(),
                     city: "Shanghai".into(),
                     country: "CN".into(),
+                    map_point: None,
                     hosting: None,
                     mobile: false,
                     risk: None,

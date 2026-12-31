@@ -153,10 +153,14 @@ impl History {
         let confirm = self.confirm.get();
         let versions = self.versions.get();
         let loading = self.loading.get();
-        let mut footer = vec![
-            action(t().common.close, true, move || self.close()).into_element(),
-            view().flex_1().into_element(),
-        ];
+        let mut footer = if cfg!(target_os = "android") {
+            Vec::new()
+        } else {
+            vec![
+                action(t().common.close, true, move || self.close()).into_element(),
+                view().flex_1().into_element(),
+            ]
+        };
         // What the confirming button does, once the user answered the question.
         let mut question: Option<AnyElement> = None;
         match confirm {
@@ -219,6 +223,8 @@ impl History {
         if versions.is_empty() && notice.is_empty() {
             list = list.child(subtle(if loading {
                 f.history_loading
+            } else if cfg!(target_os = "android") {
+                f.history_empty_short
             } else {
                 f.history_empty
             }));
@@ -241,6 +247,9 @@ impl History {
                     .when_some(history_detail(version), |v, detail| v.child(subtle(detail))),
             );
         }
+        let preview_height = body.as_ref().map_or(52., |text| {
+            (text.lines().take(14).count() as f32 * 19. + 16.).clamp(56., 260.)
+        });
         let preview = view()
             .flex_1()
             .min_w(px(0.))
@@ -267,6 +276,42 @@ impl History {
             )),
             None => preview,
         };
+        if cfg!(target_os = "android") {
+            let content = view()
+                .w_full()
+                .gap_3()
+                .child(list)
+                .when(selected.is_some(), |v| {
+                    v.child(
+                        view()
+                            .flex_row()
+                            .w_full()
+                            .h(px(preview_height))
+                            .child(preview),
+                    )
+                })
+                .when(!notice.is_empty(), |v| v.child(warning(notice)))
+                .when_some(question, |v, row| {
+                    v.child(view().flex_row().w_full().child(row))
+                });
+            return Some(
+                modal_shell(
+                    520.,
+                    None,
+                    true,
+                    move || self.close(),
+                    view()
+                        .flex_shrink(1.)
+                        .min_h(px(0.))
+                        .gap_2()
+                        .child(modal_header_close(f.history_title, move || self.close()))
+                        .when(!versions.is_empty(), |v| v.child(subtle(self.name.get())))
+                        .child(scroll().flex_shrink(1.).min_h(px(0.)).child(content))
+                        .when(!footer.is_empty(), |v| v.child(dialog_footer(footer))),
+                )
+                .into_element(),
+            );
+        }
         Some(
             modal_shell(
                 880.,

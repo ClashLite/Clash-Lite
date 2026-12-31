@@ -1106,3 +1106,42 @@ fn corrupted_flclash_sqlite_source_is_refused_with_a_localized_error() {
     assert!(err.contains("FlClash"), "error should name FlClash: {err}");
     assert!(snap["source"].is_null());
 }
+
+#[test]
+fn picked_migration_preserves_document_identity_and_only_consumes_its_own_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    let cache = dir.path().join("cache/picked");
+    std::fs::create_dir_all(&cache).unwrap();
+    for rel in [
+        "generic/sample.yaml",
+        "lite-bundle-v1.json",
+        "archives/bundle-in-zip.zip",
+    ] {
+        let original = fixture(rel);
+        let expected = source::load(&original).unwrap();
+        for stamp in [1798437756066_u64, 1798437756070] {
+            let staged = cache.join(format!(
+                "{stamp}-{}",
+                original.file_name().unwrap().to_str().unwrap()
+            ));
+            std::fs::copy(&original, &staged).unwrap();
+            let loaded = load_picked(&staged, Some(&files)).unwrap();
+            assert!(!staged.exists());
+            assert_eq!(loaded.head.fingerprint, expected.head.fingerprint);
+            assert_eq!(loaded.head.label, expected.head.label);
+            assert!(
+                !loaded_to_bundle(&loaded, &Files::default(), true, true)
+                    .unwrap()
+                    .profiles
+                    .is_empty()
+            );
+        }
+    }
+    let bad = cache.join("1798437756066-broken.zip");
+    std::fs::copy(fixture("archives/truncated.zip"), &bad).unwrap();
+    assert!(load_picked(&bad, Some(&dir.path().join("other/files"))).is_err());
+    assert!(bad.exists());
+    assert!(load_picked(&bad, Some(&files)).is_err());
+    assert!(!bad.exists());
+}

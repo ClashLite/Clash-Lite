@@ -50,6 +50,22 @@ pub(super) enum Restore {
     None,
 }
 
+/// Android must not re-request VPN permission from the background, or
+/// recreate a stale per-app selection after a crash or permission revocation.
+pub(super) fn restore_after_start(
+    action: Action,
+    protecting: bool,
+    retry: bool,
+    manual: bool,
+    local_recovery: bool,
+) -> Restore {
+    if local_recovery {
+        Restore::None
+    } else {
+        restore(action, protecting, retry, manual)
+    }
+}
+
 /// Network resume intent after a successful start; probes stay at the call site.
 pub(super) fn restore(action: Action, protecting: bool, retry: bool, manual: bool) -> Restore {
     if protecting && (matches!(action, Action::Startup) || retry) {
@@ -64,6 +80,20 @@ pub(super) fn restore(action: Action, protecting: bool, retry: bool, manual: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_recovery_never_reacquires_a_tunnel() {
+        for (action, retry) in [(Action::Startup, false), (Action::Start, true)] {
+            assert_eq!(
+                restore_after_start(action, false, retry, false, true),
+                Restore::None
+            );
+            assert_eq!(
+                restore_after_start(action, false, retry, false, false),
+                Restore::Startup
+            );
+        }
+    }
 
     #[test]
     fn running_start_precedes_pending_and_restart_remains_explicit() {

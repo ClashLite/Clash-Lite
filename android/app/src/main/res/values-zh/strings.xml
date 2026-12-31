@@ -1,0 +1,31 @@
+<resources>
+    <string name="home">首页</string>
+    <string name="nodes">节点</string>
+    <string name="profiles">订阅</string>
+    <string name="rules">规则</string>
+    <string name="settings">设置</string>
+    <string name="connected">已连接</string>
+    <string name="off">未连接</string>
+    <string name="start">连接 VPN</string>
+    <string name="stop">断开 VPN</string>
+    <string name="rule">规则</string>
+    <string name="global">全局</string>
+    <string name="direct">直连</string>
+    <string name="traffic">流量统计</string>
+    <string name="down">下载</string>
+    <string name="up">上传</string>
+    <string name="today">今日流量</string>
+    <string name="month">本月流量</string>
+    <string name="auto">自动选择</string>
+    <string name="exit_ip">出口 IP</string>
+    <string name="risk">风险评分</string>
+    <string name="done">完成</string>
+    <string name="theme">主题</string>
+    <string name="system">跟随系统</string>
+    <string name="light">浅色</string>
+    <string name="dark">深色</string>
+    <string name="lang">语言</string>
+    <string name="ago">60 秒前</string>
+    <string name="now">现在</string>
+    <string name="mode">模式</string>
+</resources>

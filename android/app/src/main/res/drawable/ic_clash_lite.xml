@@ -1,0 +1,18 @@
+<!-- icons/icon.svg 的原始路径及渐变，400 × 400 视口。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="400" android:viewportHeight="400">
+    <path android:pathData="M0,200a200,200 0,1 0,400 0a200,200 0,1 0,-400 0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="108" android:startY="8" android:endX="292" android:endY="392">
+                <item android:offset="0" android:color="#32bdff" />
+                <item android:offset="0.52" android:color="#1689fa" />
+                <item android:offset="1" android:color="#1953e5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M 82 184 C 78 147 82 112 95 86 Q 100 74 111 82 Q 136 99 166 124 Q 200 114 234 124 Q 264 99 289 82 Q 300 74 305 86 C 318 112 322 147 318 184 C 332 204 340 219 340 238 C 340 287 275 334 200 334 C 125 334 60 287 60 238 C 60 219 68 204 82 184 Z M 124 232 a 18 24 0 1 0 36 0 a 18 24 0 1 0 -36 0 Z M 230 239 C 237 208 284 208 291 239 C 293 248 281 251 279 242 C 274 224 247 224 242 242 C 240 251 228 248 230 239 Z M 183 268 Q 179 261 188 260 Q 200 258 212 260 Q 221 261 217 268 L 205 280 Q 200 285 195 280 Z" />
+</vector>

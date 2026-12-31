@@ -523,27 +523,13 @@ pub(super) fn editor_view(
                 match editing.filter(|k| *k < l.chains.len()) {
                     Some(k) => {
                         let old = std::mem::replace(&mut l.chains[k], chain.clone());
-                        if old.name != chain.name {
-                            for r in &mut l.rules {
-                                if r.target == old.name {
-                                    r.target.clone_from(&chain.name);
-                                }
-                            }
-                            for g in &mut l.groups {
-                                for m in &mut g.members {
-                                    if *m == old.name {
-                                        m.clone_from(&chain.name);
-                                    }
-                                }
-                            }
-                            for other in &mut l.chains {
-                                for hop in &mut other.hops {
-                                    if *hop == old.name {
-                                        hop.clone_from(&chain.name);
-                                    }
-                                }
-                            }
-                        }
+                        clashlite::routing::editor::rename_references(
+                            &mut l.rules,
+                            &mut l.groups,
+                            &mut l.chains,
+                            &old.name,
+                            &chain.name,
+                        );
                     }
                     None => l.chains.push(chain.clone()),
                 }

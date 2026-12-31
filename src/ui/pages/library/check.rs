@@ -235,17 +235,32 @@ impl Check {
         Some(
             modal_shell(
                 680.,
-                Some(0.86),
+                if cfg!(target_os = "android") {
+                    None
+                } else {
+                    Some(0.86)
+                },
                 true,
                 move || self.close(),
                 view()
                     .flex_col()
-                    .flex_1()
+                    .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                    .when(!cfg!(target_os = "android"), |v| v.flex_1())
                     .min_h(px(0.))
                     .gap_3()
-                    .child(title(format!("{} · {}", f.check_title, target.name)))
+                    .child(dialog_title(
+                        format!("{} · {}", f.check_title, target.name),
+                        move || self.close(),
+                    ))
                     .child(subtle(f.check_hint))
-                    .child(scroll().flex_1().min_h(px(0.)).w_full().child(self.body()))
+                    .child(
+                        scroll()
+                            .when(cfg!(target_os = "android"), |v| v.flex_shrink(1.))
+                            .when(!cfg!(target_os = "android"), |v| v.flex_1())
+                            .min_h(px(0.))
+                            .w_full()
+                            .child(self.body()),
+                    )
                     .child(dialog_footer(footer)),
             )
             .into_element(),

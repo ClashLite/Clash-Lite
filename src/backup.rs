@@ -8,6 +8,7 @@ const FORMAT: &str = "clash-lite-backup";
 const VERSION: u32 = 1;
 const MAX: u64 = 256 * 1024 * 1024;
 const PROFILES: usize = 200;
+pub mod mobile;
 
 #[derive(Serialize, Deserialize)]
 pub struct Bundle {
@@ -29,9 +30,12 @@ impl Bundle {
     /// Link protection keys and run state belong to this machine and are never exported.
     pub fn new(files: &Files, links: bool) -> (Self, usize) {
         let (profiles, skipped) = files.profiles.export(links);
+        (Self::with_profiles(files, profiles), skipped)
+    }
+    fn with_profiles(files: &Files, profiles: Vec<Exported>) -> Self {
         let mut prefs = files.prefs.chosen();
         prefs.vault = None;
-        let bundle = Self {
+        Self {
             format: FORMAT.into(),
             version: VERSION,
             created: crate::subscriptions::now(),
@@ -39,8 +43,7 @@ impl Bundle {
             dns: files.dns.clone(),
             bypass: files.bypass.clone(),
             profiles,
-        };
-        (bundle, skipped)
+        }
     }
     /// Constructs a validated native backup bundle from migration sources.
     pub(crate) fn from_parts(
@@ -82,6 +85,10 @@ impl Bundle {
             prefs.tun_authorized = current.tun_authorized;
         }
         prefs.apply(crate::preferences::Change::AllowLan(prefs.allow_lan));
+        #[cfg(target_os = "android")]
+        {
+            prefs.allow_lan = false;
+        }
         prefs.apply(crate::preferences::Change::Probe(
             prefs.probe_target,
             prefs.probe_timeout_ms,

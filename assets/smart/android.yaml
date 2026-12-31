@@ -1,0 +1,26 @@
+china:
+  - com.tencent.mm
+  - com.tencent.mobileqq
+  - com.tencent.qqmusic
+  - com.tencent.qqlive
+  - tv.danmaku.bili
+  - com.ss.android.ugc.aweme
+  - com.netease.cloudmusic
+  - com.baidu.netdisk
+  - com.youku.phone
+  - com.smile.gifmaker
+  - com.kingsoft.moffice_eng
+  - com.ss.android.lark
+international:
+  - org.telegram.messenger
+  - com.discord
+  - com.spotify.music
+  - com.netflix.mediaclient
+  - com.google.android.youtube
+  - com.google.android.apps.docs
+  - com.twitter.android
+  - com.instagram.android
+  - com.whatsapp
+  - com.valvesoftware.android.steam.community
+  - com.github.android
+  - com.zhiliaoapp.musically

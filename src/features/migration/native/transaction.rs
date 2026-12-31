@@ -26,6 +26,7 @@ pub(crate) fn preview_native(
         include_prefs,
         include_dns,
         NativeSelection::default(),
+        None,
     )
 }
 
@@ -34,11 +35,15 @@ pub(super) fn preview_native_with_selection(
     include_prefs: bool,
     include_dns: bool,
     selection: NativeSelection,
+    expected: Option<u64>,
 ) -> Result<Value, String> {
     let mut guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = guard.as_mut() else {
         return Err("not_initialized".into());
     };
+    if expected.is_some_and(|r| r != s.revision || s.busy || s.pending.is_some()) {
+        return Err("preview_stale".into());
+    }
     let result = match s.loaded.as_ref() {
         Some(loaded) => convert_loaded(loaded, current, include_prefs, include_dns, &selection),
         None => Err("no_source".into()),

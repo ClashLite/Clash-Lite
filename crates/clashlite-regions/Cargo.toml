@@ -3,3 +3,7 @@ name = "clashlite-regions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+# Host-only resource generator. Reuse the desktop renderer, never ship it to Android.
+[dev-dependencies]
+resvg = { version = "0.51", default-features = false }

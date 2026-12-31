@@ -291,8 +291,11 @@ fn snapshot(app: &CpuiApp) -> clashlite::proxy::Snapshot {
             let mut snap = clashlite::proxy::Snapshot {
                 rules: None,
                 providers: None,
+                provider_error: None,
+                provider_update: false,
                 groups: Vec::new(),
                 nodes: Default::default(),
+                fixed_targets: Default::default(),
                 mode: app.status.mode,
             };
             for (name, is_group) in clashlite::session::route_targets().iter() {
@@ -3984,6 +3987,8 @@ mod tests {
         Snapshot {
             rules: None,
             providers: None,
+            provider_error: None,
+            provider_update: false,
             groups: groups
                 .iter()
                 .map(|n| clashlite::proxy::Group {
@@ -4007,6 +4012,7 @@ mod tests {
                     )
                 })
                 .collect::<BTreeMap<_, _>>(),
+            fixed_targets: Default::default(),
             mode: Default::default(),
         }
     }

@@ -1,41 +1,13 @@
 use super::*;
 use crate::ui::icons::{ICON_ARROW_UP_RIGHT as ICON_EXTERNAL_UP, ICON_CHEVRON};
-pub(in crate::ui) const SITES: [(&str, &str); 8] = [
-    ("Apple", "www.apple.com"),
-    ("Microsoft", "www.microsoft.com"),
-    ("Google", "www.google.com"),
-    ("GitHub", "github.com"),
-    ("YouTube", "www.youtube.com"),
-    ("X", "x.com"),
-    ("ChatGPT", "chatgpt.com"),
-    ("Gemini", "gemini.google.com"),
-];
-#[derive(Debug, Clone, PartialEq)]
-struct Measurement {
-    code: u16,
-    ms: u64,
-}
-impl Measurement {
-    fn parse(text: &str) -> Result<Self, String> {
-        let none = t().probes.no_response;
-        let (code, secs) = text.trim().split_once(' ').ok_or(none)?;
-        let code = code
-            .parse()
-            .ok()
-            .filter(|n| (100..600).contains(n))
-            .ok_or(none)?;
-        let seconds = secs
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite() && *n >= 0.)
-            .ok_or(none)?;
-        // A zero delay in the node UI means timeout. A completed request never does.
-        Ok(Self {
-            code,
-            ms: ((seconds * 1000.).round() as u64).max(1),
-        })
-    }
-}
+pub(in crate::ui) use clashlite::probes::SITES;
+use clashlite::probes::{MEDIA, Measurement, media_status, request};
+#[cfg(test)]
+use clashlite::probes::{proxy_args, site_locale};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 fn run_diagnosis(input: clashlite::diagnose::Input) -> Vec<clashlite::diagnose::Check> {
     let env_proxy = clashlite::network::diagnostic_env_proxy(
@@ -70,7 +42,7 @@ fn live_windows_diagnostic() {
     assert_ne!(port, 0);
     let input = Input {
         running: true,
-        version: env!("CONCORD_VERSION").into(),
+        version: clashlite::CONCORD_VERSION.into(),
         port: Some(port),
         mode: clashlite::network::Mode::System,
         system_proxy: None,
@@ -89,80 +61,9 @@ fn live_windows_diagnostic() {
     assert!(checks.iter().all(|c| c.level == Level::Pass), "{text}");
 }
 
-/// curl proxy arguments for a route: `Local` bypasses every proxy (including
-/// environment variables), `Proxy` forces the local mixed port.
-fn proxy_args(route: clashlite::ipinfo::Route) -> (&'static str, String) {
-    match route {
-        clashlite::ipinfo::Route::Local => ("*", String::new()),
-        clashlite::ipinfo::Route::Proxy(port) => ("", format!("http://127.0.0.1:{port}")),
-    }
-}
 fn probe(url: &str, route: clashlite::ipinfo::Route) -> Result<Measurement, String> {
-    request(url, route, None).map(|(m, _)| m)
+    request(url, route, None, &AtomicBool::new(false)).map(|(m, _)| m)
 }
-fn request(
-    url: &str,
-    route: clashlite::ipinfo::Route,
-    media: Option<&str>,
-) -> Result<(Measurement, Option<String>), String> {
-    let mut curl = clashlite::subscriptions::curl()?;
-    curl.arg("-q");
-    if media.is_some() {
-        curl.args(["--location", "--max-redirs", "3", "--proto-redir", "=https"]);
-    }
-    let (bypass, proxy) = proxy_args(route);
-    let output = curl
-        .args([
-            "--silent",
-            "--head",
-            "--noproxy",
-            bypass,
-            "--proxy",
-            &proxy,
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "8",
-            "--output",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-            "--write-out",
-            "%{http_code} %{time_total}\\n%{url_effective}",
-            url,
-        ])
-        .output()
-        .map_err(|_| t().probes.no_curl)?;
-    if !output.status.success() {
-        return Err(if output.status.code() == Some(28) {
-            t().probes.timeout
-        } else {
-            t().probes.connect_failed
-        }
-        .into());
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let (metrics, url) = text.split_once('\n').ok_or(t().probes.no_response)?;
-    Ok((
-        Measurement::parse(metrics)?,
-        media.and_then(|host| site_locale(host, url)),
-    ))
-}
-fn site_locale(host: &str, raw: &str) -> Option<String> {
-    let url = url::Url::parse(raw).ok()?;
-    let domain = host.strip_prefix("www.")?;
-    if url.scheme() != "https" || !matches!(url.host_str(),Some(h) if h==domain || h==host) {
-        return None;
-    }
-    let path = url.path_segments()?.next()?;
-    let region = match (domain, path.split_once('-')) {
-        ("netflix.com", None) => path,
-        ("netflix.com", Some((country, _))) => country,
-        ("disneyplus.com", Some((_, country))) => country,
-        _ => return None,
-    };
-    (region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()))
-        .then(|| region.to_ascii_uppercase())
-}
-
 const ICON_PLAY: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M6 4.7q0-1.7 1.5-.8l12 7.3q1.3.8 0 1.6l-12 7.3Q6 21 6 19.3Z"/></svg>"#;
 const ICON_AGAIN: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6"/></svg>"#;
 const ICON_BADGE_OK: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M4 12l5 5L20 6"/></svg>"#;
@@ -284,7 +185,8 @@ pub(in crate::ui) struct Checks {
     busy: Signal<[bool; SITES.len()]>,
     all: Signal<bool>,
     tools_open: Signal<[bool; 4]>,
-    generation: Signal<u64>,
+    sites_cancel: Signal<Arc<AtomicBool>>,
+    media_cancel: Signal<Arc<AtomicBool>>,
     diagnosis: Signal<Option<Vec<clashlite::diagnose::Check>>>,
     diagnosing: Signal<bool>,
     diag_details_open: Signal<bool>,
@@ -303,7 +205,14 @@ impl Checks {
             busy: signal([false; SITES.len()]),
             all: signal(false),
             tools_open: signal([false; 4]),
-            generation: signal(0),
+            sites_cancel: signal_with(
+                Default::default(),
+                nsh_core::element::reactive::SignalEquals::Never,
+            ),
+            media_cancel: signal_with(
+                Default::default(),
+                nsh_core::element::reactive::SignalEquals::Never,
+            ),
             diagnosis: signal(None),
             diagnosing: signal(false),
             diag_details_open: signal(false),
@@ -314,13 +223,25 @@ impl Checks {
             compat_error: signal(String::new()),
         }
     }
-    pub(in crate::ui) fn reset(self) {
-        self.streams.set(Default::default());
-        self.result.set(Default::default());
+    fn cancel_sites(self) {
+        self.sites_cancel
+            .get_untracked()
+            .store(true, Ordering::Relaxed);
+        self.sites_cancel.set(Default::default());
         self.busy.set([false; SITES.len()]);
         self.all.set(false);
-        self.generation
-            .set(self.generation.get_untracked().wrapping_add(1));
+    }
+    pub(in crate::ui) fn clear_probes(self) {
+        self.cancel_sites();
+        self.media_cancel
+            .get_untracked()
+            .store(true, Ordering::Relaxed);
+        self.media_cancel.set(Default::default());
+        self.streams.set(Default::default());
+        self.result.set(Default::default());
+    }
+    pub(in crate::ui) fn reset(self) {
+        self.clear_probes();
         self.compat_open.set(false);
         self.compat_busy.set(false);
         self.compat_request.set(String::new());
@@ -402,13 +323,15 @@ impl Checks {
         let mut values = self.streams.get_untracked();
         values[index] = t().probes.detecting.into();
         self.streams.set(values);
-        let generation = self.generation.get_untracked();
+        let cancel = self.media_cancel.get_untracked();
+        let worker = cancel.clone();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let _ = tx.send_blocking(request(
                 &format!("https://{host}/"),
                 clashlite::ipinfo::Route::Proxy(port),
                 Some(host),
+                &worker,
             ));
         });
         run_task(self.owner, async move {
@@ -416,7 +339,7 @@ impl Checks {
                 .recv()
                 .await
                 .unwrap_or(Err(t().probes.detect_interrupted.into()));
-            if generation == self.generation.get_untracked() {
+            if !cancel.load(Ordering::Relaxed) {
                 let mut items = self.streams.get_untracked();
                 items[index] = match result {
                     Ok((m, Some(locale))) if (200..300).contains(&m.code) => {
@@ -435,20 +358,7 @@ impl Checks {
         }
         self.diagnosing.set(true);
         let s = session::status();
-        let since = clashlite::subscriptions::now().saturating_sub(600);
-        let input = clashlite::diagnose::Input {
-            running: s.phase == Phase::Running,
-            version: s.version.clone(),
-            port: s.http_port,
-            mode: s.network,
-            system_proxy: s.system_proxy.clone(),
-            env_proxy: clashlite::diagnose::EnvProxyState::None,
-            app_error: s.error.is_some() || s.network_error.is_some(),
-            core_errors: session::core_logs()
-                .iter()
-                .filter(|e| e.level == clashlite::logs::Level::Error && e.time >= since)
-                .count(),
-        };
+        let input = clashlite::diagnose::Input::from_status(&s);
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let checks = run_diagnosis(input);
@@ -500,17 +410,26 @@ impl Checks {
         }
         busy[index] = true;
         self.busy.set(busy);
-        let generation = self.generation.get_untracked();
+        let cancel = self.sites_cancel.get_untracked();
+        let worker = cancel.clone();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(probe(&format!("https://{}/", SITES[index].1), route));
+            let _ = tx.send_blocking(
+                request(
+                    &format!("https://{}/", SITES[index].1),
+                    route,
+                    None,
+                    &worker,
+                )
+                .map(|(m, _)| m),
+            );
         });
         run_task(self.owner, async move {
             let response = rx
                 .recv()
                 .await
                 .unwrap_or(Err(t().probes.test_interrupted.into()));
-            if generation != self.generation.get_untracked() {
+            if cancel.load(Ordering::Relaxed) {
                 return;
             }
             let mut results = self.result.get_untracked();
@@ -534,7 +453,7 @@ pub(in crate::ui) fn site_columns(width: usize) -> usize {
     // standard desktop panes keeps the 4x2 keycap grid balanced without orphans.
     if width >= 580 {
         4
-    } else if width >= 360 {
+    } else if width >= 360 || (cfg!(target_os = "android") && width >= 288) {
         2
     } else {
         1
@@ -595,6 +514,10 @@ fn tool_row(
 }
 
 pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
+    probe_page(i, page, cfg!(target_os = "android"))
+}
+
+fn probe_page(i: Inputs, page: Signal<Page>, mobile: bool) -> impl IntoElement {
     let s = session::status();
     let checks = i.checks;
     let busy = checks.busy.get();
@@ -619,9 +542,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         None => p.route_unavailable,
     };
 
-    // Graphite-black primary action in light mode, crisp ivory in dark mode.
-    let run_all_enabled = ready && !any_busy;
-    let run_all_label = if any_busy {
+    let can_cancel = mobile && any_busy;
+    let run_all_enabled = can_cancel || (ready && !any_busy);
+    let run_all_label = if can_cancel {
+        t().common.cancel
+    } else if any_busy {
         p.testing
     } else if done_count > 0 {
         p.retest_all
@@ -657,7 +582,11 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         })
         .when(!run_all_enabled, |b| b.opacity(DISABLED_OPACITY))
         .on_press(move || {
-            checks.run_all();
+            if can_cancel {
+                checks.cancel_sites();
+            } else {
+                checks.run_all();
+            }
         })
         .when(!any_busy, |b| {
             b.child(symbol(run_all_icon, 14., run_all_fg))
@@ -669,29 +598,40 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                 .number_of_lines(1),
         );
 
+    let title = text(p.sites)
+        .font_weight(crate::ui::components::weight_semibold())
+        .text_size(px(if mobile { TEXT_BODY } else { TEXT_PAGE }))
+        .text_color(ink())
+        .number_of_lines(1);
+    let scope = text(scope_label)
+        .text_size(px(TEXT_SMALL))
+        .text_color(muted())
+        .number_of_lines(1);
     let header = view()
         .flex_row()
         .items_center()
+        .w_full()
         .gap(px(12.))
         .pt_3()
         .pb_2()
-        .min_h(px(52.))
-        .child(
-            text(p.sites)
-                .font_weight(crate::ui::components::weight_semibold())
-                .text_size(px(TEXT_PAGE))
-                .text_color(ink())
-                .number_of_lines(1),
+        .min_h(px(52.));
+    let header = if mobile {
+        header.child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .gap_1()
+                .child(title)
+                .child(scope),
         )
-        .child(view().w(px(1.)).h(px(14.)).bg(edge()))
-        .child(
-            text(scope_label)
-                .text_size(px(TEXT_SMALL))
-                .text_color(muted())
-                .number_of_lines(1),
-        )
-        .child(view().flex_1().min_w(px(0.)))
-        .child(run_all_btn);
+    } else {
+        header
+            .child(title)
+            .child(view().w(px(1.)).h(px(14.)).bg(edge()))
+            .child(scope)
+            .child(view().flex_1().min_w(px(0.)))
+    }
+    .child(run_all_btn);
 
     // Thin segmented status strip across the full content width.
     let mut strip = view()
@@ -829,7 +769,8 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
             _ => p.tile_tip(host),
         };
         let logo = if let Some(src) = site_icons::lookup_adaptive(host, is_dark) {
-            image(src).w(px(31.)).h(px(31.)).into_element()
+            let size = if mobile { 23. } else { 31. };
+            image(src).w(px(size)).h(px(size)).into_element()
         } else {
             text(&name[..name.len().min(2)])
                 .text_size(px(TEXT_TITLE))
@@ -839,8 +780,8 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         };
         let brand = view()
             .w(px(34.))
-            .h(px(34.))
-            .mb(px(4.))
+            .h(px(if mobile { 25. } else { 34. }))
+            .mb(px(if mobile { 0. } else { 4. }))
             .items_center()
             .justify_center()
             .child(logo)
@@ -866,7 +807,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         let cap_face = button()
             .test_id(&format!("site-tile-{index}"))
             .w_full()
-            .h(px(117.))
+            .h(px(if mobile { 88. } else { 117. }))
             .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(border_color)
@@ -904,7 +845,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
 
         tiles.push(
             site_tile_slot()
-                .h(px(120.))
+                .h(px(if mobile { 91. } else { 120. }))
                 // Bottom ~2px solid keycap thickness layer underneath the cap face.
                 .child(
                     view()
@@ -950,7 +891,12 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .iter()
         .find(|g| g.name == choice)
         .or_else(|| eligible.first());
-    let mut rates: Vec<_> = s.bandwidth.rates.iter().collect();
+    let matching_report = current.is_some_and(|g| s.bandwidth.matches(&s, g));
+    let mut rates: Vec<_> = if matching_report {
+        s.bandwidth.rates.iter().collect()
+    } else {
+        Vec::new()
+    };
     rates.sort_by_key(|(_, rate)| std::cmp::Reverse(**rate));
     let max_rate = rates.first().map(|(_, r)| **r).unwrap_or(0);
     let speed_summary = if open_tools[0] {
@@ -1017,7 +963,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     } else if s.delay_group.is_some() {
         speed_content = speed_content.child(subtle(p.delay_running));
     }
-    if s.bandwidth.running && !s.bandwidth.message.is_empty() {
+    if matching_report && s.bandwidth.running && !s.bandwidth.message.is_empty() {
         speed_content = speed_content.child(subtle(s.bandwidth.message.clone()));
     }
     let speed_footer = if let Some(group) = current {
@@ -1096,7 +1042,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     let has_speed_content = !rates.is_empty()
         || current.is_none()
         || s.delay_group.is_some()
-        || (s.bandwidth.running && !s.bandwidth.message.is_empty());
+        || (matching_report && s.bandwidth.running && !s.bandwidth.message.is_empty());
     let speed_body = if has_speed_content {
         speed_content
             .child(divider())
@@ -1117,103 +1063,101 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
 
     // Tool 3: Streaming (Netflix & Disney+ equal-width horizontal cards).
     let stream_cols = if columns >= 2 { 2 } else { 1 };
-    let stream_cards: Vec<AnyElement> = [
-        ("Netflix", "www.netflix.com", ICON_NETFLIX),
-        ("Disney+", "www.disneyplus.com", ICON_DISNEY),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (name, host, brand_svg))| {
-        let result = &checks.streams.get()[index];
-        let busy = result == p.detecting;
-        let status_text = if result.is_empty() {
-            p.unverified.to_owned()
-        } else {
-            result.clone()
-        };
-        let status_color = if result.contains(p.reachable) {
-            mint()
-        } else if result.contains(p.forbidden) || result.contains(p.restricted) {
-            danger_color()
-        } else {
-            muted()
-        };
-        panel_card(
-            is_dark,
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    button()
-                        .test_id(&format!("probes-stream-open-{index}"))
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.))
-                        .cursor_pointer()
-                        .tooltip(icon_tooltip(format!("{} · {}", p.open_site, p.media_hint)))
-                        .hover(|s| s.opacity(PRESSED_OPACITY))
-                        .on_press(move || commands::open_url(&format!("https://{host}/")))
-                        .child(
-                            view()
-                                .w(px(50.))
-                                .h(px(32.))
-                                .flex_shrink(0.)
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    svg(nsh_core::element::ImageSrc::svg_markup(brand_svg))
-                                        .w(px(44.))
-                                        .h(px(28.)),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .gap(px(2.))
-                                .child(
-                                    text(name)
-                                        .text_size(px(TEXT_BODY))
-                                        .font_weight(crate::ui::components::weight_semibold())
-                                        .text_color(ink())
-                                        .number_of_lines(1),
-                                )
-                                .child(
-                                    text(status_text)
-                                        .text_size(px(TEXT_SMALL))
-                                        .text_color(status_color)
-                                        .number_of_lines(1),
-                                ),
-                        ),
-                )
-                .child(
-                    icon_button(
-                        REFRESH,
-                        32.,
-                        16.,
-                        ready && !busy,
-                        false,
-                        busy,
-                        p.detect,
-                        move || {
-                            if let Some(port) = session::status().http_port {
-                                checks.media(index, host, port)
-                            }
-                        },
+    let stream_cards: Vec<AnyElement> = MEDIA
+        .into_iter()
+        .zip([ICON_NETFLIX, ICON_DISNEY])
+        .enumerate()
+        .map(|(index, ((name, host), brand_svg))| {
+            let result = &checks.streams.get()[index];
+            let busy = result == p.detecting;
+            let status_text = if result.is_empty() {
+                p.unverified.to_owned()
+            } else {
+                result.clone()
+            };
+            let status_color = if result.contains(p.reachable) {
+                mint()
+            } else if result.contains(p.forbidden) || result.contains(p.restricted) {
+                danger_color()
+            } else {
+                muted()
+            };
+            panel_card(
+                is_dark,
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        button()
+                            .test_id(&format!("probes-stream-open-{index}"))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.))
+                            .cursor_pointer()
+                            .tooltip(icon_tooltip(format!("{} · {}", p.open_site, p.media_hint)))
+                            .hover(|s| s.opacity(PRESSED_OPACITY))
+                            .on_press(move || commands::open_url(&format!("https://{host}/")))
+                            .child(
+                                view()
+                                    .w(px(50.))
+                                    .h(px(32.))
+                                    .flex_shrink(0.)
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg(nsh_core::element::ImageSrc::svg_markup(brand_svg))
+                                            .w(px(44.))
+                                            .h(px(28.)),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(2.))
+                                    .child(
+                                        text(name)
+                                            .text_size(px(TEXT_BODY))
+                                            .font_weight(crate::ui::components::weight_semibold())
+                                            .text_color(ink())
+                                            .number_of_lines(1),
+                                    )
+                                    .child(
+                                        text(status_text)
+                                            .text_size(px(TEXT_SMALL))
+                                            .text_color(status_color)
+                                            .number_of_lines(1),
+                                    ),
+                            ),
                     )
-                    .test_id(&format!("probes-stream-refresh-{index}"))
-                    .tooltip(icon_tooltip(p.detect)),
-                ),
-        )
-        .flex_1()
-        .min_w(px(0.))
-        .into_element()
-    })
-    .collect();
+                    .child(
+                        icon_button(
+                            REFRESH,
+                            32.,
+                            16.,
+                            ready && !busy,
+                            false,
+                            busy,
+                            p.detect,
+                            move || {
+                                if let Some(port) = session::status().http_port {
+                                    checks.media(index, host, port)
+                                }
+                            },
+                        )
+                        .test_id(&format!("probes-stream-refresh-{index}"))
+                        .tooltip(icon_tooltip(p.detect)),
+                    ),
+            )
+            .flex_1()
+            .min_w(px(0.))
+            .into_element()
+        })
+        .collect();
     let stream_body: AnyElement = if stream_cols == 2 {
         let mut iter = stream_cards.into_iter();
         view()
@@ -1320,16 +1264,54 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         .child(grid)
         .child(tools)
 }
-fn media_status(code: u16) -> &'static str {
-    let p = &t().probes;
-    match code {
-        200..=299 => p.reachable,
-        300..=399 => p.redirected,
-        403 => p.forbidden,
-        451 => p.restricted,
-        _ => p.unverified,
+#[test]
+fn mobile_cancel_stops_site_workers_and_route_change_stops_media() {
+    let _guard = crate::ui::tests::preview_session();
+    crate::ui::tests::install_demo_session();
+    #[component]
+    fn MobileChecks() -> impl IntoElement {
+        let i = Inputs::new();
+        let page = signal(Page::Home);
+        let checks = i.checks;
+        checks.busy.set([true; SITES.len()]);
+        checks.all.set(true);
+        let site = checks.sites_cancel.get_untracked();
+        let media = checks.media_cancel.get_untracked();
+        view()
+            .w_full()
+            .h_full()
+            .child(action("change route", true, move || checks.clear_probes()))
+            .child(dynamic(move || {
+                let busy = checks.busy.get();
+                let fresh = checks.sites_cancel.get();
+                let _ = checks.media_cancel.get();
+                if !busy.contains(&true) {
+                    assert!(site.load(Ordering::Relaxed));
+                    assert!(!checks.all.get_untracked());
+                    assert!(!fresh.load(Ordering::Relaxed));
+                    return text(if media.load(Ordering::Relaxed) {
+                        "route cleared"
+                    } else {
+                        "sites cancelled"
+                    })
+                    .into_element();
+                }
+                probe_page(i, page, true).into_element()
+            }))
     }
+    let config = nsh_engine::EngineConfig {
+        viewport: nsh_core::Size::new(px(360.), px(800.)),
+        ui_sets: vec![crate::ui::widget_registry()],
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MobileChecks>())
+    };
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for(t().common.cancel).unwrap();
+    app.press("id:probes-run-all").unwrap();
+    app.wait_for("sites cancelled").unwrap();
+    app.press("change route").unwrap();
+    app.wait_for("route cleared").unwrap();
 }
+
 #[test]
 fn reachability_does_not_assert_playback() {
     assert_eq!(
@@ -1850,6 +1832,7 @@ fn diagnosis_body(i: Inputs) -> impl IntoElement {
                 Level::Pass => (d.pass, mint()),
                 Level::Warn => (d.warn, warn_color()),
                 Level::Fail => (d.fail, danger_color()),
+                Level::Skipped => (d.not_run, muted()),
             };
             body = body.child(divider()).child(
                 view()

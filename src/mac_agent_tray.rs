@@ -469,11 +469,20 @@ fn sync_language(status: &Status) {
     let langs = NSLocale::preferredLanguages();
     let system: Vec<String> = langs.iter().map(|s| s.to_string()).collect();
     crate::i18n::apply(status.prefs.language, system.iter().map(String::as_str));
+    LAST_LANG.with(|slot| slot.set(Some(status.prefs.language)));
+}
+
+fn sync_language_if_changed(status: &Status) {
+    if LAST_LANG.with(|slot| slot.get() != Some(status.prefs.language)) {
+        sync_language(status);
+    }
 }
 
 thread_local! {
     static ACTIONS: RefCell<Vec<AgentAction>> = const { RefCell::new(Vec::new()) };
     static TARGET: RefCell<Option<Retained<TrayTarget>>> = const { RefCell::new(None) };
+    static LAST_LANG: std::cell::Cell<Option<crate::i18n::Language>> = const { std::cell::Cell::new(None) };
+    static STARTUP_TRIM_TICKS: std::cell::Cell<u8> = const { std::cell::Cell::new(20) };
 }
 
 define_class!(
@@ -510,8 +519,17 @@ define_class!(
                 crate::mac_lite::show_helper(session::take_show_page(), false);
             }
             let status = session::status();
-            sync_language(&status);
+            sync_language_if_changed(&status);
             sync_speed(&status, false);
+            STARTUP_TRIM_TICKS.with(|rem| {
+                let n = rem.get();
+                if n > 0 {
+                    rem.set(n - 1);
+                    if n == 1 {
+                        crate::platform::trim_memory();
+                    }
+                }
+            });
         }
     }
 );
@@ -531,6 +549,16 @@ define_class!(
         fn menu_needs_update(&self, menu: &NSMenu) {
             let mtm = self.mtm();
             fill_menu(mtm, menu);
+        }
+
+        #[unsafe(method(menuDidClose:))]
+        fn menu_did_close(&self, menu: &NSMenu) {
+            menu.removeAllItems();
+            ACTIONS.with_borrow_mut(|slot| {
+                slot.clear();
+                slot.shrink_to_fit();
+            });
+            crate::platform::trim_memory();
         }
     }
 );
@@ -655,7 +683,6 @@ pub fn run() {
         NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     let menu = NSMenu::new(mtm);
     menu.setDelegate(Some(ProtocolObject::from_ref(&*menu_delegate)));
-    fill_menu(mtm, &menu);
     status_item.setMenu(Some(&menu));
     if let Some(button) = status_item.button(mtm) {
         let tooltip = NSString::from_str("Clash Lite");
@@ -663,7 +690,8 @@ pub fn run() {
         button.setAccessibilityLabel(Some(&tooltip));
     }
 
-    let target = TARGET.with_borrow(|slot| slot.clone().expect("fill_menu made target"));
+    let target =
+        TARGET.with_borrow_mut(|slot| slot.get_or_insert_with(|| TrayTarget::make(mtm)).clone());
     // SAFETY: TrayTarget implements agentTick:; the timer retains its
     // target and TARGET keeps the same object alive regardless.
     unsafe {

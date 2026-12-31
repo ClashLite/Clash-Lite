@@ -1,8 +1,11 @@
 use super::*;
-use std::borrow::Cow;
+pub(super) use clashlite::proxy::members::group_regions;
+use clashlite::proxy::members::{
+    contains_lowered, lower_query, matches_query_lowered, sort_members,
+};
 
 pub(in crate::ui) fn node_columns(width: f32) -> usize {
-    ((width - 26. + 8.) / 180.).floor().max(1.) as usize
+    ((width - 26. + 8.) / 180.).floor().clamp(1., 5.) as usize
 }
 
 /// Number of collapsed node rows that fit inside the viewport without vertical scrolling.
@@ -12,81 +15,6 @@ pub(in crate::ui) fn node_rows(body_height: f32) -> usize {
     const CHROME: f32 = 292.;
     const ROW_PITCH: f32 = 70.;
     ((body_height - CHROME + 8.) / ROW_PITCH).floor().max(2.) as usize
-}
-// Measured nodes first by delay, then timeouts, then untested. Ties keep profile order.
-fn sort_members(members: &mut [&String], nodes: &BTreeMap<String, Node>, by_delay: bool) {
-    if by_delay {
-        // Cached keys: one map lookup per member instead of one per comparison.
-        // sort_by_cached_key is stable, so equal keys keep profile order.
-        members.sort_by_cached_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
-            Some(t) if t > 0 => (0, t),
-            Some(_) => (1, 0),
-            None => (2, 0),
-        });
-    }
-}
-
-/// Lowercase a query once for a whole member scan; borrows when it is already
-/// lowercase ASCII (the shape callers pass after trimming) instead of allocating.
-fn lower_query(query: &str) -> Cow<'_, str> {
-    if query.is_ascii() && !query.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Borrowed(query)
-    } else if query.is_ascii() {
-        Cow::Owned(query.to_ascii_lowercase())
-    } else {
-        Cow::Owned(query.to_lowercase())
-    }
-}
-
-/// Case-insensitive substring test for an already-lowercased needle. ASCII text
-/// matches byte-wise with no allocation; anything else falls back to a Unicode
-/// lowercase of the haystack only (the needle is reused across members).
-fn contains_lowered(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        let h = haystack.as_bytes();
-        let n = needle_lower.as_bytes();
-        n.len() <= h.len()
-            && h.windows(n.len())
-                .any(|w| w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b)))
-    } else {
-        haystack.to_lowercase().contains(needle_lower)
-    }
-}
-
-pub(super) fn matches_query_lowered(name: &str, meta: Option<&Node>, needle_lower: &str) -> bool {
-    contains_lowered(name, needle_lower)
-        || meta.is_some_and(|v| contains_lowered(&v.kind, needle_lower))
-}
-pub(super) fn group_regions(
-    g: &Group,
-    nodes: &BTreeMap<String, Node>,
-) -> (usize, Vec<(String, usize)>) {
-    let mut counts = HashMap::<Cow<'static, str>, usize>::with_capacity(g.members.len().min(64));
-    for name in &g.members {
-        let kind = nodes.get(name.as_str()).map(|v| v.kind.as_str());
-        if let Some(code) = clashlite::regions::node_region_cow(name, kind) {
-            *counts.entry(code).or_default() += 1;
-        }
-    }
-    let servers: usize = counts.values().sum();
-    let mut regions: Vec<(String, usize)> = Vec::with_capacity(counts.len());
-    regions.extend(
-        counts
-            .into_iter()
-            .map(|(code, count)| (code.into_owned(), count)),
-    );
-    // Most nodes first; names that give no region go last. Equal counts keep
-    // region-code order, matching the previous BTreeMap ordering.
-    regions.sort_by(|a, b| {
-        a.0.is_empty()
-            .cmp(&b.0.is_empty())
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    (servers, regions)
 }
 #[cfg(test)]
 pub(super) fn matches_query(name: &str, meta: Option<&Node>, query: &str) -> bool {
@@ -343,7 +271,7 @@ pub(super) fn format_delay(ms: Option<u64>) -> String {
 
 #[test]
 fn compact_rows() {
-    assert_eq!([520., 750., 1330.].map(node_columns), [2, 4, 7]);
+    assert_eq!([520., 750., 1330.].map(node_columns), [2, 4, 5]);
 }
 
 #[test]
@@ -451,12 +379,12 @@ fn node_columns_boundaries_across_widths() {
         (917., 4),
         (918., 5),
         (1097., 5),
-        (1098., 6),
-        (1100., 6),
-        (1277., 6),
-        (1278., 7),
-        (1330., 7),
-        (2000., 11),
+        (1098., 5),
+        (1100., 5),
+        (1277., 5),
+        (1278., 5),
+        (1330., 5),
+        (2000., 5),
     ] {
         assert_eq!(node_columns(width), expected, "width {width}");
     }

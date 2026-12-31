@@ -52,6 +52,8 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
 pub struct Files {
     #[serde(skip)]
     pub exe: PathBuf,
+    #[serde(skip)]
+    pub(crate) bundled_geo: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[serde(skip)]
     pub(crate) tun_grant: Option<crate::platform::TunGrant>,
@@ -99,6 +101,13 @@ impl Process {
     }
 }
 
+/// Caps Concord's Tokio worker pool at 4 threads on high-core desktops so
+/// per-worker stacks and allocator magazines do not inflate idle footprint;
+/// 4 async workers still saturate >6 GiB/s loopback throughput.
+pub(crate) fn core_worker_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
+}
+
 fn command(exe: &Path, dir: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(dir).stdout(Stdio::null());
@@ -110,6 +119,13 @@ fn command(exe: &Path, dir: &Path) -> Command {
         {
             cmd.env_remove(name);
         }
+    }
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        cmd.env("TOKIO_WORKER_THREADS", core_worker_threads().to_string());
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("MallocMaxMagazines").is_none() {
+        cmd.env("MallocMaxMagazines", "2");
     }
     cmd
 }
@@ -148,6 +164,15 @@ struct Reservation {
     _udp: Option<UdpSocket>,
 }
 
+fn port_busy() -> &'static str {
+    let text = &crate::i18n::t().core;
+    if cfg!(target_os = "android") {
+        text.android_port_busy
+    } else {
+        text.port_busy
+    }
+}
+
 // Keep the candidates reserved until the validated config is handed to Concord.
 fn reserve(
     first: u16,
@@ -156,7 +181,7 @@ fn reserve(
     preferred: &[u16],
     fallback: bool,
 ) -> Result<Reservation> {
-    let mut error = crate::i18n::t().core.port_busy;
+    let mut error = port_busy();
     for number in first..=first.saturating_add(if fallback { 255 } else { 0 }) {
         if number == api || (number != first && preferred.contains(&number)) {
             continue;
@@ -173,7 +198,7 @@ fn reserve(
             Ok(reservation) => return Ok(reservation),
             Err(e) => {
                 error = match e.kind() {
-                    std::io::ErrorKind::AddrInUse => crate::i18n::t().core.port_busy,
+                    std::io::ErrorKind::AddrInUse => port_busy(),
                     std::io::ErrorKind::PermissionDenied => crate::i18n::t().core.port_denied,
                     _ => no_port(),
                 }
@@ -228,14 +253,115 @@ fn providers(v: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn rule_lines(v: &Value) -> impl Iterator<Item = &str> {
+    let sub_rules = v
+        .get("sub-rules")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flat_map(|m| m.values());
+    v.get("rules")
+        .into_iter()
+        .chain(sub_rules)
+        .filter_map(Value::as_sequence)
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+// Resolve explicit references only. Concord handles compound expressions and filters.
+fn validate_provider_references(v: &Value) -> Result<()> {
+    let errors = &crate::i18n::t().core;
+    for group in v
+        .get("proxy-groups")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(names) = group.get("use").and_then(Value::as_sequence) {
+            for name in names.iter().filter_map(Value::as_str) {
+                if v.get("proxy-providers")
+                    .and_then(|providers| providers.get(name))
+                    .is_none()
+                {
+                    return Err(errors.missing_proxy_source);
+                }
+            }
+        }
+    }
+    for line in rule_lines(v) {
+        let mut fields = line.split(',').map(str::trim);
+        if fields
+            .next()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("RULE-SET"))
+            && let Some(name) = fields.next()
+            && v.get("rule-providers")
+                .and_then(|providers| providers.get(name))
+                .is_none()
+        {
+            return Err(errors.missing_rule_source);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
+    sanitized_profile(raw, api, secret).map(|(v, _)| v)
+}
+
+/// Scalar preferences for Android's generated resolver. No profile listeners
+/// or upstream servers survive sanitization.
+#[derive(Debug, Default)]
+struct ProfileDnsHints {
+    #[cfg(any(target_os = "android", test))]
+    enabled: bool,
+    #[cfg(any(target_os = "android", test))]
+    use_hosts: Option<bool>,
+    #[cfg(any(target_os = "android", test))]
+    ipv6: Option<bool>,
+}
+
+/// Resolve inherited node fields before validating, filtering or masking a profile.
+pub(crate) fn merged_profile(raw: &str) -> Result<Value> {
     let mut v: Value = serde_yaml::from_str(raw).map_err(|_| invalid())?;
+    if !v.is_mapping() {
+        return Err(invalid());
+    }
     v.apply_merge().map_err(|_| invalid())?;
+    Ok(v)
+}
+
+fn sanitized_profile(raw: &str, api: u16, secret: &str) -> Result<(Value, ProfileDnsHints)> {
+    let mut v = merged_profile(raw)?;
+    // Nodes and selectors share Concord's target namespace after YAML merges.
+    let mut names = std::collections::HashSet::new();
+    for key in ["proxies", "proxy-groups"] {
+        for item in v
+            .get(key)
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = item.get("name").and_then(Value::as_str)
+                && !names.insert(name)
+            {
+                return Err(crate::i18n::t().core.duplicate_target);
+            }
+        }
+    }
     providers(&mut v)?;
+    validate_provider_references(&v)?;
     // Keep split DNS for internal domains without publishing the profile's
     // DNS listener or changing resolution for unrelated hosts. The policy is
     // moved out here because the retain below drops the profile's whole
     // `dns` subtree anyway.
+    let hints = ProfileDnsHints {
+        #[cfg(any(target_os = "android", test))]
+        enabled: v["dns"]["enable"].as_bool() == Some(true),
+        #[cfg(any(target_os = "android", test))]
+        use_hosts: v["dns"]["use-hosts"].as_bool(),
+        #[cfg(any(target_os = "android", test))]
+        ipv6: v["dns"]["ipv6"].as_bool(),
+    };
     let split_dns = match v.get_mut("dns") {
         Some(dns) if dns.get("enable").and_then(Value::as_bool) == Some(true) => dns
             .as_mapping_mut()
@@ -281,7 +407,7 @@ fn sanitized(raw: &str, api: u16, secret: &str) -> Result<Value> {
         v["find-process-mode"] = "always".into();
     }
     v["log-level"] = "silent".into();
-    Ok(v)
+    Ok((v, hints))
 }
 const FALLBACK_DNS: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -387,7 +513,7 @@ pub(crate) fn system_dns_servers() -> Vec<String> {
     let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     parse_resolv_conf(&resolv)
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 pub(crate) fn system_dns_servers() -> Vec<String> {
     Vec::new()
 }
@@ -413,6 +539,34 @@ fn default_sniffer() -> Value {
         Value::Sequence(vec!["Mijia Cloud".into(), "+.push.apple.com".into()]),
     );
     Value::Mapping(map)
+}
+
+// A TUN receives addresses, while the rules may need the original domain.
+// Filling in the missing mode must never replace an explicit resolver or filter.
+fn default_tun_mapping(dns: &mut Value) {
+    // Concord builds a separate resolver when direct-nameserver is present.
+    // Its default bypasses nameserver-policy, so a successful controller lookup
+    // can still fail when the same domain is dialled through DIRECT.
+    if dns.get("direct-nameserver-follow-policy").is_none()
+        && dns["direct-nameserver"]
+            .as_sequence()
+            .is_some_and(|v| !v.is_empty())
+        && dns["nameserver-policy"]
+            .as_mapping()
+            .is_some_and(|v| !v.is_empty())
+    {
+        dns["direct-nameserver-follow-policy"] = true.into();
+    }
+    if dns.get("enhanced-mode").is_some() {
+        return;
+    }
+    dns["enhanced-mode"] = "fake-ip".into();
+    if dns.get("fake-ip-range").is_none() {
+        dns["fake-ip-range"] = "198.18.0.1/16".into();
+    }
+    if dns.get("fake-ip-filter").is_none() {
+        dns["fake-ip-filter"] = Value::Sequence(crate::dns::FAKE_IP_FILTER.map(Into::into).into());
+    }
 }
 
 fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
@@ -459,6 +613,14 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
         }
     };
     let had_explicit_dns = v.get("dns").is_some();
+    // A separate direct resolver bypasses the main upstreams in Concord.
+    // Pin one for automatic DNS and inherited system-only profiles. For an
+    // explicit primary keep the normal resolver, fallback and policies unless
+    // the user also supplied a dedicated direct resolver.
+    let use_system_direct = !had_explicit_dns
+        || v["dns"]["nameserver"]
+            .as_sequence()
+            .is_some_and(|values| !values.is_empty() && values.iter().all(|s| s == "system"));
     if !had_explicit_dns {
         v["dns"]["enable"] = true.into();
         // Use domestic encrypted DoH (reachable without proxy) alongside Fake-IP:
@@ -492,19 +654,10 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     if dns.get("proxy-server-nameserver").is_none() {
         dns["proxy-server-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
-    if dns.get("direct-nameserver").is_none() {
+    if use_system_direct && dns.get("direct-nameserver").is_none() {
         dns["direct-nameserver"] = Value::Sequence((*bootstrap).clone());
     }
-    if dns.get("enhanced-mode").is_none() {
-        dns["enhanced-mode"] = "fake-ip".into();
-        if dns.get("fake-ip-range").is_none() {
-            dns["fake-ip-range"] = "198.18.0.1/16".into();
-        }
-        if dns.get("fake-ip-filter").is_none() {
-            dns["fake-ip-filter"] =
-                Value::Sequence(crate::dns::FAKE_IP_FILTER.map(Into::into).into());
-        }
-    }
+    default_tun_mapping(dns);
     if v.get("sniffer").is_none() {
         v["sniffer"] = default_sniffer();
     }
@@ -520,24 +673,32 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
     v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into(), "tcp://any:53".into()]);
 }
 
-fn prepare(
-    raw: &str,
-    api: u16,
-    secret: &str,
-    prefs: Preferences,
+fn apply_listener_settings(v: &mut Value, prefs: &Preferences, mobile: bool) {
+    if let Some(port) = prefs.mixed_port {
+        v["mixed-port"] = port.get().into();
+    }
+    if !mobile && prefs.allow_lan {
+        v["allow-lan"] = true.into();
+        v["bind-address"] = "*".into();
+        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
+    }
+}
+
+// Both the running core and the redacted preview use these same defaults.
+// Custom DNS wins even when a previously enabled secure preset is retained.
+fn apply_profile_settings(
+    v: &mut Value,
+    prefs: &Preferences,
     dns: &crate::dns::Settings,
-) -> Result<(Value, Vec<Reservation>)> {
-    let mut v = sanitized(raw, api, secret)?;
+) -> Result<()> {
     if dns.custom {
         dns.validate()?;
-        dns.apply(&mut v);
+        dns.apply(v);
         v["tun"]["enable"] = false.into();
     } else if prefs.secure_dns {
         v["dns"]["enable"] = true.into();
-        v["dns"]["nameserver"] = Value::Sequence(vec![
-            "https://1.1.1.1/dns-query".into(),
-            "tls://1.0.0.1:853".into(),
-        ]);
+        v["dns"]["nameserver"] =
+            Value::Sequence(crate::dns::SECURE_UPSTREAMS.map(Into::into).into());
         v["tun"]["enable"] = false.into();
         v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
     }
@@ -550,14 +711,58 @@ fn prepare(
     if prefs.sniffer {
         v["sniffer"] = default_sniffer();
     }
-    if let Some(port) = prefs.mixed_port {
-        v["mixed-port"] = port.get().into();
+    apply_listener_settings(v, prefs, cfg!(target_os = "android"));
+    Ok(())
+}
+
+/// Project only the edited DNS overlay. This is not a live lookup or a
+/// claim about profile-specific policy, the OS resolver or tunnel ownership.
+pub fn mobile_dns_preview(
+    prefs: &Preferences,
+    dns: &crate::dns::Settings,
+) -> Result<serde_json::Value> {
+    if !dns.custom {
+        return Err(crate::i18n::t().dns.invalid_server);
     }
-    if prefs.allow_lan {
-        v["allow-lan"] = true.into();
-        v["bind-address"] = "*".into();
-        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
+    let mut config = Value::Mapping(Default::default());
+    apply_profile_settings(&mut config, prefs, dns)?;
+    let d = &mut config["dns"];
+    default_tun_mapping(d);
+    let count = |name: &str| d[name].as_sequence().map_or(0, Vec::len);
+    let filter = &d["fallback-filter"];
+    Ok(serde_json::json!({
+        "mode":d["enhanced-mode"].as_str(),
+        "nameserver":count("nameserver"), "fallback":count("fallback"),
+        "policies":d["nameserver-policy"].as_mapping().map_or(0, |m|m.len()),
+        "filter":count("fake-ip-filter"), "bootstrap":count("default-nameserver"),
+        "proxy":count("proxy-server-nameserver"), "direct":count("direct-nameserver"),
+        "respect":d["respect-rules"].as_bool().unwrap_or(false),
+        "follow":d["direct-nameserver-follow-policy"].as_bool().unwrap_or(false),
+        "geoip":filter["geoip"].as_bool().unwrap_or(false),
+        "domains":filter["domain"].as_sequence().map_or(0,Vec::len),
+        "cidr":filter["ipcidr"].as_sequence().map_or(0,Vec::len)
+    }))
+}
+
+fn apply_smart_dns(v: &mut Value, files: &Files) -> Result<()> {
+    if !files.dns.custom
+        && !files.prefs.secure_dns
+        && let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref())
+    {
+        active.apply_dns(v)?;
     }
+    Ok(())
+}
+
+fn prepare(
+    raw: &str,
+    api: u16,
+    secret: &str,
+    prefs: Preferences,
+    dns: &crate::dns::Settings,
+) -> Result<(Value, Vec<Reservation>, ProfileDnsHints)> {
+    let (mut v, hints) = sanitized_profile(raw, api, secret)?;
+    apply_profile_settings(&mut v, &prefs, dns)?;
     let mut requested = vec![];
     for k in ["mixed-port", "port", "socks-port"] {
         if let Some(x) = v.get(k) {
@@ -581,7 +786,7 @@ fn prepare(
         v[key] = guard.number.into();
         ports.push(guard);
     }
-    Ok((v, ports))
+    Ok((v, ports, hints))
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
@@ -589,22 +794,233 @@ pub struct Rate {
     pub up: u64,
     pub down: u64,
 }
+// Android's SOCKS relay loses the original socket tuple. Give Concord the
+// system tunnel directly when a profile needs process identity.
+#[cfg(all(target_os = "android", not(test)))]
+enum Runtime {
+    Child(Process),
+    Embedded(crate::platform::android::EmbeddedCore),
+}
+
+#[cfg(not(all(target_os = "android", not(test))))]
+type Runtime = Process;
+
+fn exited(runtime: &mut Runtime) -> Result<bool> {
+    #[cfg(all(target_os = "android", not(test)))]
+    let runtime = match runtime {
+        Runtime::Child(child) => child,
+        Runtime::Embedded(engine) => return Ok(engine.exited()),
+    };
+    Ok(runtime.child.try_wait().map_err(|_| lost())?.is_some())
+}
+
+struct TrafficWatch {
+    checked: Instant,
+    silent: Duration,
+}
+
+impl TrafficWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            checked: now,
+            silent: Duration::ZERO,
+        }
+    }
+
+    fn expired(&mut self, now: Instant, mobile: bool) -> bool {
+        let gap = now.saturating_duration_since(self.checked);
+        self.checked = now;
+        // A cached Android process can be paused along with its embedded
+        // controller. Count at most one missed sample per empty poll. Hard
+        // transport errors and process exit still fail immediately.
+        let observed = if mobile {
+            gap.min(Duration::from_secs(1))
+        } else {
+            gap
+        };
+        self.silent = self.silent.saturating_add(observed);
+        self.silent > Duration::from_secs(6)
+    }
+}
+
 pub struct Core {
     pub controller: crate::proxy::Controller,
-    process: Process,
+    process: Runtime,
     // Drop after Process so Windows releases any open config or database handles.
     _home: tempfile::TempDir,
     stream: BufReader<TcpStream>,
-    last: Instant,
+    traffic_watch: TrafficWatch,
     pub version: String,
     pub mode: crate::proxy::ProxyMode,
     pub endpoint: String,
     pub http_port: Option<u16>,
+    /// Actual mapping after subscription, user and platform preparation.
+    pub(crate) uses_fake_ip: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) tun_dns_snapshot: Vec<String>,
     #[cfg(target_os = "linux")]
     privileged: bool,
 }
+/// The SOCKS bridge sends DNS as ordinary UDP to public resolvers. Android
+/// must hand its TUN to Concord for the configured resolver or UID rules.
+#[cfg(any(target_os = "android", test))]
+fn android_conditions(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    // Only condition heads count. A route target may itself be named UID.
+    line.split('(').filter_map(|part| {
+        let (kind, args) = part.split_once(',')?;
+        Some((kind.trim(), args.split([',', ')']).next()?.trim()))
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn prepare_android_dns(config: &mut Value, hints: ProfileDnsHints) {
+    // A SOCKS relay sees the resolved IP and cannot recover the original domain.
+    // Keep that identity for domain-only policies too, without restoring profile
+    // listeners or untrusted upstreams. Explicit DNS settings still take priority.
+    let routes_by_name = || {
+        rule_lines(config)
+            .flat_map(android_conditions)
+            .any(|(kind, _)| {
+                matches!(
+                    kind.to_ascii_uppercase().as_str(),
+                    "DOMAIN"
+                        | "DOMAIN-SUFFIX"
+                        | "DOMAIN-KEYWORD"
+                        | "DOMAIN-REGEX"
+                        | "DOMAIN-WILDCARD"
+                        | "GEOSITE"
+                        | "RULE-SET"
+                )
+            })
+    };
+    // MATCH-only and global profiles can select TCP-only proxies. Sending the
+    // system's UDP DNS packets through that proxy leaves fresh names unresolved.
+    let has_proxy = ["proxies", "proxy-groups"]
+        .iter()
+        .any(|key| config[*key].as_sequence().is_some_and(|v| !v.is_empty()))
+        || config["proxy-providers"]
+            .as_mapping()
+            .is_some_and(|v| !v.is_empty());
+    if config.get("dns").is_none()
+        && (hints.enabled || has_proxy || requires_android_tun(config) || routes_by_name())
+    {
+        prepare_tun_dns(config, Vec::new);
+    } else if config["dns"]["enable"].as_bool() == Some(true) {
+        // Existing split, custom and preset resolvers skip prepare_tun_dns.
+        // Keep their exact upstreams and bootstrap policy, including an empty fallback.
+        default_tun_mapping(&mut config["dns"]);
+    }
+    // A custom resolver must not implicitly re-enable a profile's disabled
+    // hosts answers, which can bypass domain routing before packets reach TUN.
+    if config["dns"]["enable"].as_bool() == Some(true)
+        && config["dns"]["enhanced-mode"].as_str() == Some("fake-ip")
+        && config["dns"].get("use-hosts").is_none()
+        && let Some(enabled) = hints.use_hosts
+    {
+        config["dns"]["use-hosts"] = enabled.into();
+    }
+    // Concord switches AAAA queries independently of IPv6 routing. Inherit
+    // the profile unless advanced settings or the user's IPv6 switch override it.
+    let ipv6 = config["ipv6"].as_bool();
+    if config["dns"]["enable"].as_bool() == Some(true)
+        && config["dns"].get("ipv6").is_none()
+        && let Some(enabled) = hints.ipv6.or(ipv6)
+    {
+        config["dns"]["ipv6"] = (enabled && ipv6 != Some(false)).into();
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn requires_android_tun(config: &Value) -> bool {
+    config
+        .get("dns")
+        .and_then(|v| v.get("enable"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || android_needs_owner(config)
+}
+
+// VpnService allowlists work from Android 8. Connection ownership for a
+// per-package route is a different API and cannot be inferred from that list.
+#[cfg(any(target_os = "android", test))]
+fn android_backend(config: &Value, relay: bool, lookup: bool) -> Result<bool> {
+    if !lookup && android_needs_owner(config) {
+        return Err(crate::i18n::t().core.android_owner_required);
+    }
+    Ok(!relay || requires_android_tun(config))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Launch {
+    Primary,
+    Bandwidth,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Launch {
+    fn android_runtime(
+        self,
+        config: &mut Value,
+        hints: ProfileDnsHints,
+        capabilities: impl FnOnce() -> Result<(bool, bool)>,
+    ) -> Result<bool> {
+        // The disposable controller listens on loopback only. It never owns a
+        // system interface or the process-wide engine of the running VPN.
+        if self == Self::Bandwidth {
+            return Ok(false);
+        }
+        prepare_android_dns(config, hints);
+        let (relay, lookup) = capabilities()?;
+        android_backend(config, relay, lookup)
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_needs_owner(config: &Value) -> bool {
+    fn identity(kind: &str) -> bool {
+        [
+            "PROCESS-NAME",
+            "PROCESS-NAME-REGEX",
+            "PROCESS-NAME-WILDCARD",
+            "UID",
+        ]
+        .iter()
+        .any(|name| kind.eq_ignore_ascii_case(name))
+    }
+
+    fn needs_owner(provider: &Value) -> bool {
+        if matches!(
+            provider.get("behavior").and_then(Value::as_str),
+            Some("domain" | "ipcidr")
+        ) {
+            return false;
+        }
+        // A remote classical set can acquire app rules on refresh.
+        provider.get("type").and_then(Value::as_str) == Some("http")
+            || provider
+                .get("payload")
+                .and_then(Value::as_sequence)
+                .is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .flat_map(android_conditions)
+                        .any(|(kind, _)| identity(kind))
+                })
+    }
+
+    rule_lines(config)
+        .flat_map(android_conditions)
+        .any(|(kind, name)| {
+            identity(kind)
+                || (kind.eq_ignore_ascii_case("RULE-SET")
+                    && config
+                        .get("rule-providers")
+                        .and_then(|p| p.get(name))
+                        .is_some_and(needs_owner))
+        })
+}
+
 /// Starts the core once on candidate databases in `dir`. Downloads point at a closed loopback
 /// port, so a bad file fails here instead of being replaced behind the user's back. `-t` alone
 /// doesn't load geodata.
@@ -717,11 +1133,13 @@ pub fn inspect(
     raw: &str,
     routes: &crate::routing::Routes,
 ) -> Result<usize> {
-    let mut v = sanitized(raw, 1, "validation")?;
+    let (mut v, _hints) = sanitized_profile(raw, 1, "validation")?;
     if let Some(active) = &routes.smart {
         active.apply_dns(&mut v)?;
     }
     crate::routing::overlay_in(&mut v, routes, dir)?;
+    #[cfg(target_os = "android")]
+    prepare_android_dns(&mut v, _hints);
     crate::geo::stage(exe, dir)?;
     validated(exe, dir, &v)?;
     Ok(v["proxies"].as_sequence().map_or(0, Vec::len))
@@ -743,6 +1161,10 @@ fn is_sensitive_key(key: &str) -> bool {
         "psk",
         "key",
         "cipher-key",
+        "external-controller",
+        "external-controller-tls",
+        "external-controller-unix",
+        "external-controller-pipe",
         "obfs-password",
         "authentication",
         "short-id",
@@ -758,10 +1180,12 @@ fn redact_value(value: &mut Value) {
         Value::Mapping(map) => {
             for (k, v) in map.iter_mut() {
                 let key = k.as_str().unwrap_or_default();
+                // A provider may carry its access key in a path segment, custom
+                // header or query of any name. Keep the DNS structure for review.
                 if is_sensitive_key(key)
-                    || (key.eq_ignore_ascii_case("url")
-                        && v.as_str()
-                            .is_some_and(|u| u.contains('@') || u.contains("token=")))
+                    || (!key.eq_ignore_ascii_case("dns")
+                        && !key.eq_ignore_ascii_case("tls")
+                        && crate::features::compat::redact::is_sensitive_path(key))
                 {
                     *v = Value::String(REDACTED.into());
                 } else {
@@ -774,8 +1198,20 @@ fn redact_value(value: &mut Value) {
                 redact_value(item);
             }
         }
+        Value::String(s) if s.contains("://") => *value = Value::String(REDACTED.into()),
+        Value::Tagged(_) => *value = Value::String(REDACTED.into()),
         _ => {}
     }
+}
+
+/// A read-only view of a stored configuration. Never return the raw source on parse failure.
+pub fn redacted_profile(raw: &str) -> Result<String> {
+    if raw.len() > crate::subscriptions::document::MAX_BYTES {
+        return Err(crate::i18n::t().proxy.too_large);
+    }
+    let mut value = merged_profile(raw)?;
+    redact_value(&mut value);
+    serde_yaml::to_string(&value).map_err(|_| invalid())
 }
 
 /// Builds the effective configuration YAML for the active profile and masks secrets
@@ -794,42 +1230,14 @@ pub fn render_redacted_config(files: &Files, dir: &Path) -> Result<String> {
     if raw.len() > 8388608 {
         return Err(crate::i18n::t().proxy.too_large);
     }
-    let mut v = sanitized(&raw, 0, REDACTED)?;
-    if files.dns.custom {
-        files.dns.validate()?;
-        files.dns.apply(&mut v);
-        v["tun"]["enable"] = false.into();
-    } else if files.prefs.secure_dns {
-        v["dns"]["enable"] = true.into();
-        v["dns"]["nameserver"] = Value::Sequence(vec![
-            "https://1.1.1.1/dns-query".into(),
-            "tls://1.0.0.1:853".into(),
-        ]);
-        v["tun"]["enable"] = false.into();
-        v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into()]);
-    } else if let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref()) {
-        active.apply_dns(&mut v)?;
-    }
-    if !files.prefs.ipv6 {
-        v["ipv6"] = false.into();
-        if let Some(dns) = v.get_mut("dns").and_then(Value::as_mapping_mut) {
-            dns.insert("ipv6".into(), false.into());
-        }
-    }
-    if files.prefs.sniffer {
-        v["sniffer"] = default_sniffer();
-    }
-    if let Some(port) = files.prefs.mixed_port {
-        v["mixed-port"] = port.get().into();
-    }
-    if files.prefs.allow_lan {
-        v["allow-lan"] = true.into();
-        v["bind-address"] = "*".into();
-        v["lan-allowed-ips"] = Value::Sequence(LAN_RANGES.map(Into::into).into());
-    }
+    let (mut v, _hints) = sanitized_profile(&raw, 0, REDACTED)?;
+    apply_profile_settings(&mut v, &files.prefs, &files.dns)?;
+    apply_smart_dns(&mut v, files)?;
     if let Some(routes) = files.profiles.routes() {
         crate::routing::overlay_in(&mut v, routes, dir)?;
     }
+    #[cfg(target_os = "android")]
+    prepare_android_dns(&mut v, _hints);
     redact_value(&mut v);
     serde_yaml::to_string(&v).map_err(|_| invalid())
 }
@@ -905,6 +1313,9 @@ impl Core {
         if let Some(choices) = choices {
             choices.restore(&core.controller, core.mode)?;
         }
+        if core.mode == crate::proxy::ProxyMode::Global {
+            core.controller.bind_global(choices)?;
+        }
         Ok(core)
     }
     pub(crate) fn start_raw(
@@ -913,23 +1324,35 @@ impl Core {
         mode: Option<crate::proxy::ProxyMode>,
         raw: &str,
     ) -> Result<Self> {
+        Self::launch(files, dir, mode, raw, Launch::Primary)
+    }
+
+    pub(crate) fn start_bandwidth_probe(files: &Files, dir: &Path, raw: &str) -> Result<Self> {
+        Self::launch(files, dir, None, raw, Launch::Bandwidth)
+    }
+
+    fn launch(
+        files: &Files,
+        dir: &Path,
+        mode: Option<crate::proxy::ProxyMode>,
+        raw: &str,
+        _purpose: Launch,
+    ) -> Result<Self> {
         let guard = free()?;
         let addr = guard.local_addr().map_err(|_| no_port())?;
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| crate::i18n::t().core.secret_failed)?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
-        let (mut v, reservations) = prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
-        if !files.dns.custom
-            && !files.prefs.secure_dns
-            && let Some(active) = files.profiles.routes().and_then(|r| r.smart.as_ref())
-        {
-            active.apply_dns(&mut v)?;
-        }
+        let (mut v, reservations, _hints) =
+            prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
+        apply_smart_dns(&mut v, files)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut tun_dns_snapshot = Vec::new();
         #[cfg(target_os = "macos")]
         let apply_tun_dns = files.tun_grant.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "android")]
+        let apply_tun_dns = false;
+        #[cfg(not(any(target_os = "macos", target_os = "android")))]
         let apply_tun_dns = crate::network::tun_supported();
         if apply_tun_dns {
             prepare_tun_dns(&mut v, || {
@@ -947,7 +1370,15 @@ impl Core {
         if let Some(routes) = files.profiles.routes() {
             crate::routing::overlay_in(&mut v, routes, dir)?;
         }
-        crate::geo::stage(&files.exe, dir)?;
+        #[cfg(all(target_os = "android", not(test)))]
+        let native_tun = _purpose.android_runtime(&mut v, _hints, || {
+            crate::platform::android::EmbeddedCore::tunnel_capabilities().map_err(|_| lost())
+        })?;
+        let bundled_geo = files
+            .bundled_geo
+            .as_deref()
+            .unwrap_or_else(|| files.exe.parent().unwrap_or(dir));
+        crate::geo::stage_from_dir(bundled_geo, dir)?;
         // Concord run copies the profile to config.yaml. Isolate its mutable files.
         let home = tempfile::Builder::new()
             .prefix("run-")
@@ -1004,13 +1435,31 @@ impl Core {
             }
             None => Process::spawn(&mut cmd)?,
         };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(all(target_os = "android", not(test)))]
+        let mut process = if native_tun {
+            Runtime::Embedded(
+                crate::platform::android::EmbeddedCore::start(
+                    home.path().to_str().ok_or_else(io)?,
+                    config.path().to_str().ok_or_else(io)?,
+                    &addr.to_string(),
+                    &key,
+                )
+                .map_err(|_| lost())?,
+            )
+        } else {
+            Runtime::Child(Process::spawn(&mut cmd)?)
+        };
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            all(target_os = "android", not(test))
+        )))]
         let mut process = Process::spawn(&mut cmd)?;
         #[cfg(windows)]
         process.prefer_throughput();
         let start = Instant::now();
         loop {
-            if process.child.try_wait().map_err(|_| lost())?.is_some() {
+            if exited(&mut process)? {
                 return Err(lost());
             }
             if start.elapsed() > Duration::from_secs(10) {
@@ -1066,13 +1515,15 @@ impl Core {
                     process,
                     _home: home,
                     stream,
-                    last: Instant::now(),
+                    traffic_watch: TrafficWatch::new(Instant::now()),
                     version,
                     mode: v["mode"]
                         .as_str()
                         .and_then(crate::proxy::ProxyMode::parse)
                         .unwrap_or_default(),
                     endpoint,
+                    uses_fake_ip: v["dns"]["enable"].as_bool() == Some(true)
+                        && v["dns"]["enhanced-mode"].as_str() == Some("fake-ip"),
                     http_port: ["mixed-port", "port"]
                         .into_iter()
                         .filter_map(|k| v[k].as_u64())
@@ -1088,7 +1539,7 @@ impl Core {
         }
     }
     pub fn poll(&mut self) -> Result<Option<Rate>> {
-        if self.process.child.try_wait().map_err(|_| lost())?.is_some() {
+        if exited(&mut self.process)? {
             return Err(lost());
         }
         if self.stream.buffer().is_empty() {
@@ -1106,7 +1557,10 @@ impl Core {
                 {
                     // A slow TUN transition may have queued several valid samples.
                     // Only expire a stream that has no data waiting.
-                    if self.last.elapsed() > Duration::from_secs(6) {
+                    if self
+                        .traffic_watch
+                        .expired(Instant::now(), cfg!(target_os = "android"))
+                    {
                         return Err(lost());
                     }
                     return Ok(None);
@@ -1126,7 +1580,7 @@ impl Core {
             return Ok(None);
         }
         let rate = serde_json::from_str(&line).map_err(|_| lost())?;
-        self.last = Instant::now();
+        self.traffic_watch = TrafficWatch::new(Instant::now());
         Ok(Some(rate))
     }
 }
@@ -1136,7 +1590,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_tun_pins_default_dns_before_hot_switch() {
-        let (mut v, _) = prepare(
+        let (mut v, ..) = prepare(
             "mode: direct",
             1,
             "test",
@@ -1221,7 +1675,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
     fn macos_tun_preserves_explicit_dns_and_split_policy() {
         let raw =
             "mode: direct\ndns: {enable: true, nameserver-policy: {'+.corp.test': [192.0.2.1]}}";
-        let (mut v, _) =
+        let (mut v, ..) =
             prepare(raw, 1, "test", Preferences::default(), &Default::default()).unwrap();
         prepare_tun_dns(&mut v, || vec!["192.0.2.53".to_owned()]);
         assert_eq!(v["dns"]["nameserver"][0], "192.0.2.53");
@@ -1240,7 +1694,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             fallback: vec!["system".into(), "192.0.2.2".into()],
             ..Default::default()
         };
-        let (mut v, _) = prepare("mode: direct", 1, "test", Preferences::default(), &dns).unwrap();
+        let (mut v, ..) = prepare("mode: direct", 1, "test", Preferences::default(), &dns).unwrap();
         prepare_tun_dns(&mut v, || vec!["192.0.2.53".to_owned()]);
         assert_eq!(v["dns"]["nameserver"][0], "https://dns.example/dns-query");
         assert_eq!(v["dns"]["default-nameserver"][0], "192.0.2.53");
@@ -1256,7 +1710,7 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         crate::service::verify_core(&exe).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let api = free().unwrap();
-        let (mut v, _) = prepare(
+        let (mut v, ..) = prepare(
             "mode: direct",
             api.local_addr().unwrap().port(),
             "test",
@@ -1271,12 +1725,400 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
     }
 
     #[test]
+    fn traffic_timeout_counts_only_observed_android_silence() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut watch = TrafficWatch::new(start);
+        assert!(!watch.expired(at(650), true));
+        // Android paused both the controller and the service. The first
+        // post-resume read may beat the next one-second traffic sample.
+        assert!(!watch.expired(at(18_650), true));
+        assert!(!watch.expired(at(19_300), true));
+
+        // Repeated gaps cannot keep a dead stream alive indefinitely.
+        for i in 1..=7 {
+            watch.expired(at(19_300 + i * 20_000), true);
+        }
+        assert!(watch.expired(at(160_000), true));
+
+        // An actual sample resets the watchdog. While scheduled, the same
+        // six-second limit applies on all platforms.
+        for mobile in [false, true] {
+            let mut watch = TrafficWatch::new(start);
+            for i in 1..=12 {
+                assert!(!watch.expired(at(i * 500), mobile));
+            }
+            assert!(watch.expired(at(6_001), mobile));
+        }
+        assert!(TrafficWatch::new(start).expired(at(18_650), false));
+    }
+
+    #[test]
+    fn android_bandwidth_uses_a_child_while_the_primary_owns_the_tunnel() {
+        let probe = "mixed-port: 7891\nproxies: [{name: C, type: socks5, server: 127.0.0.1, port: 9000}]\nproxy-groups: [{name: Pick, type: select, proxies: [C]}]\nrules: ['MATCH,Pick']";
+        for relay in [false, true] {
+            let mut live: Value = serde_yaml::from_str(probe).unwrap();
+            let mut auxiliary = live.clone();
+            let embedded = Launch::Primary
+                .android_runtime(&mut live, ProfileDnsHints::default(), || Ok((relay, true)))
+                .unwrap();
+            assert!(embedded && requires_android_tun(&live));
+            let held = Launch::Bandwidth
+                .android_runtime(&mut auxiliary, ProfileDnsHints::default(), || {
+                    panic!("a bandwidth child must not request a TUN")
+                })
+                .unwrap();
+            assert!(!held);
+            assert!(auxiliary.get("dns").is_none());
+            assert_eq!(auxiliary["proxy-groups"], live["proxy-groups"]);
+        }
+    }
+
+    #[test]
+    fn android_old_systems_never_silently_ignore_owner_rules_or_require_hev() {
+        let parse = |s| serde_yaml::from_str::<Value>(s).unwrap();
+        let plain = parse("rules: ['MATCH,DIRECT']");
+        let dns = parse("dns: {enable: true}\nrules: ['MATCH,PROXY']");
+        let owner = parse("rules: ['AND,((NETWORK,TCP),(UID,10495)),DIRECT']");
+        let provider = parse(
+            "rules: ['RULE-SET,x,PROXY']\nrule-providers:\n  x: {type: http, behavior: classical}",
+        );
+        for relay in [false, true] {
+            for lookup in [false, true] {
+                assert_eq!(android_backend(&plain, relay, lookup), Ok(!relay));
+                assert_eq!(android_backend(&dns, relay, lookup), Ok(true));
+                for rule in [&owner, &provider] {
+                    assert_eq!(android_backend(rule, relay, lookup).is_ok(), lookup);
+                    if lookup {
+                        assert_eq!(android_backend(rule, relay, lookup), Ok(true));
+                    }
+                }
+            }
+        }
+        let sites = parse(
+            "rules: ['RULE-SET,x,PROXY']\nrule-providers:\n  x: {type: http, behavior: domain}",
+        );
+        assert_eq!(android_backend(&sites, false, false), Ok(true));
+    }
+
+    #[test]
+    fn android_tun_detects_app_identity_in_sub_rules_and_rule_sets() {
+        let needs = |raw: &str| requires_android_tun(&serde_yaml::from_str(raw).unwrap());
+        assert!(needs(
+            "rules: ['SUB-RULE,(NETWORK,tcp),inner','MATCH,DIRECT']\nsub-rules:\n  inner: ['PROCESS-NAME,app.qa,REJECT']"
+        ));
+        for field in [
+            "UID,12345",
+            "PROCESS-NAME-WILDCARD,app.*",
+            "PROCESS-NAME-REGEX,^app",
+        ] {
+            assert!(needs(&format!(
+                "rules: ['RULE-SET,apps,DIRECT']\nrule-providers:\n  apps: {{type: inline, behavior: classical, payload: ['{field}']}}"
+            )));
+        }
+        let remote = "rule-providers:\n  apps: {type: http, behavior: classical, url: 'https://example.invalid/rules'}";
+        assert!(needs(&format!(
+            "{remote}\nrules: ['AND,((NETWORK,TCP),(RULE-SET,apps)),DIRECT']"
+        )));
+        assert!(!needs(&format!("{remote}\nrules: ['MATCH,DIRECT']")));
+        for behavior in ["domain", "ipcidr"] {
+            assert!(!needs(&format!(
+                "{}\nrules: ['RULE-SET,apps,DIRECT']",
+                remote.replace("classical", behavior)
+            )));
+        }
+        assert!(!needs(
+            "rules: ['RULE-SET,sites,UID']\nrule-providers:\n  sites: {type: inline, behavior: classical, payload: ['DOMAIN,example.test']}"
+        ));
+    }
+
+    #[test]
+    fn android_dns_keeps_profile_intent_for_domain_only_groups() {
+        for profile in [
+            "dns: {enable: true, listen: '0.0.0.0:5353', use-hosts: false, nameserver: [192.0.2.73]}\nrules: ['MATCH,DIRECT']",
+            "rules: ['DOMAIN,one.test,Proxy', 'MATCH,REJECT']",
+            "rules: ['AND,((NETWORK,tcp),(DOMAIN-SUFFIX,example.test)),DIRECT']",
+            "rules: ['RULE-SET,web,Proxy', 'MATCH,DIRECT']\nrule-providers:\n  web: {type: inline, behavior: domain, payload: [one.test]}",
+        ] {
+            let (mut v, hints) = sanitized_profile(profile, 1, "test").unwrap();
+            prepare_android_dns(&mut v, hints);
+            assert!(requires_android_tun(&v), "{profile}");
+            assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+            assert!(v["dns"].get("listen").is_none());
+            assert!(
+                !v["dns"]["nameserver"]
+                    .as_sequence()
+                    .unwrap()
+                    .contains(&Value::from("192.0.2.73"))
+            );
+            assert_eq!(v["tun"]["enable"], false);
+        }
+    }
+
+    #[test]
+    fn android_proxy_profiles_resolve_without_udp_or_domain_rules() {
+        for profile in [
+            "proxies: [{name: node, type: http, server: 127.0.0.1, port: 19281}]\nrules: ['MATCH,node']",
+            "mode: global\nproxies: [{name: node, type: http, server: 127.0.0.1, port: 19281}]",
+            "proxy-groups: [{name: Proxy, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,Proxy']",
+        ] {
+            let (mut v, hints) = sanitized_profile(profile, 1, "test").unwrap();
+            prepare_android_dns(&mut v, hints);
+            assert!(requires_android_tun(&v), "{profile}");
+            assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+            assert!(v["dns"].get("listen").is_none());
+        }
+        let (mut plain, hints) = sanitized_profile("mode: direct", 1, "test").unwrap();
+        prepare_android_dns(&mut plain, hints);
+        assert!(!requires_android_tun(&plain));
+    }
+
+    #[test]
+    fn android_owner_tunnel_resolves_domains_without_exposing_profile_listeners() {
+        let (mut v, _hints) = sanitized_profile(
+            "dns: {enable: true, use-hosts: false, listen: '0.0.0.0:53'}\nrules: ['PROCESS-NAME,app.test,DIRECT']",
+            1,
+            "test",
+        )
+        .unwrap();
+        assert!(requires_android_tun(&v));
+        prepare_android_dns(&mut v, _hints);
+        assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+        assert_eq!(v["dns"]["enable"], true);
+        assert!(v["dns"].get("listen").is_none());
+        assert_eq!(v["dns"]["use-hosts"], false);
+        assert_eq!(v["tun"]["enable"], false);
+        for yaml in [
+            "mode: direct",
+            "dns: {enable: true, enhanced-mode: redir-host, nameserver: [192.0.2.53]}",
+        ] {
+            let mut value: Value = serde_yaml::from_str(yaml).unwrap();
+            let before = value.clone();
+            prepare_android_dns(
+                &mut value,
+                ProfileDnsHints {
+                    use_hosts: Some(false),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(value, before);
+        }
+    }
+
+    #[test]
+    fn android_advanced_dns_keeps_profile_ipv6_and_routes_direct_queries_by_name() {
+        use crate::features::network::AdvancedDns;
+        let custom = crate::dns::Settings {
+            custom: true,
+            fake_ip: true,
+            explicit_mode: true,
+            nameserver: vec!["127.0.0.1:15050".into()],
+            policy: vec![("+.qa.test".into(), vec!["127.0.0.1:15051".into()])],
+            ..Default::default()
+        };
+        let mut options = AdvancedDns::read(&custom);
+        options.proxy = "127.0.0.1:15052".into();
+        options.direct = "127.0.0.1:15053".into();
+        options.respect_rules = true;
+        options.fake_range = "198.19.0.1/16".into();
+        let settings = options.apply(custom).unwrap();
+        for (user, profile, expected) in [
+            (true, false, false),
+            (false, true, false),
+            (true, true, true),
+        ] {
+            let raw = format!(
+                "dns: {{enable: true, ipv6: {profile}, listen: '0.0.0.0:53', nameserver: [192.0.2.73]}}\nrules: ['MATCH,DIRECT']"
+            );
+            let (mut v, hints) = sanitized_profile(&raw, 1, "test").unwrap();
+            let prefs = Preferences {
+                ipv6: user,
+                ..Default::default()
+            };
+            apply_profile_settings(&mut v, &prefs, &settings).unwrap();
+            prepare_android_dns(&mut v, hints);
+            let d = &v["dns"];
+            assert_eq!(d["ipv6"], expected);
+            assert_eq!(d["enhanced-mode"], "fake-ip");
+            assert_eq!(d["fake-ip-range"], "198.19.0.1/16");
+            assert_eq!(d["respect-rules"], true);
+            assert_eq!(d["direct-nameserver-follow-policy"], true);
+            assert_eq!(d["nameserver"][0], "127.0.0.1:15050");
+            assert_eq!(d["nameserver-policy"]["+.qa.test"][0], "127.0.0.1:15051");
+            assert_eq!(d["proxy-server-nameserver"][0], "127.0.0.1:15052");
+            assert_eq!(d["direct-nameserver"][0], "127.0.0.1:15053");
+            assert!(d.get("listen").is_none());
+        }
+    }
+
+    #[test]
+    fn android_tun_dns_keeps_domain_mapping_with_explicit_upstreams() {
+        let raw = "hosts: {direct.test: 127.0.0.1}\ndns: {enable: true, use-hosts: false, listen: '0.0.0.0:53', nameserver: [192.0.2.73], nameserver-policy: {'+.private.test': [192.0.2.5]}}\nrules: ['DOMAIN,one.test,Proxy', 'MATCH,REJECT']";
+        let custom = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["tcp://127.0.0.1:19284".into()],
+            ..Default::default()
+        };
+        for (secure_dns, settings) in [
+            (true, custom.clone()),
+            (false, custom),
+            (false, Default::default()),
+            (true, Default::default()),
+        ] {
+            let prefs = Preferences {
+                secure_dns,
+                ..Default::default()
+            };
+            let (mut v, _, hints) = prepare(raw, 1, "test", prefs, &settings).unwrap();
+            let before = v["dns"].clone();
+            prepare_android_dns(&mut v, hints);
+            assert_eq!(
+                v["dns"]["nameserver"][0],
+                if settings.custom {
+                    "tcp://127.0.0.1:19284"
+                } else if secure_dns {
+                    "https://1.1.1.1/dns-query"
+                } else {
+                    // A subscription supplies its split policy, not a default resolver.
+                    "system"
+                }
+            );
+            if !settings.custom {
+                assert_eq!(
+                    v["dns"]["nameserver-policy"]["+.private.test"][0],
+                    "192.0.2.5"
+                );
+            }
+            assert_eq!(v["dns"]["enhanced-mode"], "fake-ip");
+            assert_eq!(v["dns"]["fake-ip-range"], "198.18.0.1/16");
+            assert_eq!(v["dns"]["nameserver"], before["nameserver"]);
+            assert_eq!(v["dns"]["use-hosts"], false);
+            for key in [
+                "nameserver-policy",
+                "default-nameserver",
+                "direct-nameserver",
+                "fallback",
+            ] {
+                assert_eq!(v["dns"].get(key), before.get(key), "{key}");
+            }
+            assert!(v["dns"].get("listen").is_none());
+            assert!(requires_android_tun(&v));
+        }
+    }
+
+    #[test]
+    fn android_dns_distinguishes_legacy_defaults_from_a_saved_real_ip_choice() {
+        let raw = "proxies: []\nrules: ['MATCH,DIRECT']";
+        for (explicit, fake, expected) in [
+            (false, false, "fake-ip"),
+            (true, true, "fake-ip"),
+            (true, false, "redir-host"),
+        ] {
+            let settings: crate::dns::Settings = serde_json::from_value(serde_json::json!({
+                "custom": true, "nameserver":["192.0.2.1"], "fallback":["192.0.2.2"],
+                "policy": [["+.corp.test",["tcp://127.0.0.1:19284"]]],
+                "explicit_mode": explicit, "fake_ip": fake, "fake_ip_filter": ["+.lan"]
+            }))
+            .unwrap();
+            let (mut config, _, hints) =
+                prepare(raw, 1, "test", Preferences::default(), &settings).unwrap();
+            prepare_android_dns(&mut config, hints);
+            let dns = &config["dns"];
+            assert_eq!(dns["enhanced-mode"], expected);
+            assert_eq!(dns["nameserver"][0], "192.0.2.1");
+            assert_eq!(dns["fallback"][0], "192.0.2.2");
+            assert_eq!(
+                dns["nameserver-policy"]["+.corp.test"][0],
+                "tcp://127.0.0.1:19284"
+            );
+            if fake {
+                assert_eq!(dns["fake-ip-filter"][0], "+.lan");
+            } else if explicit {
+                assert!(dns.get("fake-ip-range").is_none());
+                assert!(dns.get("fake-ip-filter").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn android_dns_respects_profile_and_user_ipv6_choices() {
+        let custom = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["tcp://127.0.0.1:19284".into()],
+            ..Default::default()
+        };
+        for (pref, root, dns, expected) in [
+            (true, "true", "", true),
+            (true, "true", "ipv6: false", false),
+            (true, "false", "ipv6: true", false),
+            (false, "true", "ipv6: true", false),
+        ] {
+            let raw = format!(
+                "ipv6: {root}\ndns: {{enable: true, {dns}}}\nrules: ['PROCESS-NAME,app.test,DIRECT']"
+            );
+            for kind in ["custom", "secure", "automatic"] {
+                let prefs = Preferences {
+                    ipv6: pref,
+                    secure_dns: kind == "secure",
+                    ..Default::default()
+                };
+                let default = crate::dns::Settings::default();
+                let settings = if kind == "custom" { &custom } else { &default };
+                let (mut value, _, hints) = prepare(&raw, 1, "test", prefs, settings).unwrap();
+                prepare_android_dns(&mut value, hints);
+                assert_eq!(value["dns"]["ipv6"], expected, "{kind} {pref} {raw}");
+                if kind == "custom" {
+                    assert_eq!(value["dns"]["nameserver"][0], custom.nameserver[0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn android_tun_selection_respects_effective_dns_and_process_rules() {
+        let config = |raw: &str, prefs, dns: &crate::dns::Settings| {
+            prepare(raw, 1, "test", prefs, dns).unwrap().0
+        };
+        let plain = config("mode: direct", Preferences::default(), &Default::default());
+        assert!(!requires_android_tun(&plain));
+        let secure = config(
+            "mode: direct",
+            Preferences {
+                secure_dns: true,
+                ..Default::default()
+            },
+            &Default::default(),
+        );
+        assert!(requires_android_tun(&secure));
+        let custom = crate::dns::Settings {
+            custom: true,
+            nameserver: vec!["192.0.2.53".into()],
+            ..Default::default()
+        };
+        let custom = config("mode: direct", Preferences::default(), &custom);
+        assert_eq!(custom["dns"]["nameserver"][0], "192.0.2.53");
+        assert!(requires_android_tun(&custom));
+        for preset in [
+            include_str!("../assets/smart/mainland-dns.yaml"),
+            include_str!("../assets/smart/overseas-dns.yaml"),
+        ] {
+            assert!(requires_android_tun(&serde_yaml::from_str(preset).unwrap()));
+        }
+        let mut rule = plain;
+        rule["rules"] = Value::Sequence(vec!["PROCESS-NAME,app.clashlite.qa.alpha,REJECT".into()]);
+        assert!(requires_android_tun(&rule));
+        rule["rules"] = Value::Sequence(vec![
+            "AND,((NETWORK,TCP),(PROCESS-NAME,app.qa)),DIRECT".into(),
+        ]);
+        assert!(requires_android_tun(&rule));
+    }
+    #[test]
     fn secure_dns_is_opt_in_and_does_not_start_tun() {
         let prefs = Preferences {
             secure_dns: true,
             ..Default::default()
         };
-        let (v, _) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
         assert_eq!(v["dns"]["nameserver"][1], "tls://1.0.0.1:853");
         assert!(v["dns"].get("listen").is_none());
         assert_eq!(v["tun"]["enable"], false);
@@ -1289,20 +2131,20 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
             ipv6: false,
             ..Default::default()
         };
-        let (v, _) = prepare(raw, 1, "test", off, &Default::default()).unwrap();
+        let (v, ..) = prepare(raw, 1, "test", off, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], false);
         assert_eq!(v["dns"]["ipv6"], false);
-        let (v, _) = prepare("mode: direct", 1, "test", off, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", off, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], false);
         assert!(v.get("dns").is_none());
         let on = Preferences {
             ipv6: true,
             ..Default::default()
         };
-        let (v, _) = prepare(raw, 1, "test", on, &Default::default()).unwrap();
+        let (v, ..) = prepare(raw, 1, "test", on, &Default::default()).unwrap();
         assert_eq!(v["ipv6"], true);
         assert!(v["dns"].get("ipv6").is_none());
-        let (v, _) = prepare("mode: direct", 1, "test", on, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", on, &Default::default()).unwrap();
         assert!(v.get("ipv6").is_none());
     }
     #[test]
@@ -1322,6 +2164,79 @@ dns:
         assert!(v["dns"].get("enhanced-mode").is_none());
         let disabled = sanitized(&raw.replace("enable: true", "enable: false"), 1, "test").unwrap();
         assert!(disabled.get("dns").is_none());
+    }
+
+    #[test]
+    fn direct_dns_honors_custom_and_secure_upstreams_without_a_second_resolver() {
+        let address = "127.0.0.1:19953";
+        for secure in [false, true] {
+            let settings = crate::dns::Settings {
+                custom: !secure,
+                nameserver: vec![address.into()],
+                ..Default::default()
+            };
+            let prefs = Preferences {
+                secure_dns: secure,
+                ..Default::default()
+            };
+            for explicit in [false, true] {
+                let (mut desktop, _, hints) =
+                    prepare("mode: direct", 1, "test", prefs, &settings).unwrap();
+                if explicit {
+                    desktop["dns"]["direct-nameserver"] = Value::Sequence(vec!["192.0.2.1".into()]);
+                }
+                let mut mobile = desktop.clone();
+                prepare_tun_dns(&mut desktop, || vec!["192.0.2.53".into()]);
+                prepare_android_dns(&mut mobile, hints);
+                for key in ["nameserver", "direct-nameserver"] {
+                    assert_eq!(
+                        desktop["dns"][key], mobile["dns"][key],
+                        "{key}, secure = {secure}, explicit = {explicit}"
+                    );
+                }
+                for dns in [&desktop["dns"], &mobile["dns"]] {
+                    assert_eq!(
+                        dns["nameserver"][0],
+                        if secure {
+                            "https://1.1.1.1/dns-query"
+                        } else {
+                            address
+                        }
+                    );
+                    if explicit {
+                        assert_eq!(dns["direct-nameserver"][0], "192.0.2.1");
+                    } else {
+                        assert!(dns.get("direct-nameserver").is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tun_direct_lookups_keep_split_dns_without_overriding_explicit_preferences() {
+        let raw =
+            "mode: direct\ndns: {enable: true, nameserver-policy: {'+.corp.test': [192.0.2.5]}}";
+        let (v, hints) = sanitized_profile(raw, 1, "test").unwrap();
+        let mut desktop = v.clone();
+        prepare_tun_dns(&mut desktop, || vec!["192.0.2.53".into()]);
+        let flag = "direct-nameserver-follow-policy";
+        assert_eq!(desktop["dns"][flag], true);
+        assert_eq!(desktop["dns"]["direct-nameserver"][0], "192.0.2.53");
+        let mut mobile = v;
+        prepare_android_dns(&mut mobile, hints);
+        assert!(mobile["dns"].get(flag).is_none());
+        mobile["dns"]["direct-nameserver"] = Value::Sequence(vec!["192.0.2.53".into()]);
+        mobile["dns"]["enhanced-mode"] = "redir-host".into();
+        prepare_android_dns(&mut mobile, Default::default());
+        assert_eq!(mobile["dns"][flag], true);
+        assert_eq!(mobile["dns"]["enhanced-mode"], "redir-host");
+        mobile["dns"][flag] = false.into();
+        prepare_android_dns(&mut mobile, Default::default());
+        assert_eq!(mobile["dns"][flag], false);
+        let mut plain = sanitized("mode: direct", 1, "test").unwrap();
+        prepare_tun_dns(&mut plain, Vec::new);
+        assert!(plain["dns"].get(flag).is_none());
     }
 
     #[test]
@@ -1387,8 +2302,9 @@ dns:
         let http = std::thread::spawn(move || {
             for _ in 0..400 {
                 if let Ok((mut s, _)) = server.accept() {
+                    s.set_nonblocking(false).unwrap();
                     s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                    let _ = s.read(&mut [0; 1024]);
+                    assert!(s.read(&mut [0; 1024]).unwrap() > 0);
                     s.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     )
@@ -1409,8 +2325,25 @@ dns:
     }
 
     #[test]
+    fn mobile_listener_ignores_legacy_lan_and_uses_saved_port() {
+        let raw = "mixed-port: 8888\nallow-lan: true\nbind-address: '*'\nlisteners: [{}]\nrules: [MATCH,DIRECT]";
+        let mut v = sanitized(raw, 1, "test").unwrap();
+        let prefs = Preferences {
+            allow_lan: true,
+            mixed_port: std::num::NonZeroU16::new(8123),
+            ..Default::default()
+        };
+        apply_listener_settings(&mut v, &prefs, true);
+        assert_eq!(v["mixed-port"], 8123);
+        assert_eq!(v["allow-lan"], false);
+        assert_eq!(v["bind-address"], "127.0.0.1");
+        assert_eq!(v["external-controller"], "127.0.0.1:1");
+        assert!(v.get("listeners").is_none());
+    }
+
+    #[test]
     fn lan_access_is_opt_in_and_limited_to_private_ranges() {
-        let (v, _) = prepare(
+        let (v, ..) = prepare(
             "mode: direct",
             1,
             "test",
@@ -1424,7 +2357,13 @@ dns:
             allow_lan: true,
             ..Default::default()
         };
-        let (v, _) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
+        let (v, ..) = prepare("mode: direct", 1, "test", prefs, &Default::default()).unwrap();
+        if cfg!(target_os = "android") {
+            assert_eq!(v["allow-lan"], false);
+            assert_eq!(v["bind-address"], "127.0.0.1");
+            assert_eq!(v["external-controller"], "127.0.0.1:1");
+            return;
+        }
         assert_eq!(v["allow-lan"], true);
         assert_eq!(v["bind-address"], "*");
         assert_eq!(v["lan-allowed-ips"][1], "10.0.0.0/8");
@@ -1463,25 +2402,7 @@ dns:
         )
         .unwrap();
         let core = Core::start(&files, dir.path()).unwrap();
-        dns.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let resolver = std::thread::spawn(move || {
-            let mut buf = [0u8; 1024];
-            let mut hits = 0;
-            while let Ok((n, addr)) = dns.recv_from(&mut buf) {
-                let Some(end) = buf[12..n].iter().position(|b| *b == 0).map(|i| i + 17) else {
-                    continue;
-                };
-                let a = buf[end - 3] == 1;
-                let mut packet = buf[..end].to_vec();
-                packet[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, u8::from(a), 0, 0, 0, 0]);
-                if a {
-                    hits += 1;
-                    packet.extend([192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 77]);
-                }
-                dns.send_to(&packet, addr).unwrap();
-            }
-            hits
-        });
+        let resolver = answer_dns(dns, 77);
         let query = || {
             core.controller
                 .call("GET", "/dns/query?name=custom.probe.test&type=A", None)
@@ -1495,6 +2416,28 @@ dns:
             .unwrap();
         assert_eq!(query()["Answer"][0]["data"], "192.0.2.77");
         assert_eq!(resolver.join().unwrap(), 2);
+    }
+
+    fn answer_dns(dns: std::net::UdpSocket, last: u8) -> std::thread::JoinHandle<usize> {
+        dns.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut hits = 0;
+            while let Ok((n, addr)) = dns.recv_from(&mut buf) {
+                let Some(end) = buf[12..n].iter().position(|b| *b == 0).map(|i| i + 17) else {
+                    continue;
+                };
+                let a = buf[end - 3] == 1;
+                let mut packet = buf[..end].to_vec();
+                packet[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, u8::from(a), 0, 0, 0, 0]);
+                if a {
+                    hits += 1;
+                    packet.extend([192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, last]);
+                }
+                dns.send_to(&packet, addr).unwrap();
+            }
+            hits
+        })
     }
 
     #[test]
@@ -1573,6 +2516,12 @@ dns:
     #[test]
     #[ignore = "requires packaged Concord"]
     fn live_subscription_providers() {
+        for bytes in [512 * 1024 - 1, 512 * 1024, 512 * 1024 + 1] {
+            verify_multiple_providers(bytes);
+        }
+    }
+
+    fn verify_multiple_providers(bytes: usize) {
         let dir = tempfile::tempdir().unwrap();
         let files = Files {
             exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
@@ -1586,12 +2535,15 @@ dns:
             "mixed-port: {port}
 proxy-providers:
   p: {{type: http, url: 'http://{addr}/nodes', interval: 3600}}
+  q: {{type: http, url: 'http://{addr}/nodes2', interval: 3600}}
 rule-providers:
   r: {{type: http, behavior: classical, url: 'http://{addr}/rules', interval: 3600}}
+  s: {{type: http, behavior: classical, url: 'http://{addr}/rules2', interval: 3600}}
 proxy-groups:
-  - {{name: Select, type: select, use: [p], proxies: [DIRECT]}}
+  - {{name: Select, type: select, use: [p,q], proxies: [DIRECT]}}
 rules:
   - RULE-SET,r,REJECT
+  - RULE-SET,s,DIRECT
   - MATCH,Select
 "
         );
@@ -1602,6 +2554,7 @@ rules:
         let worker = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut rule_fetches = 0;
+            let mut refreshed_nodes = false;
             while Instant::now() < deadline && !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 let Ok((mut socket, _)) = server.accept() else {
                     sleep(Duration::from_millis(10));
@@ -1613,7 +2566,14 @@ rules:
                     .unwrap();
                 let mut line = String::new();
                 BufReader::new(&socket).read_line(&mut line).unwrap();
-                let body = if line.contains("/nodes") {
+                let body = if line.contains("/nodes2") {
+                    "proxies:\n  - {name: Another, type: socks5, server: 127.0.0.1, port: 1081}\n"
+                } else if line.contains("/rules2") {
+                    "payload:\n  - DOMAIN,other.invalid\n"
+                } else if line.contains("/nodes") && refreshed_nodes {
+                    "proxies:\n  - {name: Recovered, type: socks5, server: 127.0.0.1, port: 1080}\n"
+                } else if line.contains("/nodes") {
+                    refreshed_nodes = true;
                     "proxies:\n  - {name: Fixture, type: socks5, server: 127.0.0.1, port: 1080}\n"
                 } else {
                     assert!(line.contains("/rules"));
@@ -1624,6 +2584,7 @@ rules:
                         "payload:\n  - DOMAIN,fixture.invalid\n  - DOMAIN,second.invalid\n"
                     }
                 };
+                let body = format!("{body}#{}", "x".repeat(bytes - body.len() - 1));
                 write!(
                     socket,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1637,8 +2598,8 @@ rules:
         });
         inspect(&files.exe, dir.path(), &raw, &Default::default()).unwrap();
         fs::write(&files.yaml, raw).unwrap();
-        let core = Core::start(&files, dir.path()).unwrap();
-        let first: Vec<bool> = (0..2)
+        let mut core = Core::start(&files, dir.path()).unwrap();
+        let first: Vec<bool> = (0..4)
             .map(|_| hits.recv_timeout(Duration::from_secs(15)).unwrap())
             .collect();
         assert!(first.contains(&true) && first.contains(&false));
@@ -1649,17 +2610,28 @@ rules:
                 .contains("Fixture"),
             "{nodes}"
         );
+        assert!(
+            nodes["proxies"]["Select"]["all"]
+                .to_string()
+                .contains("Another")
+        );
         let rules = core
             .controller
             .call("GET", "/providers/rules", None)
             .unwrap();
         assert_eq!(rules["providers"]["r"]["ruleCount"], 1, "{rules}");
+        assert_eq!(rules["providers"]["s"]["ruleCount"], 1);
         use crate::proxy::ProviderKind;
         let listed = core.controller.providers().unwrap().providers.unwrap();
         let names: Vec<_> = listed.iter().map(|p| (p.kind, p.name.as_str())).collect();
         assert_eq!(
             names,
-            [(ProviderKind::Proxy, "p"), (ProviderKind::Rule, "r")]
+            [
+                (ProviderKind::Proxy, "p"),
+                (ProviderKind::Proxy, "q"),
+                (ProviderKind::Rule, "r"),
+                (ProviderKind::Rule, "s")
+            ]
         );
         assert_eq!(listed[0].count, 1);
         assert_eq!(listed[0].vehicle, "HTTP");
@@ -1671,11 +2643,163 @@ rules:
             .providers
             .unwrap();
         assert!(!hits.recv_timeout(Duration::from_secs(5)).unwrap());
-        assert_eq!(refreshed[1].count, 2);
+        assert_eq!(refreshed[2].count, 2);
+        let reply = core.controller.update_provider(ProviderKind::Proxy, "p");
+        let mut results = Vec::new();
+        crate::service::publish_provider_result(Some(&mut core), reply, |r| {
+            results.push(r.unwrap())
+        });
+        assert!(hits.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(results.len(), 2);
+        assert!(results[0].providers.is_some());
+        assert!(
+            results[1]
+                .groups
+                .iter()
+                .any(|g| g.name == "Select" && g.members.iter().any(|n| n == "Recovered"))
+        );
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(core);
         worker.join().unwrap();
     }
+    #[test]
+    fn provider_missing_references_do_not_echo_source() {
+        let errors = &crate::i18n::t().core;
+        for (raw, message) in [
+            (
+                "proxy-groups: [{name: Select, type: select, use: ['https://private.invalid/key']}]",
+                errors.missing_proxy_source,
+            ),
+            (
+                "rules: ['RULE-SET,https://private.invalid/key,DIRECT']",
+                errors.missing_rule_source,
+            ),
+            (
+                "rules: ['MATCH,DIRECT']\nsub-rules: {nested: ['RULE-SET,missing,DIRECT']}",
+                errors.missing_rule_source,
+            ),
+        ] {
+            assert_eq!(sanitized(raw, 1, "test").unwrap_err(), message);
+            assert!(!message.contains("private.invalid"));
+        }
+    }
+
+    // Serve one body at a time without allocating a 64 MiB buffer. A held socket
+    // exercises Concord's real deadline; the test never contacts a public server.
+    #[test]
+    #[ignore = "requires packaged Concord; transfers ~400 MiB on loopback and waits for two deadlines"]
+    fn live_provider_failure_matrix() {
+        use crate::proxy::ProviderKind;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        const LIMIT: usize = 64 * 1024 * 1024;
+        const STALL: usize = usize::MAX;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = free().unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let size = Arc::new(AtomicUsize::new(512));
+        let bytes = size.clone();
+        let (done, exit) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut stalled = Vec::new();
+            let pad = [b'x'; 65536];
+            while matches!(exit.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    sleep(Duration::from_millis(10));
+                    continue;
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket).lines();
+                let request = reader.next().unwrap().unwrap();
+                for line in reader {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let n = bytes.load(Ordering::Relaxed);
+                if n == STALL {
+                    stalled.push(socket);
+                    continue;
+                }
+                let body = match (request.contains("/nodes"), n == 0) {
+                    (true, true) => "proxies: []\n",
+                    (false, true) => "payload: []\n",
+                    (true, false) => {
+                        "proxies: [{name: Fixture, type: socks5, server: 127.0.0.1, port: 9}]\n#"
+                    }
+                    (false, false) => "payload: ['DOMAIN,local.invalid']\n#",
+                };
+                let len = n.max(body.len());
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+                let mut left = len - body.len();
+                while left > 0 {
+                    let part = left.min(pad.len());
+                    if socket.write_all(&pad[..part]).is_err() {
+                        break;
+                    }
+                    left -= part;
+                }
+            }
+        });
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let port = free().unwrap().local_addr().unwrap().port();
+        let raw = format!(
+            "mixed-port: {port}
+proxy-providers:
+  p: {{type: http, url: 'http://{addr}/nodes?private', interval: 3600}}
+rule-providers:
+  r: {{type: http, behavior: classical, url: 'http://{addr}/rules?private', interval: 3600}}
+proxy-groups: [{{name: Pick, type: select, use: [p]}}]
+rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
+"
+        );
+        let core = Core::start_raw(&files, dir.path(), None, &raw).unwrap();
+        let tr = crate::i18n::t();
+        for (kind, name, label) in [
+            (ProviderKind::Proxy, "p", tr.groups.proxy_provider),
+            (ProviderKind::Rule, "r", tr.groups.rule_provider),
+        ] {
+            for n in [LIMIT - 1, LIMIT, LIMIT + 1, 0, STALL, 512] {
+                size.store(n, Ordering::Relaxed);
+                let result = core.controller.update_provider(kind, name);
+                let expected = match n {
+                    0 => Some(tr.proxy.provider_empty(label)),
+                    STALL => Some(tr.proxy.provider_timeout(label)),
+                    n if n > LIMIT => Some(tr.proxy.provider_limit(label)),
+                    _ => None,
+                };
+                if let Some(error) = expected {
+                    assert_eq!(result.err(), Some(error), "{kind:?} {n}");
+                } else {
+                    let providers = result.unwrap().providers.unwrap();
+                    assert!(
+                        providers
+                            .iter()
+                            .any(|p| p.kind == kind && p.name == name && p.count == 1)
+                    );
+                }
+            }
+        }
+        drop(done);
+        server.join().unwrap();
+    }
+
     fn socks_request(core: &Core, request: &[u8]) -> (TcpStream, u16) {
         let timeout = Duration::from_secs(3);
         let mut socket = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
@@ -1731,6 +2855,8 @@ rules:
             assert!(start_time.elapsed() < timeout);
             sleep(Duration::from_millis(10));
         };
+        // Winsock can inherit nonblocking mode from the listener.
+        peer.set_nonblocking(false).unwrap();
         peer.set_read_timeout(Some(timeout)).unwrap();
         let mut data = [0; 4];
         peer.read_exact(&mut data).unwrap();
@@ -1753,7 +2879,9 @@ rules:
         frame.extend(b"ping");
         client.send_to(&frame, (LOCAL, relay)).unwrap();
         let mut buf = [0; 128];
-        let (size, peer) = echo.recv_from(&mut buf).unwrap();
+        let (size, peer) = echo
+            .recv_from(&mut buf)
+            .unwrap_or_else(|e| panic!("UDP echo to {dst}: {e}"));
         assert_eq!(&buf[..size], b"ping");
         echo.send_to(b"pong", peer).unwrap();
         let n = client.recv(&mut buf).unwrap();
@@ -1866,6 +2994,11 @@ rules:
         let files = Files {
             exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
             yaml: dir.path().join("loopback.yaml"),
+            // The client preference overrides the subscription's IPv6 flag.
+            prefs: Preferences {
+                ipv6: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let port = free().unwrap().local_addr().unwrap().port();
@@ -1883,7 +3016,7 @@ rules:
     }
     #[test]
     fn restricts_inbound_and_controller() {
-        let (v,p)=prepare("mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{}]\ndns: {listen: ':53'}",1,"new",Preferences::default(),&Default::default()).unwrap();
+        let (v, p, ..)=prepare("mode: Direct\nexternal-controller: 0.0.0.0:1\nsecret: old\nallow-lan: true\ntun: {enable: true}\nlisteners: [{}]\ndns: {listen: ':53'}",1,"new",Preferences::default(),&Default::default()).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(v["mode"], "direct");
         assert_eq!(v["secret"], "new");
@@ -1915,7 +3048,7 @@ rules:
         let busy = free().unwrap();
         let first = busy.local_addr().unwrap().port();
         let raw = format!("mixed-port: {first}\nport: {first}");
-        let (v, guards) =
+        let (v, guards, ..) =
             prepare(&raw, 1, "", Preferences::default(), &Default::default()).unwrap();
         assert!(guards[0].number > first);
         // HTTP only requires TCP. A lower port with busy UDP may still be usable.
@@ -1943,7 +3076,7 @@ rules:
             secure_dns: true,
             ..Default::default()
         };
-        let (mut config, _ports) = prepare(raw, 0, "test", prefs, &Default::default()).unwrap();
+        let (mut config, _ports, ..) = prepare(raw, 0, "test", prefs, &Default::default()).unwrap();
         let routes = Routes {
             groups: vec![Group {
                 name: "Office".into(),
@@ -1989,7 +3122,7 @@ rules:
         let port = busy.local_addr().unwrap().port();
         assert_eq!(
             reserve(port, 0, false, &[], false).unwrap_err(),
-            crate::i18n::t().core.port_busy
+            port_busy()
         );
         assert_eq!(
             prepare("bad: [", 0, "", Preferences::default(), &Default::default()).unwrap_err(),
@@ -2051,6 +3184,116 @@ rules:
         assert_eq!(core.mode, crate::proxy::ProxyMode::Rule);
         assert!(dir.path().join("Country.mmdb").is_file());
     }
+    mod mobile_dns;
+    mod mobile_groups;
+    mod route_probe;
+
+    fn marker_destination(stream: &mut TcpStream) -> String {
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut header = [0; 2];
+        stream.read_exact(&mut header).unwrap();
+        stream.read_exact(&mut vec![0; header[1] as usize]).unwrap();
+        stream.write_all(&[5, 0]).unwrap();
+        let mut req = [0; 5];
+        stream.read_exact(&mut req).unwrap();
+        assert_eq!(&req[..4], &[5, 1, 0, 3]);
+        let mut host = vec![0; req[4] as usize];
+        stream.read_exact(&mut host).unwrap();
+        let host = String::from_utf8(host).unwrap();
+        stream.read_exact(&mut header).unwrap();
+        stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+        host
+    }
+
+    fn marker_reply(mut stream: TcpStream, marker: u8) -> String {
+        let host = marker_destination(&mut stream);
+        let mut ping = [0];
+        stream.read_exact(&mut ping).unwrap();
+        stream.write_all(&[marker]).unwrap();
+        host
+    }
+
+    #[test]
+    #[ignore = "requires CLASHLITE_TEST_EXE pointing to a trusted local Concord"]
+    fn live_app_and_site_precedence() {
+        // The test executable and a second local Concord process open the same
+        // two domains. Neither synthetic exit ever dials outside loopback.
+        fn exit(marker: u8) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+            let listener = free().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let start = Instant::now();
+                let mut hosts = Vec::new();
+                while hosts.len() < 2 && start.elapsed() < Duration::from_secs(30) {
+                    let Ok((stream, _)) = listener.accept() else {
+                        sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    hosts.push(marker_reply(stream, marker));
+                }
+                hosts
+            });
+            (port, handle)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files {
+            exe: std::env::var_os("CLASHLITE_TEST_EXE").unwrap().into(),
+            ..Default::default()
+        };
+        let (app, app_requests) = exit(90);
+        let (site, site_requests) = exit(91);
+        let mixed = free().unwrap().local_addr().unwrap().port();
+        let mut spec:Value=serde_yaml::from_str(&format!(
+            "mixed-port: {mixed}\nmode: rule\nproxies:\n - {{name: AppExit, type: socks5, server: 127.0.0.1, port: {app}}}\n - {{name: WebExit, type: socks5, server: 127.0.0.1, port: {site}}}\nrules: ['MATCH,REJECT']"
+        )).unwrap();
+        let mut routes = crate::routing::Routes::default();
+        let process = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        routes.apps.insert(process.clone(), "AppExit".into());
+        let hosts = ["one.test", "two.test"];
+        for host in hosts {
+            routes.sites.insert(host.into(), "WebExit".into());
+        }
+        crate::routing::overlay_in(&mut spec, &routes, dir.path()).unwrap();
+        assert_eq!(
+            spec["rules"][0].as_str().unwrap(),
+            format!("PROCESS-NAME,{process},AppExit")
+        );
+        let core = Core::start_raw(
+            &files,
+            dir.path(),
+            None,
+            &serde_yaml::to_string(&spec).unwrap(),
+        )
+        .unwrap();
+        let other = free().unwrap().local_addr().unwrap().port();
+        let relay=Core::start_raw(&files,dir.path(),None,&format!("mixed-port: {other}\nmode: rule\nproxies: [{{name: Relay, type: socks5, server: 127.0.0.1, port: {}}}]\nrules: ['MATCH,Relay']",core.http_port.unwrap())).unwrap();
+        for host in hosts {
+            let mut req = vec![5, 1, 0, 3, host.len() as u8];
+            req.extend_from_slice(host.as_bytes());
+            req.extend_from_slice(&443u16.to_be_bytes());
+            for (source, marker) in [(&core, 90), (&relay, 91)] {
+                let (mut stream, _) = socks_request(source, &req);
+                stream.write_all(&[1]).unwrap();
+                let mut response = [0];
+                stream.read_exact(&mut response).unwrap();
+                assert_eq!(response, [marker], "{host}");
+            }
+        }
+        for handle in [app_requests, site_requests] {
+            assert_eq!(handle.join().unwrap(), hosts);
+        }
+    }
+
     #[test]
     #[ignore = "requires the packaged core"]
     fn live_process_routing() {
@@ -2238,7 +3481,49 @@ rules:
         let remaining = crate::connections::fetch(&core.controller).unwrap();
         assert!(remaining.iter().all(|v| v.id != flow.id));
         assert_eq!(client.read(&mut buf).unwrap_or(0), 0);
+        // Exercise Close All with live connections. An empty controller would
+        // return success even if a broken implementation closed nothing.
+        let mut open_client = || {
+            let mut socket = TcpStream::connect((LOCAL, core.http_port.unwrap())).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            write!(
+                socket,
+                "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\n\r\n",
+                dst.local_addr().unwrap()
+            )
+            .unwrap();
+            let n = socket.read(&mut buf).unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("200"));
+            socket.write_all(b"qa").unwrap();
+            socket
+        };
+        let mut clients = [open_client(), open_client()];
+        sleep(Duration::from_millis(300));
+        let target = dst.local_addr().unwrap().to_string();
+        let ids: Vec<_> = crate::connections::fetch(&core.controller)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.host == target)
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
         crate::connections::close(&core.controller, None).unwrap();
+        sleep(Duration::from_millis(300));
+        let after = crate::connections::fetch(&core.controller).unwrap();
+        assert!(after.iter().all(|f| !ids.contains(&f.id)));
+        for client in &mut clients {
+            match client.read(&mut buf) {
+                Ok(0) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) => {}
+                other => panic!("connection still active after Close All: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -2255,6 +3540,21 @@ rules:
             sanitized(&custom, 9090, "secret").unwrap()["find-process-mode"],
             "off"
         );
+    }
+
+    #[test]
+    fn config_previews_mask_headers_private_locations_and_tagged_values() {
+        let text = "mode: rule\n\
+            proxy-providers: {qa: {url: 'https://example.invalid/t/QA_URL', path: QA_FILE, header: {Authorization: [QA_HEADER]}}}\n\
+            rules: ['MATCH,DIRECT']\n\
+            external-controller: QA_CONTROLLER\n\
+            other: ['https://example.invalid/QA_QUERY', !meta {COOKIE: QA_COOKIE}]\n\
+            proxies: [{name: local, server: QA_HOST, type: ss, port: 9, password: QA_PASS, plugin-opts: {headers: {X-Value: QA_OTHER}}}]\n";
+        let result = redacted_profile(text).unwrap();
+        assert!(redacted_profile("broken: [").is_err());
+        assert!(redacted_profile("not a configuration").is_err());
+        assert!(!result.contains("QA_"));
+        assert!(result.contains("mode: rule") && result.contains("MATCH,DIRECT"));
     }
 
     #[test]

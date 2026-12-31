@@ -16,6 +16,7 @@ use std::time::Duration;
 enum DavMode {
     Normal,
     Unauthorized,
+    Redirect,
     Timeout,
     Disconnect,
     ParentMissing,
@@ -203,7 +204,13 @@ fn handle_dav(stream: TcpStream, shared: &TestMutex<DavShared>) -> std::io::Resu
         if mode == DavMode::Disconnect {
             return Ok(());
         }
-        if mode == DavMode::Unauthorized {
+        if mode == DavMode::Redirect {
+            reply = Some((307, vec![("Location", "/elsewhere".into())], vec![]));
+        } else if mode == DavMode::Unauthorized
+            || !headers
+                .get("authorization")
+                .is_some_and(|v| v.starts_with("Basic "))
+        {
             reply = Some((
                 401,
                 vec![("WWW-Authenticate", "Basic realm=\"test\"".to_string())],
@@ -297,8 +304,18 @@ fn client(dav: &TestDav, keep: u32) -> (tempfile::TempDir, Client) {
 
 #[test]
 fn client_uploads_lists_downloads_and_deletes_against_the_loopback_stub() {
+    dav_round_trip(false);
+}
+
+#[test]
+fn android_transport_dav_round_trip() {
+    dav_round_trip(true);
+}
+
+fn dav_round_trip(use_android: bool) {
     let dav = TestDav::start();
-    let (_key, client) = client(&dav, 2);
+    let (_key, mut client) = client(&dav, 2);
+    client.use_android = use_android;
     client.test().unwrap();
     assert!(
         dav.requests().iter().any(|(m, _)| m == "PROPFIND"),
@@ -329,8 +346,18 @@ fn client_uploads_lists_downloads_and_deletes_against_the_loopback_stub() {
 
 #[test]
 fn client_error_modes_map_to_stable_codes_and_leave_nothing_behind() {
+    dav_failures(false);
+}
+
+#[test]
+fn android_transport_dav_failures() {
+    dav_failures(true);
+}
+
+fn dav_failures(use_android: bool) {
     let dav = TestDav::start();
-    let (_key, client) = client(&dav, 5);
+    let (_key, mut client) = client(&dav, 5);
+    client.use_android = use_android;
     for (mode, expected) in [
         (DavMode::Unauthorized, "webdav_unauthorized"),
         (DavMode::ParentMissing, "webdav_parent_missing"),
@@ -362,6 +389,29 @@ fn client_error_modes_map_to_stable_codes_and_leave_nothing_behind() {
     assert_eq!(dav.file_count(), 0, "{:?}", dav.file_names());
     dav.set_mode(DavMode::Normal);
     client.test().unwrap();
+}
+
+#[test]
+fn android_transport_restores_settings_and_rejects_redirects() {
+    let dav = TestDav::start();
+    let (_key, mut client) = client(&dav, 2);
+    client.use_android = true;
+    let mut files = crate::core::Files::default();
+    files.prefs.accent = Some(0xe91e63);
+    let bundle = crate::backup::Bundle::new(&files, false).0;
+    let bytes = serde_json::to_vec(&bundle).unwrap();
+    let name = backup_name(&bytes);
+    client.upload(&name, &bytes).unwrap();
+    let downloaded = client.download(&name).unwrap();
+    let restored = crate::backup::from_slice(&downloaded).unwrap();
+    assert_eq!(
+        restored.settings(Default::default()).0.accent,
+        Some(0xe91e63)
+    );
+    dav.set_mode(DavMode::Redirect);
+    let before = dav.requests().len();
+    assert_eq!(client.test().unwrap_err(), "webdav_status");
+    assert_eq!(dav.requests().len(), before + 1);
 }
 
 #[test]
@@ -401,4 +451,97 @@ fn native_webdav_password_stays_out_of_snapshots_and_plain_files() {
         snapshot["webdav"]["endpoint"],
         json!("http://127.0.0.1:1/dav/")
     );
+}
+
+#[test]
+fn webdav_password_reuse_requires_the_same_account_and_endpoint() {
+    let _serial = super::test_lock::guard();
+    let dir = tempfile::tempdir().unwrap();
+    native::init(dir.path());
+    let save = |endpoint: &str, username: &str, password: Option<&str>| {
+        native::handle(FeatureCommand::new(
+            "migration", "webdav_save", RequestEnvelope::new("fixture", None, 0),
+            json!({"endpoint":endpoint, "username":username, "password":password, "remote":"backup", "keep":2}),
+        )).ok
+    };
+    let url = "https://first.invalid/dav";
+    assert!(save(url, "fixture", Some("test-only")));
+    assert!(save(&format!("{url}/"), "fixture", None));
+    assert!(!save("https://other.invalid/dav", "fixture", None));
+    assert!(!save(url, "changed", None));
+    assert!(!save("https://first.invalid/dav2", "fixture", None));
+    let snap = native::snapshot();
+    assert_eq!(snap["webdav"]["username"], "fixture");
+    assert_eq!(snap["webdav"]["endpoint"], format!("{url}/"));
+    assert!(save(url, "changed", Some("new-fixture")));
+}
+
+fn await_dav() -> serde_json::Value {
+    for _ in 0..200 {
+        let status = native::snapshot();
+        if status["busy"] == false {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("loopback DAV operation did not complete");
+}
+
+#[test]
+fn mobile_remote_archive_requires_a_current_server_version_and_a_separate_commit() {
+    let _serial = super::test_lock::guard();
+    let dir = tempfile::tempdir().unwrap();
+    native::init(dir.path());
+    let dav = TestDav::start();
+    let save = native::handle(FeatureCommand::new(
+        "migration",
+        "webdav_save",
+        RequestEnvelope::new("mobile", None, 0),
+        json!({"endpoint":dav.base,"username":"fixture","password":"test-only","remote":"","keep":1}),
+    ));
+    assert!(save.ok);
+    let rev = native::snapshot()["revision"].as_u64().unwrap();
+    let mut files = crate::core::Files::default();
+    files.prefs.allow_lan = true;
+    files.prefs.accent = Some(0x11aadd);
+    files.bypass = vec!["example.invalid".to_owned()];
+    native::spawn_webdav_upload(files.clone(), false, Some(rev));
+    let listing = await_dav();
+    assert!(listing["error"].is_null(), "{}", listing["error"]);
+    let current = listing["revision"].as_u64().unwrap();
+    let name = listing["webdav_versions"][0]["name"].as_str().unwrap();
+    let before = dav.requests().len();
+    assert!(native::mobile_download(rev, name.to_owned()).is_err());
+    assert!(native::mobile_download(current, backup_name(b"not-listed")).is_err());
+    native::spawn_webdav_upload(files.clone(), true, Some(rev));
+    let after = await_dav();
+    assert!(after["error"].is_string());
+    assert_eq!(dav.requests().len(), before);
+    let read =
+        native::mobile_download(after["revision"].as_u64().unwrap(), name.to_owned()).unwrap();
+    let preview = read().unwrap();
+    assert_eq!(
+        preview.settings(Default::default()).0.accent,
+        Some(0x11aadd)
+    );
+    assert!(!preview.settings(Default::default()).0.allow_lan);
+    assert!(preview.bypass().is_none());
+    assert!(files.prefs.allow_lan);
+    assert_eq!(files.bypass.len(), 1);
+    assert_eq!(dav.file_count(), 1);
+}
+
+#[test]
+fn android_download_caps_untrusted_responses_before_deserializing() {
+    let dav = TestDav::start();
+    let (_key, mut client) = client(&dav, 2);
+    client.use_android = true;
+    let data = vec![b'a'; 8193];
+    let name = backup_name(&data);
+    client.upload(&name, &data).unwrap();
+    assert_eq!(
+        client.download_bounded(&name, 8192).unwrap_err(),
+        "bundle_too_large"
+    );
+    assert_eq!(client.download_bounded(&name, 8193).unwrap(), data);
 }

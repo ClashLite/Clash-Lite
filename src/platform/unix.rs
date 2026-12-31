@@ -92,7 +92,7 @@ impl Process {
     }
     pub(super) fn spawn_with_input(cmd: &mut Command, input: Stdio) -> Result<Self, &'static str> {
         let fail = crate::i18n::t().platform.unix_start;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             let parent = std::process::id();
             // SAFETY: only async-signal-safe, allocation-free syscalls in the child.
@@ -206,7 +206,7 @@ pub fn primary(
         std::fs::remove_file(&path)?
     }
     let socket = UnixDatagram::bind(path)?;
-    std::thread::spawn(move || {
+    super::spawn_compact("primary-wake", 128 * 1024, move || {
         let _lock = lock;
         while socket.recv(&mut [0]).is_ok() {
             wake()

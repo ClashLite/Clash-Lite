@@ -635,6 +635,9 @@ fn source_bound_preview_rejects_changed_source_and_cannot_target_another_profile
     assert_eq!(snapshot()["applied_stale"], true);
     assert_eq!(snapshot()["stale_applied"]["profile_id"], "p1");
     assert_eq!(snapshot()["stale_applied"]["tree_digest"], digest.as_str());
+    // A catalog observes entries in display order; the confirmed one may come last.
+    assert!(observe_source("p2", 1, &tree));
+    assert!(dir.path().join(APPLIED_FILE).is_file());
     assert!(publication(&publish_cmd("p1", &digest), "Enhance").is_none());
     observe_source("p1", 10, &tree);
     assert!(snapshot()["last_applied"].is_object());
@@ -697,6 +700,24 @@ fn successful_list_mutation_and_undo_invalidate_applied_and_remove_persisted_rec
     assert!(snapshot()["last_applied"].is_null());
     assert!(!dir.path().join(APPLIED_FILE).exists());
     assert!(publication(&publish_cmd("p1", &second), "Enhance").is_none());
+}
+
+#[test]
+fn compose_launcher_requires_the_compose_runtime_not_the_old_nsh_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = dir.path().join("libenhance.so");
+    let engine = dir.path().join("libclashlite_android_ffi.so");
+    fs::write(&launcher, []).unwrap();
+    assert!(compose_launcher(dir.path()).is_none());
+    fs::write(&engine, []).unwrap();
+    assert_eq!(compose_launcher(dir.path()), Some(launcher.clone()));
+    assert!(compose_launcher(Path::new(".")).is_none());
+    fs::remove_file(&engine).unwrap();
+    fs::write(dir.path().join("libnsh.so"), []).unwrap();
+    assert!(compose_launcher(dir.path()).is_none());
+    fs::remove_file(launcher).unwrap();
+    fs::write(&engine, []).unwrap();
+    assert!(compose_launcher(dir.path()).is_none());
 }
 
 #[test]
@@ -856,4 +877,124 @@ fn dry_run_script_requires_review_and_precheck_all_reports_per_profile() {
     assert_eq!(arr[0]["status"], "ok");
     assert_eq!(arr[1]["status"], "no_match");
     assert_eq!(arr[2]["status"], "failed");
+}
+
+#[test]
+fn global_and_local_merges_are_scoped_and_reversible() {
+    let (_guard, _dir) = setup();
+    let patch =
+        |value: Value| json!({"format": 1, "ops": [{"op": "merge", "path": [], "value": value}]});
+    let global = item_id(&save(
+        "merge",
+        "shared",
+        patch(json!({"value": "shared"})),
+        None,
+    ));
+    let local = item_id(&save(
+        "merge",
+        "personal",
+        patch(json!({"local": true})),
+        Some("p1"),
+    ));
+    trust_and_enable(&global, None);
+    trust_and_enable(&local, Some("p1"));
+    let preview = |profile: &str| {
+        let r = send(
+            "preview",
+            json!({"candidate": candidate(profile, 1)}),
+            Some(profile),
+            rev(),
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+        let out = wait_preview();
+        assert_eq!(out["status"], "ready", "{out}");
+        out["result"]["tree"].clone()
+    };
+    let a = preview("p1");
+    let b = preview("p2");
+    assert_eq!(a["value"], "shared");
+    assert_eq!(a["local"], true);
+    assert_eq!(b["value"], "shared");
+    assert!(b.get("local").is_none());
+    for (id, scope) in [(&local, Some("p1")), (&global, None)] {
+        let r = send(
+            "set_enabled",
+            json!({"id":id,"enabled":false}),
+            scope,
+            rev(),
+        );
+        assert!(r.ok, "{:?}", r.diagnostics);
+    }
+    for profile in ["p1", "p2"] {
+        let r = send(
+            "preview",
+            json!({"candidate":candidate(profile, 1)}),
+            Some(profile),
+            rev(),
+        );
+        assert!(chain_for(&lock_runtime().state, profile).is_empty());
+        assert!(r.ok, "{:?}", r.diagnostics);
+        let out = wait_preview();
+        assert_eq!(out["result"]["tree"], candidate(profile, 1)["tree"]);
+    }
+}
+
+#[test]
+fn compact_panel_keeps_profile_data_private_and_confirms_only_the_reviewed_job() {
+    let (_guard, _dir) = setup();
+    let definition =
+        json!({"format":1,"ops":[{"op":"merge","path":[],"value":{"value":"hidden-body"}}]});
+    let id = item_id(&save("merge", "mobile", definition.clone(), None));
+    let initial = rev();
+    assert_eq!(panel_definition(initial, &id), Some(definition));
+    trust_and_enable(&id, None);
+    assert!(panel_definition(initial, &id).is_none());
+    let profile = Some("native-2");
+    let mut candidate = candidate("native-2", 1);
+    candidate["tree"]["private"] = json!("fixture-only-no-output");
+    let response = send("preview", json!({"candidate":candidate}), profile, rev());
+    assert!(response.ok);
+    assert_eq!(wait_preview()["status"], "ready");
+    let summary = panel_summary();
+    assert!(!summary.to_string().contains("hidden-body"));
+    assert!(!summary.to_string().contains("fixture-only-no-output"));
+    assert_eq!(summary["items"][0]["id"], id);
+    assert_eq!(summary["items"][0]["trusted"], true);
+    assert_eq!(summary["preview"]["steps"], 1);
+    let job = summary["preview"]["job_id"].as_u64().unwrap();
+    let digest = summary["preview"]["tree_digest"].as_str().unwrap();
+    assert!(
+        !send(
+            "confirm",
+            json!({"job_id":job+1,"digest":digest}),
+            profile,
+            rev()
+        )
+        .ok
+    );
+    assert!(
+        !send(
+            "confirm",
+            json!({"job_id":job,"digest":"different"}),
+            profile,
+            rev()
+        )
+        .ok
+    );
+    assert!(panel_summary()["applied"].is_null());
+    assert!(
+        send(
+            "confirm",
+            json!({"job_id":job,"digest":digest}),
+            profile,
+            rev()
+        )
+        .ok
+    );
+    assert_eq!(panel_summary()["applied"]["tree_digest"], digest);
+    assert!(
+        !panel_summary()
+            .to_string()
+            .contains("fixture-only-no-output")
+    );
 }

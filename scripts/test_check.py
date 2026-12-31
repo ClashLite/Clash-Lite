@@ -92,6 +92,10 @@ class CheckScriptTests(unittest.TestCase):
         self.assertEqual(
             check.OFFLINE_SCRIPT_TESTS,
             (
+                "test_android.py",
+                "test_android_compact.py",
+                "test_android_metrics.py",
+                "test_android_routes.py",
                 "test_changelog.py",
                 "test_change_fragments.py",
                 "test_file_ownership.py",
@@ -1293,6 +1297,22 @@ class WorkflowGuardTests(unittest.TestCase):
         agents_text = root_agents.read_text(encoding="utf-8")
         self.assertIn("禁止恢复或新增 PR 自动检查", agents_text)
         self.assertIn("禁止 Agent 在 PR 事件上或代 PR 自动调用检查工作流", agents_text)
+
+    def test_android_push_only_builds_isolated_android_artifacts(self):
+        workflows = SCRIPTS_DIR.parent / ".github/workflows"
+        android = (workflows / "android.yml").read_text(encoding="utf-8")
+        self.assertEqual(_workflow_trigger_names(android), {"push", "workflow_dispatch", "workflow_call"})
+        self.assertRegex(android, r"(?m)^  push:\n    branches: \[android\]$")
+        self.assertIn("contents: read", android)
+        self.assertNotIn("contents: write", android)
+        # Push events have no workflow inputs. They still need to build the APK matrix.
+        package = android.split("\n  package-apk:", 1)[1].split("\n    steps:", 1)[0]
+        self.assertIn("if: github.event_name == 'push' || inputs.build_apk", package)
+        self.assertIn("inputs.abi || 'all'", android)
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        self.assertEqual(_workflow_trigger_names(release), {"workflow_dispatch"})
+        desktop = (workflows / "desktop.yml").read_text(encoding="utf-8")
+        self.assertRegex(desktop, r"(?m)^    branches: \[main, Dev\]$")
 
     def test_pr_checks_use_read_only_checkout_and_no_release_trigger(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"

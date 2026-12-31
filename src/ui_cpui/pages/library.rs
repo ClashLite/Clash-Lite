@@ -791,19 +791,24 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     });
 
     // Removed-card undo strip.
-    if let Some(name) = &status.library.removed {
+    if let Some((name, ticket)) = status
+        .library
+        .removed
+        .clone()
+        .zip(status.library.removal_ticket)
+    {
         c::card(ui, pal, |ui| {
             ui.row().gap(12.0).items_center().children(|ui| {
-                ui.text(f.removed_line(name)).text_size(tokens::TEXT_SMALL);
+                ui.text(f.removed_line(&name)).text_size(tokens::TEXT_SMALL);
                 ui.text(f.removed_hint.to_owned())
                     .text_size(tokens::TEXT_SMALL)
                     .text_color(pal.muted);
                 ui.spacer();
                 if c::action(ui, f.undo_remove, ready) {
-                    submit(Operation::UndoRemove);
+                    submit(Operation::UndoRemove(ticket));
                 }
                 if c::action(ui, strings.common.close, true) {
-                    clashlite::session::send(Message::DismissRemoval);
+                    clashlite::session::send(Message::DismissRemoval(ticket));
                 }
             });
         });

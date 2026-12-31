@@ -33,3 +33,21 @@ Desktop.ini
 *.pyc
 !.env.example
 /assets/fonts/MiSansVF.ttf
+
+# Android generated artifacts
+*.p12
+*.jks
+*.keystore
+*.dpapi
+keystore.properties
+keystore-password.txt
+/.nsh/
+/.cache-android/
+/android/build/
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/app/build/
+/android/libs/*.aar
+/android/libs/*.jar
+/assets/geo/

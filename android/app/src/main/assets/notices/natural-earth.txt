@@ -1,0 +1,10 @@
+Natural Earth · Land 1:110m
+
+地球星图的海岸线和陆地星点使用 Natural Earth 公有领域数据离线生成。
+图上的地区标记沿用 Clash Lite 的地区中心点，不代表设备位置。
+
+The globe uses coastlines and sampled land points from Natural Earth, in the public domain.
+Region markers use Clash Lite region centres. They do not show the device's location.
+
+https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/
+https://www.naturalearthdata.com/about/terms-of-use/

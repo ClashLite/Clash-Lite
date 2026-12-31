@@ -24,6 +24,7 @@ pub struct DelayCache {
     profiles: BTreeMap<u64, BTreeMap<String, Entry>>,
     saved: Instant,
     dirty: bool,
+    loaded: bool,
 }
 
 impl DelayCache {
@@ -33,12 +34,35 @@ impl DelayCache {
             profiles: BTreeMap::new(),
             saved: Instant::now(),
             dirty: false,
+            loaded: true,
+        }
+    }
+
+    pub fn lazy(dir: &Path) -> Self {
+        Self {
+            path: Some(dir.join("delay_cache.json")),
+            profiles: BTreeMap::new(),
+            saved: Instant::now(),
+            dirty: false,
+            loaded: false,
         }
     }
 
     pub fn load(dir: &Path, now: u64) -> Self {
-        let path = dir.join("delay_cache.json");
-        let mut profiles = std::fs::read(&path)
+        let mut cache = Self::lazy(dir);
+        cache.ensure_loaded(now);
+        cache
+    }
+
+    fn ensure_loaded(&mut self, now: u64) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        let Some(path) = self.path.as_deref() else {
+            return;
+        };
+        let mut profiles = std::fs::read(path)
             .ok()
             .and_then(|bytes| {
                 serde_json::from_slice::<BTreeMap<u64, BTreeMap<String, Entry>>>(&bytes).ok()
@@ -49,12 +73,18 @@ impl DelayCache {
             nodes.retain(|_, e| e.at >= cutoff);
             !nodes.is_empty()
         });
-        Self {
-            path: Some(path),
-            profiles,
-            saved: Instant::now(),
-            dirty: false,
+        self.profiles = profiles;
+    }
+
+    /// Takes any dirty bytes for an unlocked disk write and clears the
+    /// in-memory map so idle/tray mode does not retain latency tables.
+    fn take_unload(&mut self) -> Option<(PathBuf, Vec<u8>)> {
+        let pending = self.take_pending_write(true);
+        if self.path.is_some() {
+            self.profiles = BTreeMap::new();
+            self.loaded = false;
         }
+        pending
     }
 
     /// Writes live delays from `snap` into cache for `profile_id`, and hydrates
@@ -73,6 +103,7 @@ impl DelayCache {
         if profile_id == 0 {
             return None;
         }
+        self.ensure_loaded(now);
         let cutoff = now.saturating_sub(TTL_SECS);
         // Group names are few next to thousands of nodes: a sorted slice and
         // binary search beats rebuilding a hash set on every progress tick.
@@ -187,6 +218,26 @@ pub fn init(dir: &Path) {
     }
 }
 
+/// Configures the cache path without reading disk until the first `sync`.
+pub fn configure(dir: &Path) {
+    let lazy = DelayCache::lazy(dir);
+    if let Ok(mut guard) = global().lock() {
+        *guard = lazy;
+    }
+}
+
+/// Flushes dirty delay entries to disk and releases the in-memory table so
+/// hidden/tray mode reloads it lazily on the next sync.
+pub fn flush_and_unload() {
+    let pending = match global().lock() {
+        Ok(mut guard) => guard.take_unload(),
+        Err(_) => None,
+    };
+    if let Some((path, bytes)) = pending {
+        let _ = write_atomic(&path, &bytes);
+    }
+}
+
 pub fn sync(profile_id: u64, snap: &mut crate::proxy::Snapshot, now: u64, hydrate: bool) {
     // Serialize under the cache lock, then drop it before touching disk so
     // neither the cache nor any caller-held session lock waits on I/O.
@@ -194,6 +245,20 @@ pub fn sync(profile_id: u64, snap: &mut crate::proxy::Snapshot, now: u64, hydrat
         Ok(mut guard) => guard.sync(profile_id, snap, now, hydrate),
         Err(_) => None,
     };
+    persist(pending);
+}
+
+/// The last snapshot can arrive well inside the progress write throttle.
+/// Commit it before reporting completion, even if no more snapshots follow.
+pub(crate) fn finish_probe() {
+    let pending = global()
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.take_pending_write(true));
+    persist(pending);
+}
+
+fn persist(pending: Option<(PathBuf, Vec<u8>)>) {
     if let Some((path, bytes)) = pending
         && write_atomic(&path, &bytes).is_err()
         && let Ok(mut guard) = global().lock()
@@ -291,5 +356,30 @@ mod tests {
         let mut cache = reloaded;
         let _ = cache.sync(1, &mut snap3, t0 + 20, true);
         assert_eq!(snap3.nodes["HK 01"].delay, Some(42));
+    }
+
+    #[test]
+    fn unload_flushes_dirty_entries_and_reloads_lazily() {
+        let dir = tempfile::tempdir().unwrap();
+        let t0 = 1_700_000_000;
+        let mut cache = DelayCache::lazy(dir.path());
+        assert!(!cache.loaded);
+
+        let mut snap = make_snap(&[("JP 01", Some(28))]);
+        let _ = cache.sync(7, &mut snap, t0, true);
+        assert!(cache.loaded);
+        assert!(cache.profiles.contains_key(&7));
+
+        let (path, bytes) = cache
+            .take_unload()
+            .expect("dirty entries are flushed before unload");
+        write_atomic(&path, &bytes).unwrap();
+        assert!(!cache.loaded);
+        assert!(cache.profiles.is_empty());
+
+        let mut hydrated = make_snap(&[("JP 01", None)]);
+        let _ = cache.sync(7, &mut hydrated, t0 + 30, true);
+        assert!(cache.loaded);
+        assert_eq!(hydrated.nodes["JP 01"].delay, Some(28));
     }
 }

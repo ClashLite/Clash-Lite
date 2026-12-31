@@ -8,6 +8,8 @@ pub(super) struct Application {
     pub shortcut: String,
     pub label: String,
     pub running: bool,
+    #[cfg(any(target_os = "android", test))]
+    pub shared_uid: Option<bool>,
     pub search: String,
 }
 fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, running: bool) {
@@ -62,6 +64,8 @@ fn add(map: &mut BTreeMap<String, Application>, exe: String, title: &str, runnin
         search: format!("{key} {}", alias.to_lowercase()),
         exe,
         running,
+        #[cfg(any(target_os = "android", test))]
+        shared_uid: None,
     });
     item.running |= running;
     if !title.is_empty() {
@@ -102,6 +106,108 @@ fn linux_rows(ps: &str) -> Vec<(u32, u32, String)> {
         })
         .collect()
 }
+#[cfg(any(target_os = "android", test))]
+fn package_catalog(
+    packages: impl IntoIterator<Item = (String, String, Option<bool>)>,
+) -> Vec<Application> {
+    let mut items: Vec<_> = packages
+        .into_iter()
+        .filter(|(package, _, _)| validate_process(package).is_ok())
+        .map(|(exe, label, shared_uid)| Application {
+            shared_uid,
+            search: format!("{label} {exe}").to_lowercase(),
+            parents: vec![],
+            shortcut: String::new(),
+            label,
+            exe,
+            running: false,
+        })
+        .collect();
+    items.sort_by_cached_key(|app| app.search.clone());
+    items
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(super) use clashlite::connections::{flow_package, package_candidate};
+
+#[test]
+fn flow_rules_need_a_unique_installed_package() {
+    let unique = |id: &str| id == "org.demo.app";
+    assert_eq!(
+        flow_package("org.demo.app:worker", unique).as_deref(),
+        Some("org.demo.app")
+    );
+    for invalid in [
+        "",
+        "unknown",
+        ":worker",
+        "org.missing",
+        "org.demo.app/invalid",
+    ] {
+        assert!(flow_package(invalid, unique).is_none());
+    }
+    assert!(flow_package("org.demo.app", |_| false).is_none());
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn package_identity(
+    name: &str,
+) -> Option<clashlite::platform::android::PackageIdentity> {
+    if !package_candidate(name) {
+        return None;
+    }
+    clashlite::platform::android::package_identity(name)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn with_exact_package(
+    catalog: std::rc::Rc<Vec<Application>>,
+    name: &str,
+) -> std::rc::Rc<Vec<Application>> {
+    use clashlite::platform::android::PackageIdentity;
+    if !package_candidate(name) || catalog.iter().any(|a| a.exe == name) {
+        return catalog;
+    }
+    let Some((app, identity)) = clashlite::platform::android::lookup_installed_app(name) else {
+        return catalog;
+    };
+    let shared = match identity {
+        PackageIdentity::Unique => Some(false),
+        PackageIdentity::Shared => Some(true),
+        PackageIdentity::Unknown => None,
+    };
+    let mut result = catalog;
+    std::rc::Rc::make_mut(&mut result).extend(package_catalog([(app.package, app.label, shared)]));
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn exact_package_requires_complete_segments() {
+    assert!(package_candidate("app.clashlite.qa.alpha"));
+    for invalid in [
+        "",
+        "com",
+        "com.",
+        ".app",
+        "com..app",
+        "com.0",
+        "app/foo.bar",
+    ] {
+        assert!(!package_candidate(invalid));
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn discover() -> Vec<Application> {
+    package_catalog(
+        clashlite::platform::android::list_installed_apps()
+            .into_iter()
+            .map(|app| (app.package, app.label, Some(app.shared_uid))),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
 pub(super) fn discover() -> Vec<Application> {
     let mut map = BTreeMap::new();
     #[cfg(windows)]
@@ -258,6 +364,21 @@ pub(super) mod windows_apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn android_catalog_rebuilds_by_package_without_running_processes() {
+        let app = |id: &str| (id.to_owned(), "测试应用".to_owned(), Some(false));
+        let items = package_catalog([app("org.demo.b"), app("org.demo.a")]);
+        assert_eq!(
+            items.iter().filter(|a| a.search.contains("测试")).count(),
+            2
+        );
+        assert_eq!(items[0].exe, "org.demo.a");
+        assert!(items[1].search.contains("demo.b"));
+        assert!(items.iter().all(|a| !a.running));
+        let next = package_catalog([app("org.demo.c")]);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].exe, "org.demo.c");
+    }
     #[test]
     fn process_parents_exclude_same_name_and_keep_distinct_apps() {
         let mut m = BTreeMap::new();

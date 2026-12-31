@@ -201,6 +201,7 @@ fn edited_dns(
 ) -> Result<clashlite::dns::Settings, String> {
     let next = clashlite::dns::Settings {
         custom: base.custom,
+        explicit_mode: base.explicit_mode,
         nameserver: clashlite::dns::parse_servers(&app.drafts.dns_nameserver_text)
             .map_err(str::to_owned)?,
         fallback: clashlite::dns::parse_servers(&app.drafts.dns_fallback_text)

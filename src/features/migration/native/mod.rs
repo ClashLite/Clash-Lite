@@ -15,6 +15,10 @@ use super::source::{self, Loaded};
 use super::{WebDavConfig, WebDavVersion, crypto, locale::tr, webdav};
 
 mod convert;
+#[cfg(any(target_os = "android", test))]
+mod mobile;
+#[cfg(target_os = "android")]
+pub use mobile::scan_picked;
 mod transaction;
 mod webdav_ops;
 
@@ -30,6 +34,7 @@ pub(crate) use transaction::{
 };
 #[cfg(test)]
 pub(crate) use transaction::{prepare_native_apply, preview_native};
+pub use webdav_ops::mobile_download;
 pub(crate) use webdav_ops::{download_webdav_bundle, spawn_webdav_upload};
 
 use transaction::{native_include_flags, native_selection, preview_native_with_selection};
@@ -97,6 +102,15 @@ struct NativeStore {
 }
 
 static NATIVE: Mutex<Option<NativeStore>> = Mutex::new(None);
+
+#[cfg(any(target_os = "android", test))]
+fn load_picked(path: &Path, files: Option<&Path>) -> Result<Loaded, String> {
+    let label =
+        crate::platform::android::picked_document_name(path, files).ok_or("source_read_failed")?;
+    let result = source::load_with_name(path, Some(label));
+    let _ = std::fs::remove_file(path);
+    result
+}
 
 fn key_path(root: &Path) -> PathBuf {
     root.join(WEBDAV_KEY_FILE)
@@ -194,12 +208,18 @@ fn files_fingerprint(files: &Files) -> String {
 }
 
 fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    let bytes = std::fs::read(path).ok()?;
+    #[cfg(target_os = "android")]
+    return mobile::read_recovery(path, &bytes);
+    #[cfg(not(target_os = "android"))]
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn save_recovery<T: Serialize>(root: &Path, name: &str, value: &T) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|_| "recovery_write_failed".to_string())?;
     let path = root.join(name);
+    #[cfg(target_os = "android")]
+    let value = &mobile::sealed_recovery(&path, value)?;
     atomic_write_json(&path, value).map_err(|_| "recovery_write_failed".to_string())
 }
 
@@ -339,6 +359,7 @@ pub(crate) fn snapshot() -> Value {
         "native": true,
         "revision": s.revision,
         "busy": s.busy,
+        "applying": s.pending.is_some(),
         "source_path": s.source_path,
         "source": source_head,
         "profiles": profiles,
@@ -377,7 +398,17 @@ pub(crate) fn handle_with_files(command: FeatureCommand, current: &Files) -> Fea
         "preview_native" => {
             let (include_prefs, include_dns) = native_include_flags(&command.payload);
             let selection = native_selection(&command.payload);
-            match preview_native_with_selection(current, include_prefs, include_dns, selection) {
+            let expected = command
+                .payload
+                .get("mobile_revision")
+                .and_then(Value::as_u64);
+            match preview_native_with_selection(
+                current,
+                include_prefs,
+                include_dns,
+                selection,
+                expected,
+            ) {
                 Ok(snap) => ok(snap),
                 Err(code) => err(&code),
             }
@@ -407,6 +438,19 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
         FeatureReply::error(e, "migration", code, &diag_text(code))
     };
 
+    if command.action.starts_with("webdav_") {
+        let guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = guard.as_ref()
+            && (s.busy
+                || command
+                    .payload
+                    .get("mobile_revision")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|r| r != s.revision))
+        {
+            return err("busy");
+        }
+    }
     match command.action.as_str() {
         "status" => ok(snapshot()),
         "preview_native" => err("file_context_required"),
@@ -432,7 +476,11 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
                 crate::session::poke();
                 return err("source_missing");
             }
-            match source::load(Path::new(&path)) {
+            #[cfg(target_os = "android")]
+            let result = load_picked(Path::new(&path), crate::platform::android::data_dir());
+            #[cfg(not(target_os = "android"))]
+            let result = source::load(Path::new(&path));
+            match result {
                 Ok(loaded) => {
                     let mut guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(s) = guard.as_mut() {
@@ -465,6 +513,14 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
         "clear" => {
             let mut guard = NATIVE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(s) = guard.as_mut() {
+                if command
+                    .payload
+                    .get("mobile_revision")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|r| r != s.revision || s.busy || s.pending.is_some())
+                {
+                    return err("preview_stale");
+                }
                 s.source_path = None;
                 s.loaded = None;
                 s.plan = None;
@@ -534,7 +590,16 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
                         }
                     }
                 }
-                _ => match s.webdav.as_ref().and_then(|c| c.password.clone()) {
+                // Never send an existing password to a newly entered server or account.
+                _ => match s
+                    .webdav
+                    .as_ref()
+                    .filter(|c| {
+                        c.endpoint.trim_end_matches('/') == endpoint.trim_end_matches('/')
+                            && c.username == username
+                    })
+                    .and_then(|c| c.password.clone())
+                {
                     Some(saved) => Some(saved),
                     None => {
                         s.error = Some(diag_text("webdav_password_required"));

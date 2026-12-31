@@ -214,6 +214,10 @@ fn open_session(
     let mut cmd = Command::new(exe);
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env(
+            "TOKIO_WORKER_THREADS",
+            crate::core::core_worker_threads().to_string(),
+        )
         .current_dir(home)
         .arg(listener.local_addr().map_err(|_| ipc())?.port().to_string())
         .stdout(Stdio::null());
