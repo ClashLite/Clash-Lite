@@ -101,11 +101,11 @@ impl Process {
     }
 }
 
-/// Caps Concord's Tokio worker pool at 4 threads on high-core desktops so
-/// per-worker stacks and allocator magazines do not inflate idle footprint;
-/// 4 async workers still saturate >6 GiB/s loopback throughput.
+/// Caps Concord's Tokio worker pool at 2 threads on desktops so per-worker
+/// stacks, work-stealing queues, and allocator magazines do not inflate idle
+/// footprint; 2 async workers still saturate desktop proxy throughput.
 pub(crate) fn core_worker_threads() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 2))
 }
 
 fn command(exe: &Path, dir: &Path) -> Command {
