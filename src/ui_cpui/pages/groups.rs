@@ -732,11 +732,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     }
 
     if mode == ProxyMode::Global {
-        let global = global_group(
-            &snapshot,
-            &strings.groups.all_nodes,
-            &strings.groups.all_kind,
-        );
+        let global = global_group(&snapshot, strings.groups.all_nodes, strings.groups.all_kind);
         match global {
             Some(group) => group_board(ui, app, pal, &group, &snapshot, &s, running),
             None => {
@@ -756,11 +752,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
 
     // Rule mode: keycap row + board for the selected group. Groups borrow
     // the snapshot; only a synthetic all-nodes fallback is owned.
-    let sources = visible_groups(
-        &snapshot,
-        &strings.groups.all_nodes,
-        &strings.groups.all_kind,
-    );
+    let sources = visible_groups(&snapshot, strings.groups.all_nodes, strings.groups.all_kind);
     if sources.is_empty() {
         c::card(ui, pal, |ui| {
             ui.text(strings.groups.none.to_owned())
