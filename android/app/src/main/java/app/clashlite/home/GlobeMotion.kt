@@ -3,7 +3,6 @@ package app.clashlite.home
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,12 +11,32 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
+import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
 private const val IdleSpinMillis = 45_000
 private const val LookupSpinMillis = 10_000
+
+// 缓慢的自转和呼吸共用同一组系统帧。按时间算相位，掉帧不补画，
+// 高刷屏上不必为亚像素位移反复投影海岸线。定位过渡仍跟随系统刷新率。
+internal suspend fun repeatHomeMotion(periodMillis: Int, lookup: Boolean = false, draw: (Float) -> Unit) {
+    val scale = coroutineContext[MotionDurationScale]
+    val interval = 1_000_000_000L / if (lookup) 60 else 30
+    var previous = withFrameNanos { it }
+    var phase = 0.0
+    while (true) {
+        val now = withFrameNanos { it }
+        if (now / interval == previous / interval) continue
+        val speed = scale?.scaleFactor ?: 1f
+        if (speed == 0f) return
+        phase = (phase + (now - previous) / (periodMillis * 1_000_000.0 * speed)) % 1.0
+        previous = now
+        draw(phase.toFloat())
+    }
+}
 
 // 切节点跨越日期变更线时走短弧。查询结束则延续转向，避免突然反转。
 internal fun globeDestination(current: Offset, target: Offset, forward: Boolean): Offset {
@@ -61,8 +80,8 @@ internal class GlobeMotion(initial: Offset) {
             spinPeriod = if (lookup) LookupSpinMillis else IdleSpinMillis
             settled = null
             val start = current.x % 360f
-            animate(0f, 360f, animationSpec = infiniteRepeatable(tween(spinPeriod, easing = LinearEasing))) { turn, _ ->
-                camera.value = Offset(start + turn, current.y)
+            repeatHomeMotion(spinPeriod, lookup) { turn ->
+                camera.value = Offset(start + 360f * turn, current.y)
             }
             return
         }

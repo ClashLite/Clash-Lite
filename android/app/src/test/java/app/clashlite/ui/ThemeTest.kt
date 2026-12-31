@@ -10,6 +10,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeTest {
+    @Test fun repeatedNodeFlagsReusePixelsAndEvictTheLeastRecentlyUsed() {
+        val flags = RegionImages<Int>()
+        var decodes = 0
+        repeat(1200) { i ->
+            val id = i % 6
+            assertEquals(id, flags.get(id) { decodes++; id })
+        }
+        assertEquals(6, decodes)
+        for (id in 6..15) flags.get(id) { id }
+        assertEquals(0, flags.get(0) { error("lost a cached flag") })
+        flags.get(16) { 16 }
+        assertEquals(0, flags.get(0) { error("evicted the most recent flag") })
+        assertEquals(100, flags.get(1) { 100 })
+    }
+
     private val swatches = accentSwatches + listOf(
         0xff000000.toInt(), 0xffffffff.toInt(), 0xffff0000.toInt(), 0xfffcbed9.toInt(),
         0xff172131.toInt(), 0xff293950.toInt(), 0xffedf2f9.toInt(), 0xff777777.toInt()

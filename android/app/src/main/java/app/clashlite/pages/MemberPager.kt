@@ -2,6 +2,27 @@ package app.clashlite.pages
 
 import app.clashlite.android.*
 
+// 每次只复制页索引，不重新展开已经显示的节点。Binder 还会按字节截页，不能按固定 48 条寻址。
+private class MemberRows private constructor(private val pages: List<Chunk>) : AbstractList<Server>() {
+    private class Chunk(val first: Int, val rows: List<Server>)
+
+    override val size = pages.last().run { first + rows.size }
+
+    override fun get(index: Int): Server {
+        if (index !in indices) throw IndexOutOfBoundsException("index=$index size=$size")
+        val at = pages.binarySearch { it.first.compareTo(index) }
+        val page = pages[if (at >= 0) at else -at - 2]
+        return page.rows[index - page.first]
+    }
+
+    companion object {
+        fun append(previous: List<Server>, next: List<Server>): List<Server> {
+            val pages = (previous as? MemberRows)?.pages ?: listOf(Chunk(0, previous))
+            return MemberRows(pages + Chunk(previous.size, next))
+        }
+    }
+}
+
 /**
  * One reader per search/filter and service generation. Keep only the immutable
  * rows already shown in this composition. A Binder failure cannot truncate them.
@@ -31,7 +52,7 @@ internal class MemberPager {
             }
             if (page.rows.isEmpty() && start < page.count) return null
             if (start + page.rows.size > page.count) return null
-            result = if (previous == null) page else previous.copy(rows = previous.rows + page.rows)
+            result = if (previous == null) page else previous.copy(rows = MemberRows.append(previous.rows, page.rows))
             count++
         }
         cached = result

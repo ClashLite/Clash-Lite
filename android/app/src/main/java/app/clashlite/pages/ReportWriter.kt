@@ -7,11 +7,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import app.clashlite.R
 import app.clashlite.android.ServiceClient
+import app.clashlite.android.writeDocument
 import app.clashlite.android.text
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal data class ReportFilter(val query: LogQuery, val frame: Long, val source: Boolean = false) {
     val fileName get() = when {
@@ -50,7 +49,7 @@ internal fun rememberReportWriter(client: ServiceClient): (ReportFilter?) -> Uni
             else scope.launch {
                 busy = true
                 try {
-                    val ok = withContext(Dispatchers.IO) {
+                    val ok = writeDocument {
                         context.contentResolver.openOutputStream(uri, "wt")?.use { stream ->
                             stream.write(report.toByteArray(Charsets.UTF_8))
                             true

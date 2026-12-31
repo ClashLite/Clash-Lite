@@ -220,6 +220,8 @@
 - [x] 复核[三种架构的 API 28 构建](ANDROID.md#062-构建矩阵)及旧版更新的默认拦截
 - [x] [v0.6.2](https://github.com/ClashLite/Clash-Lite/releases/tag/v0.6.2) 提供 Android 9+ ARM64 正式签名 APK，后续更新转到主仓库
 - [x] [真机复测](ANDROID.md#验收记录)离线浏览节点、连接和切换出口时自动测速、在底部撤销删除
+- [x] [Android 真机性能记录](benchmarks/2026-12-31/README.md)覆盖 120 节点首页、1,200 节点完整分页、滚动及关窗后 VPN 持续转发
+- [ ] 按 [R06](ANDROID.md#发布前验收) 继续优化前台与后台内存，复测高刷新率滚动
 - [ ] 在正式签名版验证前台重入、后台通知、系统回收后的定时检查与关闭自动检查
 - [ ] 按 [Android 验收清单](ANDROID.md#发布前验收)复核 Android 9 真机与正式签名升级
 

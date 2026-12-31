@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -119,10 +120,12 @@ internal fun ColorScheme.panelBorder(highlighted: Boolean = false): BorderStroke
 
 // 同一层级使用同一组阴影。暗色卡片依靠表面色区分，避免出现黑边。
 @Composable
-internal fun Modifier.panelShadow(shape: Shape = panelShape, floating: Boolean = false): Modifier {
-    if (palette.isDark) return this
+internal fun Modifier.panelShadow(
+    shape: Shape = panelShape, floating: Boolean = false, clipContent: Boolean = false
+): Modifier {
+    if (palette.isDark) return if (clipContent) clip(shape) else this
     val tint = palette.onSurface
-    return shadow(if (floating) 12.dp else 5.dp, shape, clip = false,
+    return shadow(if (floating) 12.dp else 5.dp, shape, clip = clipContent,
         ambientColor = tint.copy(if (floating) .55f else .19f),
         spotColor = tint.copy(if (floating) .35f else .12f))
 }
@@ -168,6 +171,7 @@ internal fun LiteTheme(
         CompositionLocalProvider(
             LocalContentColor provides palette.onSurface,
             LocalComponentStyle provides components,
+            LocalRegionImages provides remember { RegionImages() },
             content = content
         )
     }
@@ -261,8 +265,14 @@ internal fun NavigationGlyph(page: Page, selected: Boolean) {
 }
 
 @Composable
-internal fun DrawGlyph(id: Int, label: String?, size: Dp, ink: Color) {
-    val painter = componentIcon(id) { painterResource(id) }
+internal fun glyphPainter(id: Int): Painter = componentIcon(id) { painterResource(id) }
+
+@Composable
+internal fun DrawGlyph(id: Int, label: String?, size: Dp, ink: Color) =
+    DrawGlyph(glyphPainter(id), label, size, ink)
+
+@Composable
+internal fun DrawGlyph(painter: Painter, label: String?, size: Dp, ink: Color = palette.iconInk) {
     Icon(painter, label, Modifier.size(size), ink)
 }
 

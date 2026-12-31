@@ -102,8 +102,7 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
     val exit = rememberExit(client, foreground)
     val motionActive = client.ready && foreground && !expanded && !traffic && LocalWindowInfo.current.isWindowFocused
     val pulse = if (state.connected && motionActive) {
-        rememberInfiniteTransition(label = "home").animateFloat(0f, 1f,
-            infiniteRepeatable(tween(3400, easing = LinearEasing)), label = "breath")
+        produceState(0f) { repeatHomeMotion(3400) { value = it } }
     } else null
     val available = client.ready && (state.connected || state.canRequestVpn)
     BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {

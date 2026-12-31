@@ -26,7 +26,6 @@ static RULES_CACHE: Mutex<RulesCache> = Mutex::new(RulesCache {
     entry: None,
 });
 
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn invalidate_rules_cache() {
     let old = {
         let mut cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,7 +86,10 @@ pub(super) fn handle(
             None
         }
         Message::ReadRules => {
-            groups(read_rules(files));
+            // A queued UI request can outlive the Android Binder client.
+            if !crate::session::mobile_suspended() {
+                groups(read_rules(files));
+            }
             None
         }
         other => Some(other),
@@ -121,7 +123,7 @@ fn read_rules(files: &Files) -> crate::proxy::Reply {
     );
     let mut cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     // Never repopulate the cache if the window closed during parsing.
-    if cache.generation == generation {
+    if cache.generation == generation && !crate::session::mobile_suspended() {
         let old = cache.entry.replace(entry);
         drop(cache);
         drop(old);
@@ -249,6 +251,45 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         crate::session::release_ui_caches();
         assert!(cached.upgrade().is_none());
+    }
+
+    #[test]
+    fn mobile_detach_releases_rules_and_ignores_queued_reads() {
+        if !crate::session::isolated_mobile_test(
+            "service::queries::tests::mobile_detach_releases_rules_and_ignores_queued_reads",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        crate::session::install(dir.path().to_owned(), false, true);
+        let files = Files {
+            yaml: dir.path().join("profile.yaml"),
+            ..Default::default()
+        };
+        let mut yaml = String::from("rules:\n");
+        for n in 0..1200 {
+            yaml.push_str(&format!("  - DOMAIN,qa-{n}.test,DIRECT\n"));
+        }
+        std::fs::write(&files.yaml, yaml).unwrap();
+        let rules = read_rules(&files).unwrap().rules.unwrap();
+        assert_eq!(rules.len(), 1200);
+        let cached = Arc::downgrade(&rules);
+        drop(rules);
+        assert!(cached.upgrade().is_some());
+
+        crate::session::set_mobile_visibility(false);
+        assert!(cached.upgrade().is_none());
+        let unexpected = |_| panic!("queued UI read ran while detached");
+        assert!(handle(Message::ReadRules, &files, dir.path(), &unexpected).is_none());
+        assert!(RULES_CACHE.lock().unwrap().entry.is_none());
+
+        crate::session::set_mobile_visibility(true);
+        std::fs::write(&files.yaml, "rules: ['MATCH,DIRECT']").unwrap();
+        let reply = |result: crate::proxy::Reply| {
+            assert_eq!(result.unwrap().rules.unwrap().len(), 1);
+        };
+        assert!(handle(Message::ReadRules, &files, dir.path(), &reply).is_none());
+        assert!(RULES_CACHE.lock().unwrap().entry.is_some());
     }
 
     #[test]

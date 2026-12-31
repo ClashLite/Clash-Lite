@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
@@ -221,6 +222,14 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
             }
             Column(Modifier.fillMaxSize().padding(bottom = bottom)) {
                 val lanes = if (columns) 2 else 1
+                // 同屏测速图标尺寸和颜色相同，复用一个矢量绘制缓存。卡片不订阅每秒更新的网速。
+                val actions = if (ready && active.group == currentGroup) {
+                    val flash = glyphPainter(R.drawable.ic_flash)
+                    val canPing = !state.testing && !state.busy
+                    remember(flash, state.id, state.testingNode, canPing) {
+                        NodeCardActions(flash, state.id, state.testingNode, canPing)
+                    }
+                } else null
                 val more = active.count > active.rows.size
                 val showBar = search || active.hasGroupChoice || (ready && active.fixed)
                 FloatingList(scroll, Modifier.weight(1f), floatingBar = if (!showBar) null else ({
@@ -254,7 +263,7 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                         state = scroll, verticalItemSpacing = 9.dp,
                         horizontalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(top = top, bottom = 8.dp)) {
                         items(active.rows, key = Server::name) { item ->
-                            NodeCard(client, item, columns, ready && active.group == currentGroup,
+                            NodeCard(client, item, columns, actions,
                                 { select(item) }, { selectedName = item.name })
                         }
                         if (more) item(key = 0, span = StaggeredGridItemSpan.FullLine, contentType = "more") {
@@ -337,41 +346,47 @@ internal fun NodeLabel(
     }
 }
 
+private val nodeCardShape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+
+private class NodeCardActions(
+    val flash: Painter, val profile: String, val testingNode: String, val canPing: Boolean
+)
+
 @Composable
 private fun NodeCard(
-    client: ServiceClient, node: Server, compact: Boolean, interactive: Boolean,
+    client: ServiceClient, node: Server, compact: Boolean, actions: NodeCardActions?,
     select: () -> Unit, menu: () -> Unit
 ) {
-    val state = client.state
     val context = LocalContext.current
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+    val shape = nodeCardShape
     val bg = if (node.selected) palette.primaryContainer else palette.surface
     val speed: @Composable RowScope.() -> Unit = {
-        if (!interactive) {
+        if (actions == null) {
             Box(Modifier.heightIn(min = 38.dp), contentAlignment = Alignment.Center) {
                 node.visibleDelay(live = false)?.let { DelayLabel(it) }
             }
         } else Row(Modifier.widthIn(min = 40.dp).clip(controlShape).clickable(
-            enabled = !state.testing && !state.busy, role = Role.Button,
+            enabled = actions.canPing, role = Role.Button,
             onClickLabel = tr(R.string.ping)
         ) {
             val notice = client.state.nodeActionBlock(client.ready)
             if (notice != null) client.say(context.getString(notice))
-            else client.send("delay_node", "id" to state.id, "node" to node.name)
+            else client.send("delay_node", "id" to actions.profile, "node" to node.name)
         }
             .heightIn(min = 38.dp).padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             when {
-                state.testingNode == node.name -> CircularProgressIndicator(
+                actions.testingNode == node.name -> CircularProgressIndicator(
                     Modifier.padding(horizontal = 5.dp).size(16.dp), strokeWidth = 2.dp)
-                node.ms < 0 -> Glyph(R.drawable.ic_flash, tr(R.string.ping), 17.dp)
+                node.ms < 0 -> DrawGlyph(actions.flash, tr(R.string.ping), 17.dp)
                 else -> DelayLabel(node.ms)
             }
         }
     }
-    Column(Modifier.fillMaxWidth().then(if (node.selected) Modifier else Modifier.panelShadow(shape))
-        .clip(shape).background(bg)
-        .then(if (interactive) Modifier.semantics { selected = node.selected }.optionHover()
+    // 让投影和圆角共用同一图层，长列表滚动时少建一层 RenderNode。
+    val card = if (node.selected) Modifier.clip(shape) else Modifier.panelShadow(shape, clipContent = true)
+    Column(Modifier.fillMaxWidth().then(card).background(bg)
+        .then(if (actions != null) Modifier.semantics { selected = node.selected }.optionHover(clipContent = false)
             .combinedClickable(role = Role.Button, onClick = select,
                 onLongClickLabel = tr(R.string.node_actions), onLongClick = menu)
         else Modifier.semantics { disabled() })

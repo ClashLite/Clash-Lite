@@ -324,7 +324,7 @@ pub fn poke() {
     bump(&CH_FEATURES);
     // Mutation helpers are also exercised by isolated feature tests before a runtime is
     // bound; waking is best-effort and must not turn a successful save into a panic.
-    if !MOBILE_SUSPENDED.load(Ordering::Acquire)
+    if !mobile_suspended()
         && let Some(sender) = WAKE.get()
     {
         let _ = sender.try_send(());
@@ -467,7 +467,6 @@ impl State {
 pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
     // Drop the query cache outside the session lock, just like detached windows.
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     crate::service::invalidate_rules_cache();
     crate::delay_cache::flush_and_unload();
     crate::platform::trim_memory();
@@ -822,6 +821,10 @@ pub static VISIBLE: AtomicBool = AtomicBool::new(false);
 // tray still needs its own wakeups and follows the existing desktop path.
 static MOBILE_SUSPENDED: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn mobile_suspended() -> bool {
+    cfg!(any(target_os = "android", test)) && MOBILE_SUSPENDED.load(Ordering::Acquire)
+}
+
 #[cfg(any(target_os = "android", test))]
 pub fn set_mobile_visibility(visible: bool) {
     VISIBLE.store(visible, Ordering::Relaxed);
@@ -1001,7 +1004,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             nodes,
             ..
         }) => {
-            if MOBILE_SUSPENDED.load(Ordering::Acquire) {
+            if mobile_suspended() {
                 return;
             }
             let rules = Arc::new(RuleList::from_shared(items));
@@ -1018,7 +1021,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             targets.sort_by_key(|(_, group)| !group);
 
             let mut state = state().lock().unwrap();
-            if MOBILE_SUSPENDED.load(Ordering::Acquire) {
+            if mobile_suspended() {
                 return;
             }
             let error_changed = state.error.take().is_some();
@@ -1050,9 +1053,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
                 }
             }
             let mut state = state().lock().unwrap();
-            if MOBILE_SUSPENDED.load(Ordering::Acquire)
-                && reply.as_ref().is_ok_and(|s| s.is_provider_reply())
-            {
+            if mobile_suspended() && reply.as_ref().is_ok_and(|s| s.is_provider_reply()) {
                 state.provider_progress = ProviderProgress::default();
                 return;
             }
@@ -1068,7 +1069,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
 /// trigger a cold list lookup, never an update of a remote source.
 pub fn provider_view() -> ProviderView {
     let mut s = state().lock().unwrap();
-    let request = !MOBILE_SUSPENDED.load(Ordering::Acquire)
+    let request = !mobile_suspended()
         && s.providers.is_none()
         && !s.providers_requested
         && s.provider_progress.busy.is_none()
@@ -1203,7 +1204,7 @@ fn merge_flows(old: &[Arc<Flow>], new: Vec<Flow>, secs: f64) -> Vec<Arc<Flow>> {
 }
 pub fn note_flows(reply: crate::connections::Response) {
     let mut s = state().lock().unwrap();
-    if MOBILE_SUSPENDED.load(Ordering::Acquire)
+    if mobile_suspended()
         || (cfg!(target_os = "android") && s.page != crate::preferences::Page::Links)
         || s.status.phase != Phase::Running
         || PAUSED.load(Ordering::Relaxed)
@@ -1652,26 +1653,31 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
     )));
 }
 
+// Mobile visibility, the wake receiver and the query cache are process-wide.
+// Run these tests outside the desktop tests that share the same session.
+#[cfg(test)]
+pub(crate) fn isolated_mobile_test(name: &str) -> bool {
+    const CHILD: &str = "CLASHLITE_UI_SLEEP_FIXTURE";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    false
+}
+
 #[test]
 fn mobile_background_discards_late_page_replies_until_resume() {
-    // Session signals and the wake receiver are process-wide.
-    const CHILD: &str = "CLASHLITE_UI_SLEEP_FIXTURE";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "session::mobile_background_discards_late_page_replies_until_resume",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    if !isolated_mobile_test("session::mobile_background_discards_late_page_replies_until_resume") {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -2116,7 +2122,7 @@ pub fn pause_mobile_connections(profile: u64, generation: u64, paused: bool) -> 
     let mut s = state().lock().expect("session");
     if generation == 0
         || s.page != crate::preferences::Page::Links
-        || MOBILE_SUSPENDED.load(Ordering::Acquire)
+        || mobile_suspended()
         || s.status.phase != Phase::Running
         || s.status.core_generation != generation
         || !s

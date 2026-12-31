@@ -80,6 +80,25 @@ class MobileBuildTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             android_compact.stage(self.source, self.output)
 
+    def test_size_overrides_are_arm64_only_and_keep_runtime_contract(self):
+        for abi, (target, _) in android_compact.android.ABI_TARGETS.items():
+            cmd = android_compact.mobile_build_command(abi)
+            self.assertEqual(cmd[cmd.index("--target") + 1], target)
+            self.assertIn("--locked", cmd)
+            self.assertIn("--release", cmd)
+            self.assertIn("link-arg=-Wl,-soname,libconcord_mobile.so", cmd)
+            self.assertNotIn("--no-default-features", cmd)
+            options = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--config"]
+            if abi == "arm64-v8a":
+                self.assertIn('profile.release.package.concord-proxy.opt-level="z"', options)
+                self.assertIn("link-arg=-Wl,--icf=safe", cmd[cmd.index("--"):])
+                for option in options:
+                    self.assertRegex(option, r'^profile\.release\.package\.[a-z-]+\.opt-level="z"$')
+                    self.assertNotRegex(option, r'\.(tokio|quinn|concord-(?:tun|tls|net|rules|config))\.')
+            else:
+                self.assertEqual(options, [])
+                self.assertNotIn("link-arg=-Wl,--icf=safe", cmd)
+
     def test_unexpected_source_layout_rejected(self):
         for changed in ("", "pattern pattern"):
             with self.assertRaises(ValueError):

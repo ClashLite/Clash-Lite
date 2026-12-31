@@ -1,5 +1,6 @@
 package app.clashlite
 
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -19,6 +20,7 @@ import androidx.core.content.edit
 import app.clashlite.android.ServiceClient
 import app.clashlite.android.StartedEffect
 import app.clashlite.android.UpdateEntry
+import app.clashlite.android.uiExit
 import app.clashlite.android.NodePickerActivity
 import app.clashlite.android.TileEntryActivity
 import app.clashlite.android.IncomingShare
@@ -27,6 +29,8 @@ import app.clashlite.ui.*
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private var windowId = uiExit.open()
+    private var vpnActive = false
     private val updateEntry by viewModels<UpdateEntry>()
     private var showNodes by mutableStateOf(false)
     private var tileStart by mutableLongStateOf(0L)
@@ -52,7 +56,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        windowId = uiExit.open()
         receive(intent)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (Application.getProcessName() == packageName) {
+            uiExit.close(windowId, isFinishing, isChangingConfigurations, vpnActive)
+        }
     }
 
     override fun onStop() {
@@ -84,11 +96,15 @@ class MainActivity : ComponentActivity() {
                 client.bind()
                 client::close
             }
+            // 先注册根回退，搜索、抽屉和二级页面自己的返回逻辑优先。
+            val connected by remember { derivedStateOf { client.state.connected } }
+            BackHandler(enabled = connected) { finishAndRemoveTask() }
             var theme by remember { mutableIntStateOf(prefs.getInt("theme", 0)) }
             var accent by remember { mutableIntStateOf(prefs.getInt("accent",0)) }
             val language = remember { prefs.getInt("language", 0) }
             val dark = if (theme == 0) isSystemInDarkTheme() else theme == 2
             SideEffect {
+                vpnActive = connected
                 val bars = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
                 enableEdgeToEdge(bars, bars)
             }

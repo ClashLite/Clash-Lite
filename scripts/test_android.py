@@ -460,6 +460,12 @@ class AndroidHelperTests(unittest.TestCase):
             entry = components[".android." + name]
             self.assertIsNone(entry.find("intent-filter"))
             self.assertEqual(entry.get(ns + "excludeFromRecents"), "true")
+        self.assertIsNone(components[".MainActivity"].get(ns + "process"))
+        upgrade = ET.parse(android.ROOT / "android/app/src/upgrade/AndroidManifest.xml")
+        provider = upgrade.find("application/provider")
+        self.assertEqual(provider.get(ns + "name"), "app.clashlite.android.UpdateProvider")
+        self.assertEqual(provider.get(ns + "process"), ":vpn")
+        self.assertEqual(provider.get(ns + "exported"), "false")
         updates = components[".android.UpdateJobService"]
         self.assertEqual(updates.get(ns + "permission"), "android.permission.BIND_JOB_SERVICE")
         self.assertEqual(updates.get(ns + "enabled"), "${clashLiteUpdates}")
@@ -492,6 +498,14 @@ class AndroidHelperTests(unittest.TestCase):
             geo.assert_called_once()
             android.main(["prepare", "--allow-missing-concord"])
             download.assert_not_called()
+
+    def test_compose_ffi_optimizations_do_not_opt_dev_into_the_release_identity(self):
+        self.assertEqual(android_compose.engine_profile(None, minified=False), "preview")
+        self.assertEqual(android_compose.engine_profile(None, minified=True), "release")
+        for minified in (False, True):
+            code = android.LAST_RELEASE_CODE + 1
+            self.assertEqual(android_compose.engine_profile(code, minified=minified), "release")
+        self.assertEqual(android_compose.engine_environment({}, None)["CLASHLITE_OFFICIAL_RELEASE"], "0")
 
     def test_compose_only_an_explicit_upgrade_enables_release_checks(self):
         inherited = {"CLASHLITE_OFFICIAL_RELEASE": "1"}

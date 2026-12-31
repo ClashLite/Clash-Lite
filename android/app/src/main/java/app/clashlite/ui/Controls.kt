@@ -14,14 +14,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
@@ -51,11 +57,11 @@ internal fun ColorScheme.controlColors(tone: Tone, enabled: Boolean): Pair<Color
 }
 
 @Composable
-internal fun Modifier.optionHover(): Modifier {
+internal fun Modifier.optionHover(clipContent: Boolean = true): Modifier {
     val source = remember { MutableInteractionSource() }
     val hover by source.collectIsHoveredAsState()
     val tint by animateColorAsState(palette.primary.copy(if (hover) .10f else 0f), tween(110), label = "hover")
-    return clip(controlShape).hoverable(source).background(tint)
+    return (if (clipContent) clip(controlShape) else this).hoverable(source).background(tint)
 }
 
 @Composable
@@ -647,6 +653,19 @@ internal fun flaggedNodeLabel(name: String, code: String): String {
     return name.substring(4).trimStart().ifBlank { name }
 }
 
+// 每张旗帜是 96 × 72 的 nodpi 位图。按资源 ID 复用像素，同一窗口最多约 432 KiB。
+internal class RegionImages<T : Any> {
+    private val images = object : LinkedHashMap<Int, T>(16, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, T>) = size > 16
+    }
+
+    fun get(resource: Int, decode: () -> T): T = images.getOrPut(resource, decode)
+}
+
+internal val LocalRegionImages = staticCompositionLocalOf<RegionImages<ImageBitmap>> {
+    error("Missing LiteTheme")
+}
+
 @Composable
 internal fun RegionBadge(code: String, width: Dp = 24.dp, describe: Boolean = true) {
     val flag = flagResource(code)
@@ -659,8 +678,24 @@ internal fun RegionBadge(code: String, width: Dp = 24.dp, describe: Boolean = tr
         java.util.Locale.Builder().setRegion(code).build().getDisplayCountry(locale)
     } else null
     val shape = RoundedCornerShape(width / 6)
-    Image(painterResource(flag), name, Modifier.size(width, width * .75f).clip(shape)
-        .border(Dp.Hairline, palette.onSurface.copy(alpha = .12f), shape))
+    val cache = LocalRegionImages.current
+    val resources = androidx.compose.ui.platform.LocalContext.current.resources
+    val painter = remember(cache, flag) {
+        BitmapPainter(cache.get(flag) { ImageBitmap.imageResource(resources, flag) })
+    }
+    val label = if (name == null) Modifier else Modifier.semantics {
+        contentDescription = name
+        role = Role.Image
+    }
+    // 在卡片的画布上直接裁剪图片，省去每面国旗的圆角层和 Image 自带的矩形裁剪层。
+    Spacer(Modifier.size(width, width * .75f).then(label)
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val path = Path().apply { addOutline(outline) }
+            onDrawWithContent { clipPath(path) { this@onDrawWithContent.drawContent() } }
+        }
+        .border(Dp.Hairline, palette.onSurface.copy(alpha = .12f), shape)
+        .paint(painter, sizeToIntrinsics = false, contentScale = ContentScale.Fit))
 }
 
 sealed interface ChoiceMark {

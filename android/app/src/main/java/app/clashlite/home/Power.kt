@@ -2,9 +2,9 @@ package app.clashlite.home
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.*
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -31,29 +31,37 @@ internal fun Power(on: Boolean, diameter: Dp, enabled: Boolean, phase: State<Flo
     val mid by animateColorAsState(if (on) colors.primary else colors.idlePower, label = "powerCenter")
     val end by animateColorAsState(if (on) colors.gradientEnd else colors.idlePower, label = "powerEnd")
     val ink by animateColorAsState(if (on) colors.iconOn(colors.primary) else colors.iconInk, label = "powerInk")
-    Canvas(Modifier.size(diameter)
+    Spacer(Modifier.size(diameter)
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .clip(CircleShape).clickable(source, null, enabled, role = Role.Button, onClick = toggle)
-        .semantics { contentDescription = label }) {
-        val radius = size.minDimension * if (large) (59f / 170f) else .5f
-        if (large && on) {
-            val t = phase?.value ?: 0f
-            for (ring in 0..1) {
-                val fraction = breathingLight(t - .162f * ring)
-                val opacity = (.72f - .38f * fraction) * if (ring == 0) .13f else .10f
-                val r = size.minDimension * (if (ring == 0) .5f else 70f / 170f)
-                drawCircle(mid.copy(opacity), r * (.95f + .11f * fraction))
+        .semantics { contentDescription = label }
+        .drawWithCache {
+            val radius = size.minDimension * if (large) (59f / 170f) else .5f
+            val offset = Offset(radius * .7f, radius)
+            val center = size.center
+            val accent = mid
+            val fill = Brush.linearGradient(0f to top, .52f to accent, 1f to end,
+                start = center - offset, end = center + offset)
+            val unit = radius * if (large) 40f / 59f / 24f else 25f / 31f / 24f
+            val r = 9f * unit
+            val line = (if (large) 1.9f else 2f) * unit
+            val stroke = Stroke(line, cap = StrokeCap.Round)
+            // 呼吸只改变两个光圈，尺寸、渐变与描边不用逐帧重建。
+            onDrawBehind {
+                if (large && on) {
+                    val t = phase?.value ?: 0f
+                    for (ring in 0..1) {
+                        val fraction = breathingLight(t - .162f * ring)
+                        val opacity = (.72f - .38f * fraction) * if (ring == 0) .13f else .10f
+                        val outer = size.minDimension * (if (ring == 0) .5f else 70f / 170f)
+                        drawCircle(accent.copy(opacity), outer * (.95f + .11f * fraction))
+                    }
+                }
+                drawCircle(fill, radius)
+                drawArc(ink, -45f, 270f, false, center - Offset(r, r), Size(r * 2, r * 2), style = stroke)
+                drawLine(ink, center - Offset(0f, 10f * unit), center, line, StrokeCap.Round)
             }
-        }
-        val offset = Offset(radius * .7f, radius)
-        drawCircle(Brush.linearGradient(0f to top, .52f to mid, 1f to end,
-            start = center - offset, end = center + offset), radius)
-        val unit = radius * if (large) 40f / 59f / 24f else 25f / 31f / 24f
-        val r = 9f * unit
-        val line = (if (large) 1.9f else 2f) * unit
-        drawArc(ink, -45f, 270f, false, center - Offset(r, r), Size(r * 2, r * 2), style = Stroke(line, cap = StrokeCap.Round))
-        drawLine(ink, center - Offset(0f, 10f * unit), center, line, StrokeCap.Round)
-    }
+        })
 }
 
 @Composable

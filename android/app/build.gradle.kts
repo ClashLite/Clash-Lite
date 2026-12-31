@@ -178,6 +178,7 @@ val prepareEngine by tasks.registering(Exec::class) {
         "scripts/android_compose.py", "--abi", runtimeAbi, "--min-api", runtimeApi.toString(),
         "--output", layout.buildDirectory.dir("generated/engine").get().asFile)
     if (upgradeCode != null) args("--upgrade-code", upgradeCode.toString())
+    if (measureDev) args("--minified")
     if (sharedCore != null) args("--shared-core", sharedCore)
     if (sharedDigest != null) args("--shared-digest", sharedDigest)
     if (concordCli != null) args("--concord", concordCli)
