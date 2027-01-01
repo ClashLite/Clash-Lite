@@ -197,8 +197,9 @@ jobs:
       - uses: ./.github/actions/android-toolchain
       - uses: actions/download-artifact@v7
         with:
-          pattern: unsigned-android-*
-          path: candidates
+          # A single download extracts directly into path. Keep the ABI directory for signing_inputs.
+          name: unsigned-android-arm64-v8a
+          path: candidates/unsigned-android-arm64-v8a
       - name: Check build records and sign with the Android 0.1.2 identity
         env:
           VERSION: ${{ needs.validate.outputs.version }}
