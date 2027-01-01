@@ -1105,12 +1105,13 @@ fn android_background_query_only_reads_metadata_even_with_a_partial_download() {
     let dir = tempfile::tempdir().unwrap();
     let (mut worker, events, server) = mock_with(|repo| {
         let rows = serde_json::json!([{
-            "platform":"android", "version":"9.1.0", "abis":["arm64-v8a"], "size":4096,
+            "platform":"android", "version":"9.1.0", "version_code":9, "abis":["arm64-v8a"], "size":4096,
             "version_channel":["stable","beta"], "sha256":"ab".repeat(32),
             "url":format!("{repo}/releases/download/v9.1.0/ClashLite-9.1.0-android-arm64-v8a.apk")
         }]);
         vec![full(serde_json::to_vec(&rows).unwrap()); 2]
     });
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android = android_build("arm64-v8a");
     worker.manifest = format!("{}/update.json", worker.repository);
     let State::Available(package) = worker.query(dir.path(), "unused").unwrap() else {
@@ -1151,6 +1152,7 @@ fn android_current_manifest_survives_a_desktop_only_github_page() {
             full(serde_json::to_vec(&releases).unwrap()),
         ]
     });
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android = android_build("arm64-v8a");
     worker.manifest = format!("{}/update.json", worker.repository);
     let api = format!("{}/releases?per_page=8", worker.repository);
@@ -1166,6 +1168,7 @@ fn android_checksums_follow_the_matching_apk_when_latest_is_desktop_only() {
         {"tag_name":"v9.2.0","draft":false,"prerelease":false,
          "assets":[{"name":"ClashLite-9.2.0-windows-x64-setup.exe","size":4096}]},
         {"tag_name":"v9.1.0","draft":false,"prerelease":false,
+         "body":"<!-- clashlite-android-version-code: 9 -->",
          "assets":[{"name":name,"size":4096}]}
     ]);
     let sums = format!("{}  {name}\n", "de".repeat(32));
@@ -1174,6 +1177,7 @@ fn android_checksums_follow_the_matching_apk_when_latest_is_desktop_only() {
         full(sums.into_bytes()),
     ]);
     assert_eq!(worker.github_api(), API);
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android = android_build("arm64-v8a");
     assert_eq!(
         worker.github_api(),
@@ -1203,6 +1207,7 @@ fn android_pages_past_desktop_only_releases_and_stops_at_an_installed_apk() {
         let mut rows = vec![desktop.clone(); 7];
         rows.push(serde_json::json!({
             "tag_name":format!("v{v}"), "draft":false, "prerelease":false,
+            "body":"<!-- clashlite-android-version-code: 9 -->",
             "assets":[{"name":android_filename(v,"arm64-v8a"),"size":4096,
                        "digest":format!("sha256:{}", "ef".repeat(32))}]
         }));
@@ -1213,6 +1218,7 @@ fn android_pages_past_desktop_only_releases_and_stops_at_an_installed_apk() {
         full(apk_page("9.2.1")),
         full(apk_page(version)),
     ]);
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android = android_build("arm64-v8a");
     let api = format!("{}/releases?per_page=8", worker.repository);
     assert!(
@@ -1224,6 +1230,7 @@ fn android_pages_past_desktop_only_releases_and_stops_at_an_installed_apk() {
     assert!(calls[2].starts_with("get /releases?per_page=8 "));
 
     let (mut worker, _, server) = mock(vec![full(desktop_page); 4]);
+    worker.beta = is_preview_version(&Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
     worker.android = android_build("arm64-v8a");
     let api = format!("{}/releases?per_page=8", worker.repository);
     assert!(matches!(worker.check(dir.path(), &api), Ok(State::Empty)));

@@ -737,6 +737,10 @@
       "accent_invalid": "请输入 6 位十六进制色值（如 #00BCDF）",
       "accent_reset": "默认",
       "accent_keywords": "color 颜色 配色",
+      "ui_engine": "界面渲染引擎",
+      "ui_engine_hint": "CPUI 为纯 CPU 渲染、无动画、内存更低；切换只重启界面，代理与系统代理/TUN 不中断。",
+      "ui_engine_switch_now": "立即切换",
+      "ui_engine_keywords": "渲染 引擎 cpui nsh 界面",
       "shortcuts": "全局快捷键",
       "shortcuts_hint": "默认关闭。开启后可为每项操作自定义系统级快捷键。",
       "shortcuts_hint_linux": "默认关闭。开启后可为每项操作自定义系统级快捷键。Linux 桌面可能会弹窗确认或让你改键。"

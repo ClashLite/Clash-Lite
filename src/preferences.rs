@@ -121,6 +121,32 @@ pub enum Page {
     Settings,
 }
 
+/// Renderer frontend. `#[serde(default)]` on the field keeps older
+/// `files.json` files (without the key) loading as NSH.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiBackend {
+    #[default]
+    Nsh,
+    Cpui,
+}
+
+impl UiBackend {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "nsh" => Some(Self::Nsh),
+            "cpui" => Some(Self::Cpui),
+            _ => None,
+        }
+    }
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Nsh => "nsh",
+            Self::Cpui => "cpui",
+        }
+    }
+}
+
 pub const ACCENT_PRESETS: [u32; 8] = [
     0x2f63d0, // Default Royal Blue
     0x00bcdf, // Cyan Blue
@@ -376,6 +402,10 @@ pub struct Preferences {
     pub settings_cards: bool,
     /// Bitmask of expanded groups in the Settings page fold view.
     pub settings_open: u16,
+    /// Renderer frontend chosen in Settings; changes take effect on the
+    /// next frontend relaunch and never restart the core or networking.
+    #[serde(default)]
+    pub ui_backend: UiBackend,
     /// Proxy page renders nodes as full-width list rows instead of multi-column cards.
     pub node_list_view: bool,
     /// Shell syntax used when copying proxy environment variables from the tray.
@@ -469,6 +499,7 @@ impl Default for Preferences {
             sniffer: false,
             settings_cards: false,
             settings_open: DEFAULT_SETTINGS_OPEN,
+            ui_backend: UiBackend::Nsh,
             node_list_view: false,
             env_type: EnvType::default(),
         }
@@ -510,6 +541,7 @@ pub enum Change {
     Sniffer(bool),
     SettingsCards(bool),
     SettingsOpen(u16),
+    UiBackend(UiBackend),
     NodeListView(bool),
     EnvType(EnvType),
     /// Every choice on the settings page back to its default.
@@ -550,6 +582,7 @@ impl Preferences {
             Change::SettingsCards(v) => self.settings_cards = v,
             // Backups may carry extra bits; only known sections are expanded.
             Change::SettingsOpen(v) => self.settings_open = v & ((1 << SETTINGS_SECTIONS) - 1),
+            Change::UiBackend(v) => self.ui_backend = v,
             Change::NodeListView(v) => self.node_list_view = v,
             Change::EnvType(v) => self.env_type = v,
             Change::Reset => *self = self.reset(),

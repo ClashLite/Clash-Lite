@@ -262,7 +262,45 @@ pub(super) fn appearance_section(
     narrow: bool,
 ) -> AnyElement {
     let st = &t().settings;
-    let body = view()
+    let engine = s.prefs.ui_backend;
+    let engine_selector = view()
+        .flex_row()
+        .gap(px(4.))
+        .child(
+            segment_button(
+                crate::ui_shared::ids::UI_ENGINE_NSH_LABEL,
+                engine == clashlite::preferences::UiBackend::Nsh,
+                true,
+                || {
+                    if session::status().prefs.ui_backend != clashlite::preferences::UiBackend::Nsh
+                    {
+                        session::send(Message::Set(Change::UiBackend(
+                            clashlite::preferences::UiBackend::Nsh,
+                        )));
+                    }
+                },
+            )
+            .test_id(crate::ui_shared::ids::UI_ENGINE_NSH)
+            .accessibility_label(crate::ui_shared::ids::UI_ENGINE_NSH_LABEL),
+        )
+        .child(
+            segment_button(
+                crate::ui_shared::ids::UI_ENGINE_CPUI_LABEL,
+                engine == clashlite::preferences::UiBackend::Cpui,
+                true,
+                || {
+                    if session::status().prefs.ui_backend != clashlite::preferences::UiBackend::Cpui
+                    {
+                        session::send(Message::Set(Change::UiBackend(
+                            clashlite::preferences::UiBackend::Cpui,
+                        )));
+                    }
+                },
+            )
+            .test_id(crate::ui_shared::ids::UI_ENGINE_CPUI)
+            .accessibility_label(crate::ui_shared::ids::UI_ENGINE_CPUI_LABEL),
+        );
+    let mut body = view()
         .gap(px(2.))
         .child(theme_selector(s.prefs.dark))
         .child(b4_row(
@@ -271,10 +309,51 @@ pub(super) fn appearance_section(
             accent_control(s.prefs.accent, i),
         ))
         .child(b4_row(
-            t().language.title,
-            None,
-            language_control(s.prefs.language),
+            st.basic.ui_engine,
+            Some(st.basic.ui_engine_hint.into()),
+            engine_selector,
         ));
+    // This NSH process is the running frontend; offer the relaunch when the
+    // saved choice points at the other renderer.
+    if engine != clashlite::preferences::UiBackend::Nsh {
+        body = body.child(b4_row(
+            "",
+            None,
+            primary_action(st.basic.ui_engine_switch_now, true, move || {
+                i.notify(st.basic.ui_engine_switch_now);
+                crate::relaunch_with_backend(
+                    session::data_dir(),
+                    clashlite::preferences::UiBackend::Cpui,
+                    clashlite::preferences::Page::Settings,
+                );
+            })
+            .test_id(crate::ui_shared::ids::UI_ENGINE_SWITCH_NOW),
+        ));
+    }
+    let body = body.child(b4_row(
+        t().language.title,
+        None,
+        language_control(s.prefs.language),
+    ));
+    #[cfg(target_os = "android")]
+    let body = body
+        .child(dynamic(move || {
+            let active = i.minimal_home.get();
+            b4_toggle(t().settings.minimal_home, None, active, true, move || {
+                let saved = clashlite::platform::android::data_dir().is_some_and(|dir| {
+                    clashlite::platform::android::set_minimal_home(dir, !active).is_ok()
+                });
+                if saved {
+                    i.minimal_home.set(!active);
+                    i.notify_success(t().shell.settings_saved);
+                } else {
+                    i.notify_error(t().shell.settings_save_failed);
+                }
+            })
+        }))
+        .child(b4_nav(t().shell.edit_cards, move || {
+            i.dashboard.set(Some(session::status().prefs.dashboard))
+        }));
     split_section(
         ICON_APPEARANCE,
         st.section_appearance,

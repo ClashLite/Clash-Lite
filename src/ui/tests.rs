@@ -2631,9 +2631,9 @@ fn library_and_settings_open_feature_panels() {
     app.press(t().settings.tab_network).unwrap();
     app.wait_for(t().studio.network).unwrap();
     app.press(t().studio.network).unwrap();
-    app.wait_for(t().studio.back).unwrap();
-    app.press(t().studio.back).unwrap();
-    app.wait_for_gone(t().studio.back, std::time::Duration::from_secs(2))
+    app.wait_for("id:modal-close").unwrap();
+    app.press("id:modal-close").unwrap();
+    app.wait_for_gone("id:modal-close", std::time::Duration::from_secs(2))
         .unwrap();
     app.press(t().settings.tab_data).unwrap();
     app.wait_for(t().studio.migration).unwrap();

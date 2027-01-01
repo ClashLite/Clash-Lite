@@ -18,7 +18,8 @@ mod legacy;
 mod lifecycle;
 mod net;
 mod preview;
-mod queries;
+pub(crate) mod queries;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) use queries::invalidate_rules_cache;
 mod repair;
 mod revive;
@@ -2781,6 +2782,10 @@ fn serve_with_geo(
                             }
                             next.dns = Default::default();
                         }
+                        // Renderer choice only persists + republishes: it never
+                        // restarts the core or touches system proxy/TUN
+                        // (`restart_reason` ignores it by construction).
+                        Message::Set(Change::UiBackend(v)) => next.prefs.ui_backend = v,
                         Message::Set(change) => next.prefs.apply(change),
                         Message::Dns(settings) => {
                             next.dns = net::dns_change(settings);

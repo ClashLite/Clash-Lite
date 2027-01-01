@@ -1,20 +1,11 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
 fn folder_label() -> String {
-    let label = t().tray.open_folder;
-    if cfg!(windows) {
-        // Win32 sizes the popup to its longest row. Reserve the running mode
-        // submenu's width on a static submenu with the same arrow gutter.
-        let reserve = if clashlite::i18n::current_tag() == "zh-CN" {
-            4
-        } else {
-            7
-        };
-        return format!("{label}{}", "\u{3000}".repeat(reserve));
-    }
-    label.into()
+    t().tray.open_folder.into()
 }
 
+#[cfg(target_os = "macos")]
 fn copy_env_from_tray(inputs: Inputs) {
     let status = session::status();
     let Some(port) = (status.phase == Phase::Running)
@@ -34,6 +25,7 @@ fn copy_env_from_tray(inputs: Inputs) {
     });
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn menu(
     open: Signal<bool>,
     page: Signal<Page>,
@@ -244,6 +236,7 @@ fn compact_speed(bytes_per_sec: u64, arrow: char) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn profile_menu(status: &clashlite::service::Status, manage: impl Fn() + 'static) -> MenuItem {
     let mut items = vec![MenuItem::new(t().tray.manage_subscriptions).on_select(manage)];
     for card in status.library.cards.iter().take(40) {
@@ -262,6 +255,7 @@ fn profile_menu(status: &clashlite::service::Status, manage: impl Fn() + 'static
     MenuItem::submenu(t().pages.files, items)
 }
 
+#[cfg(target_os = "macos")]
 fn node_menu(status: &clashlite::service::Status, manage: impl Fn() + 'static) -> MenuItem {
     let mut label = t().pages.proxy.to_owned();
     let mut items = vec![MenuItem::new(t().tray.manage_proxies).on_select(manage)];
@@ -302,6 +296,117 @@ fn node_menu(status: &clashlite::service::Status, manage: impl Fn() + 'static) -
         }
     }
     MenuItem::submenu(label, items)
+}
+
+/// Refreshes the tray after a status, language or visibility change. On
+/// Windows and Linux this is the shared standalone `NativeTray`
+/// (`crate::ui_shared::tray::NativeTray`, the exact same transport CPUI
+/// uses) and NSH's own `set_tray` is never called, so there is one icon;
+/// on macOS the existing NSH tray menu is unchanged.
+pub(super) fn sync_tray(
+    open: Signal<bool>,
+    page: Signal<Page>,
+    show_panel: impl Fn() + Copy + 'static,
+    inputs: Inputs,
+) {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let _ = (page, show_panel, inputs);
+        NATIVE_TRAY.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                match crate::ui_shared::tray::NativeTray::new() {
+                    Ok(mut native) => {
+                        native.set_waker(std::task::Waker::from(std::sync::Arc::new(TrayPoke)));
+                        *slot = Some(native);
+                    }
+                    Err(_) => return,
+                }
+            }
+            if let Some(native) = slot.as_mut() {
+                native.sync(&crate::ui_shared::tray::build_spec(
+                    &session::status(),
+                    open.get_untracked(),
+                ));
+            }
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        set_tray(menu(open, page, show_panel, inputs));
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+thread_local! {
+    static NATIVE_TRAY: std::cell::RefCell<Option<crate::ui_shared::tray::NativeTray>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Wakes the NSH session loop when the native tray thread reports an event;
+/// the loop drains it in `drain_native_tray` with no polling.
+#[cfg(any(windows, target_os = "linux"))]
+struct TrayPoke;
+#[cfg(any(windows, target_os = "linux"))]
+impl std::task::Wake for TrayPoke {
+    fn wake(self: std::sync::Arc<Self>) {
+        session::poke();
+    }
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        session::poke();
+    }
+}
+
+/// Drains native tray events on the UI thread (called from the session wake
+/// loop, which `TrayPoke` wakes). The borrow is dropped before routing so a
+/// `show_panel` effect re-entering `sync_tray` cannot panic.
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn drain_native_tray(
+    open: Signal<bool>,
+    page: Signal<Page>,
+    show_panel: impl Fn() + Copy + 'static,
+    inputs: Inputs,
+) {
+    use crate::ui_shared::tray::{TrayEvent, TrayHostEvent};
+    let events = NATIVE_TRAY.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|native| native.poll_events())
+            .unwrap_or_default()
+    });
+    for event in events {
+        let host = match event {
+            TrayEvent::PrimaryClick => Some(TrayHostEvent::PrimaryClick),
+            TrayEvent::Action(id) => crate::ui_shared::tray::handle_action(id, &session::status()),
+        };
+        match host {
+            Some(TrayHostEvent::PrimaryClick) => show_panel(),
+            Some(TrayHostEvent::ShowPage(target)) => {
+                page.set(target);
+                show_panel();
+            }
+            Some(TrayHostEvent::ToggleLite) => {
+                if session::is_helper() {
+                    // Agent-client mode: exit only this UI process; the
+                    // agent keeps the core, proxy/TUN and tray alive.
+                    session::request_local_quit();
+                } else if open.get_untracked() {
+                    open.set(false);
+                } else {
+                    show_panel();
+                }
+            }
+            Some(TrayHostEvent::Quit) => session::send(Message::Quit),
+            Some(TrayHostEvent::Notify { is_error, message }) => {
+                if is_error {
+                    inputs.notify_error(&message);
+                } else {
+                    inputs.notify_info(&message);
+                }
+            }
+            None => {}
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

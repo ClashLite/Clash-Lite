@@ -146,11 +146,11 @@ static CH_FEATURES: AtomicU64 = AtomicU64::new(0);
 /// private so only `from_atomic`, `Default` (the counters' initial
 /// value), and `NEVER_SENT` mint one; a bare `u64` cannot be passed
 /// where a channel revision is expected, or vice versa.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChannelRev(u64);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 impl ChannelRev {
     /// Sentinel initial state differing from every counter value a
     /// fresh connection can observe, so the first sync always sends.
@@ -165,7 +165,7 @@ impl ChannelRev {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChannelRevs {
     pub status: ChannelRev,
@@ -178,7 +178,7 @@ pub(crate) struct ChannelRevs {
     pub features: ChannelRev,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 impl ChannelRevs {
     /// Sentinel initial state: every channel differs, so a fresh
     /// connection receives a full first sync.
@@ -196,7 +196,7 @@ impl ChannelRevs {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn channel_revisions() -> ChannelRevs {
     ChannelRevs {
         status: ChannelRev::from_atomic(&CH_STATUS),
@@ -212,6 +212,20 @@ pub(crate) fn channel_revisions() -> ChannelRevs {
 
 fn bump(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::AcqRel);
+    wake_frontend();
+}
+
+static UI_WAKER: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+/// Registers the active frontend's wake callback (CPUI `Waker::wake`).
+pub fn set_ui_waker(wake: impl Fn() + Send + Sync + 'static) {
+    *UI_WAKER.lock().expect("ui waker") = Some(std::sync::Arc::new(wake));
+}
+
+fn wake_frontend() {
+    if let Some(wake) = UI_WAKER.lock().map_or(None, |w| w.clone()) {
+        wake();
+    }
 }
 static SHOW_PAGE: Mutex<Option<crate::preferences::Page>> = Mutex::new(None);
 static WAKE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
@@ -246,7 +260,7 @@ fn install_session(dir: PathBuf, profile_start: Option<Action>, open_window: boo
     WAKE_RX.set(rx).expect("session wake receiver");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub fn install_helper(
     dir: PathBuf,
     local_once: bool,
@@ -264,7 +278,7 @@ pub fn is_helper() -> bool {
 
 /// The visibility the agent reports to the service layer: whether a
 /// window is attached and which page it shows.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn remote_visible_page() -> (bool, crate::preferences::Page) {
     (
         VISIBLE.load(Ordering::Relaxed),
@@ -356,10 +370,12 @@ pub fn send(msg: Message) {
     let mut state = state().lock().expect("session");
     if HELPER.load(Ordering::Acquire) {
         drop(state);
-        // HELPER is only set by the macOS helper process; the module does
-        // not exist on other platforms.
+        // HELPER is only set by a helper (window) process attached to an
+        // agent; each desktop platform forwards over its own IPC module.
         #[cfg(target_os = "macos")]
         crate::mac_lite::client_message(msg);
+        #[cfg(any(windows, target_os = "linux"))]
+        crate::desktop_agent::client_message(msg);
         return;
     }
     if let Some(tx) = state.tx.clone() {
@@ -478,7 +494,7 @@ impl State {
 pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
     // Drop the query cache outside the session lock, just like detached windows.
-    crate::service::invalidate_rules_cache();
+    crate::service::queries::clear_rules_cache();
     crate::delay_cache::flush_and_unload();
     crate::platform::trim_memory();
 }
@@ -894,6 +910,10 @@ pub fn clear() {
     #[cfg(target_os = "macos")]
     if HELPER.load(Ordering::Acquire) {
         crate::mac_lite::client_clear_logs();
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    if HELPER.load(Ordering::Acquire) {
+        crate::desktop_agent::client_clear_logs();
     }
     let mut state = state().lock().unwrap();
     state.events = Arc::default();
@@ -1908,7 +1928,12 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     assert!(CH_RULES.load(Ordering::Acquire) > rev_after_first);
     assert!(!Arc::ptr_eq(&rules(), &ptr_after_first));
 
-    release_ui_caches();
+    {
+        let _guard = crate::service::queries::RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        release_ui_caches();
+    }
     assert!(rules().items.is_empty());
     assert!(route_targets().is_empty());
     assert!(!routing_view().rules.loaded);
@@ -1928,7 +1953,12 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     );
     note_groups(empty());
     assert_eq!(rules_rev(), loaded);
-    release_ui_caches();
+    {
+        let _guard = crate::service::queries::RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        release_ui_caches();
+    }
 }
 
 #[test]
@@ -2088,7 +2118,12 @@ pub fn ask_show() {
     poke();
 }
 
-#[cfg(any(target_os = "macos", target_os = "android"))]
+#[cfg(any(
+    target_os = "macos",
+    windows,
+    target_os = "linux",
+    target_os = "android"
+))]
 pub fn show_page(page: crate::preferences::Page) {
     *SHOW_PAGE.lock().expect("show page") = Some(page);
     SHOW.store(true, Ordering::Relaxed);
@@ -2104,7 +2139,7 @@ pub fn take_local_quit() -> bool {
     LOCAL_QUIT.swap(false, Ordering::AcqRel)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub fn request_checks() {
     RUN_CHECKS.store(true, Ordering::Release);
 }
@@ -2115,7 +2150,7 @@ pub fn take_run_checks() -> bool {
 
 /// The agent keeps only the page identity of its attached helper. The helper
 /// owns the actual window and local inputs.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferences::Page>) {
     use crate::preferences::Page;
     VISIBLE.store(visible, Ordering::Relaxed);
@@ -2251,7 +2286,7 @@ pub fn flows() -> (Arc<Vec<Arc<Flow>>>, Option<String>) {
     (Arc::clone(&state.flows), state.flow_error.clone())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct WireFlow<T = Flow> {
     flow: T,
@@ -2261,7 +2296,7 @@ pub(crate) struct WireFlow<T = Flow> {
     upload_rate: Option<u64>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct StatusMsg {
     status: Arc<Status>,
@@ -2278,7 +2313,7 @@ pub(crate) struct StatusMsg {
     toast_level: Option<u8>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct RateMsg<S = std::collections::VecDeque<(u64, u64)>, T = crate::traffic::Summary> {
     rate: Option<crate::core::Rate>,
@@ -2287,14 +2322,14 @@ pub(crate) struct RateMsg<S = std::collections::VecDeque<(u64, u64)>, T = crate:
     traffic: T,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct GroupsMsg {
     groups: Option<Arc<crate::proxy::Snapshot>>,
     error: Option<String>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProvidersMsg {
     providers: Option<Arc<Vec<crate::proxy::Provider>>>,
@@ -2306,14 +2341,14 @@ pub(crate) struct ProvidersMsg {
     error: Option<String>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct RulesMsg {
     rules: Arc<Vec<crate::routing::Rule>>,
     targets: Arc<Vec<(String, bool)>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct LogsMsg {
     #[serde(default)]
@@ -2322,7 +2357,7 @@ pub(crate) struct LogsMsg {
     core_logs: Arc<std::collections::VecDeque<crate::logs::Entry>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct FlowsMsg<T = Vec<WireFlow>> {
     flows: T,
@@ -2330,13 +2365,13 @@ pub(crate) struct FlowsMsg<T = Vec<WireFlow>> {
     quiet: u8,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct FeaturesMsg {
     features: serde_json::Value,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn status_channel() -> StatusMsg {
     let mut state = state().lock().expect("session");
     let (toast, toast_level) = match state.toast.take() {
@@ -2354,7 +2389,7 @@ pub(crate) fn status_channel() -> StatusMsg {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 // Share buffers for sending. Decode into owned values so inspecting a wire
 // message does not allocate Arc headers until it is applied to the session.
 pub(crate) fn rate_channel() -> RateMsg<TrafficSamples, Arc<crate::traffic::Summary>> {
@@ -2368,7 +2403,7 @@ pub(crate) fn rate_channel() -> RateMsg<TrafficSamples, Arc<crate::traffic::Summ
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn groups_channel() -> GroupsMsg {
     let state = state().lock().expect("session");
     GroupsMsg {
@@ -2377,7 +2412,7 @@ pub(crate) fn groups_channel() -> GroupsMsg {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn providers_channel() -> ProvidersMsg {
     let state = state().lock().expect("session");
     ProvidersMsg {
@@ -2393,7 +2428,7 @@ pub(crate) fn providers_channel() -> ProvidersMsg {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn rules_channel() -> RulesMsg {
     let state = state().lock().expect("session");
     RulesMsg {
@@ -2402,7 +2437,7 @@ pub(crate) fn rules_channel() -> RulesMsg {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn logs_channel() -> LogsMsg {
     let state = state().lock().expect("session");
     LogsMsg {
@@ -2412,10 +2447,10 @@ pub(crate) fn logs_channel() -> LogsMsg {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) struct FlowRows(Arc<Vec<Arc<Flow>>>);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 impl serde::Serialize for FlowRows {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         // Borrow rows from one immutable snapshot after releasing the session lock.
@@ -2427,7 +2462,7 @@ impl serde::Serialize for FlowRows {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn flows_channel() -> FlowsMsg<FlowRows> {
     let state = state().lock().expect("session");
     FlowsMsg {
@@ -2437,22 +2472,23 @@ pub(crate) fn flows_channel() -> FlowsMsg<FlowRows> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn features_channel() -> FeaturesMsg {
     FeaturesMsg {
         features: crate::features::remote_wire(),
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn wake_ui() {
     SHELL_DIRTY.store(true, Ordering::Release);
+    wake_frontend();
     if let Some(sender) = WAKE.get() {
         let _ = sender.try_send(());
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_status(msg: StatusMsg) {
     let StatusMsg {
         status,
@@ -2482,7 +2518,7 @@ pub(crate) fn apply_remote_status(msg: StatusMsg) {
     wake_ui();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_rate(msg: RateMsg) {
     let mut state = state().lock().expect("session");
     let status = Arc::make_mut(&mut state.status);
@@ -2498,7 +2534,7 @@ pub(crate) fn apply_remote_rate(msg: RateMsg) {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_groups(msg: GroupsMsg) {
     let mut state = state().lock().expect("session");
     state.groups = msg.groups;
@@ -2509,7 +2545,7 @@ pub(crate) fn apply_remote_groups(msg: GroupsMsg) {
     wake_ui();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_providers(msg: ProvidersMsg) {
     let mut state = state().lock().expect("session");
     state.providers = msg.providers;
@@ -2525,7 +2561,7 @@ pub(crate) fn apply_remote_providers(msg: ProvidersMsg) {
     wake_ui();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_rules(msg: RulesMsg) {
     let rules = Arc::new(RuleList::from_shared(msg.rules));
     let mut state = state().lock().expect("session");
@@ -2535,7 +2571,7 @@ pub(crate) fn apply_remote_rules(msg: RulesMsg) {
     wake_ui();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_logs(msg: LogsMsg) {
     let mut state = state().lock().expect("session");
     state.log_heads = msg.heads;
@@ -2545,7 +2581,7 @@ pub(crate) fn apply_remote_logs(msg: LogsMsg) {
     wake_ui();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_flows(msg: FlowsMsg) {
     let flows: Vec<Arc<Flow>> = msg
         .flows
@@ -2566,7 +2602,7 @@ pub(crate) fn apply_remote_flows(msg: FlowsMsg) {
     wake_ui();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn apply_remote_features(msg: FeaturesMsg) {
     crate::features::apply_remote_wire(msg.features);
     HOME_DIRTY.store(true, Ordering::Release);

@@ -26,6 +26,14 @@ static RULES_CACHE: Mutex<RulesCache> = Mutex::new(RulesCache {
     entry: None,
 });
 
+#[cfg(test)]
+pub(crate) static RULES_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Drops the cached parsed rule snapshot when the UI closes or hides to tray.
+pub(crate) fn clear_rules_cache() {
+    invalidate_rules_cache();
+}
+
 pub(crate) fn invalidate_rules_cache() {
     let old = {
         let mut cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -235,6 +243,9 @@ mod tests {
         let _guard = crate::session::RULES_TEST
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _cache_guard = RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let files = Files {
             yaml: dir.path().join("profile.yaml"),
@@ -246,10 +257,7 @@ mod tests {
             let cache = RULES_CACHE.lock().unwrap();
             Arc::downgrade(&cache.entry.as_ref().unwrap().3)
         };
-        #[cfg(target_os = "macos")]
         crate::session::set_remote_visibility(false, None);
-        #[cfg(not(target_os = "macos"))]
-        crate::session::release_ui_caches();
         assert!(cached.upgrade().is_none());
     }
 
@@ -295,6 +303,9 @@ mod tests {
     #[test]
     fn read_rules_publishes_the_parsed_profile_and_other_messages_pass_through() {
         let _guard = crate::session::RULES_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _cache_guard = RULES_CACHE_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
