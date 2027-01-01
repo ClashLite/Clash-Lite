@@ -102,11 +102,37 @@ pub fn initial_checks() -> bool {
     env_checks()
 }
 
+fn encode_line<T: serde::Serialize, R>(
+    value: &T,
+    f: impl FnOnce(&[u8]) -> R,
+) -> serde_json::Result<R> {
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    BUF.with_borrow_mut(|buf| {
+        buf.clear();
+        let out = match serde_json::to_writer(&mut *buf, value) {
+            Ok(()) => {
+                buf.push(b'\n');
+                Ok(f(buf))
+            }
+            Err(err) => Err(err),
+        };
+        if buf.capacity() > 64 * 1024 {
+            buf.clear();
+            buf.shrink_to(16 * 1024);
+        }
+        out
+    })
+}
+
 fn write_line<T: serde::Serialize>(writer: &Writer, value: &T) -> std::io::Result<()> {
-    let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
-    serde_json::to_writer(&mut *stream, value).map_err(std::io::Error::other)?;
-    stream.write_all(b"\n")?;
-    stream.flush()
+    encode_line(value, |bytes| {
+        let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
+        stream.write_all(bytes)?;
+        stream.flush()
+    })
+    .map_err(std::io::Error::other)?
 }
 
 const MALLOC_SPACE_EFFICIENT: &str = "MallocSpaceEfficient";
@@ -616,11 +642,11 @@ fn client_write<T: serde::Serialize>(value: &T) {
     let Some(client) = CLIENT.get() else {
         return;
     };
-    let mut stream = client.lock().unwrap_or_else(|e| e.into_inner());
-    if serde_json::to_writer(&mut *stream, value).is_ok() {
-        let _ = stream.write_all(b"\n");
+    let _ = encode_line(value, |bytes| {
+        let mut stream = client.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = stream.write_all(bytes);
         let _ = stream.flush();
-    }
+    });
 }
 
 fn next_request() -> u64 {

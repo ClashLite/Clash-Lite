@@ -2,6 +2,7 @@
 
 ## Unreleased
 - **桌面·默认放行 Tailscale 域名与网段**：内置 Fake-IP 过滤列表新增 `+.tailscale.com`、`+.tailscale.io` 和 `+.ts.net`（含共享层与 Android），桌面端 Windows、macOS、Linux 启用 TUN 时自动合并 `100.64.0.0/10` 及（IPv6 开启时的）`fd7a:115c:a1e0::/48` 至 `tun.route-exclude-address`，保留用户已有排除项。
+- **桌面·复用 IPC 编码缓冲并清理规则缓存**：macOS、Windows 和 Linux 代理 IPC 写入改用线程局部缓冲区复用（超过 64 KiB 后缩回 16 KiB），并在 `session::release_ui_caches()` 时同步释放服务层 `RULES_CACHE`。
 - **macOS·修复托盘菜单点击无效**：菜单关闭时不再清空菜单项与动作表，避免新版 macOS 在菜单关闭后分发动作时丢失点击；下次打开菜单时重建。仅 macOS 独立托盘。
 - **macOS·减少托盘空闲堆页**：主程序启动独立托盘时默认启用系统分配器的节省空间模式，减少大订阅加载和关窗后保留的空闲页。保留用户显式设置，不向窗口和 Concord 传递应用注入的模式。
 - **桌面·关窗释放托盘规则缓存**：macOS、Windows 和 Linux 独立托盘在窗口隐藏或断开时释放已解析的规则缓存，关窗前开始的解析不再回填该缓存。

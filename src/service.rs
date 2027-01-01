@@ -17,7 +17,7 @@ mod catalog;
 mod legacy;
 mod lifecycle;
 mod net;
-mod queries;
+pub(crate) mod queries;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) use queries::invalidate_rules_cache;
 mod repair;

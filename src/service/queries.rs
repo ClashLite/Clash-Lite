@@ -26,7 +26,14 @@ static RULES_CACHE: Mutex<RulesCache> = Mutex::new(RulesCache {
     entry: None,
 });
 
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[cfg(test)]
+pub(crate) static RULES_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Drops the cached parsed rule snapshot when the UI closes or hides to tray.
+pub(crate) fn clear_rules_cache() {
+    invalidate_rules_cache();
+}
+
 pub(crate) fn invalidate_rules_cache() {
     let old = {
         let mut cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -230,6 +237,9 @@ mod tests {
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     #[test]
     fn agent_close_releases_cached_profile() {
+        let _guard = RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let files = Files {
             yaml: dir.path().join("profile.yaml"),
@@ -247,6 +257,9 @@ mod tests {
 
     #[test]
     fn read_rules_publishes_the_parsed_profile_and_other_messages_pass_through() {
+        let _guard = RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let yaml = dir.path().join("profile.yaml");
         std::fs::write(&yaml, "mode: rule\nrules:\n  - MATCH,DIRECT\n").unwrap();

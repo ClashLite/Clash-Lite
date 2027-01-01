@@ -482,6 +482,7 @@ impl State {
 /// retain connection lists, parsed rules, provider lists, or debug core logs.
 pub fn release_ui_caches() {
     state().lock().expect("session").release_ui_caches();
+    crate::service::queries::clear_rules_cache();
     crate::delay_cache::flush_and_unload();
     crate::platform::trim_memory();
 }
@@ -1843,7 +1844,12 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     assert!(CH_RULES.load(Ordering::Acquire) > rev_after_first);
     assert!(!Arc::ptr_eq(&rules(), &ptr_after_first));
 
-    release_ui_caches();
+    {
+        let _guard = crate::service::queries::RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        release_ui_caches();
+    }
     assert!(rules().items.is_empty());
     assert!(route_targets().is_empty());
     assert!(!routing_view().rules.loaded);
@@ -1863,7 +1869,12 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
     );
     note_groups(empty());
     assert_eq!(rules_rev(), loaded);
-    release_ui_caches();
+    {
+        let _guard = crate::service::queries::RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        release_ui_caches();
+    }
 }
 
 #[test]
