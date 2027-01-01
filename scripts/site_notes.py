@@ -8,8 +8,8 @@ import argparse
 import json
 from pathlib import Path
 
-from changelog import VERSION, read_log, render, version_key
-from update_manifest import read_notes
+from changelog import VERSION, heading_and_text, read_sections, render, version_key
+from update_manifest import extract_notes, read_notes
 
 
 def load_notes(path):
@@ -30,11 +30,14 @@ def load_notes(path):
 
 
 def archived_stable(path):
-    return {
-        tag: render(items)
-        for tag, items in read_log(path).items()
-        if tag != "Unreleased" and "-" not in tag
-    }
+    notes = {}
+    for tag, (body, items) in read_sections(path).items():
+        if tag == "Unreleased" or "-" in tag:
+            continue
+        # Old titles may contain a platform prefix without being a grouped release.
+        grouped = any(heading_and_text(line)[0] for line in body.splitlines())
+        notes[tag] = extract_notes(body) if grouped else render(items)
+    return notes
 
 
 def update_notes(existing, tag, release_notes, log=None):
@@ -48,11 +51,7 @@ def update_notes(existing, tag, release_notes, log=None):
         raise ValueError(f"Invalid release tag: {tag}")
     if "-" in tag:
         return dict(existing)
-    body = read_notes(release_notes) if isinstance(release_notes, Path) else "\n".join(
-        line.strip()
-        for line in str(release_notes).splitlines()
-        if line.strip() and not line.strip().startswith(("#", "|", "<!--"))
-    )
+    body = read_notes(release_notes) if isinstance(release_notes, Path) else extract_notes(str(release_notes))
     if not body:
         raise ValueError(f"No release notes to write for {tag}")
     merged = dict(existing)
