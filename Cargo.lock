@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "arboard",
  "async-channel",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-android-ffi"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "async-channel",
  "brotli-decompressor",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-common"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-compat"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "serde",
  "serde_json",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-enhance"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "clashlite-common",
  "clashlite-js",
@@ -460,14 +460,14 @@ dependencies = [
 
 [[package]]
 name = "clashlite-js"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "clashlite-migration"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "clashlite-common",
  "serde",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "clashlite-nodes"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "clashlite-common",
  "clashlite-regions",
@@ -490,14 +490,14 @@ dependencies = [
 
 [[package]]
 name = "clashlite-regions"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "resvg",
 ]
 
 [[package]]
 name = "clashlite-yaml"
-version = "0.6.3"
+version = "0.6.3-fix"
 dependencies = [
  "serde_json",
 ]
