@@ -160,6 +160,10 @@ python3 scripts/site_notes.py --tag vX.Y.Z --notes changes.md --log ChangeLog.md
 
 共享文件开工前先声明所有权（状态存于 git 公共目录、不进仓库）：`python3 scripts/file_ownership.py claim --owner <任务> <路径或目录或glob>...`，集成或换人时 `release` 释放自己的声明，`check` 在改动前只查冲突，`list` 查看全部登记。目录前缀覆盖其下文件、glob 按路径匹配；与他人重叠默认拒绝写入，`claim --force` 才接管并从原所有者摘除冲突声明。声明只防并行重复改同一文件，不替代集成人合并与复核。每个任务收尾生成脱敏验收报告：`python3 scripts/task_report.py --base <基线> --check <名>:pass --out <报告>.json`（有 `check.py --json` 输出时用 `--from-check-json <文件>` 转换步骤结果）。报告含分支、完整提交、范围与逐项结果，状态分 `complete`（全部通过）/ `partial`（含跳过或无检查）/ `failed`（任一失败）；`--verify <报告>` 复核结构与状态自洽。报告不含原始日志与凭据。集成阶段统一汇集三端报告：`python3 scripts/verify_integration.py --reports-dir <目录> --commit <完整SHA>`（也可在任意环境直接传三份报告文件路径）。它要求 Linux/Windows/macOS 各一份且无重复、同一提交/分支/基线/范围、均为 `complete` 且覆盖完整门禁核心步骤（fmt、ui-layer、unsafe-safety、clippy、cargo-test、doc-commands、changelog/diff），任一缺失、重复、失败或不一致退出码 1。[集成验收](.github/workflows/integration-acceptance.yml) 可手动填写完整提交 SHA 与所属分支，也可由 CI 的 `full` 模式调用：三端以同一提交完整历史检出（detached HEAD，分支经环境变量传给报告生成），跑 `check.py --json` 并用 `task_report.py --from-check-json` 生成报告上传，collect 任务下载汇集后运行上述命令；门禁失败时报告仍上传，由严格校验判失败。手工收集报告时须用相同 `--base` 生成以保证范围一致。
 
+### 官网与生态同步
+
+每次新增功能、修复缺陷、调整交互或发布版本，都按[官网与生态同步表](docs/WEBSITE_SYNC.md)检查影响。运行 `python3 scripts/check_website_sync.py`，交付时说明需同步的页面、数据或截图、验证结果和未完成项。无需同步也应简述理由。纯内部调整可豁免，不为通过检查制造无意义改动。正式介绍以已发布包为准，未发布功能只进入路线图或实验中心。官网写入、部署与客户端发布分别需要授权。
+
 ## 3. 提交前检查
 
 运行 `python3 scripts/check_docs.py` 检查开发文档引用的 Python 脚本、桌面启动目标和忽略测试名称。完整检查已包含此项。它仅列出测试，Windows 专属测试在 Windows 上核对。

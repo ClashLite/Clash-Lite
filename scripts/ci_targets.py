@@ -41,6 +41,8 @@ def platforms(path: str) -> frozenset[str]:
         "scripts/desktop_ci.py", "scripts/package.py", "scripts/installer.py",
     }:
         return DESKTOP
+    if path in {"scripts/check_website_sync.py", "scripts/test_website_sync.py"}:
+        return frozenset()
     if path.startswith(("docs/", ".github/ISSUE_TEMPLATE/")) or (
         len(PurePosixPath(path).parts) == 1 and path.lower().endswith(".md")
     ):
@@ -76,6 +78,8 @@ def route(event, mode, scope, coverage, custom, paths):
         selected = frozenset().union(*(platforms(path) for path in paths)) if paths else ALL
     elif scope == "all":
         selected = ALL
+    elif scope == "website" and mode == "check":
+        selected = frozenset()
     elif scope == "desktop":
         selected = DESKTOP
     elif scope == "custom":
