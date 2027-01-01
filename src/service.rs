@@ -714,6 +714,10 @@ fn serve_with_geo(
         #[cfg(windows)]
         let mut proxy_watch = crate::network::ProxyWatch::default();
         let mut proxy_checked = std::time::Instant::now();
+        #[cfg(target_os = "macos")]
+        let mut tun_route_checked = std::time::Instant::now();
+        #[cfg(target_os = "macos")]
+        let mut tun_route_recovered: Option<std::time::Instant> = None;
         let mut pending: Option<mpsc::Receiver<crate::subscriptions::Prepared>> = None;
         let mut feature_worker: Option<mpsc::Sender<crate::features::Work>> = None;
         // Cancel switch of the batch refresh running on the catalog thread, if any.
@@ -888,6 +892,38 @@ fn serve_with_geo(
                 } else if view.system_proxy != next {
                     view.system_proxy = next;
                     publish(&view, pending.is_some(), &updater);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if session.mode.tun()
+                && tun_route_checked.elapsed() >= Duration::from_secs(10)
+                && let Some(c) = core.as_ref()
+                && c.uses_fake_ip
+            {
+                use crate::platform::macos_tun::{TunRouteCheck, check_fake_ip_route};
+                tun_route_checked = std::time::Instant::now();
+                if let TunRouteCheck::Leaked(iface) = check_fake_ip_route() {
+                    let can_recover = tun_route_recovered
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+                    if can_recover {
+                        tun_route_recovered = Some(std::time::Instant::now());
+                        let _ = c.set_tun(false);
+                        let reenabled = c.set_tun(true);
+                        let after = if reenabled.is_ok() {
+                            check_fake_ip_route()
+                        } else {
+                            TunRouteCheck::Leaked(iface.clone())
+                        };
+                        if matches!(after, TunRouteCheck::Leaked(_)) {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_secs());
+                            let entry = format!(
+                                "=== {now} reason=tun_route_lost before={iface} after={after:?} ===\n"
+                            );
+                            crate::core::append_crash_log(&dir, &entry);
+                        }
+                    }
                 }
             }
             let merged_groups = |reply: crate::proxy::Reply| {

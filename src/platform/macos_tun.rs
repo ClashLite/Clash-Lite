@@ -23,6 +23,52 @@ fn auth() -> &'static str {
     crate::i18n::t().macos_tun.auth
 }
 const WAIT: Duration = Duration::from_millis(50);
+const FAKE_IP_PROBE: &str = "198.18.0.9";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TunRouteCheck {
+    /// Fake-IP traffic is routed into a `utun*` interface.
+    Healthy(String),
+    /// Fake-IP traffic is leaking onto a non-`utun` interface (e.g. `en0`).
+    Leaked(String),
+    /// Probe unavailable or output unparseable (fail open).
+    Unknown,
+}
+
+fn parse_route_interface(stdout: &str) -> Option<&str> {
+    stdout.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let rest = trimmed.strip_prefix("interface:")?;
+        let iface = rest.trim();
+        (!iface.is_empty()).then_some(iface)
+    })
+}
+
+fn classify_route_interface(iface: &str) -> TunRouteCheck {
+    if iface.starts_with("utun") {
+        TunRouteCheck::Healthy(iface.to_owned())
+    } else {
+        TunRouteCheck::Leaked(iface.to_owned())
+    }
+}
+
+/// Checks whether the kernel routes Fake-IP (`198.18.0.9`) through a `utun`
+/// interface rather than leaking it onto a physical interface like `en0`.
+pub(crate) fn check_fake_ip_route() -> TunRouteCheck {
+    let Ok(output) = Command::new("/sbin/route")
+        .args(["-n", "get", FAKE_IP_PROBE])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return TunRouteCheck::Unknown;
+    };
+    if !output.status.success() {
+        return TunRouteCheck::Unknown;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_route_interface(&text).map_or(TunRouteCheck::Unknown, classify_route_interface)
+}
 
 enum RpcError {
     Timeout,
@@ -714,5 +760,39 @@ mod tests {
         drop(client);
         drop(process);
         assert!(TcpListener::bind(mixed).is_ok());
+    }
+
+    #[test]
+    fn parses_and_classifies_macos_route_interfaces() {
+        let leaked = "\
+   route to: 198.18.0.9
+destination: default
+       mask: default
+    gateway: 172.20.10.1
+  interface: en0
+      flags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>
+";
+        assert_eq!(parse_route_interface(leaked), Some("en0"));
+        assert_eq!(
+            classify_route_interface("en0"),
+            TunRouteCheck::Leaked("en0".into())
+        );
+
+        let healthy = "\
+   route to: 198.18.0.9
+destination: 0.0.0.0
+       mask: 128.0.0.0
+  interface: utun12
+";
+        assert_eq!(parse_route_interface(healthy), Some("utun12"));
+        assert_eq!(
+            classify_route_interface("utun12"),
+            TunRouteCheck::Healthy("utun12".into())
+        );
+
+        assert_eq!(
+            parse_route_interface("route: writing to routing socket"),
+            None
+        );
     }
 }
