@@ -480,6 +480,16 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("--latest=true", gh.call_args.args)
             self.assertIn("--prerelease=false", gh.call_args.args)
 
+    def test_stable_fix_continues_stable_line_beside_newer_preview(self):
+        with repository():
+            git("switch", "-qc", "feature")
+            git("commit", "-q", "--allow-empty", "-m", "Preview work")
+            git("tag", "v1.1.0-alpha.2")
+            git("switch", "-q", "main")
+            data, _ = plan(MAIN, "all", "preview", "continue", "stable", "", "fix")
+            self.assertEqual(data["tag"], "v1.0.0-fix")
+            self.assertEqual(data["previous"], "1.0.0")
+
     @patch("publish.verify_draft", new=lambda tag, expected: None)
     @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
