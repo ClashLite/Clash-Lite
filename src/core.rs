@@ -525,20 +525,29 @@ fn parse_scutil_dns(text: &str) -> Vec<String> {
     servers
 }
 #[cfg(target_os = "macos")]
+fn scutil_dns_servers() -> Vec<String> {
+    let Ok(output) = Command::new("/usr/sbin/scutil").arg("--dns").output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_scutil_dns(&String::from_utf8_lossy(&output.stdout))
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn physical_dns_servers() -> Vec<String> {
+    // Only scutil knows the physical interface resolvers. /etc/resolv.conf
+    // is a supplement TUN replaces with its own listener and where Tailscale
+    // publishes MagicDNS; treating it as part of the network would turn
+    // those normal tunnel changes into an endless DNS-reload loop.
+    scutil_dns_servers()
+}
+#[cfg(target_os = "macos")]
 pub(crate) fn system_dns_servers() -> Vec<String> {
     // /etc/resolv.conf only lists the primary resolver, which TUN replaces
     // with its own listener. Scoped resolvers still carry the physical
     // interface DNS, so read those first and resolv.conf as a supplement.
-    let mut servers = Vec::new();
-    if let Ok(output) = Command::new("/usr/sbin/scutil").arg("--dns").output()
-        && output.status.success()
-    {
-        for server in parse_scutil_dns(&String::from_utf8_lossy(&output.stdout)) {
-            if !servers.contains(&server) {
-                servers.push(server);
-            }
-        }
-    }
+    let mut servers = physical_dns_servers();
     let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     for server in parse_resolv_conf(&resolv) {
         if !servers.contains(&server) {
@@ -548,9 +557,18 @@ pub(crate) fn system_dns_servers() -> Vec<String> {
     servers
 }
 #[cfg(target_os = "linux")]
-pub(crate) fn system_dns_servers() -> Vec<String> {
+fn resolv_conf_dns_servers() -> Vec<String> {
     let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     parse_resolv_conf(&resolv)
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn system_dns_servers() -> Vec<String> {
+    resolv_conf_dns_servers()
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn physical_dns_servers() -> Vec<String> {
+    // Concord's TUN does not rewrite resolv.conf on Linux.
+    resolv_conf_dns_servers()
 }
 #[cfg(any(windows, target_os = "android"))]
 pub(crate) fn system_dns_servers() -> Vec<String> {
@@ -1704,7 +1722,7 @@ impl Core {
                 let servers = system_dns_servers();
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
-                    tun_dns_snapshot = servers.clone();
+                    tun_dns_snapshot = physical_dns_servers();
                 }
                 servers
             });
@@ -2041,6 +2059,79 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         assert_eq!(
             parse_scutil_dns(text),
             vec!["192.168.3.1".to_owned(), "2001:db8::53".to_owned()]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_physical_dns_stays_stable_across_tun_and_tailscale() {
+        // Shape of scutil --dns with Tailscale on: utun11 carries MagicDNS,
+        // while en0 still owns the physical network resolver.
+        let scutil = "\
+DNS configuration
+
+resolver #1
+  nameserver[0] : 100.100.100.100
+  nameserver[1] : fd7a:115c:a1e0::53
+  if_index : 32 (utun11)
+  flags    : Supplemental, Request A records, Request AAAA records
+  order    : 102400
+
+resolver #2
+  nameserver[0] : fe80::1c8e:2aff:feed:4064%en0
+  nameserver[1] : 172.20.10.1
+  if_index : 11 (en0)
+  flags    : Request A records, Request AAAA records
+  order    : 200000
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  nameserver[0] : fe80::1c8e:2aff:feed:4064%en0
+  nameserver[1] : 172.20.10.1
+  if_index : 11 (en0)
+  flags    : Scoped, Request A records, Request AAAA records
+
+resolver #2
+  nameserver[0] : 100.100.100.100
+  nameserver[1] : fd7a:115c:a1e0::53
+  if_index : 32 (utun11)
+  flags    : Scoped, Request A records, Request AAAA records
+";
+        // With TUN on, scutil adds Concord's global resolver; the physical
+        // interface resolver and the filtered Tailscale one are unchanged.
+        let with_tun = "\
+DNS configuration
+
+resolver #0
+  nameserver[0] : 198.18.0.2
+  nameserver[1] : fdfe:dcba:9876::2
+  order : 100000
+
+resolver #1
+  nameserver[0] : 100.100.100.100
+  nameserver[1] : fd7a:115c:a1e0::53
+  if_index : 32 (utun11)
+  order : 102400
+
+resolver #2
+  nameserver[0] : fe80::1c8e:2aff:feed:4064%en0
+  nameserver[1] : 172.20.10.1
+  if_index : 11 (en0)
+  order : 200000
+";
+        assert_eq!(parse_scutil_dns(scutil), ["172.20.10.1"]);
+        assert_eq!(parse_scutil_dns(with_tun), parse_scutil_dns(scutil));
+        // The resolv.conf supplement holds Tailscale's primary resolver but
+        // is not the physical-network watch set.
+        assert_eq!(
+            parse_resolv_conf("nameserver 100.100.100.100\nnameserver fd7a:115c:a1e0::53\n"),
+            ["100.100.100.100", "fd7a:115c:a1e0::53"]
+        );
+        let switched_network = scutil.replace("172.20.10.1", "192.168.50.1");
+        assert_ne!(
+            parse_scutil_dns(&switched_network),
+            parse_scutil_dns(scutil)
         );
     }
 

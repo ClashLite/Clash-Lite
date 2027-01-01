@@ -1212,7 +1212,7 @@ fn serve_with_geo(
                 && dns_checked_at.elapsed() >= std::time::Duration::from_secs(10)
             {
                 dns_checked_at = std::time::Instant::now();
-                let latest = crate::core::system_dns_servers();
+                let latest = crate::core::physical_dns_servers();
                 if !latest.is_empty() && latest != c.tun_dns_snapshot {
                     // Require two consecutive observations to ignore transient DHCP flips.
                     if dns_pending.as_ref() == Some(&latest) {
