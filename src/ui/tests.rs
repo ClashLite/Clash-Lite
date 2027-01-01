@@ -2179,10 +2179,15 @@ fn local_editor_save_and_update_dialogs() {
     };
     assert_eq!(id, 1);
     use clashlite::updater::{Action, State};
-    let pkg: clashlite::updater::Package = serde_json::from_value(serde_json::json!({
-      "version":"9.0.0","size":1024,"notes":format!("订阅扩展·测试版本：{}\n{}", "测试更新说明".repeat(30), "测试版本\n".repeat(79)),"installer":true,"tag":"v9.0.0","sha256":""
-    }))
-    .unwrap();
+    let package = |version: &str| -> clashlite::updater::Package {
+        serde_json::from_value(serde_json::json!({
+            "version": version, "tag": format!("v{version}"), "size": 1024,
+            "notes": format!("订阅扩展·测试版本：{}\n{}", "测试更新说明".repeat(30), "测试版本\n".repeat(79)),
+            "installer": true, "sha256": ""
+        }))
+        .unwrap()
+    };
+    let pkg = package("0.7.0-alpha.2");
     let mut state = session::status().as_ref().clone();
     state.update_prompt = true;
     state.update = Box::new(State::Downloading {
@@ -2207,7 +2212,7 @@ fn local_editor_save_and_update_dialogs() {
         layout.bounds
     };
     let mut available = state.clone();
-    *available.update = State::Available(pkg.clone());
+    *available.update = State::Available(package("0.6.3-fix"));
     // Settings update card: all four action buttons stay on one row.
     let mut card_status = available.clone();
     card_status.update_prompt = false;
@@ -2277,6 +2282,8 @@ fn local_editor_save_and_update_dialogs() {
     ))
     .unwrap();
     app.wait_for(tr.update.download).unwrap();
+    assert!(app.shows("Clash Lite 0.6.3-fix"));
+    assert!(!app.shows(tr.update.beta));
     app.wait_for("id:update-note-0").unwrap();
     app.wait_for("id:update-note-79").unwrap();
     let details = app
@@ -2328,6 +2335,8 @@ fn local_editor_save_and_update_dialogs() {
     ))
     .unwrap();
     app.wait_for(tr.update.background).unwrap();
+    assert!(app.shows("Clash Lite 0.7.0-alpha.2"));
+    assert!(app.shows(tr.update.beta));
     let cancel = button(&app, tr.update.cancel_download);
     let background = button(&app, tr.update.background);
     let note_height = |app: &nsh_testing::Headless| {

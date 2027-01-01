@@ -43,6 +43,7 @@
 8. **主进程独立分配区与三端堆回收**：macOS 主进程以 `ClashLiteRustZone` 隔离 Rust 与 AppKit 堆，UI helper 采用 `MallocMaxMagazines=2`。Linux 和 Windows 分别用 `malloc_trim(0)` 与 `HeapCompact` 回收空闲页。切页释放大快照后按需回收，间隔至少 10 秒。
 9. **收紧 IPC 应答与客户端监听线程栈**：三端代理 IPC 单次应答转发与客户端读循环线程改为 `spawn_compact`（256–512 KiB 有界栈），减少常驻与并发线程栈开销。
 10. **有界图像缓存与隐藏态清理**：国旗缓存改为 64 项有界 LRU，原生图标缓存上限由 128 收紧至 96 且跳过加载中槽位，共享 SVG 光栅缓存上限由 256 收紧至 128；NSH 与 CPUI 关窗隐藏时统一清空缓存并释放会话 UI 快照。
+11. **更新弹窗版本标签**：修复带 `-fix` 后缀的稳定版在更新弹窗中误显示「预览版」的问题。
 
 ### [macOS]:
 

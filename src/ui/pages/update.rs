@@ -480,9 +480,7 @@ fn version_header(pkg: &Package) -> impl IntoElement {
                                 .text_size(px(TEXT_PAGE))
                                 .font_weight(weight_semibold()),
                         )
-                        .when(pkg.version.contains('-'), |v| {
-                            v.child(tag(u.beta, accent()))
-                        }),
+                        .when(pkg.is_preview(), |v| v.child(tag(u.beta, accent()))),
                 )
                 .child(subtle(format!(
                     "{} {}   ·   {}",

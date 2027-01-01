@@ -202,6 +202,7 @@ fn preview_channel_prefers_a_newer_prerelease() {
         panic!("preview")
     };
     assert_eq!(pkg.version, "2.1.0-beta.1");
+    assert!(pkg.is_preview());
     let Some(State::Available(pkg)) = select_page(&body, "1.9.0", false, None).unwrap() else {
         panic!("stable")
     };
@@ -230,6 +231,7 @@ fn mac_preview_tag_is_platform_and_channel_specific() {
         };
         assert_eq!(pkg.tag, "mac-v2.0.0-alpha.4");
         assert_eq!(pkg.version, "2.0.0-alpha.4");
+        assert!(pkg.is_preview());
     } else {
         assert!(matches!(result, State::Missing(_)));
     }
@@ -256,6 +258,7 @@ fn stable_channel_accepts_fix_hotfix_release() {
         panic!("expected v0.6.1-fix update for 0.6.1")
     };
     assert_eq!(pkg.version, "0.6.1-fix");
+    assert!(!pkg.is_preview());
     assert!(matches!(
         select(body.as_bytes(), "0.6.1-fix"),
         Ok(State::Current)
@@ -338,6 +341,24 @@ fn manifest_picks_the_newest_release_on_this_channel() {
         pick(vec![stable], "2.0.0", false),
         Some(State::Current)
     ));
+}
+
+#[test]
+fn manifest_badge_follows_the_version_even_on_the_preview_channel() {
+    for (version, preview) in [
+        ("0.6.3", false),
+        ("0.6.3-fix", false),
+        ("0.6.3+build-1", false),
+        ("0.7.0-alpha.2", true),
+        ("0.7.0-beta.1", true),
+        ("0.7.0-rc.1", true),
+    ] {
+        let entry = manifest_entry(version, false, &["beta"]);
+        let Some(State::Available(pkg)) = pick(vec![entry], "0.6.2", true) else {
+            panic!("missing {version}");
+        };
+        assert_eq!(pkg.is_preview(), preview, "{version}");
+    }
 }
 
 #[test]

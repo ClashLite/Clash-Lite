@@ -1485,6 +1485,11 @@ impl Worker {
 }
 
 impl Package {
+    /// The badge follows the offered version, even when a preview user gets a stable fix.
+    pub fn is_preview(&self) -> bool {
+        Version::parse(&self.version).is_ok_and(|version| is_preview_version(&version))
+    }
+
     /// The foreground Activity owns the installer launch. Derive the file solely
     /// from the verified backend package and check the digest again at hand-off.
     #[cfg(target_os = "android")]
