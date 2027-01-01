@@ -85,7 +85,8 @@ def suffix(target, fmt):
     return f"{base}.{fmt}"
 
 
-ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
+# Official packages only. The independent Dev/Debug workflow supports additional test targets.
+ANDROID_ABIS = ("arm64-v8a",)
 
 
 def desktop_suffixes():

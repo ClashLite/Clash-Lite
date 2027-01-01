@@ -52,7 +52,10 @@ def next_version(current, bump, channel, suffix=""):
 def plan(ref, platform, mode, bump, channel, resume="", suffix=""):
     if not ref.startswith("refs/heads/"):
         raise ValueError("Select a branch, not a tag")
-    publishing = mode in ("draft", "publish")
+    if mode == "android" and (ref != "refs/heads/main" or not resume.startswith("v")
+                              or not VERSION.fullmatch(resume[1:])):
+        raise ValueError("Android backfill requires main and an existing release tag")
+    publishing = mode in ("draft", "publish", "android")
     if publishing and platform != "all":
         raise ValueError("Every release requires all platforms")
     tags = [t[1:] for t in git("tag", "--list", "v*").splitlines() if VERSION.fullmatch(t[1:])]
@@ -131,8 +134,11 @@ if __name__ == "__main__":
                 print(f"{key}={json.dumps(value) if isinstance(value, dict) else value}", file=output)
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             print(f"### {env['MODE']} · {data['previous']} → {data['tag']}", file=summary)
-            print(", ".join(t["name"] for t in data["matrix"]["include"]), file=summary)
-            if env["MODE"] in {"draft", "publish"} or (env["MODE"] == "preview" and env["PLATFORM"] == "all"):
+            if env["MODE"] != "android":
+                print(", ".join(t["name"] for t in data["matrix"]["include"]), file=summary)
+            else:
+                print(f"仅补打原标签提交 {data['source']}，不修改标签和发布页。", file=summary)
+            if env["MODE"] in {"draft", "publish", "android"} or (env["MODE"] == "preview" and env["PLATFORM"] == "all"):
                 print("\nAndroid · " + ", ".join(ANDROID_ABIS) + " · 正式签名", file=summary)
             elif env["MODE"] == "build" and env.get("INCLUDE_ANDROID") == "true":
                 print("\nAndroid · arm64-v8a · Dev", file=summary)

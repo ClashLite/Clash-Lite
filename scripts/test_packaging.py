@@ -1051,7 +1051,8 @@ class ReleaseMatrixTests(unittest.TestCase):
         import android_release
         import update_manifest
 
-        jobs = android_ci.targets("all")
+        self.assertEqual(len(android_ci.targets("all")), 3)  # Dev/Debug still allow explicit test targets.
+        jobs = android_ci.targets("arm64-v8a")
         self.assertEqual(tuple(j["abi"] for j in jobs), release_matrix.ANDROID_ABIS)
         for version in ("0.6.3", "0.7.0-alpha.2"):
             expected = [name for name in release_matrix.filenames(version) if name.endswith(".apk")]
@@ -1072,7 +1073,7 @@ class ReleaseMatrixTests(unittest.TestCase):
             built.append(f"concord-{version.replace('+', '.')}-{target['rust']}{exe}")
         self.assertEqual(sorted(built), sorted(assets))
         self.assertEqual(len(release_matrix.desktop_suffixes()), 16)
-        self.assertEqual(len(release_matrix.expected_suffixes()), 19)
+        self.assertEqual(len(release_matrix.expected_suffixes()), 17)
         self.assertFalse(any(s.startswith("macos-") and not s.endswith(".dmg") for s in release_matrix.expected_suffixes()))
         table = release_matrix.download_table("https://example/ClashLite-1.0.0")
         self.assertIn("linux-x64.AppImage", table)
@@ -1082,6 +1083,7 @@ class ReleaseMatrixTests(unittest.TestCase):
         self.assertIn("macos-x64.dmg", table)
         self.assertIn("macos-arm64.dmg", table)
         self.assertIn("linux-arm64.deb", table)
+        self.assertEqual(table.count(".apk)"), 1)
         for abi in release_matrix.ANDROID_ABIS:
             self.assertEqual(table.count(f"android-{abi}.apk"), 1)
 
@@ -1178,7 +1180,10 @@ class ReleaseVerificationTests(unittest.TestCase):
             apk.unlink()
             with self.assertRaises(FileNotFoundError):
                 verify_release.verify_release(folder, "v" + version, check_version=False, min_size=64)
-            apk.write_bytes((folder / f"ClashLite-{version}-android-x86_64.apk").read_bytes())
+            with zipfile.ZipFile(apk, "w") as z:
+                z.writestr("AndroidManifest.xml", b"manifest")
+                z.writestr("classes.dex", b"dex")
+                z.writestr("lib/x86_64/libconcord_mobile.so", b"core")
             with self.assertRaisesRegex(ValueError, "ABI"):
                 verify_release.verify_release(folder, "v" + version, check_version=False, min_size=64)
             apk.write_bytes(data)

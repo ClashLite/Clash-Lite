@@ -139,13 +139,15 @@ cargo dev
 在 Actions → [Release](.github/workflows/release.yml) → Run workflow 选择分支。推送分支或标签不会发版。默认 `preview` 使用 `continue` 延续当前预发布周期，默认渠道为 Alpha。当前周期已进入 Beta 或 RC 时应选择对应渠道。没有预发布周期时，明确选择 `patch`、`minor` 或 `major`。仅试打桌面包可选 `build` 和目标平台，此时勾选 `include_android` 可额外构建当前源码版本的 ARM64 Dev 包。预演和试打均不回写仓库。单独验证请使用[各平台入口](#单包验证)。
 
 1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `alpha`、`beta`、`rc` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
-2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0-rc.1 → 0.5.0`。同一版本不能退回更早的发布渠道（如从 RC 回到 Beta，或从 Beta 回到 Alpha）。RC 表示代码冻结的候选发布，仅接收阻断性回归修复并用于验证四端安装包、升级与系统接管流程。预发布允许其他分支，Stable 仅限 main。仅正式版设为 Latest。
-3. `draft` 和 `publish` 均需 `all`。六个桌面目标与三个 Android 架构使用同一提交和版本，不受 `include_android` 影响。按[发布矩阵](scripts/release_matrix.py)收齐 16 个桌面文件和 3 个正式 APK，复验签名、版本码、产物与校验和。任一目标失败均停止。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。回读草稿中的 19 个包和一份 `SHA256SUMS.txt`，逐项核对名称、大小和 SHA-256。仅 `publish` 公开发布。所有分支发版串行，构建期间分支前移会终止新发布。
+2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0-rc.1 → 0.5.0`。同一版本不能退回更早的发布渠道（如从 RC 回到 Beta，或从 Beta 回到 Alpha）。RC 表示代码冻结的候选发布，仅接收阻断性回归修复并用于验证四端安装包、升级与系统接管流程。构建和预演可用其他分支。包含正式签名的发布仅限 main。仅正式版设为 Latest。
+3. `draft` 和 `publish` 均需 `all`。六个桌面目标与 Android ARM64使用同一提交和版本，不受 `include_android` 影响。按[发布矩阵](scripts/release_matrix.py)收齐 16 个桌面文件和 1 个正式 APK，复验签名、版本码、产物与校验和。任一目标失败均停止。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。回读草稿中的 17 个包和一份 `SHA256SUMS.txt`，逐项核对名称、大小和 SHA-256。仅 `publish` 公开发布。发布写入串行，构建期间分支前移会终止新发布。
 4. 草稿会占用版本号。打标签后上传失败或要公开草稿时，从原分支手动选择 `publish`、`all`，在 `resume` 填完整标签。仅允许续发最新且尚未公开的版本。重新构建原标签提交，忽略递增类型和渠道，不会再次递增。完成后再开始下一版。
 5. 管理员应为 `android-release` 和 `desktop-release` 设置受信任的审核人及分支限制，先审核待发提交与脚本。前者按[正式候选与签名隔离](docs/ANDROID.md#正式候选与签名隔离)签署 APK，后者仅在所有产物验证通过后写入标签和发布页。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。
 6. `publish` 先核对 `WEB_SYNC_TOKEN` 并检出 `ClashLite/ClashLite-web` 的 `main` 分支。该令牌需要官网仓库的内容读写权限。发布前合并四端的 `update.json`，保留旧仓库 0.6.2 ARM64 迁移记录。稳定版同步官网 `data/notes.json`，预览版保留稳定通道和官网稳定版日志。发布后推送官网数据，轮询回读清单并核对公开资产。
 
-若 GitHub 已发布但官网同步失败，使用该版本原始的 19 个包和校验和文件。先核对官网最新分支，然后重新生成、审核并按授权提交官网数据。以下命令只生成文件和核对结果，不创建发布。
+**只补 Android 包**。在 main 手动选择 `android`，`platforms` 保持 `all`，`resume` 填写当前发布标签。只接受从 main 发布、对应当前版本且尚无 APK 的公开发布。该模式检出标签原提交构建，使用 main 上的签名和校验脚本。它跳过桌面构建，输出 `ClashLite-android` 工件，不创建标签或改动 Release。复核签名和版本码后，经授权追加 APK 和 `SHA256SUMS-android.txt`，保留原桌面校验文件，更新下载表与官网并回读。
+
+若 GitHub 已发布但官网同步失败，使用该版本原始的 17 个包和校验和文件。先核对官网最新分支，然后重新生成、审核并按授权提交官网数据。以下命令只生成文件和核对结果，不创建发布。
 
 ```sh
 python3 scripts/update_manifest.py --unified --tag vX.Y.Z --dir artifacts --notes changes.md --merge ../ClashLite-web/update.json --output ../ClashLite-web/update.json --prune-dead

@@ -153,18 +153,18 @@ if ($LASTEXITCODE) { throw "Candidate" }
 
 ### 正式候选与签名隔离
 
-日常 APK 使用独立开发身份。正式包使用 `app.clashlite`、Android 9（API 28）及以上，三个架构共用同一个版本名和递增的 `versionCode`。正式构建脚本为 [android_release.py](../scripts/android_release.py)。
+日常 APK 使用独立开发身份。正式包使用 `app.clashlite`、Android 9（API 28）及以上，只发布 ARM64（arm64-v8a），版本码在稳定版和预览版之间持续递增。正式构建脚本为 [android_release.py](../scripts/android_release.py)。
 
 | 命令 | 核对内容 |
 | --- | --- |
 | `baseline` | 从主仓库读取已发布的稳定版及预览版，跳过草稿与桌面独占版本。下载每个渠道最近的 ARM64 APK 并核对正式证书、包名、版本和 API，取较大版本码加一 |
-| `build` | 分架构复用同一份已测量的 Concord，生成未签名 APK 和 `candidate.json`。记录源码提交、ABI、版本、内核及 APK 内容摘要 |
-| `sign` | 只读取三个完整候选目录，逐项复算记录。使用 v2/v3 签名，关闭会增加 JAR 条目的 v1 和生成独立文件的 v4。签名后复核 0.1.2 单签名证书、包名、版本、内核、Geo、基准配置、对齐与包内内容。三份全部通过才生成最终目录，失败即清理临时签名文件 |
-| `verify` | 在无密钥的汇总任务中重新核对三份 APK 和 API 28 兼容范围 |
+| `build` | 复用 ARM64 Dev 包已测量的 Concord，生成未签名 APK 和 `candidate.json`。记录源码提交、ABI、版本、内核及 APK 内容摘要 |
+| `sign` | 只读取一个 ARM64 候选目录，拒绝缺失或额外的架构并逐项复算记录。使用 v2/v3 签名，关闭会增加 JAR 条目的 v1 和生成独立文件的 v4。签名后复核 0.1.2 单签名证书、包名、版本、内核、Geo、基准配置、对齐与包内内容。检查全部通过才生成最终目录，失败即清理临时签名文件 |
+| `verify` | 在无密钥的步骤中重新核对 ARM64 APK 和 API 28 兼容范围 |
 
-在主仓库受保护环境 `android-release` 中放置 `CLASHLITE_KEYSTORE_BASE64`、`CLASHLITE_KEYSTORE_PASSWORD`、`CLASHLITE_KEY_ALIAS`。密钥库和签名项使用同一口令。只在签名步骤注入，禁止在构建、缓存、工件或日志中保留私钥。既有正式证书的 SHA-256 固定在校验代码中。请使用原证书，禁止因签名不符要求用户卸载。
+在主仓库仅允许 main 分支的受保护环境 `android-release` 中放置 `CLASHLITE_KEYSTORE_BASE64`、`CLASHLITE_KEYSTORE_PASSWORD`、`CLASHLITE_KEY_ALIAS`。密钥库和签名项使用同一口令。只在签名步骤注入，禁止在构建、缓存、工件或日志中保留私钥。既有正式证书的 SHA-256 固定在校验代码中。请使用原证书，禁止因签名不符要求用户卸载。
 
-本地验证时，在隔离副本中为三个 ABI 生成同一提交的候选包。使用一次性测试证书前先确认正式校验会拒绝它，仅在测试进程替换预期指纹。测试后删除临时密钥及签名副本。生产校验始终使用 0.1.2 证书。
+本地验证时，在隔离副本中为指定提交生成 ARM64 候选包。补包操作见[手动发布](../CONTRIBUTING.md#手动发布)。使用一次性测试证书前先确认正式校验会拒绝它，仅在测试进程替换预期指纹。测试后删除临时密钥及签名副本。生产校验始终使用 0.1.2 证书。
 
 | 已复核范围 | 结果 |
 | --- | --- |

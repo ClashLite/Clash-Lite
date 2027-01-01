@@ -16,6 +16,7 @@ import android
 import android_ci
 import android_compose as compose
 from changelog import VERSION
+from release_matrix import ANDROID_ABIS
 from verify_release import cargo_version
 
 # The public signer fingerprint of 0.1.2. Never trust a release input to change it.
@@ -28,7 +29,7 @@ SECRETS = ("CLASHLITE_KEYSTORE_BASE64", "CLASHLITE_KEYSTORE_PASSWORD", "CLASHLIT
 
 
 def filename(version, abi):
-    if not VERSION.fullmatch(version) or abi not in android.ABI_TARGETS:
+    if not VERSION.fullmatch(version) or abi not in ANDROID_ABIS:
         raise ValueError("Unexpected release version or ABI")
     return f"ClashLite-{version}-android-{abi}.apk"
 
@@ -161,11 +162,11 @@ def verify_file(path, version, code, abi):
 
 
 def signing_inputs(directory, version, code, source):
-    expects = {f"unsigned-android-{abi}" for abi in android.ABI_TARGETS}
+    expects = {f"unsigned-android-{abi}" for abi in ANDROID_ABIS}
     if {p.name for p in directory.iterdir()} != expects:
         raise ValueError("Missing or unexpected unsigned Android jobs")
     inputs = []
-    for abi in android.ABI_TARGETS:
+    for abi in ANDROID_ABIS:
         folder = directory / f"unsigned-android-{abi}"
         meta = metadata(version, code, source, abi)
         path = folder / ("unsigned-" + meta["name"])
@@ -221,11 +222,11 @@ def sign(directory, out, version, code, source):
 def verify(directory, version, code):
     if not BASE_CODE < code <= MAX_CODE:
         raise ValueError("Android versionCode must advance")
-    expected = {filename(version, abi) for abi in android.ABI_TARGETS}
+    expected = {filename(version, abi) for abi in ANDROID_ABIS}
     if {p.name for p in directory.iterdir() if p.name.lower().endswith(".apk")} != expected:
         raise ValueError("Expected one release APK per Android ABI")
     with tempfile.TemporaryDirectory() as tmp:
-        for abi in android.ABI_TARGETS:
+        for abi in ANDROID_ABIS:
             path = directory / filename(version, abi)
             verify_file(path, version, code, abi)
             android_ci.audit(path, Path(tmp) / f"{abi}.json")
@@ -236,7 +237,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("baseline")
     build = commands.add_parser("build")
-    build.add_argument("--abi", choices=android.ABI_TARGETS, required=True)
+    build.add_argument("--abi", choices=ANDROID_ABIS, required=True)
     build.add_argument("--core", type=Path, required=True)
     build.add_argument("--out", type=Path, required=True)
     build.add_argument("--offline", action="store_true")
