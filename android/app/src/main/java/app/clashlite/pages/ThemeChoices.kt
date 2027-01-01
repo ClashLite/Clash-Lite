@@ -147,7 +147,7 @@ internal fun ThemeChoices(theme: Int, accent: Int, change: (Int) -> Unit, tint: 
     }
     var custom by remember { mutableStateOf(false) }
     SettingDivider()
-    Row(Modifier.fillMaxWidth().optionHover().clickable { custom = true }.heightIn(min = SettingHeight),
+    Row(Modifier.fillMaxWidth().settingClick { custom = true }.heightIn(min = SettingHeight),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(tr(R.string.pref_accent), Modifier.weight(1f))
         Spacer(Modifier.size(22.dp).background(palette.primary, CircleShape))

@@ -47,7 +47,7 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     var edit by remember(state.id, page) { mutableStateOf<String?>(null) }
     val scope = if (page == 1) rememberAppScope(client) else null
     PageHeader(Page.Rules) {
-        if (state.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        if (state.busy) LiteLoader(Modifier.size(20.dp), strokeWidth = 2.dp)
         if (page == 0 && state.id.isNotBlank()) IconTool(R.drawable.ic_list, tr(R.string.rule_original_title),
             enabled = data != null && !state.busy) { originals = true }
         if (page == 0 && state.id.isNotBlank()) IconTool(R.drawable.ic_layers, tr(R.string.overlay_rules),
@@ -73,7 +73,9 @@ internal fun Rules(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
             SmartRules(client, policies, bottom, tabs)
             return@PageBody
         }
-        Column(Modifier.fillMaxWidth(), content = tabs)
+        SurfaceOverlay(rememberSurfaceLayer(SurfaceArea.Tabs, sample = false)) {
+            Column(Modifier.fillMaxWidth(), content = tabs)
+        }
         Spacer(Modifier.height(12.dp))
         if (state.id.isEmpty()) {
             if (scope == null) NoProfile(bottom, go)
@@ -252,7 +254,7 @@ private fun SmartRules(
     val exit = rememberSmartExit(client, data.version, draft?.target.orEmpty(), retry)
     val save = key(client.generation, id) { rememberRouteSave(client, data.version) {} }
     val ready = save.current && !save.pending && state.results == data.version
-    Feed(bottom, floatingBar = tabs) {
+    Feed(bottom, floatingTabs = true, floatingBar = tabs) {
         item("mode") {
             if (state.phase == "running") SectionPanel(R.drawable.ic_globe_02, tr(R.string.mode)) {
                 Box(Modifier.fillMaxWidth().heightIn(min = SettingHeight), contentAlignment = Alignment.Center) {

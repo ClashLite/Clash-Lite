@@ -24,8 +24,12 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.Locale
 
-private data class ExitRoute(val network: Long, val mode: String, val node: String, val connected: Boolean,
-                             val port: Int, val started: Long, val core: Long, val generation: Long)
+// Binder 解绑只会暂停查询。首页保留同一路由的掩码，重绑后由服务核对缓存和有效期。
+internal data class ExitRoute(val network: Long, val profile: String, val mode: String, val node: String,
+                              val connected: Boolean, val port: Int, val started: Long, val core: Long)
+
+internal fun Overview.exitRoute(network: Long) =
+    ExitRoute(network, id, mode, node, connected, port, started, coreGeneration)
 
 // 自动查询仅走已连接的出口。未连接时只响应用户主动查询，避免暴露本地公网地址。
 internal fun automaticExitLookup(connected: Boolean, network: Long, enabled: Boolean): Boolean =
@@ -95,35 +99,42 @@ internal class ExitState(val automatic: Boolean = false) {
 internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState {
     val state = client.state
     val network = networkHandle()
-    val route = ExitRoute(network, state.mode, state.node, state.connected, state.port, state.started,
-        state.coreGeneration, client.generation)
+    val route = state.exitRoute(network)
     val canQuery = foreground && client.ready && !state.authorizing && state.phase in listOf("running", "idle")
     val automatic = automaticExitLookup(state.connected, network, client.autoIp)
-    val view = remember(route, state.id, canQuery, automatic) { ExitState(automatic) }
-    StartedEffect(view) { view::hide }
     val chinese = LocalConfiguration.current.locales[0].language == "zh"
+    val view = remember(route, automatic, chinese) { ExitState(automatic) }
+    StartedEffect(view) { view::hide }
+    val binding = client.generation
     suspend fun fetch(reveal: Boolean): JSONObject? = client.request("exit_result", "token" to view.token,
         "network" to network, "reveal" to reveal, "chinese" to chinese)
     val failure = tr(R.string.mobile_ip_error)
-    LaunchedEffect(view, view.automatic, view.refresh, view.recheck) {
+    LaunchedEffect(view, canQuery, binding, view.refresh, view.recheck) {
+        view.hide()
         if (!canQuery) return@LaunchedEffect
         val manual = view.takeRefresh()
         var pending = 0L
         if (!manual) {
             val cached = client.request("cached_exit", "network" to network, "chinese" to chinese)
+            if (!client.ready || binding != client.generation) return@LaunchedEffect
             when (cached?.text("state")) {
                 "ready" -> {
                     view.token = cached.optLong("token")
+                    view.failed = false
                     view.result = cached
                     return@LaunchedEffect
                 }
                 "pending" -> pending = cached.optLong("token")
                 "failed" -> {
+                    view.clearResult()
                     view.failed = true
                     return@LaunchedEffect
                 }
             }
-            if (pending == 0L && !view.automatic) return@LaunchedEffect
+            if (pending == 0L && !view.automatic) {
+                view.clearResult()
+                return@LaunchedEffect
+            }
         }
         view.loading = true
         view.failed = false
@@ -156,7 +167,7 @@ internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState
             if (manual) client.problem(failure)
         } finally { view.loading = false }
     }
-    LaunchedEffect(view, view.failed) {
+    LaunchedEffect(view, canQuery, view.failed) {
         if (canQuery && view.automatic && view.failed && state.connected) {
             // 等内核的 30 秒失败缓存失效，自动查询最多重试一次。
             delay(31_000)
@@ -171,8 +182,8 @@ internal fun rememberExit(client: ServiceClient, foreground: Boolean): ExitState
         if (view.result === masked) view.expire()
     }
     val request = view.disclosure
-    LaunchedEffect(view, request) {
-        if (request == 0L || view.result == null || view.loading) return@LaunchedEffect
+    LaunchedEffect(view, canQuery, binding, request) {
+        if (!canQuery || request == 0L || view.result == null || view.loading) return@LaunchedEffect
         val reply = fetch(reveal = true)
         if (request != view.disclosure) return@LaunchedEffect
         if (reply?.text("state") == "ready") view.show(request, reply.text("address"))
@@ -218,11 +229,8 @@ private fun RiskBadge(value: Int, full: Boolean = false) {
         else -> R.string.zen_severe to palette.error
     }
     val description = tr(R.string.risk) + " $risk/100"
-    Surface(Modifier.semantics { contentDescription = description }, shape = CircleShape, color = color.copy(.11f)) {
-        Text(tr(title) + " · " + (if (full) "$risk/100" else risk.toString()),
-            Modifier.padding(horizontal = 9.dp, vertical = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            lineHeight = 16.sp, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = color)
-    }
+    LitePill(tr(title) + " · " + (if (full) "$risk/100" else risk.toString()),
+        color, color.copy(.11f), Modifier.semantics { contentDescription = description })
 }
 
 internal fun ExitState.requestLookup() {
@@ -258,7 +266,7 @@ private fun AddressLine(state: Overview, view: ExitState) {
                 fontSize = if (':' in address) 14.sp else 21.sp, lineHeight = if (':' in address) 18.sp else 25.sp,
                 letterSpacing = (-.35).sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        if (view.loading) CircularProgressIndicator(Modifier.padding(10.dp).size(18.dp), strokeWidth = 2.dp)
+        if (view.loading) LiteLoader(Modifier.padding(10.dp).size(18.dp), strokeWidth = 2.dp)
         else IconTool(R.drawable.ic_refresh, tr(R.string.refresh), enabled, compact = true, onClick = view::requestLookup)
         IconTool(if (view.revealed) R.drawable.ic_eye_off else R.drawable.ic_eye,
             tr(if (view.revealed) R.string.conceal else R.string.reveal), address.isNotEmpty(),
@@ -293,7 +301,7 @@ internal fun exitNetworkLabel(mobile: Boolean, hosting: Boolean?): Int = when {
 @Composable
 private fun AddressDetails(state: Overview, view: ExitState, close: () -> Unit) {
     LiteDialog(tr(if (state.connected) R.string.exit_ip else R.string.network_ip), close, secure = true) {
-        Surface(shape = MaterialTheme.shapes.medium, color = palette.surfaceContainerLow) {
+        LiteInsetPanel {
             Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp)) {
                 AddressLine(state, view)
             }

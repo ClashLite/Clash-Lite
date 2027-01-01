@@ -3,6 +3,12 @@ description: Prepare the shared Java, Python, Android SDK and NDK build tools
 runs:
   using: composite
   steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: ershisiqiaomingyue/liquid-glass-compose
+        ref: 54c55078cd88b65a410ff6bafa8bcce044d793b8 # Liquid Glass Compose, GlassTag, dialog safety and menu feedback
+        path: .local/liquid-glass-compose
+        persist-credentials: false
     - uses: actions/setup-python@v7
       with:
         python-version: '3.12'
@@ -19,9 +25,10 @@ runs:
         sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
         test -x "$sdkmanager"
         # The hosted runner has accepted the standard Android licenses.
-        "$sdkmanager" --install 'platforms;android-35' 'platforms;android-36' 'build-tools;35.0.0' "ndk;$NDK"
+        "$sdkmanager" --install 'platforms;android-35' 'platforms;android-36' 'platforms;android-37.2' 'build-tools;35.0.0' 'build-tools;36.0.0' "ndk;$NDK"
         test -f "$ANDROID_HOME/platforms/android-35/android.jar"
         test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+        test -f "$ANDROID_HOME/platforms/android-37.2/android.jar"
         test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
         test -d "$ANDROID_HOME/ndk/$NDK"
         echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"

@@ -4,12 +4,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -37,14 +37,14 @@ internal fun Overview.diagnosisPath(binding: Long, network: Long): DiagnosisPath
 // Owned by the page. Scrolling the status row off screen must not restart a probe.
 @Composable
 internal fun rememberDiagnosis(client: ServiceClient, network: Long): (() -> Unit)? {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val path = client.state.diagnosisPath(client.generation, network)?.takeIf { client.ready }
     var active by remember { mutableStateOf<DiagnosisPath?>(null) }
     val run = active
     if (run != null && run != path) {
         LaunchedEffect(run) {
             active = null
-            if (client.ready) client.say(context.getString(R.string.diagnosis_changed))
+            if (client.ready) client.say(resources.getString(R.string.diagnosis_changed))
         }
     } else if (run != null) {
         DiagnosisDialog(client, run) { active = null }
@@ -55,6 +55,7 @@ internal fun rememberDiagnosis(client: ServiceClient, network: Long): (() -> Uni
 @Composable
 private fun DiagnosisDialog(client: ServiceClient, path: DiagnosisPath, close: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var result by remember(path) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(path) {
         var ticket = 0L
@@ -65,7 +66,7 @@ private fun DiagnosisDialog(client: ServiceClient, path: DiagnosisPath, close: (
             } ?: return@LaunchedEffect
             ticket = started.optLong("ticket")
             if (ticket <= 0L) {
-                client.problem(context.getString(R.string.check_no_reply))
+                client.problem(resources.getString(R.string.check_no_reply))
                 return@LaunchedEffect
             }
             while (true) {
@@ -78,7 +79,7 @@ private fun DiagnosisDialog(client: ServiceClient, path: DiagnosisPath, close: (
                 result = answer
                 return@LaunchedEffect
             }
-            client.problem(context.getString(R.string.check_no_reply))
+            client.problem(resources.getString(R.string.check_no_reply))
         } finally {
             if (result == null) {
                 if (ticket > 0 && client.ready && client.generation == path.binding) {
@@ -92,7 +93,7 @@ private fun DiagnosisDialog(client: ServiceClient, path: DiagnosisPath, close: (
     LiteDialog(tr(R.string.diagnosis_title), close, tr(if (answer == null) R.string.cancel else R.string.done)) {
         if (answer == null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                LiteLoader(Modifier.size(16.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(12.dp))
                 Text(tr(R.string.diagnosis_running))
             }

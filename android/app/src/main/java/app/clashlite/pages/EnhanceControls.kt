@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -23,10 +23,10 @@ internal fun ExtensionEditor(
     LiteField(value.body, tr(if (value.kind == ExtensionKind.Script) R.string.enhance_code else R.string.enhance_body),
         minLines = 6, maxLines = 12) { if (enabled) change(value.copy(body = it)) }
     if (value.kind == ExtensionKind.Script) {
-        val context = LocalContext.current
+        val resources = LocalResources.current
         LiteTool({
-            review(ExtensionReview(context.getString(R.string.enhance_test),
-                context.getString(R.string.enhance_test_note), value.revision,
+            review(ExtensionReview(resources.getString(R.string.enhance_test),
+                resources.getString(R.string.enhance_test_note), value.revision,
                 ExtensionAction("dry_run", "source" to value.body, "reviewed" to true)))
         }, enabled = enabled && worker && value.body.isNotBlank()) { Text(tr(R.string.enhance_test)) }
         if (!worker) Caption(tr(R.string.enhance_worker), palette.error)
@@ -52,7 +52,7 @@ internal fun ExtensionRow(
     val trusted = row.optBoolean("trusted")
     val active = row.optBoolean("enabled") && trusted
     val kind = ExtensionKind.entries.firstOrNull { it.wire == row.text("kind") } ?: return
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val name = row.text("name")
     SettingRow(name, tr(kind.label), open = toggle) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -72,7 +72,7 @@ internal fun ExtensionRow(
     }
     val trustLabel = tr(if (trusted) R.string.enhance_untrust else R.string.enhance_trust)
     LiteTool({
-        confirm(ExtensionReview(trustLabel, name + "\n" + context.getString(R.string.enhance_security),
+        confirm(ExtensionReview(trustLabel, name + "\n" + resources.getString(R.string.enhance_security),
             version, ExtensionAction("trust", "id" to id, "trusted" to !trusted, "confirmed" to true)))
     }, Modifier.fillMaxWidth(), enabled = enabled, tone = if (trusted) Tone.Plain else Tone.Accent) { Text(trustLabel) }
     if (count > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -95,7 +95,7 @@ internal fun ExtensionRow(
             Text(tr(R.string.overlay_copy))
         }
         LiteTool({
-            confirm(ExtensionReview(context.getString(R.string.remove), context.getString(R.string.overlay_delete, name), version,
+            confirm(ExtensionReview(resources.getString(R.string.remove), resources.getString(R.string.overlay_delete, name), version,
                 ExtensionAction("delete", "id" to id, "confirmed" to true)))
         }, enabled = enabled, tone = Tone.Danger) { Text(tr(R.string.remove)) }
     }
@@ -107,7 +107,7 @@ internal fun ExtensionPreview(
     submit: (ExtensionAction) -> Unit, confirm: (ExtensionReview) -> Unit,
     inspect: (ExtensionInspection) -> Unit
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val title = data.text("target_name")
     if (title.isBlank()) {
         Caption(tr(R.string.enhance_no_source))
@@ -130,14 +130,14 @@ internal fun ExtensionPreview(
             Text(tr(R.string.enhance_changes_show))
         }
         LiteAction({
-            confirm(ExtensionReview(context.getString(R.string.enhance_approve),
-                title + "\n" + counts + "\n" + context.getString(R.string.enhance_apply_note), version,
+            confirm(ExtensionReview(resources.getString(R.string.enhance_approve),
+                title + "\n" + counts + "\n" + resources.getString(R.string.enhance_apply_note), version,
                 ExtensionAction("confirm", "job" to job, "digest" to result.text("tree_digest"), "confirmed" to true)))
         }, Modifier.fillMaxWidth(), enabled = enabled) { Text(tr(R.string.enhance_approve)) }
     } else if (result == null && digest.isNotBlank()) {
         LiteAction({
-            confirm(ExtensionReview(context.getString(R.string.enhance_publish),
-                title + "\n" + context.getString(R.string.enhance_publish_note), version,
+            confirm(ExtensionReview(resources.getString(R.string.enhance_publish),
+                title + "\n" + resources.getString(R.string.enhance_publish_note), version,
                 ExtensionAction("activate", "digest" to digest, "confirmed" to true)))
         }, Modifier.fillMaxWidth(), enabled = enabled) { Text(tr(R.string.enhance_publish)) }
     }

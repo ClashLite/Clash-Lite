@@ -7,8 +7,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.core.net.toUri
@@ -53,9 +53,10 @@ internal fun SoftwareInfo(client: ServiceClient) {
 @Composable
 internal fun ProjectLinks(client: ServiceClient) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
-            .onFailure { client.problem(context.getString(R.string.mobile_external_failed)) }
+            .onFailure { client.problem(resources.getString(R.string.mobile_external_failed)) }
     }
     SectionPanel(R.drawable.ic_link_01, tr(R.string.about_section_links)) {
         ProjectLink(R.string.about_website, R.drawable.ic_globe_02, "clashlite.github.io") {
@@ -78,7 +79,7 @@ internal fun ProjectLinks(client: ServiceClient) {
 
 @Composable
 private fun ProjectLink(title: Int, mark: Int, destination: String, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().optionHover().clickable(role = Role.Button, onClick = open)
+    Row(Modifier.fillMaxWidth().settingClick(open)
         .heightIn(min = SettingHeight).padding(horizontal = 3.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {

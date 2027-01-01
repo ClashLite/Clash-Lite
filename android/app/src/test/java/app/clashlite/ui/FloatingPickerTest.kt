@@ -33,12 +33,22 @@ class FloatingPickerTest {
         assertEquals(VisibleRows(300f, 500f, 500), scrollWindow(310, 200, 300))
     }
 
+    @Test fun nodeDrawerFollowsTheFullDragAndCannotMoveBeyondItsBounds() {
+        assertEquals(156f, pickerOffset(0f, 156f, 640), .001f)
+        assertEquals(124f, pickerOffset(156f, -32f, 640), .001f)
+        assertEquals(0f, pickerOffset(60f, -80f, 640), .001f)
+        assertEquals(640f, pickerOffset(540f, 240f, 640), .001f)
+        assertEquals(220f, pickerOffset(600f, 0f, 220), .001f)
+    }
+
     @Test fun pullRequiresDownwardTravelOrAFling() {
-        assertFalse(dismissByPull(0f, -1800f))
-        assertFalse(dismissByPull(4f, 1500f))
-        assertFalse(dismissByPull(18f, 200f))
-        assertTrue(dismissByPull(32f, 0f))
-        assertTrue(dismissByPull(12f, 700f))
+        assertFalse(dismissByPull(0f, -1800f, 400f))
+        assertFalse(dismissByPull(4f, 1500f, 400f))
+        assertFalse(dismissByPull(48f, 200f, 400f))
+        assertTrue(dismissByPull(112f, 0f, 400f))
+        assertTrue(dismissByPull(12f, 700f, 400f))
+        assertTrue(dismissByPull(68f, 0f, 204f))
+        assertFalse(dismissByPull(160f, -800f, 400f))
     }
 
     @Test fun staggeredGridMeasuresEachLaneSeparately() {

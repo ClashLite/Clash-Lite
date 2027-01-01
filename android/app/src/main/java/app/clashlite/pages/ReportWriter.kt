@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import app.clashlite.R
 import app.clashlite.android.ServiceClient
 import app.clashlite.android.writeDocument
@@ -37,10 +38,11 @@ internal fun rememberExport(client: ServiceClient): () -> Unit {
 @Composable
 internal fun rememberReportWriter(client: ServiceClient): (ReportFilter?) -> Unit {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    fun failure() = client.problem(context.getString(R.string.log_export_failed))
+    fun failure() = client.problem(resources.getString(R.string.log_export_failed))
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val report = pending
         pending = null
@@ -55,7 +57,7 @@ internal fun rememberReportWriter(client: ServiceClient): (ReportFilter?) -> Uni
                             true
                         } ?: false
                     }
-                    if (ok) client.success(context.getString(R.string.mobile_exported)) else failure()
+                    if (ok) client.success(resources.getString(R.string.mobile_exported)) else failure()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) { failure() }
@@ -64,7 +66,7 @@ internal fun rememberReportWriter(client: ServiceClient): (ReportFilter?) -> Uni
         }
     }
     return { filter ->
-        if (busy || pending != null) client.say(context.getString(R.string.mobile_busy))
+        if (busy || pending != null) client.say(resources.getString(R.string.mobile_busy))
         else {
             busy = true
             scope.launch {

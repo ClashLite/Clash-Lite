@@ -2,9 +2,10 @@ package app.clashlite.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassDropdownMenu
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -61,11 +62,20 @@ internal fun BoxScope.SelectDropdown(
     if (safe.width <= 0 || placement.maxHeight <= 0) return
     val width = minOf(264.dp, with(density) { safe.width.toDp() })
     val height = with(density) { placement.maxHeight.toDp() }
-    Popup(popupPositionProvider = placement, onDismissRequest = close,
-        properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn)) {
-        Surface(Modifier.width(width).heightIn(max = height), shape = RoundedCornerShape(16.dp),
-            shadowElevation = 8.dp, tonalElevation = 0.dp, color = palette.surfaceContainerHigh) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), content = content)
+    val properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn)
+    if (glassComponents) {
+        GlassDropdownMenu(true, close, menuWidth = width, maxHeight = height,
+            properties = properties, scrollable = false, offset = IntOffset.Zero,
+            alignment = if (placement.below) Alignment.BottomEnd else Alignment.TopEnd, content = content)
+        return
+    }
+    Popup(popupPositionProvider = placement, onDismissRequest = close, properties = properties) {
+        val shape = RoundedCornerShape(16.dp)
+        val fill = palette.surfaceContainerHigh
+        LiteOverlay(Modifier.width(width).heightIn(max = height), shape = shape,
+            elevation = 8.dp, fill = fill) {
+            Column(Modifier.fillMaxWidth().componentSurface(ComponentPart.SelectMenu, shape, fill) { this }
+                .padding(vertical = 6.dp), content = content)
         }
     }
 }

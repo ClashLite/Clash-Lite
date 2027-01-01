@@ -11,13 +11,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -31,6 +31,7 @@ import kotlinx.coroutines.channels.Channel
 @Composable
 internal fun QrScanner(client: ServiceClient, close: () -> Unit, album: () -> Unit, draft: (String) -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val activity = LocalActivity.current as ComponentActivity
     fun allowed() = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     var granted by remember { mutableStateOf(allowed()) }
@@ -68,7 +69,7 @@ internal fun QrScanner(client: ServiceClient, close: () -> Unit, album: () -> Un
                     } else {
                         runCatching { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package", context.packageName, null))) }
-                            .onFailure { client.problem(context.getString(R.string.vpn_settings_missing)) }
+                            .onFailure { client.problem(resources.getString(R.string.vpn_settings_missing)) }
                     }
                 }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_grant_camera)) }
             }
@@ -107,7 +108,7 @@ internal fun QrScanner(client: ServiceClient, close: () -> Unit, album: () -> Un
                                 }
                             }
                         }
-                    } else CircularProgressIndicator(Modifier.size(24.dp))
+                    } else LiteLoader(Modifier.size(24.dp), strokeWidth = 4.dp)
                 }
                 Caption(tr(R.string.mobile_qr_instructions))
             }

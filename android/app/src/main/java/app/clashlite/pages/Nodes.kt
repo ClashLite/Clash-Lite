@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,6 +109,7 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val byGroup = remember(state.id) { mutableStateMapOf<String, GroupFilter>() }
     val context = LocalContext.current
+    val resources = LocalResources.current
     val appearance = remember(context) { context.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
     var columns by remember(appearance) { mutableStateOf(appearance.getBoolean("nodeColumns", true)) }
     var group by remember(state.id, state.mode) { mutableStateOf("") }
@@ -191,13 +193,13 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                     val why = client.state.nodeActionBlock(client.ready)
                     if (why == null && !client.state.busy && client.state.id == state.id &&
                         active.group == currentGroup && pending == null) return true
-                    client.say(context.getString(why ?: R.string.mobile_busy))
+                    client.say(resources.getString(why ?: R.string.mobile_busy))
                     return false
                 }
                 fun select(node: Server) {
                     if (!actionAllowed()) return
                     val notice = active.noticeFor(client.state, client.ready, node)
-                    if (notice != null) client.say(context.getString(notice))
+                    if (notice != null) client.say(resources.getString(notice))
                     else client.send("select", "id" to state.id, "group" to active.group, "node" to node.name) {
                         pending = NodeChange(active.group, active.selectionMessage(state), selected = node.name)
                     }
@@ -238,7 +240,8 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                     } else null
                     val more = active.count > active.rows.size
                     val showBar = search || active.hasGroupChoice || (ready && active.fixed)
-                    FloatingList(scroll, Modifier.weight(1f), floatingBar = if (!showBar) null else ({
+                    FloatingList(scroll, Modifier.weight(1f), floatingTabs = active.hasGroupChoice && !search,
+                        floatingBar = if (!showBar) null else ({
                         if (search || active.hasGroupChoice) {
                             Spacer(Modifier.height(6.dp))
                             if (search) LiteField(text, tr(R.string.search), search = true, onCanvas = true) { text = it }
@@ -313,7 +316,7 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
 
 @Composable
 internal fun PingButton(client: ServiceClient, group: String, node: String? = null) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val id = client.state.id
     val testing = client.state.testing
     val enabled = client.ready && !client.state.bandwidth && (testing || (!client.state.busy && group.isNotEmpty()))
@@ -322,7 +325,7 @@ internal fun PingButton(client: ServiceClient, group: String, node: String? = nu
         val notice = client.state.nodeActionBlock(client.ready)
         when {
             client.state.testing -> client.send("cancel_delay", "id" to id)
-            notice != null -> client.say(context.getString(notice))
+            notice != null -> client.say(resources.getString(notice))
             node != null -> client.send("delay_node", "id" to id, "node" to node)
             else -> client.send("delay", "id" to id, "group" to group)
         }
@@ -369,7 +372,7 @@ private fun NodeCard(
     client: ServiceClient, node: Server, compact: Boolean, actions: NodeCardActions?,
     select: () -> Unit, menu: () -> Unit
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val shape = nodeCardShape
     val bg = if (node.selected) palette.primaryContainer else palette.surface
     val speed: @Composable RowScope.() -> Unit = {
@@ -382,27 +385,25 @@ private fun NodeCard(
             onClickLabel = tr(R.string.ping)
         ) {
             val notice = client.state.nodeActionBlock(client.ready)
-            if (notice != null) client.say(context.getString(notice))
+            if (notice != null) client.say(resources.getString(notice))
             else client.send("delay_node", "id" to actions.profile, "node" to node.name)
         }
             .heightIn(min = 38.dp).padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             when {
-                actions.testingNode == node.name -> CircularProgressIndicator(
+                actions.testingNode == node.name -> LiteLoader(
                     Modifier.padding(horizontal = 5.dp).size(16.dp), strokeWidth = 2.dp)
                 node.ms < 0 -> DrawGlyph(actions.flash, tr(R.string.ping), 17.dp)
                 else -> DelayLabel(node.ms)
             }
         }
     }
-    // 让投影和圆角共用同一图层，长列表滚动时少建一层 RenderNode。
-    val card = if (node.selected) Modifier.clip(shape) else Modifier.panelShadow(shape, clipContent = true)
-    Column(Modifier.fillMaxWidth().then(card).background(bg)
-        .then(if (actions != null) Modifier.semantics { selected = node.selected }.optionHover(clipContent = false)
-            .combinedClickable(role = Role.Button, onClick = select,
-                onLongClickLabel = tr(R.string.node_actions), onLongClick = menu)
-        else Modifier.semantics { disabled() })
-        .padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 7.dp else 13.dp)) {
+    val interaction = if (actions != null) Modifier.semantics { selected = node.selected }
+        .optionHover(clipContent = false).combinedClickable(role = Role.Button, onClick = select,
+            onLongClickLabel = tr(R.string.node_actions), onLongClick = menu)
+    else Modifier.semantics { disabled() }
+    NodePanel(node.selected, shape, bg, interaction,
+        PaddingValues(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 7.dp else 13.dp)) {
         if (compact) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
@@ -460,7 +461,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
     var data by remember(group, state.id, state.mode, state.phase, ready, client.generation) { mutableStateOf<Members?>(null) }
     var pages by remember(group, query) { mutableIntStateOf(1) }
     val scroll = rememberLazyListState()
-    val context = LocalContext.current
+    val resources = LocalResources.current
     LaunchedEffect(group, query) { scroll.scrollToItem(0) }
     val pager = remember(client.generation, client.ready, state.phase, state.id, state.mode, state.revision,
         state.testing, ready, group, query) { MemberPager() }
@@ -475,8 +476,8 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
         val page = data ?: return@LaunchedEffect
         if (state.saveFailed) target = null
         else if (page.acknowledges(requested)) {
-            if (page.usingFallback) client.say(context.getString(R.string.node_pin_fallback))
-            else client.success(context.getString(page.selectionMessage(state)))
+            if (page.usingFallback) client.say(resources.getString(R.string.node_pin_fallback))
+            else client.success(resources.getString(page.selectionMessage(state)))
             close()
         }
     }
@@ -484,7 +485,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
         if (target == null) return@LaunchedEffect
         delay(5500)
         target = null
-        client.problem(context.getString(R.string.mobile_timeout))
+        client.problem(resources.getString(R.string.mobile_timeout))
     }
     val page = data
     FloatingPicker(tr(R.string.zen_close_picker), close) {
@@ -535,7 +536,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
                         .then(if (enabled) Modifier.semantics { selected = node.selected }.optionHover()
                             .clickable(role = Role.Button) {
                                 val notice = page.noticeFor(client.state, client.ready, node)
-                                if (notice != null) client.say(context.getString(notice))
+                                if (notice != null) client.say(resources.getString(notice))
                                 else client.send("select", "id" to state.id, "group" to page.group, "node" to node.name) {
                                     target = node.name
                                 }
@@ -544,7 +545,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         RegionBadge(node.region)
                         NodeName(node, Modifier.weight(1f))
-                        if (target == node.name) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                        if (target == node.name) LiteLoader(Modifier.size(15.dp), strokeWidth = 2.dp)
                         else node.visibleDelay(ready && (state.phase == "running" || node.endpoint))?.let { DelayLabel(it) }
                     }
                 }

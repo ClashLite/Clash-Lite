@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import app.clashlite.R
 import app.clashlite.android.ServiceClient
 import app.clashlite.android.writeDocument
@@ -23,11 +24,12 @@ internal fun localizedBrowserCheck(source: String, chinese: Boolean): String {
 @Composable
 internal fun rememberBrowserCheck(client: ServiceClient): (() -> Unit)? {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val chinese = LocalConfiguration.current.locales[0].language == "zh"
     val scope = rememberCoroutineScope()
     var picking by rememberSaveable { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
-    fun failed() = client.problem(context.getString(R.string.browser_check_failed))
+    fun failed() = client.problem(resources.getString(R.string.browser_check_failed))
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
         picking = false
         if (uri != null) {
@@ -48,7 +50,7 @@ internal fun rememberBrowserCheck(client: ServiceClient): (() -> Unit)? {
                     try {
                         context.startActivity(view)
                     } catch (_: Exception) {
-                        client.say(context.getString(R.string.browser_check_saved))
+                        client.say(resources.getString(R.string.browser_check_saved))
                     }
                 } catch (e: CancellationException) {
                     throw e

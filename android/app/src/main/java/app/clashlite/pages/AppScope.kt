@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource as tr
@@ -79,7 +79,7 @@ internal val Overview.scopeLocked get() = connected || authorizing || phase == "
 @Composable
 internal fun rememberAppScope(client: ServiceClient): AppScopeState {
     val model = remember(client.generation) { AppScopeState() }
-    val context = LocalContext.current
+    val resources = LocalResources.current
     LaunchedEffect(client.ready, model, model.reload) {
         if (!client.ready) return@LaunchedEffect
         model.failed = false
@@ -89,7 +89,7 @@ internal fun rememberAppScope(client: ServiceClient): AppScopeState {
             return@LaunchedEffect
         }
         if (model.revision != data.revision) model.draft = null
-        if (data.repair && !model.repair) client.problem(context.getString(R.string.mobile_scope_damaged))
+        if (data.repair && !model.repair) client.problem(resources.getString(R.string.mobile_scope_damaged))
         model.repair = data.repair
         model.revision = data.revision
         model.saved = data.scope
@@ -97,7 +97,7 @@ internal fun rememberAppScope(client: ServiceClient): AppScopeState {
     LaunchedEffect(client.state.scopeLocked, model.saving) {
         if (client.state.scopeLocked && !model.saving && model.draft != null) {
             model.draft = null
-            client.say(context.getString(R.string.mobile_scope_hint))
+            client.say(resources.getString(R.string.mobile_scope_hint))
         }
     }
     BackHandler(model.draft != null) { if (!model.saving) model.draft = null }
@@ -107,7 +107,7 @@ internal fun rememberAppScope(client: ServiceClient): AppScopeState {
 // 复用规则页标题右侧空间，切换后直接在当前应用列表勾选，搜索和滚动位置保留。
 @Composable
 internal fun ScopeSelector(client: ServiceClient, model: AppScopeState) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val selection = model.current
     val purpose = tr(R.string.mobile_scope_edit)
     var expanded by remember(client.state.scopeLocked, model) { mutableStateOf(false) }
@@ -126,18 +126,19 @@ internal fun ScopeSelector(client: ServiceClient, model: AppScopeState) {
             mark = if (draft == null) ChoiceMark.Icon(R.drawable.ic_shield, monochrome = true) else null) {
             when {
                 model.failed -> model.reload++
-                client.state.scopeLocked -> client.say(context.getString(R.string.mobile_scope_hint))
+                client.state.scopeLocked -> client.say(resources.getString(R.string.mobile_scope_hint))
                 else -> expanded = true
             }
         }
         LitePopupMenu(expanded, { expanded = false }) {
             Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { Caption(tr(R.string.mobile_vpn_scope)) }
+            val marks = glassChoiceMarks(listOf(R.drawable.ic_globe_02, R.drawable.ic_tick_02, R.drawable.ic_filter))
             CaptureMode.entries.forEach { option ->
-                LiteMenuOption(tr(option.title), option == selection?.mode,
+                LiteMenuOption(tr(option.title), option == selection?.mode, mark = marks?.getOrNull(option.ordinal),
                     editSelected = purpose.takeUnless { option == CaptureMode.All }) {
                     expanded = false
                     if (!client.state.scopeLocked) model.edit(option)
-                    else client.say(context.getString(R.string.mobile_scope_hint))
+                    else client.say(resources.getString(R.string.mobile_scope_hint))
                 }
             }
         }
@@ -152,16 +153,16 @@ internal fun ScopeSelector(client: ServiceClient, model: AppScopeState) {
 @Composable
 private fun SaveScope(client: ServiceClient, model: AppScopeState, draft: AppScope) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val resources = LocalResources.current
     // 空白名单是选择过程中的正常状态，只在用户明确保存时校验。
     IconTool(R.drawable.ic_tick_02, tr(R.string.save), compact = true, loading = model.saving,
         enabled = client.ready && !model.saving && (draft != model.saved || model.repair)) {
         if (client.state.scopeLocked) {
-            client.say(context.getString(R.string.mobile_scope_hint))
+            client.say(resources.getString(R.string.mobile_scope_hint))
             return@IconTool
         }
         draft.saveError?.let {
-            client.problem(context.getString(it))
+            client.problem(resources.getString(it))
             return@IconTool
         }
         if (model.saving || draft != model.draft) return@IconTool
@@ -174,7 +175,7 @@ private fun SaveScope(client: ServiceClient, model: AppScopeState, draft: AppSco
                     model.revision = revision
                     model.saved = draft
                     model.draft = null
-                    client.success(context.getString(R.string.mobile_scope_applied))
+                    client.success(resources.getString(R.string.mobile_scope_applied))
                 } else {
                     // Re-read the committed scope. Never present a partial write as saved.
                     model.reload++

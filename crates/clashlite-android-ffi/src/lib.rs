@@ -46,7 +46,7 @@ fn start_for_locale(language: Option<clashlite::i18n::Language>) -> Result<(), S
             platform::android::extract_bundled_geo(&paths.bundled_geo_dir)?;
             let exe = paths.native_lib_dir.join("libconcord.so");
             delay_cache::init(&paths.data_dir);
-            session::install(paths.data_dir.clone(), false, true);
+            session::install_mobile(paths.data_dir.clone());
             // Traffic samples continue even while the UI is detached.
             let notification =
                 std::cell::RefCell::new(platform::android::VpnNotification::default());

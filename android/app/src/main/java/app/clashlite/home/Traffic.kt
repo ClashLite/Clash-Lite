@@ -212,10 +212,7 @@ private fun Sparkline(flows: List<Flow>, window: Int) {
 internal fun SpeedReadout(client: ServiceClient, compact: Boolean, details: () -> Unit) {
     val rate = client.speed
     val connected = client.state.connected
-    Row(Modifier.widthIn(max = 282.dp).fillMaxWidth()
-        .clip(controlShape).clickable(role = Role.Button,
-            onClickLabel = stringResource(R.string.traffic), onClick = details),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    SpeedPanel(Modifier.widthIn(max = 282.dp).fillMaxWidth(), stringResource(R.string.traffic), compact, details) {
         for (download in listOf(true, false)) {
             val value = bytesLabel(if (!connected) 0L else if (download) rate.down else rate.up)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -228,8 +225,7 @@ internal fun SpeedReadout(client: ServiceClient, compact: Boolean, details: () -
                         lineHeight = 16.sp, fontWeight = FontWeight.Medium, color = palette.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(if (download) "↓" else "↑", color = palette.iconInk, fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp, lineHeight = 17.sp)
+                    DirectionMark(download)
                     Caption(stringResource(if (download) R.string.down else R.string.up))
                 }
             }

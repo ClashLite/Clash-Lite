@@ -7,9 +7,41 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /** Quick Settings tile that reflects and toggles the Clash Lite VPN state. */
 public final class ClashLiteTileService extends TileService {
+    public static final String PLACEMENT_CHANGED = "app.clashlite.tile.PLACEMENT_CHANGED";
+    private static final ThreadPoolExecutor PLACEMENT = new ThreadPoolExecutor(
+            0, 1, 5, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> new Thread(r, "tile-state"));
+
+    // The UI and TileService live in different processes. A private, unbacked marker
+    // avoids stale SharedPreferences caches and never needs the system's tile list.
+    private static File marker(Context context) {
+        return new File(context.getNoBackupFilesDir(), "qs-tile-added");
+    }
+
+    public static boolean isPlaced(Context context) {
+        return isAvailable(context) && marker(context).isFile();
+    }
+
+    public static void recordPlacement(Context context, boolean added) {
+        Context app = context.getApplicationContext();
+        PLACEMENT.execute(() -> {
+            try {
+                File file = marker(app);
+                boolean changed = added && isAvailable(app) ? file.createNewFile() : file.delete();
+                if (changed) app.sendBroadcast(new Intent(PLACEMENT_CHANGED).setPackage(app.getPackageName()));
+            } catch (IOException | RuntimeException ignored) {
+                // A subsequent system callback can refresh the indicator.
+            }
+        });
+    }
+
     public static boolean isAvailable(Context context) {
         int state = context.getPackageManager().getComponentEnabledSetting(
                 new ComponentName(context, ClashLiteTileService.class));
@@ -26,12 +58,26 @@ public final class ClashLiteTileService extends TileService {
                               : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP);
         }
-        return isAvailable(context) == available;
+        boolean applied = isAvailable(context) == available;
+        if (applied && !available) recordPlacement(context, false);
+        return applied;
+    }
+
+    @Override public void onTileAdded() {
+        super.onTileAdded();
+        recordPlacement(this, true);
+    }
+
+    @Override public void onTileRemoved() {
+        super.onTileRemoved();
+        recordPlacement(this, false);
     }
 
     @Override
     public void onStartListening() {
         super.onStartListening();
+        // Upgrades do not replay onTileAdded for a tile already on the panel.
+        if (getQsTile() != null) recordPlacement(this, true);
         syncTile();
     }
 

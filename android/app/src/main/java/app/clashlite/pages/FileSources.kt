@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import app.clashlite.R
 import app.clashlite.android.ServiceClient
@@ -80,11 +81,12 @@ private fun pickedUri(result: Intent?): Uri? = runCatching {
 @Composable
 internal fun rememberLocalPicker(client: ServiceClient, selected: (Uri) -> Unit): () -> Unit {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var show by remember { mutableStateOf(false) }
     // 注册在页面上。关闭抽屉后，仍能接收系统返回的单次授权。
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode != Activity.RESULT_OK) client.say(context.getString(R.string.mobile_cancel_pick))
-        else pickedUri(result.data)?.let(selected) ?: client.problem(context.getString(R.string.mobile_bad_document))
+        if (result.resultCode != Activity.RESULT_OK) client.say(resources.getString(R.string.mobile_cancel_pick))
+        else pickedUri(result.data)?.let(selected) ?: client.problem(resources.getString(R.string.mobile_bad_document))
     }
     fun launch(intent: Intent) {
         show = false
@@ -92,11 +94,11 @@ internal fun rememberLocalPicker(client: ServiceClient, selected: (Uri) -> Unit)
         // 存储卡被拔出、文件管理器被停用时仍保留系统入口。
         if (intent.action != Intent.ACTION_OPEN_DOCUMENT || intent.hasExtra(DocumentsContract.EXTRA_INITIAL_URI)) {
             if (runCatching { picker.launch(openDocument()) }.isSuccess) {
-                client.say(context.getString(R.string.file_source_fallback))
+                client.say(resources.getString(R.string.file_source_fallback))
                 return
             }
         }
-        client.problem(context.getString(R.string.mobile_storage))
+        client.problem(resources.getString(R.string.mobile_storage))
     }
     if (show) {
         val choices by produceState(StorageChoices(), context) {

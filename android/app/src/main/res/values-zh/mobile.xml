@@ -220,7 +220,7 @@
     <string name="mobile_optimized">已优化</string>
     <string name="mobile_tile">快捷设置磁贴</string>
     <string name="mobile_tile_remove">移除快捷设置磁贴</string>
-    <string name="mobile_tile_remove_detail">将停用 ClashLite 磁贴，不会断开 VPN。需要时可在这里重新添加。</string>
+    <string name="mobile_tile_remove_detail">删除后磁贴将停用，VPN 保持当前状态。若系统仍保留空位，可在快捷设置中编辑移除。</string>
     <string name="mobile_tile_disabled">已停用快捷设置磁贴</string>
     <string name="mobile_tile_error">无法更改磁贴状态，请重试</string>
     <string name="mobile_tile_added">已添加快捷设置磁贴</string>

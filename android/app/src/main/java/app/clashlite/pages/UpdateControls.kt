@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -61,6 +62,7 @@ internal fun AppUpdateDialog(client: ServiceClient, entry: UpdateEntry) {
     }
     if (!update.prompt || !client.ready) return
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var permission by remember(update.version) { mutableStateOf(false) }
     var installing by remember(update.version) { mutableStateOf(false) }
@@ -78,7 +80,7 @@ internal fun AppUpdateDialog(client: ServiceClient, entry: UpdateEntry) {
                 val intent = Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     "package:${context.packageName}".toUri())
                 runCatching { context.startActivity(intent) }.onFailure {
-                    client.problem(context.getString(R.string.upgrade_settings_failed))
+                    client.problem(resources.getString(R.string.upgrade_settings_failed))
                 }
             }
             update.status == "failed" -> client.updateAction("check")
@@ -96,7 +98,7 @@ internal fun AppUpdateDialog(client: ServiceClient, entry: UpdateEntry) {
                         try {
                             val intent = client.installIntent(context, update.version)
                             if (intent == null || runCatching { context.startActivity(intent) }.isFailure) {
-                                client.problem(context.getString(R.string.upgrade_invalid))
+                                client.problem(resources.getString(R.string.upgrade_invalid))
                             }
                             // 打开系统安装器不代表安装成功。取消后保留已校验的版本，
                             // 再次点安装仍需重新校验文件和签名。

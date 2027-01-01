@@ -224,7 +224,7 @@
     <string name="mobile_optimized">Optimized</string>
     <string name="mobile_tile">Quick Settings tile</string>
     <string name="mobile_tile_remove">Remove Quick Settings tile</string>
-    <string name="mobile_tile_remove_detail">This disables the ClashLite tile without disconnecting the VPN. You can add it again here.</string>
+    <string name="mobile_tile_remove_detail">This disables the tile and leaves your VPN unchanged. If a slot remains, edit Quick Settings to remove it.</string>
     <string name="mobile_tile_disabled">Quick Settings tile disabled</string>
     <string name="mobile_tile_error">Could not change the tile. Try again.</string>
     <string name="mobile_tile_added">Quick Settings tile added</string>

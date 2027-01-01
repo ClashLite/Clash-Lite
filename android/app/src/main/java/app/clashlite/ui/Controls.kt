@@ -4,6 +4,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import io.github.ershisiqiaomingyue.liquidglass.components.glassMenuFeedback
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassInput
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassSearch
+import io.github.ershisiqiaomingyue.liquidglass.core.GlassSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,6 +33,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -37,6 +44,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.clashlite.R
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassSwitch
 
 val controlShape = RoundedCornerShape(12.dp)
 private val fieldShape = RoundedCornerShape(16.dp)
@@ -64,6 +72,16 @@ internal fun Modifier.optionHover(clipContent: Boolean = true): Modifier {
     return (if (clipContent) clip(controlShape) else this).hoverable(source).background(tint)
 }
 
+// 菜单和抽屉共享按下反馈。触摸只负责着色，点击与滚动仍由原控件处理。
+@Composable
+internal fun Modifier.menuFeedback(
+    source: MutableInteractionSource, enabled: Boolean = true, selected: Boolean = false, danger: Boolean = false
+): Modifier {
+    if (!enabled) return this
+    return if (glassComponents) glassMenuFeedback(source, selected = selected, destructive = danger)
+        else optionHover(clipContent = false)
+}
+
 @Composable
 private fun Modifier.feedback(
     source: MutableInteractionSource, shape: Shape, outlineFocus: Boolean = true, ink: Color = palette.primary
@@ -86,6 +104,10 @@ fun LiteAction(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     tone: Tone = Tone.Primary, icon: Int? = null, compact: Boolean = false, content: @Composable RowScope.() -> Unit
 ) {
+    if (glassComponents) {
+        GlassAction(onClick, modifier, enabled, tone, icon, compact, content)
+        return
+    }
     val c = palette
     val source = remember { MutableInteractionSource() }
     val (colorBg, rawInk) = c.controlColors(tone, enabled)
@@ -122,6 +144,10 @@ fun LiteTool(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolea
 
 @Composable
 internal fun ModalClose(label: String, close: () -> Unit) {
+    if (glassComponents) {
+        GlassTool(R.drawable.ic_cancel_01, label, true, compact = true, loading = false, close = true, click = close)
+        return
+    }
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val hovered by source.collectIsHoveredAsState()
@@ -147,6 +173,10 @@ fun IconTool(
     icon: Int, label: String, enabled: Boolean = true, danger: Boolean = false,
     compact: Boolean = false, loading: Boolean = false, onClick: () -> Unit
 ) {
+    if (glassComponents) {
+        GlassTool(icon, label, enabled, compact, loading, click = onClick)
+        return
+    }
     val source = remember { MutableInteractionSource() }
     Box(Modifier.size(if (compact) 40.dp else 48.dp)
         .clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
@@ -161,6 +191,10 @@ fun IconTool(
 
 @Composable
 fun IconToggleTool(checked: Boolean, icon: Int, label: String, change: (Boolean) -> Unit) {
+    if (glassComponents) {
+        GlassTool(icon, label, true, compact = false, loading = false, checked = checked) { change(!checked) }
+        return
+    }
     val source = remember { MutableInteractionSource() }
     Box(Modifier.size(48.dp).toggleable(checked, source, null, role = Role.Checkbox, onValueChange = change)
         .padding(4.dp).feedback(source, CircleShape, ink = palette.iconInk),
@@ -179,6 +213,10 @@ fun LiteFilter(
     label: String, active: Boolean, icon: Int? = null,
     exclusive: Boolean = false, onCanvas: Boolean = false, click: () -> Unit
 ) {
+    if (glassComponents) {
+        GlassFilter(label, active, icon, exclusive, click)
+        return
+    }
     val source = remember { MutableInteractionSource() }
     val rawColor = when {
         onCanvas -> palette.canvasChoice(active)
@@ -209,7 +247,15 @@ internal fun ColorScheme.switchThumb(checked: Boolean) =
     if (checked && Color.White.contrastAgainst(primary) < 3f) Color.Black else Color.White
 
 @Composable
-fun LiteSwitch(checked: Boolean) {
+fun LiteSwitch(checked: Boolean, enabled: Boolean = true, change: ((Boolean) -> Unit)? = null) {
+    if (glassComponents && change != null) {
+        // 整行已提供可访问性与键盘切换。开关接收拖动，和整行使用同一回调。
+        Box(Modifier.clearAndSetSemantics { }) {
+            GlassSwitch(checked = checked, onCheckedChange = change, enabled = enabled,
+                accentColor = palette.primary, modifier = Modifier.focusProperties { canFocus = false })
+        }
+        return
+    }
     val track by animateColorAsState(
         if (checked) palette.primary else if (palette.isDark) Color(0xff3a3e44) else Color(0xffd5dce6),
         tween(180), label = "switch")
@@ -310,6 +356,40 @@ private fun FieldBody(
             imeAction = when { multi -> ImeAction.Default; search -> ImeAction.Search; else -> ImeAction.Done })
     val actions = KeyboardActions(onDone = { focus.clearFocus() }, onSearch = { focus.clearFocus() })
     val transformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None
+    // 搜索、普通表单复用原生组件。多行与代码编辑器需要原有光标、只读及行高控制。
+    if (glassComponents && editor == null && minLines == 1 && (!multi || inlineHint)) {
+        if (search) {
+            val requester = remember { FocusRequester() }
+            val keyboardController = LocalSoftwareKeyboardController.current
+            GlassSearch(value, update, modifier = Modifier.focusRequester(requester).pointerInput(requester) {
+                detectTapGestures {
+                    requester.requestFocus()
+                    keyboardController?.show()
+                }
+            }, placeholder = label, clearable = false, trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (value.isNotEmpty()) IconTool(R.drawable.ic_cancel_01, stringResource(R.string.clear_filter),
+                        compact = true) { update("") }
+                    trailing?.invoke(this)
+                }
+            })
+        } else {
+            val leading: (@Composable () -> Unit)? = if (icon != null) ({
+                Box(Modifier.padding(start = 8.dp)) { Glyph(icon, size = 18.dp) }
+            }) else null
+            val end: (@Composable () -> Unit)? = if (trailing == null) null else ({
+                Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
+            })
+            GlassInput(value, update, modifier = Modifier.semantics {
+                if (error) this.error(hint)
+                if (inlineHint && value.isNotEmpty()) contentDescription = label
+            }, label = label.takeUnless { inlineHint }, placeholder = if (inlineHint) label else "",
+                size = GlassSize.Lg, leadingContent = leading, trailingContent = end, clearable = false,
+                singleLine = !multi, maxLines = maxLines, keyboardOptions = options, keyboardActions = actions,
+                visualTransformation = transformation, errorText = hint.takeIf { error })
+        }
+        return
+    }
     val modifier = Modifier.fillMaxWidth()
             .then(if (search) Modifier.searchKeyboard(source) else Modifier)
             .componentSurface(if (search) ComponentPart.Search else ComponentPart.Input, shape, fill,
@@ -435,10 +515,17 @@ fun LiteSegments(
     icons: List<Pair<Int, Boolean>>? = null,
     widths: List<Dp>? = null,
     windowed: Boolean = false,
+    scrolls: Boolean = false,
     choose: (Int) -> Unit
 ) {
     // 多行选择器中，未选中的行不绘制滑块。
     require(labels.isNotEmpty() && (selected == -1 || selected in labels.indices))
+    if (glassComponents && useGlassTabs(selected, enabled,
+            icons?.any { !it.second || glassGlyph(it.first) == null } == true,
+            windowed || scrolls, LocalDensity.current.fontScale)) {
+        GlassSegmentRow(labels, selected, modifier, compact, icons, choose)
+        return
+    }
     val trackFill = if (onCanvas) palette.surface else palette.surfaceContainerLow
     val soft = onCanvas || palette.isDark
     val selectedFill = palette.canvasChoice(enabled && soft)
@@ -446,7 +533,7 @@ fun LiteSegments(
     val outerMin = if (compact) 40.dp else 48.dp
     val outerPad = if (compact) 3.dp else 4.dp
     BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = outerMin)
-        .then(if (onCanvas) Modifier.panelShadow(CircleShape) else Modifier)
+        .then(if (onCanvas && !usesSurfaceLayer(ComponentPart.SegmentTrack)) Modifier.panelShadow(CircleShape) else Modifier)
         .componentSurface(ComponentPart.SegmentTrack, CircleShape, trackFill, enabled = enabled) {
             clip(CircleShape).background(trackFill)
         }
@@ -590,7 +677,7 @@ fun ScrollableSegments(
         // 圆角属于固定的可见区域。长分组滚到中段时，轨道的两端仍为半圆。
         Row(Modifier.width(minOf(width, available))
             .then(if (width > available) Modifier.clip(CircleShape) else Modifier)
-            .horizontalScroll(scroll)) {
+            .horizontalScroll(scroll, enabled = width > available)) {
             LiteSegments(
                 labels = labels,
                 selected = safeSelected,
@@ -600,6 +687,7 @@ fun ScrollableSegments(
                 onCanvas = onCanvas,
                 icons = icons,
                 widths = widths,
+                scrolls = width > available,
                 choose = choose
             )
         }
@@ -608,6 +696,10 @@ fun ScrollableSegments(
 
 @Composable
 internal fun StatusTag(label: String, color: Color = palette.onPrimaryContainer, fill: Color = palette.primaryContainer) {
+    if (glassComponents) {
+        GlassStatus(label, color, fill)
+        return
+    }
     val shape = RoundedCornerShape(7.dp)
     Box(Modifier.heightIn(min = 24.dp)
         .componentSurface(ComponentPart.Tag, shape, fill) { background(fill, shape) }
@@ -634,17 +726,22 @@ internal fun ColorScheme.tagColors(tone: TagTone): Pair<Color, Color> {
 }
 
 @Composable
-internal fun ValueTag(label: String, tone: TagTone = TagTone.Accent, arrow: Int? = null) {
-    val colors = palette
-    val (ink, fill) = remember(colors, tone) { colors.tagColors(tone) }
-    if (arrow == null) StatusTag(label, ink, fill)
+internal fun ValueTag(label: String, tone: TagTone = TagTone.Accent, arrow: Int? = null, showDot: Boolean = false) {
+    val tag: @Composable () -> Unit = {
+        if (glassComponents) GlassStatus(label, tone, showDot)
+        else {
+            val colors = palette
+            val (ink, fill) = remember(colors, tone) { colors.tagColors(tone) }
+            StatusTag(label, ink, fill)
+        }
+    }
+    if (arrow == null) tag()
     else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Box(Modifier.weight(1f, fill = false)) { StatusTag(label, ink, fill) }
+        Box(Modifier.weight(1f, fill = false)) { tag() }
         Glyph(arrow, size = 16.dp)
     }
 }
 
-// 仅去掉卡片已经绘制的前缀旗帜，原名仍用于搜索、选中、复制和发送给内核。
 internal fun flaggedNodeLabel(name: String, code: String): String {
     if (name.length < 4 || !name.first().isHighSurrogate() || flagResource(code) == null) return name
     val first = 0x1f1e6 + (code[0] - 'A')
@@ -679,7 +776,7 @@ internal fun RegionBadge(code: String, width: Dp = 24.dp, describe: Boolean = tr
     } else null
     val shape = RoundedCornerShape(width / 6)
     val cache = LocalRegionImages.current
-    val resources = androidx.compose.ui.platform.LocalContext.current.resources
+    val resources = androidx.compose.ui.platform.LocalResources.current
     val painter = remember(cache, flag) {
         BitmapPainter(cache.get(flag) { ImageBitmap.imageResource(resources, flag) })
     }
@@ -744,6 +841,10 @@ internal fun SelectTrigger(
     fill: Boolean = false, mark: ChoiceMark? = null, onCanvas: Boolean = false,
     maxLines: Int = 2, onClick: () -> Unit
 ) {
+    if (glassComponents) {
+        GlassChoiceTrigger(label, expanded, modifier, enabled, fill, mark, onClick)
+        return
+    }
     val angle by animateFloatAsState(if (expanded) 180f else 0f, label = "select")
     val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()

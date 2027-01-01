@@ -5,7 +5,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -32,7 +32,7 @@ private suspend fun ServiceClient.cloud(action: String, vararg values: Pair<Stri
 
 @Composable
 internal fun CloudPane(client: ServiceClient, preview: (JSONObject) -> Unit) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(CloudForm()) }
     var form by remember { mutableStateOf(CloudForm()) }
@@ -74,7 +74,7 @@ internal fun CloudPane(client: ServiceClient, preview: (JSONObject) -> Unit) {
                 if (offset > 0 && revision != current) {
                     versions = emptyList()
                     revision = current
-                    client.problem(context.getString(R.string.archive_expired))
+                    client.problem(resources.getString(R.string.archive_expired))
                     return@withTimeoutOrNull false
                 }
                 versions = (if (offset == 0) emptyList() else versions) + List(rows.length()) { rows.getJSONObject(it) }
@@ -91,7 +91,7 @@ internal fun CloudPane(client: ServiceClient, preview: (JSONObject) -> Unit) {
                 return@withTimeoutOrNull true
             } while (true)
         }
-        if (ok == null) client.problem(context.getString(R.string.mobile_timeout))
+        if (ok == null) client.problem(resources.getString(R.string.mobile_timeout))
     }
 
     fun runRequest(work: suspend () -> Unit) {
@@ -127,7 +127,7 @@ internal fun CloudPane(client: ServiceClient, preview: (JSONObject) -> Unit) {
                     return@withTimeoutOrNull true
                 } while (true)
             }
-            if (done == null) client.problem(context.getString(R.string.mobile_timeout))
+            if (done == null) client.problem(resources.getString(R.string.mobile_timeout))
         } finally {
             if (!transferred && client.ready) client.send("backup_drop", "token" to token)
         }

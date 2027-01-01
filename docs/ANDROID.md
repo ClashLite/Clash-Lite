@@ -88,14 +88,19 @@ Android 9 起支持安装（最低 API 28，目标 API 36）。Android 9 可以�
 
 | 输入 | 版本或路径 |
 | --- | --- |
-| Android | SDK 36，NDK 27.2.12479018，JDK 17，`aarch64-linux-android` 工具链。测试包脚本另使用 Android 35 的 SDK 和 Build Tools 35.0.0 |
-| 构建 | Gradle Wrapper 8.14.3，AGP 8.11.0，Kotlin 2.1.21，Compose BOM 2025.06.01。设置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 和 `JAVA_HOME`。准备脚本使用 Python 3.11 以上 |
+| Android | 编译 SDK 37.2，Build Tools 36.0.0，NDK 27.2.12479018，JDK 17，`aarch64-linux-android` 工具链。测试与审计另保留 Android 35、36 的 SDK 和 Build Tools 35.0.0 |
+| 构建 | Gradle Wrapper 9.4.1，AGP 9.2.0 内置 Kotlin，Compose 编译插件 2.4.21。设置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 和 `JAVA_HOME`。准备脚本使用 Python 3.11 以上 |
+| 组件 | 使用 [Liquid Glass Compose](https://github.com/ershisiqiaomingyue/liquid-glass-compose) 的固定提交 `54c5507`，与 [Android 工具链](../.github/actions/android-toolchain/action.yml) 一致。Gradle 组合构建使用源码模块，坐标中的 0.2.0 由该模块声明。APK 随附组件库的 LICENSE、NOTICE 和上游 MIT 许可 |
+| 组件开发 | 可选用同一提交的 [liquid-glass-compose Skill](https://github.com/ershisiqiaomingyue/liquid-glass-compose/tree/main/skills/liquid-glass-compose)。将源码下的 `skills/liquid-glass-compose` 目录复制到项目的 `.agents/skills/` 即可。编译只依赖组件源码。页面继续调用 [ClashLite 共享控件](../design.md#android-共享组件索引) |
 | 内核 | 使用 [Android checks](../.github/workflows/android.yml) 锁定的 Concord 源码、Android NDK 和两份离线 Geo。编译共享库需要 CMake、Ninja 与 libclang，压缩 Geo 需要 Python Brotli |
 | 范围 | `app.clashlite.android` Dev，ARM64，最低 API 28，目标 API 36。与正式版隔离 |
 
 在仓库根目录运行。将上游对应提交放到 `.local/concord-src`。首次构建使用新的输出目录，后续直接运行 `:app:assembleDebug`。升级最低系统或更换内核后重新准备 AAR。若遇到 `built for API 29 exceeds minSdk 28`，需替换旧内核，Gradle clean 不会重建 `android/libs` 下的 AAR。
 
 ```powershell
+# 联调尚未推送的组件版本时，改用包含该提交的本地仓库路径作为克隆来源。
+git clone --no-checkout https://github.com/ershisiqiaomingyue/liquid-glass-compose.git .local/liquid-glass-compose
+git -C .local/liquid-glass-compose checkout --detach 54c55078cd88b65a410ff6bafa8bcce044d793b8
 python -B scripts/android_compact.py --source .local/concord-src --abi arm64-v8a --out .local/dev-api28
 if ($LASTEXITCODE) { throw "Dev Concord" }
 python -B scripts/android.py prepare --compose --compact-geo --abi arm64-v8a --concord .local/dev-api28/concord
@@ -1422,6 +1427,13 @@ M261DB 和 24129PN74C，Android 17，ARM64。只在独立 Dev 与 QA 包内使�
 | [x] | V14 · 自定义 DNS | 受控解析器，IPv6 关 → 开 → 关，两款 QA 应用同时得到仅 A → A 和 AAAA → 仅 A | 图 379–384、`v09-dns-v4.log`、`v09-dns-dual.log`、`v09-dns-v4return.log` |
 | [x] | V14 · 后台测试进程 | v09 后台首域名曾失败 3/6。网络 457 再现 8/12，前台正常。测试进程等自身 VPN 网络收到解除阻塞回调后才发首包，同网交替对照新版 8/8、旧版 4/8，两个包一起改后 20/20 轮、60/60 个回包正确。没有重试 DNS | `v09-resume-sample.log`、`.local/v34/043–047`。这个修正只针对 QA 启动时机，应用 DNS 另见下面的 MATCH 用例 |
 | [x] | Z05q · 本地 JVM | 45 项单测全部通过，含 2 项 Compose 主题测试。12 个部位分别核对明暗配色、未处理时的默认绘制。另验证选择框局部装饰、禁用回退、强调色、图标回退与子主题退出。平台 Trace 仅在 JVM 测试中空实现。Lint 0 错误，保留 28 条原有警告。未打包，未测真机视觉 | [组件主题测试](../android/app/src/test/java/app/clashlite/ui/ComponentStyleTest.kt)、`.local/theme33-final.log` |
+| [x] | Z05q · 玻璃控件 | 组件库 `54c5507` 的桌面测试 41/41，Android JVM 253/253，Lint 0 错误、6 警告。ARM64 Dev 在小米 24129PN74C（Android 17）覆盖安装并核对 APK 摘要。深浅色首页、设置列表按压和悬停、启动页选项、再次打开更多均通过。双向切换组件风格后停留在设置页 | [组件入口](../android/app/src/main/java/app/clashlite/ui/GlassControls.kt)、`.local/glass-integration/dev10-final.log` |
+| [x] | Z05q · 节点抽屉 | 未连接时，点上传、下载均可打开统计并关闭。横柄短拖后回到原处（905 px），长拖从 98 到 158 dp 跟随 60 dp，松手收起。仅验证界面，没有启动 VPN | [手势测试](../android/app/src/test/java/app/clashlite/ui/FloatingPickerTest.kt)、`.local/glass-integration/drawer-dev10.log` |
+| [x] | Z05q · 磁贴 | 同机测试添加、取消、应用内停用与系统移除。添加后显示删除图标和文字，移除后恢复添加。小米在应用停用后仍可能保留磁贴位置，需在控制中心编辑。已还原 Dev 原有的未添加、已停用状态 | [系统回调](../android/java/src/app/clashlite/android/ClashLiteTileService.java)、[设置入口](../android/app/src/main/java/app/clashlite/pages/StartupControls.kt) |
+| [x] | Z05q · 首页短采样 | 小米 24129PN74C，Android 17，同一 ARM64 Dev 包（SHA-256 前 12 位 `be24a7062994`），深色首页，未连接，地球转动。按玻璃、默认、默认、玻璃各取连续 100 帧，`gfxinfo framestats` 的 `FrameCompleted − IntendedVsync` 按风格合并后用最近秩计算。默认 P50/P95 为 10.05/11.40 ms，玻璃为 11.12/12.42 ms。未测连接、滚动、功耗或低版本，不据此外推持续帧率 | `.local/glass-integration/dev10-{glass,normal}-{1,2}-home.csv` |
+| [x] | M04、M19 · 返回首页 | 同一网络、订阅、路由模式、出口、端口、连接起点和内核代次下，重绑时保留掩码并由服务复核缓存。离开前台清除明文，切换任一出口条件后丢弃旧结果。JVM 覆盖电源外观、路由身份、过期与迟到的明文响应 | [首页测试](../android/app/src/test/java/app/clashlite/home/HomeTest.kt) |
+| [x] | M17、M19 · 冷启动与重绑 | Rust 合成用例覆盖上次保存了运行中和 TUN 的配置，Android 首次发布及重复绑定均未入队启动指令，桌面仍按偏好启动一次。M261DB 上覆盖安装 ARM64 Dev（摘要前 12 位 `b6f5162dbbc7`），冷启动及再次切回 Dev 均显示未连接。另一实例 0.6.3 的 VPN 编号、创建时间和服务进程未变。未在此轮开启 Dev VPN 或重启手机 | [共享会话](../src/session.rs)、[移动入口](../crates/clashlite-android-ffi/src/lib.rs) |
+| [x] | Z05q · 首页导航材质 | 同一台 M261DB，未连接的 Dev 首页。核对流量、电源、节点入口和底部导航的深浅色实机截图，已恢复跟随系统。Android JVM 255 项通过，Lint 0 错误、6 警告。此前短采样的包使用旧材质，性能数字不适用于本次构建 | [首页控件](../android/app/src/main/java/app/clashlite/ui/GlassControls.kt)、`.local/glass-integration/dev11-final.log` |
 
 </details>
 

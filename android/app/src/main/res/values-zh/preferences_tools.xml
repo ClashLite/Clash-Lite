@@ -8,6 +8,9 @@
     <string name="pref_network">网络</string>
     <string name="pref_about">关于</string>
     <string name="pref_accent">强调色</string>
+    <string name="pref_component_style">组件风格</string>
+    <string name="pref_style_default">默认</string>
+    <string name="pref_style_glass">液态玻璃</string>
     <string name="pref_search">搜索设置</string>
     <string name="pref_hex">十六进制色值</string>
     <string name="pref_apply">应用颜色</string>

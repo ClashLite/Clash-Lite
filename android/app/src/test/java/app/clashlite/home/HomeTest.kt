@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
+import app.clashlite.android.Overview
 import app.clashlite.ui.contrastAgainst
 import app.clashlite.ui.fieldFill
 import app.clashlite.ui.flagResource
@@ -16,6 +17,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeTest {
+    @Test fun powerKeepsTheConnectedAppearanceUntilTheNextSnapshot() {
+        val state = Overview(phase = "running", id = "A", connected = true)
+        assertTrue(state.powerAvailable(ready = false))
+        assertTrue(state.powerAvailable(ready = true))
+        val stopped = state.copy(phase = "idle", connected = false)
+        assertFalse(stopped.powerAvailable(ready = false))
+        assertTrue(stopped.powerAvailable(ready = true))
+        assertFalse(stopped.copy(authorizing = true).powerAvailable(ready = true))
+        assertFalse(stopped.copy(phase = "starting").powerAvailable(ready = true))
+    }
+
+    @Test fun maskedExitBelongsToTheTunnelAndNetworkInsteadOfTheUiBinding() {
+        val state = Overview(phase = "running", connected = true, id = "A", node = "one",
+            started = 123L, port = 7890, coreGeneration = 4)
+        val route = state.exitRoute(41L)
+        assertEquals(route, state.copy(results = 82, revision = 7, profile = "Renamed",
+            nodeDelay = 21, testing = true).exitRoute(41L))
+        assertFalse(route == state.exitRoute(42L))
+        for (changed in listOf(state.copy(id = "B"), state.copy(mode = "direct"),
+            state.copy(node = "two"), state.copy(connected = false), state.copy(port = 7891),
+            state.copy(started = 124L), state.copy(coreGeneration = 5))) {
+            assertFalse(route == changed.exitRoute(41L))
+        }
+    }
+
     @Test fun networkTypeKeepsMobilePriorityAndUnknownSeparateFromIsp() {
         assertEquals(R.string.mobile_network, exitNetworkLabel(true, true))
         assertEquals(R.string.mobile_network, exitNetworkLabel(true, null))

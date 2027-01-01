@@ -8,7 +8,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -40,7 +40,7 @@ internal fun rememberRouteSave(client: ServiceClient, opened: Long, close: () ->
     val generation = remember { client.generation }
     var base by remember(opened) { mutableLongStateOf(opened) }
     val current = generation == client.generation && state.acceptsRouteDraft(base)
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var waiting by remember(state.id) { mutableStateOf<Long?>(null) }
     var submitting by remember(state.id) { mutableStateOf(false) }
@@ -52,7 +52,7 @@ internal fun rememberRouteSave(client: ServiceClient, opened: Long, close: () ->
             EditResult.Saved -> done()
             EditResult.Failed -> if (!state.saveFailed) base = state.results
             EditResult.Changed -> {
-                client.problem(context.getString(R.string.overlay_changed))
+                client.problem(resources.getString(R.string.overlay_changed))
                 done()
             }
         }
@@ -62,7 +62,7 @@ internal fun rememberRouteSave(client: ServiceClient, opened: Long, close: () ->
         if (waiting == null) return@LaunchedEffect
         delay(30_000)
         waiting = null
-        client.problem(context.getString(R.string.mobile_timeout))
+        client.problem(resources.getString(R.string.mobile_timeout))
     }
     return RouteSave(!client.ready || state.busy || submitting || waiting != null, current) { op, fields ->
         if (current && client.ready && !client.state.busy && !submitting && waiting == null) {

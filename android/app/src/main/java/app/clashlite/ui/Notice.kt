@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -31,6 +33,10 @@ import app.clashlite.android.Notice
 import app.clashlite.android.NoticeKind
 import app.clashlite.android.TaskProgress
 import app.clashlite.home.bytesLabel
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassNotify
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassProgress
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassToast
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassToastKind
 import kotlinx.coroutines.delay
 
 // 同一条提示只计时一次。弹窗关闭后，剩余时间由重新获得焦点的窗口接续显示。
@@ -62,13 +68,21 @@ internal fun UndoOverlay(ticket: Long, message: String, enabled: Boolean, bottom
     }
     if (window.until == 0L || !LocalWindowInfo.current.isWindowFocused) return
     NoticePopup(bottom, fromBottom = true) {
-        Capsule(Notice(message, NoticeKind.Normal), Modifier) {
+        val undo: @Composable () -> Unit = {
             val description = stringResource(R.string.editor_undo)
             LiteTool({
                 if (window.remaining(SystemClock.elapsedRealtime()) > 0 && enabled) onUndo()
             }, Modifier.semantics { contentDescription = description }, enabled = enabled, tone = Tone.Accent) {
                 Text(stringResource(R.string.undo), maxLines = 1)
             }
+        }
+        // 只复用视觉组件，撤销期限仍归页面的票据管理，弹层失焦后不能重新计时。
+        if (glassComponents) {
+            GlassToast(title = message, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                action = undo, dismissLabel = stringResource(R.string.mobile_undo_dismiss),
+                onDismiss = { window = window.close(ticket) })
+        } else Capsule(Notice(message, NoticeKind.Normal), Modifier) {
+            undo()
             IconTool(R.drawable.ic_cancel_01, stringResource(R.string.mobile_undo_dismiss),
                 compact = true) { window = window.close(ticket) }
         }
@@ -144,7 +158,12 @@ internal fun NoticeOverlay(inHeader: Boolean = false) {
     NoticePopup(8.dp, fromBottom = false) {
         if (inline) Spacer(Modifier.height(46.dp))
         else if (progress != null) ProgressCapsule(progress)
-        if (notice != null) key(notice) { Capsule(notice, Modifier) }
+        if (notice != null) key(notice) {
+            if (glassComponents) {
+                GlassNotify(title = notice.message, kind = notice.kind.glassKind(),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            } else Capsule(notice, Modifier)
+        }
     }
 }
 
@@ -164,8 +183,24 @@ private fun NoticePopup(inset: Dp, fromBottom: Boolean, content: @Composable Col
     }
 }
 
+internal fun NoticeKind.glassKind() = when (this) {
+    NoticeKind.Normal -> GlassToastKind.Info
+    NoticeKind.Success -> GlassToastKind.Success
+    NoticeKind.Failure -> GlassToastKind.Error
+}
+
+internal fun TaskProgress.glassProgress() = GlassProgress(
+    done = done, total = total.takeIf { fraction != null }, completed = completed,
+    detail = if (!completed && download && fraction == null && done > 0) bytesLabel(done) else null
+)
+
 @Composable
 private fun ProgressCapsule(task: TaskProgress) {
+    if (glassComponents) {
+        GlassNotify(title = stringResource(task.title), modifier = Modifier.width(236.dp),
+            progress = task.glassProgress())
+        return
+    }
     val colors = noticeColors(NoticeKind.Normal, palette.isDark)
     val tint = palette.progressInk
     val fraction = task.fraction

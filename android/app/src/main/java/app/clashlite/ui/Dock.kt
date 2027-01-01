@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.*
 import androidx.compose.ui.input.pointer.pointerInput
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassTabBar
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassTabBarItem
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -91,7 +93,10 @@ internal fun ColorScheme.navigationIndicator(): Color {
 }
 
 @Composable
-fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (Dp) -> Unit) {
+fun DockFrame(
+    page: Page, go: (Page) -> Unit, menu: Boolean,
+    menuContent: @Composable () -> Unit, body: @Composable (Dp) -> Unit
+) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val direction = LocalLayoutDirection.current
         val safe = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
@@ -103,8 +108,9 @@ fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (
         }
         val rail = frame.rail
         val keyboard = WindowInsets.ime.exclude(WindowInsets.systemBars)
-        val layer = if (!rail && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
-        val source = if (layer == null) Modifier else Modifier.drawWithContent {
+        val dock = rememberSurfaceLayer(SurfaceArea.Dock)
+        val layer = if (dock == null && !rail && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
+        val source = if (layer == null) dock?.source ?: Modifier else Modifier.drawWithContent {
             layer.record { this@drawWithContent.drawContent() }
             drawLayer(layer)
         }
@@ -116,13 +122,24 @@ fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (
         val bounds = if (rail) Modifier.align(Alignment.CenterStart).padding(start = 12.dp).size(64.dp, minOf(340.dp, maxHeight - 20.dp))
             else Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = DockBottom)
                 .width(minOf(DockWidth, maxWidth - 32.dp)).height(DockHeight)
+        // 菜单借用导航栏已经录下的内容，避免重复采样整页，也不把菜单录进自身。
+        if (menu) SurfaceOverlay(dock) {
+            GlassLayer(SurfaceArea.Dock, menuContent)
+        }
+        if (dock != null && !rail) {
+            SurfaceOverlay(dock) {
+                GlassDock(activePage(page, menu), go, bounds)
+            }
+            return@BoxWithConstraints
+        }
         val dark = palette.isDark
-        Box(bounds.shadow(
+        val shell = if (dock != null) bounds else bounds.shadow(
             elevation = if (dark) 10.dp else 8.dp,
             shape = CircleShape,
             ambientColor = if (dark) Color.Black.copy(.42f) else palette.onSurface.copy(.07f),
             spotColor = if (dark) Color.Black.copy(.55f) else palette.onSurface.copy(.13f)
-        ).clip(CircleShape)) {
+        ).clip(CircleShape)
+        Box(shell) {
             // 只有导航尺寸的图层使用 RenderEffect，复用同一帧正文绘制指令。
             if (layer != null) {
                 Spacer(Modifier.matchParentSize().blur(22.dp).drawBehind {
@@ -133,12 +150,32 @@ fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (
                 })
             }
             val fill = palette.surface.copy(if (layer == null) .98f else if (dark) .82f else .86f)
-            Box(Modifier.fillMaxSize()
-                .componentSurface(ComponentPart.Navigation, CircleShape, fill) { background(fill) }
-                .padding(6.dp)) {
-                Track(page, rail, menu, go)
+            SurfaceOverlay(dock) {
+                Box(Modifier.fillMaxSize()
+                    .componentSurface(ComponentPart.Navigation, CircleShape, fill) { background(fill) }
+                    .padding(6.dp)) {
+                    Track(page, rail, menu, go)
+                }
             }
         }
+    }
+}
+
+internal fun reselectDock(index: Int, go: (Page) -> Unit) {
+    if (index == Page.More.ordinal) go(Page.More)
+}
+
+@Composable
+private fun GlassDock(active: Page, go: (Page) -> Unit, modifier: Modifier) {
+    val pages = Page.entries
+    val items = pages.map { item ->
+        GlassTabBarItem(item.name, stringResource(item.title), requireNotNull(glassGlyph(item.icon)),
+            isAction = item == Page.More)
+    }
+    GlassLayer(SurfaceArea.Dock) {
+        GlassTabBar(items, active.ordinal, { go(pages[it]) },
+            modifier, height = DockHeight, accentColor = palette.onPrimaryContainer,
+            onReselect = { reselectDock(it, go) })
     }
 }
 

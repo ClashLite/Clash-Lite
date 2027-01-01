@@ -8,7 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,6 +21,7 @@ import org.json.JSONObject
 
 private enum class Section(val tab: Int, vararg val terms: Int) {
     Appearance(R.string.pref_general, R.string.appearance, R.string.theme, R.string.lang, R.string.pref_accent,
+        R.string.pref_component_style, R.string.pref_style_default, R.string.pref_style_glass,
         R.string.pick_color, R.string.mobile_auto_ip),
     Startup(R.string.pref_general, R.string.mobile_startup, R.string.mobile_start_page,
         R.string.mobile_boot_reminder, R.string.mobile_battery),
@@ -45,7 +46,7 @@ private enum class Section(val tab: Int, vararg val terms: Int) {
 
 @Composable
 internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable () -> Unit) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -70,12 +71,12 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
     val text = query.trim()
     val matched = Section.entries.filter { section ->
         if (!searching) section.tab == titles[tab]
-        else context.getString(section.tab).contains(text, true) ||
-            section.terms.any { context.getString(it).contains(text, true) } ||
+        else resources.getString(section.tab).contains(text, true) ||
+            section.terms.any { resources.getString(it).contains(text, true) } ||
             section == Section.Links && "GitHub Telegram".contains(text, true) ||
             section == Section.Software && ("ClashLite Concord Compose".contains(text, true) ||
                 officialBuild && listOf(R.string.upgrade_check, R.string.upgrade_auto, R.string.upgrade_channel,
-                    R.string.upgrade_mirror).any { context.getString(it).contains(text, true) })
+                    R.string.upgrade_mirror).any { resources.getString(it).contains(text, true) })
     }
     val policy = remember { mutableStateOf<JSONObject?>(null) }
     val needsPolicy = Section.Network in matched || Section.Startup in matched
@@ -84,7 +85,7 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
     }
     LaunchedEffect(tab, searching, text) { list.scrollToItem(0) }
     PageBody {
-        Feed(bottom, state = list, spacing = 12.dp, floatingBar = {
+        Feed(bottom, state = list, spacing = 12.dp, floatingTabs = !searching, floatingBar = {
             Spacer(Modifier.height(6.dp))
             if (searching) LiteField(query, tr(R.string.pref_search), search = true, onCanvas = true) { query = it.take(80) }
             else AdaptiveTabs(titles.map { tr(it) }, tab) { tab = it }

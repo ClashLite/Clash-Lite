@@ -223,10 +223,11 @@ private fun FeedItem(
             detailLines = if (compact) 3 else 2)
         if (!compact) ValueTag(count, if (row.empty) TagTone.Pending else TagTone.Muted)
         if (row.custom && !updating) {
-            ProxyActions(row.name, !locked) { close ->
-                LiteMenuAction(R.drawable.ic_refresh, action) { close(); retry() }
-                LiteMenuDivider()
-                LiteMenuAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true) { close(); remove() }
+            ProxyActions(row.name, !locked) {
+                listOf(
+                    ActionItem(R.drawable.ic_refresh, action, dividerAfter = true) { retry() },
+                    ActionItem(R.drawable.ic_delete_02, tr(R.string.remove), danger = true) { remove() }
+                )
             }
         } else if (row.remote) {
             IconTool(R.drawable.ic_refresh, "$action ${row.name}", enabled = !locked,

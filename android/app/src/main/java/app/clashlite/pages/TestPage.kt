@@ -153,7 +153,7 @@ private fun GroupProbe(client: ServiceClient, group: String, target: String?, ch
             SettingRow(tr(R.string.mobile_test_latency)) {
                 val result = single
                 when {
-                    state.testingNode == target -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    state.testingNode == target -> LiteLoader(Modifier.size(16.dp), strokeWidth = 2.dp)
                     result != null -> DelayLabel(result.ms)
                     else -> Caption(tr(if (loading) R.string.mobile_loading else R.string.mobile_no_node))
                 }

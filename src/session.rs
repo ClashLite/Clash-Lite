@@ -111,21 +111,16 @@ struct State {
     last: Option<std::time::Instant>,
     flows: Arc<Vec<Arc<Flow>>>,
     flow_error: Option<String>,
-    awaiting_profile: bool,
+    // Only a desktop launch can carry a one-shot startup intent.
+    profile_start: Option<Action>,
     saw_running: bool,
     saw_prompt: bool,
-    local_once: bool,
     dir: PathBuf,
 }
 
 fn state() -> &'static Mutex<State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-    STATE.get_or_init(|| {
-        Mutex::new(State {
-            awaiting_profile: true,
-            ..Default::default()
-        })
-    })
+    STATE.get_or_init(|| Mutex::new(State::default()))
 }
 
 static SHOW: AtomicBool = AtomicBool::new(false);
@@ -225,11 +220,27 @@ static WAKE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
 static WAKE_RX: OnceLock<async_channel::Receiver<()>> = OnceLock::new();
 
 pub fn install(dir: PathBuf, local_once: bool, open_window: bool) {
+    let action = if local_once {
+        Action::Start
+    } else {
+        Action::Startup
+    };
+    install_session(dir, Some(action), open_window);
+}
+
+/// A cold Android service can be created by binding the UI or by a background job.
+/// Neither supersedes a VPN already owned by another app. A live tunnel remains in
+/// the existing service, while a new one requires an explicit connect command.
+pub fn install_mobile(dir: PathBuf) {
+    install_session(dir, None, true);
+}
+
+fn install_session(dir: PathBuf, profile_start: Option<Action>, open_window: bool) {
     HELPER.store(false, Ordering::Release);
     let (tx, rx) = async_channel::bounded(32);
     WAKE.set(tx).expect("session wake");
     let mut state = state().lock().expect("session");
-    state.local_once = local_once;
+    state.profile_start = profile_start;
     state.dir = dir;
     START_OPEN.store(open_window, Ordering::Relaxed);
     WAKE_RX.set(rx).expect("session wake receiver");
@@ -621,6 +632,19 @@ fn runtime_changed(previous: &Status, next: &Status) -> bool {
     }
 }
 
+impl State {
+    fn take_profile_start(&mut self, status: &Status) -> Option<Action> {
+        if status.yaml.is_empty()
+            || (!status.available && status.prefs.startup_running && status.phase == Phase::Idle)
+        {
+            return None;
+        }
+        let action = self.profile_start.take()?;
+        (status.phase == Phase::Idle && status.available && status.prefs.startup_running)
+            .then_some(action)
+    }
+}
+
 pub fn note_status(mut status: Status) {
     let mut state = state().lock().expect("session");
     use crate::preferences::Page;
@@ -741,23 +765,11 @@ pub fn note_status(mut status: Status) {
             let _ = tx.send(Message::Connections(0));
         }
     }
-    if state.awaiting_profile
-        && !status.yaml.is_empty()
-        && (status.available || !status.prefs.startup_running || status.phase != Phase::Idle)
-    {
-        state.awaiting_profile = false;
-        if status.phase == Phase::Idle && status.available && status.prefs.startup_running {
-            let action = if state.local_once {
-                state.local_once = false;
-                Action::Start
-            } else {
-                Action::Startup
-            };
-            if let Some(tx) = state.tx.clone() {
-                let _ = tx.send(Message::Run(action));
-            } else {
-                state.pending.push(Message::Run(action));
-            }
+    if let Some(action) = state.take_profile_start(&status) {
+        if let Some(tx) = &state.tx {
+            let _ = tx.send(Message::Run(action));
+        } else {
+            state.pending.push(Message::Run(action));
         }
     }
     // Also rebuild the compact exit used by Home and notifications when
@@ -1627,10 +1639,9 @@ fn release_ui_caches_drops_page_only_snapshots_and_keeps_tray_state() {
             ..Default::default()
         })]),
         flow_error: Some("stale".into()),
-        awaiting_profile: false,
+        profile_start: None,
         saw_running: false,
         saw_prompt: false,
-        local_once: false,
         dir: PathBuf::new(),
     };
     s.release_ui_caches();
@@ -1673,6 +1684,66 @@ pub(crate) fn isolated_mobile_test(name: &str) -> bool {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     false
+}
+
+#[test]
+fn mobile_cold_open_and_rebind_never_replay_a_saved_tunnel() {
+    if !isolated_mobile_test("session::mobile_cold_open_and_rebind_never_replay_a_saved_tunnel") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    install_mobile(dir.path().into());
+    let mut saved = Status {
+        phase: Phase::Idle,
+        available: true,
+        yaml: "synthetic.yaml".into(),
+        ..Status::default()
+    };
+    saved.prefs.startup_running = true;
+    saved.prefs.startup_tun = true;
+    // Cover the initial publish before the command channel is bound as well as later UI binds.
+    note_status(saved.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    bind_commands(tx);
+    for visible in [true, false, true] {
+        set_mobile_visibility(visible);
+        note_status(saved.clone());
+    }
+    assert!(
+        !rx.try_iter()
+            .any(|m| matches!(m, Message::Run(_) | Message::Network(_)))
+    );
+    send(Message::Run(Action::Start));
+    assert!(matches!(rx.try_recv(), Ok(Message::Run(Action::Start))));
+}
+
+#[test]
+fn desktop_startup_waits_for_a_usable_profile_and_runs_once() {
+    for action in [Action::Startup, Action::Start] {
+        let mut session = State {
+            profile_start: Some(action),
+            ..State::default()
+        };
+        let mut status = Status {
+            phase: Phase::Idle,
+            ..Status::default()
+        };
+        status.prefs.startup_running = true;
+        assert!(session.take_profile_start(&status).is_none());
+        status.yaml = "synthetic.yaml".into();
+        assert!(session.take_profile_start(&status).is_none());
+        status.available = true;
+        assert!(matches!(
+            (action, session.take_profile_start(&status)),
+            (Action::Startup, Some(Action::Startup)) | (Action::Start, Some(Action::Start))
+        ));
+        assert!(session.take_profile_start(&status).is_none());
+        session.profile_start = Some(action);
+        status.prefs.startup_running = false;
+        assert!(session.take_profile_start(&status).is_none());
+        status.prefs.startup_running = true;
+        assert!(session.take_profile_start(&status).is_none());
+    }
 }
 
 #[test]

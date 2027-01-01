@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
 import app.clashlite.ui.isDark
@@ -128,7 +128,7 @@ private fun DrawScope.spark(p: Offset, radius: Float, color: Color) {
 
 @Composable
 internal fun StarGlobe(angles: State<Offset>, pin: Offset, label: Rect, modifier: Modifier) {
-    val res = LocalContext.current.resources
+    val res = LocalResources.current
     val data = produceState<EarthPoints?>(null, res) {
         value = withContext(Dispatchers.Default) { EarthPoints.read(res.openRawResource(R.raw.earth_points)) }
     }.value

@@ -101,22 +101,33 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = connected) { finishAndRemoveTask() }
             var theme by remember { mutableIntStateOf(prefs.getInt("theme", 0)) }
             var accent by remember { mutableIntStateOf(prefs.getInt("accent",0)) }
+            var glass by remember { mutableStateOf(prefs.getBoolean("liquidGlass", false)) }
             val language = remember { prefs.getInt("language", 0) }
+            val navigation = rememberWorkspaceState()
             val dark = if (theme == 0) isSystemInDarkTheme() else theme == 2
             SideEffect {
                 vpnActive = connected
                 val bars = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
                 enableEdgeToEdge(bars, bars)
             }
-            LiteTheme(dark,accent) {
+            LiteTheme(dark, accent, components = if (glass) GlassComponentStyle else null) {
                 CompositionLocalProvider(LocalNotice provides client.notices, LocalProgress provides client.progress) {
                     NoticeTimeout(client.notices)
                     NoticeOverlay(inHeader = true)
                     AppUpdateDialog(client, updateEntry)
-                    Workspace(client, share, { share = null }, showNodes, { showNodes = false },
+                    Workspace(client, navigation, share, { share = null }, showNodes, { showNodes = false },
                         tileStart, { tileStart = 0L }) {
                         SectionPanel(R.drawable.ic_layers, stringResource(R.string.appearance)) {
                             val system = stringResource(R.string.system)
+                            SettingSelect(stringResource(R.string.pref_component_style),
+                                listOf(stringResource(R.string.pref_style_default), stringResource(R.string.pref_style_glass)),
+                                if (glass) 1 else 0,
+                                marks = glassChoiceMarks(listOf(R.drawable.ic_grid, R.drawable.ic_layers))) { index ->
+                                glass = index == 1
+                                prefs.edit { putBoolean("liquidGlass", glass) }
+                                client.success(getString(R.string.mobile_saved))
+                            }
+                            SettingDivider()
                             ThemeChoices(theme,accent, { choice ->
                                 theme = choice
                                 prefs.edit { putInt("theme", choice) }

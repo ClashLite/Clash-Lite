@@ -2,9 +2,11 @@ package app.clashlite.pages
 
 import android.Manifest
 import android.app.StatusBarManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
@@ -13,13 +15,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
-import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -27,7 +28,10 @@ import app.clashlite.R
 import app.clashlite.android.AndroidBridge
 import app.clashlite.android.ClashLiteTileService
 import app.clashlite.android.ServiceClient
+import app.clashlite.android.StartedEffect
 import app.clashlite.ui.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 // 更多只展开浮层，不是可恢复的页面。沿用页面名，避免重新排列导航后跳到错误位置。
@@ -43,7 +47,8 @@ internal fun StartupControls(client: ServiceClient, policy: MutableState<JSONObj
     val saved = tr(R.string.mobile_saved)
     var page by remember { mutableStateOf(context.readStartupPage()) }
     SectionPanel(R.drawable.ic_clock, tr(R.string.mobile_startup)) {
-        SettingSelect(tr(R.string.mobile_start_page), startupPages.map { tr(it.title) }, startupPages.indexOf(page)) {
+        SettingSelect(tr(R.string.mobile_start_page), startupPages.map { tr(it.title) }, startupPages.indexOf(page),
+            marks = glassChoiceMarks(startupPages.map { it.icon })) {
             page = startupPages[it]
             context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit {
                 putString("startupPage", page.name)
@@ -60,6 +65,7 @@ internal fun StartupControls(client: ServiceClient, policy: MutableState<JSONObj
 @Composable
 private fun BootReminder(client: ServiceClient, policy: MutableState<JSONObject?>) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val saved = tr(R.string.mobile_saved)
     val blocked = tr(R.string.mobile_boot_blocked)
     fun update(enabled: Boolean) {
@@ -90,7 +96,7 @@ private fun BootReminder(client: ServiceClient, policy: MutableState<JSONObject?
     SettingAction(tr(R.string.mobile_allow_boot), tr(R.string.upgrade_settings),
         tr(R.string.mobile_allow_boot_detail)) {
         runCatching { context.startActivity(management) }.onFailure {
-            client.problem(context.getString(R.string.mobile_external_failed))
+            client.problem(resources.getString(R.string.mobile_external_failed))
         }
     }
 }
@@ -98,6 +104,7 @@ private fun BootReminder(client: ServiceClient, policy: MutableState<JSONObject?
 @Composable
 private fun BatteryControl(client: ServiceClient) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val activity = LocalActivity.current as ComponentActivity
     fun unrestricted() = AndroidBridge.isIgnoringBatteryOptimizations(context)
     var exempt by remember { mutableStateOf(unrestricted()) }
@@ -110,7 +117,7 @@ private fun BatteryControl(client: ServiceClient) {
     }
     SettingRow(tr(R.string.mobile_battery), open = {
         if (!AndroidBridge.openBatterySettings(context)) {
-            client.problem(context.getString(R.string.mobile_external_failed))
+            client.problem(resources.getString(R.string.mobile_external_failed))
         }
     }) {
         ValueTag(tr(if (exempt) R.string.mobile_unrestricted else R.string.mobile_optimized),
@@ -121,24 +128,41 @@ private fun BatteryControl(client: ServiceClient) {
 @Composable
 internal fun TileControl(client: ServiceClient) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val title = tr(R.string.mobile_tile)
     var guide by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf(false) }
     val label = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var available by remember(context) { mutableStateOf(ClashLiteTileService.isAvailable(context)) }
+    var placed by remember(context) { mutableStateOf<Boolean?>(null) }
     var removing by remember { mutableStateOf(false) }
+    var revision by remember { mutableIntStateOf(0) }
+    // 磁贴回调发生在 :vpn。只在设置项可见时订阅变更，每次回到前台重新核对。
+    StartedEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { revision++ }
+        }
+        ContextCompat.registerReceiver(context, receiver, IntentFilter(ClashLiteTileService.PLACEMENT_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+        revision++
+        val stop: () -> Unit = { context.unregisterReceiver(receiver) }
+        stop
+    }
+    LaunchedEffect(context, revision) {
+        placed = withContext(Dispatchers.IO) { ClashLiteTileService.isPlaced(context) }
+        if (placed == true) guide = false else removing = false
+    }
 
     fun setAvailable(next: Boolean): Boolean {
         if (runCatching { ClashLiteTileService.setAvailable(context, next) }.getOrDefault(false)) {
-            available = next
+            if (!next) placed = false
             return true
         }
-        client.problem(context.getString(R.string.mobile_tile_error))
+        client.problem(resources.getString(R.string.mobile_tile_error))
         return false
     }
 
     fun addTile() {
-        val restoring = !available
+        val restoring = !ClashLiteTileService.isAvailable(context)
         if (pending || !setAvailable(true)) return
         if (Build.VERSION.SDK_INT < 33) {
             guide = true
@@ -150,13 +174,18 @@ internal fun TileControl(client: ServiceClient) {
                     Icon.createWithResource(context, R.drawable.ic_qs_tile), context.mainExecutor) { result ->
                     pending = false
                     when (result) {
-                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
-                            client.success(context.getString(R.string.mobile_tile_added))
-                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
-                            client.say(context.getString(R.string.mobile_tile_present))
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED,
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> {
+                            placed = true
+                            guide = false
+                            ClashLiteTileService.recordPlacement(context, true)
+                            if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED)
+                                client.success(resources.getString(R.string.mobile_tile_added))
+                            else client.say(resources.getString(R.string.mobile_tile_present))
+                        }
                         StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> {
                             if (!restoring || setAvailable(false)) {
-                                client.say(context.getString(R.string.mobile_tile_cancel))
+                                client.say(resources.getString(R.string.mobile_tile_cancel))
                             }
                         }
                         else -> guide = true
@@ -166,17 +195,19 @@ internal fun TileControl(client: ServiceClient) {
         }
     }
     SettingRow(title) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            LiteTool(::addTile, enabled = !pending, tone = Tone.Accent) { Text(tr(R.string.add)) }
-            if (available) IconTool(R.drawable.ic_delete_02, tr(R.string.mobile_tile_remove),
-                enabled = !pending, compact = true) { removing = true }
+        if (placed == true) {
+            LiteTool({ removing = true }, enabled = !pending, tone = Tone.Danger, icon = R.drawable.ic_delete_02) {
+                Text(tr(R.string.remove))
+            }
+        } else {
+            LiteTool(::addTile, enabled = placed != null && !pending, tone = Tone.Accent) { Text(tr(R.string.add)) }
         }
     }
     if (removing) LiteDialog(tr(R.string.mobile_tile_remove), { removing = false }) {
         Text(tr(R.string.mobile_tile_remove_detail))
         ConfirmActions(tr(R.string.remove), { removing = false }, enabled = !pending, tone = Tone.Danger) {
             removing = false
-            if (setAvailable(false)) client.success(context.getString(R.string.mobile_tile_disabled))
+            if (setAvailable(false)) client.success(resources.getString(R.string.mobile_tile_disabled))
         }
     }
     if (guide) LiteDialog(title, { guide = false }) {
