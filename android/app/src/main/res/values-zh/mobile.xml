@@ -506,6 +506,7 @@
     <string name="upgrade_busy">正在校验</string>
     <string name="mobile_release_version">版本 %1$s</string>
     <string name="upgrade_title">发现新版本</string>
+    <string name="upgrade_switch_stable">可切换到稳定版</string>
     <string name="upgrade_fetch">下载更新</string>
     <string name="upgrade_fetching">正在下载</string>
     <string name="upgrade_install">立即安装</string>

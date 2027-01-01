@@ -506,6 +506,9 @@ class AndroidHelperTests(unittest.TestCase):
             code = android.LAST_RELEASE_CODE + 1
             self.assertEqual(android_compose.engine_profile(code, minified=minified), "release")
         self.assertEqual(android_compose.engine_environment({}, None)["CLASHLITE_OFFICIAL_RELEASE"], "0")
+        stale = {"CLASHLITE_ANDROID_VERSION_CODE": "100"}
+        self.assertNotIn("CLASHLITE_ANDROID_VERSION_CODE", android_compose.engine_environment(stale, None))
+        self.assertEqual(android_compose.engine_environment(stale, 11)["CLASHLITE_ANDROID_VERSION_CODE"], "11")
 
     def test_compose_only_an_explicit_upgrade_enables_release_checks(self):
         inherited = {"CLASHLITE_OFFICIAL_RELEASE": "1"}

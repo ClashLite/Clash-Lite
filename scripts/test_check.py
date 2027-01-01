@@ -1516,6 +1516,7 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn("contents: write", final)
         self.assertNotIn("merge-multiple: true", final)
         self.assertEqual(final.count("update_manifest.py --unified"), 3)
+        self.assertIn("<!-- clashlite-android-version-code: $ANDROID_CODE -->", final)
         publish = final.index("python scripts/publish.py")
         for gate in ("--from-jobs release-jobs", "android_release.py verify",
                      "android_release.py baseline", "--merge clashlite-web/update.json", "Check website sync token"):

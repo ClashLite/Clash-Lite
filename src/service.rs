@@ -918,6 +918,19 @@ fn serve_with_geo(
                     manual_update = false;
                     let u = &t().update;
                     view.notice = match &updater.state {
+                        State::Current | State::Empty
+                            if cfg!(target_os = "android")
+                                && updater.beta != crate::updater::is_preview_build() =>
+                        {
+                            Some(
+                                if updater.beta {
+                                    u.no_compatible_preview
+                                } else {
+                                    u.no_compatible_stable
+                                }
+                                .into(),
+                            )
+                        }
                         State::Current => Some(u.latest.into()),
                         State::Empty => Some(u.no_release.into()),
                         State::Failed(err) => Some(err.clone()),

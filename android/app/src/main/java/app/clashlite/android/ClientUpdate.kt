@@ -31,7 +31,7 @@ internal data class ClientUpdate(
     val status: String, val version: String = "", val size: Long = 0, val received: Long = 0,
     val speed: Long = -1, val retries: Int = 0, val prompt: Boolean = false,
     val automatic: Boolean = false, val preview: Boolean = false, val mirror: String = "",
-    val message: String = "",
+    val message: String = "", val toStable: Boolean = false,
 ) {
     val busy get() = status == "checking" || status == "downloading" || status == "verifying"
     val details get() = status == "available" || status == "ready" || status == "downloading" || status == "verifying"
@@ -51,7 +51,8 @@ internal data class ClientUpdate(
         fun read(obj: JSONObject) = ClientUpdate(
             obj.text("status"), obj.text("version"), obj.optLong("size"), obj.optLong("received"),
             obj.optLong("speed", -1L), obj.optInt("retries"), obj.optBoolean("prompt"),
-            obj.optBoolean("auto"), obj.optBoolean("preview"), obj.text("mirror"), obj.text("message"))
+            obj.optBoolean("auto"), obj.optBoolean("preview"), obj.text("mirror"), obj.text("message"),
+            obj.optBoolean("toStable"))
     }
 }
 

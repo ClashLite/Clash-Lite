@@ -26,9 +26,11 @@ pub(super) enum Command {
 }
 
 pub(super) fn state(s: &Status) -> Value {
+    let preview = s.prefs.update_channel == UpdateChannel::Beta;
     let mut view = json!({
         "auto":s.prefs.auto_update_check,
-        "preview":s.prefs.update_channel==UpdateChannel::Beta,
+        "preview":preview,
+        "toStable":!preview && clashlite::updater::is_preview_build(),
         "mirror":s.prefs.update_mirror.id(),
         "prompt":s.update_prompt||s.update_confirm
     });

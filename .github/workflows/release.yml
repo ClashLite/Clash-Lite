@@ -335,6 +335,7 @@ jobs:
           fi
           cat > notes.md <<EOF
           $heading
+          <!-- clashlite-android-version-code: $ANDROID_CODE -->
 
           $table
 

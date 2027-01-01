@@ -94,7 +94,7 @@ class ManifestTests(unittest.TestCase):
         argv = ["update_manifest.py", "--tag", tag, "--unified", "--dir", str(folder), "--output", str(manifest)]
         if manifest.exists():
             argv.extend(["--merge", str(manifest)])
-        with patch.object(sys, "argv", argv):
+        with patch.object(sys, "argv", argv), patch("android_release.identity", return_value=11):
             update_manifest.main()
         return (dict(tag_name=tag, draft=False, prerelease="beta" in tag, assets=assets),
                 json.loads(manifest.read_text(encoding="utf8")))
@@ -115,6 +115,8 @@ class ManifestTests(unittest.TestCase):
                 keep.add("0.6.3")
             self.assertEqual({r["version"] for r in rows}, keep)
             current = [r for r in rows if r["version"] == tag[1:]]
+            self.assertEqual([r["version_code"] for r in current if r["platform"] == "android"], [11])
+            self.assertFalse(any("version_code" in r for r in current if r["platform"] != "android"))
             self.assertCountEqual([r["abis"][0] for r in current if r["platform"] == "android"],
                                   update_manifest.ANDROID_ABIS)
             for row in current:
@@ -471,7 +473,11 @@ class ManifestTests(unittest.TestCase):
                 path = self.dir / f"ClashLite-{tag[1:]}-android-{abi}.apk"
                 path.write_bytes(data)
                 sums[path.name] = digest
-            rows = update_manifest.android_entries(tag, self.dir, sums)
+            with patch("android_release.identity", return_value=11) as identity:
+                rows = update_manifest.android_entries(tag, self.dir, sums)
+            identity.assert_called_once_with(self.dir / f"ClashLite-{tag[1:]}-android-arm64-v8a.apk",
+                                             tag[1:], "arm64-v8a")
+            self.assertEqual(rows[0]["version_code"], 11)
             self.assertEqual([r["abis"] for r in rows], [["arm64-v8a"]])
             for row in rows:
                 self.assertEqual(row["version_channel"], ["beta"] if "beta" in tag else ["stable", "beta"])
