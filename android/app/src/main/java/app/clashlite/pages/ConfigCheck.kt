@@ -1,7 +1,6 @@
 package app.clashlite.pages
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -102,7 +101,7 @@ internal fun ConfigCheck(client: ServiceClient, id: String, draft: Long?, close:
     val stale = review.stale
     val again: () -> Unit = { scope.launch { review.read(start = true) } }
     if (review.waiting) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        BusyIndicator()
         Caption(tr(R.string.check_running))
     } else if (page == null || stale) {
         if (stale) {

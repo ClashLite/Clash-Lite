@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -107,7 +106,7 @@ internal fun rememberMigration(client: ServiceClient): () -> Unit {
         Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (busy) {
                 Caption(tr(R.string.migration_pending))
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                BusyIndicator()
                 return@Column
             }
             if (review == null || review.status.optBoolean("busy")) {

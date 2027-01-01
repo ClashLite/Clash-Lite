@@ -210,10 +210,15 @@ internal fun TileControl(client: ServiceClient) {
             if (setAvailable(false)) client.success(resources.getString(R.string.mobile_tile_disabled))
         }
     }
-    if (guide) LiteDialog(title, { guide = false }) {
+    if (guide) TileGuide(label) { guide = false }
+}
+
+@Composable
+internal fun TileGuide(label: String, close: () -> Unit) {
+    LiteDialog(tr(R.string.mobile_tile), close) {
         Text(tr(R.string.mobile_tile_guide, label))
         DialogFooter {
-            DialogAction({ guide = false }) { Text(tr(R.string.done)) }
+            DialogAction(close) { Text(tr(R.string.done)) }
         }
     }
 }

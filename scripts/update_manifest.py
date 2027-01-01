@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from changelog import VERSION, is_preview
+from changelog import VERSION, heading_and_text, is_preview, platform_notes
 from release_matrix import ANDROID_ABIS, FORMATS, TARGETS, filenames, suffix
 from verify_release import verify_checksums_file
 
@@ -51,7 +51,9 @@ def read_notes(path):
     lines = []
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if line and not line.startswith(("#", "|", "<!--")):
+        if heading_and_text(line)[0]:
+            lines.append(line)
+        elif line and not line.startswith(("#", "|", "<!--")):
             lines.append(line)
     return "\n".join(lines)
 
@@ -73,7 +75,7 @@ def android_entry(tag, abi, size, digest, notes=""):
     version = tag[1:]
     return dict(platform="android", version=version, url=android_url(tag, abi),
                 sha256=digest, size=size, abis=[abi], channels=["*"],
-                version_channel=release_channels(version), notes=notes)
+                version_channel=release_channels(version), notes=platform_notes(notes, "android"))
 
 
 def is_main_arm64(row):
@@ -183,7 +185,7 @@ def entries(tag, directory, sums, notes=""):
                 "abis": ABIS[target["arch"]],
                 "channels": PACKAGE_KIND.get(fmt, ["*"]),
                 "version_channel": channels,
-                "notes": notes,
+                "notes": platform_notes(notes, target["platform"]),
             })
     validate_platforms(result, tag=tag)
     return result

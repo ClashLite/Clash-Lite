@@ -13,6 +13,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NoticeTest {
+    @Test fun aLateSwipeCannotCloseANewerNoticeWithTheSameMessage() {
+        val old = Notice("Demo", NoticeKind.Success)
+        val new = Notice("Demo", NoticeKind.Success)
+        val notices = androidx.compose.runtime.mutableStateOf<Notice?>(old)
+        notices.value = new
+        notices.dismissNotice(old)
+        assertSame(new, notices.value)
+        notices.dismissNotice(new)
+        assertNull(notices.value)
+    }
+
     private val idle = Overview(phase = "idle")
     private val live = Overview(phase = "running", connected = true)
 
@@ -61,8 +72,8 @@ class NoticeTest {
     @Test fun noticeBadgesAreDistinctOnALegibleFloatingSurface() {
         for (dark in listOf(false, true)) {
             val variants = NoticeKind.entries.map { noticeColors(it, dark) }
-            assertEquals(3, variants.distinctBy { it.background }.size)
-            assertEquals(3, variants.distinctBy { it.badge }.size)
+            assertEquals(NoticeKind.entries.size, variants.distinctBy { it.background }.size)
+            assertEquals(NoticeKind.entries.size, variants.distinctBy { it.badge }.size)
             for (colors in variants) {
                 val ink = colors.text.luminance()
                 val fill = colors.background.luminance()

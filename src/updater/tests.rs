@@ -474,6 +474,60 @@ fn release_notes_skip_download_and_install_sections() {
 }
 
 #[test]
+fn platform_sections_support_brackets_inline_lists_and_case() {
+    let notes = "[macos]:1.支持 13.2 2.菜单\n[windows]：\n1.窗口\n[桌面端]:桌面\n### [Android]:\n1. **通知**：进度\n[Linux、Android]:设置\n[全平台]:共同";
+    assert_eq!(
+        platform_changelog(notes, "macos"),
+        "1.支持 13.2\n2.菜单\n桌面\n共同"
+    );
+    assert_eq!(platform_changelog(notes, "windows"), "1.窗口\n桌面\n共同");
+    assert_eq!(
+        platform_changelog(notes, "android"),
+        "1. 通知：进度\n设置\n共同"
+    );
+    assert_eq!(platform_changelog(notes, "linux"), "桌面\n设置\n共同");
+    assert_eq!(
+        platform_changelog("[Android]:手机\n[Unknown]:其它\n[全平台]:通用", "android"),
+        "手机\n通用"
+    );
+    assert_eq!(
+        platform_changelog("支持 1.2.3 和 2.0.0", "windows"),
+        "支持 1.2.3 和 2.0.0"
+    );
+}
+
+#[test]
+fn release_notes_select_platform_in_both_channels() {
+    let input = "## 本版更新\n### 桌面端\n1. **窗口**：桌面\n### Android\n1. **手机**：测速\n### Linux、macOS\n2. 托盘\n### 全平台\n- 通用\n## 安装\n其它";
+    assert_eq!(
+        platform_changelog(input, "android"),
+        "1. 手机：测速\n- 通用"
+    );
+    assert_eq!(
+        platform_changelog(input, "windows"),
+        "1. 窗口：桌面\n- 通用"
+    );
+    for os in ["linux", "macos"] {
+        assert_eq!(
+            platform_changelog(input, os),
+            "1. 窗口：桌面\n2. 托盘\n- 通用"
+        );
+    }
+    assert_eq!(
+        platform_changelog("未分类的旧说明", "android"),
+        "未分类的旧说明"
+    );
+    assert_eq!(
+        platform_changelog("### 桌面端\n仅桌面", "android"),
+        t().updater.no_notes
+    );
+    assert_eq!(
+        platform_changelog("### Android\n测试\n### Windows\n仅桌面", "android"),
+        "测试"
+    );
+}
+
+#[test]
 fn release_notes_normalize_headings_without_changing_inline_emphasis() {
     for (input, expected) in [
         ("1. **界面**：调整布局", "1. 界面：调整布局"),
@@ -482,9 +536,9 @@ fn release_notes_normalize_headings_without_changing_inline_emphasis() {
         ("支持 **Windows** 和 macOS", "支持 Windows 和 macOS"),
         ("Fixes", "Fixes"),
     ] {
-        assert_eq!(changelog(input), expected, "{input}");
+        assert_eq!(platform_changelog(input, "android"), expected, "{input}");
     }
-    assert!(!changelog("").is_empty());
+    assert!(!platform_changelog("", "android").is_empty());
 }
 
 #[test]
@@ -795,6 +849,7 @@ fn android_manifest_filters_abi_channel_repository_and_integrity() {
     let entry = |version: &str, abi: &str| {
         serde_json::json!({
             "platform":"android", "version":version, "abis":[abi], "size":12345,
+            "notes":"### [桌面端]:\n桌面\n### [Android]:\n手机\n### [全平台]:\n通用",
             "version_channel":["stable","beta"], "sha256":"ab".repeat(32),
             "url":format!("{repo}/releases/download/v{version}/ClashLite-{version}-android-{abi}.apk")
         })
@@ -827,6 +882,7 @@ fn android_manifest_filters_abi_channel_repository_and_integrity() {
             else {
                 panic!("missing Android {arch}")
             };
+            assert_eq!(pkg.notes, "手机\n通用");
             assert_eq!(pkg.version, expected);
             assert!(pkg.installer && pkg.format == Format::Apk);
         }
@@ -854,6 +910,7 @@ fn android_release_list_ignores_desktop_tags_and_other_abis() {
     let release = |v: &str, suffix: &str, preview: bool| {
         serde_json::json!({
             "tag_name": format!("v{v}"), "draft": false, "prerelease": preview,
+            "body":"## 本版更新\n### [桌面端]:\n桌面\n### [Android]:\n手机\n### [全平台]:\n通用\n## 安装\n其它",
             "assets": [{"name": format!("ClashLite-{v}-{suffix}"), "size": 4096,
                         "digest": format!("sha256:{}", "ba".repeat(32))}]
         })
@@ -882,6 +939,7 @@ fn android_release_list_ignores_desktop_tags_and_other_abis() {
             else {
                 panic!("no update for {abi}");
             };
+            assert_eq!(pkg.notes, "手机\n通用");
             assert_eq!(pkg.version, expected);
             assert_eq!(pkg.tag, format!("v{expected}"));
             assert!(pkg.installer && pkg.format == Format::Apk);

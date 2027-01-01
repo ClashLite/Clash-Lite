@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -156,7 +155,7 @@ private fun OverlayCandidates(
                         if (!group) close()
                     }
                 }
-                if (load) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (load) item { BusyIndicator() }
                 else if (options.size < count) item {
                     LiteTool({ load = true }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
                 }

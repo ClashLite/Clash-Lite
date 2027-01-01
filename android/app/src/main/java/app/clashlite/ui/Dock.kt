@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.*
+import androidx.compose.ui.graphics.shadow.Shadow as DockShadow
 import androidx.compose.ui.input.pointer.pointerInput
 import io.github.ershisiqiaomingyue.liquidglass.components.GlassTabBar
 import io.github.ershisiqiaomingyue.liquidglass.components.GlassTabBarItem
@@ -82,15 +83,14 @@ internal fun activePage(page: Page, menu: Boolean) = if (menu) Page.More else pa
 
 internal fun ColorScheme.navigationIcon(selected: Boolean): Color = if (selected) primary else iconInk
 
-// 图标下有独立的高对比标签。正常色卡保留浅底，避免亮色选项突然出现黑色胶囊。
-internal fun ColorScheme.navigationIndicator(): Color {
-    if (primary.contrastAgainst(primaryContainer) >= 2f) return primaryContainer
-    val faint = primary.copy(alpha = .04f).compositeOver(surface)
-    if (primary.contrastAgainst(faint) >= 2f) return faint
-    // 纯白配浅底、纯黑配深底等冲突只调整衬底，不改图标。
-    val neutral = if (isDark) Color(0xff333333) else Color(0xffe8e8e8)
-    return readableInk(neutral, primary, minimum = 3f)
+// 导航浮在卡片和页面两种背景上。无模糊时使用实色，防止下层文字透出。
+internal fun ColorScheme.navigationSurface(blurred: Boolean): Color {
+    val base = if (isDark) Color(0xff253449) else Color(0xfff8f8f9)
+    return if (blurred) base.copy(alpha = if (isDark) .91f else .96f) else base
 }
+
+internal fun ColorScheme.navigationIndicator(): Color =
+    if (isDark) Color(0xff2b4c79) else primaryContainer
 
 @Composable
 fun DockFrame(
@@ -107,7 +107,6 @@ fun DockFrame(
             PageFrame(maxWidth, maxHeight, home, start, end)
         }
         val rail = frame.rail
-        val keyboard = WindowInsets.ime.exclude(WindowInsets.systemBars)
         val dock = rememberSurfaceLayer(SurfaceArea.Dock)
         val layer = if (dock == null && !rail && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
         val source = if (layer == null) dock?.source ?: Modifier else Modifier.drawWithContent {
@@ -120,7 +119,7 @@ fun DockFrame(
             }
         }
         val bounds = if (rail) Modifier.align(Alignment.CenterStart).padding(start = 12.dp).size(64.dp, minOf(340.dp, maxHeight - 20.dp))
-            else Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = DockBottom)
+            else Modifier.align(Alignment.BottomCenter).padding(bottom = DockBottom)
                 .width(minOf(DockWidth, maxWidth - 32.dp)).height(DockHeight)
         // 菜单借用导航栏已经录下的内容，避免重复采样整页，也不把菜单录进自身。
         if (menu) SurfaceOverlay(dock) {
@@ -133,23 +132,34 @@ fun DockFrame(
             return@BoxWithConstraints
         }
         val dark = palette.isDark
-        val shell = if (dock != null) bounds else bounds.shadow(
-            elevation = if (dark) 10.dp else 8.dp,
-            shape = CircleShape,
-            ambientColor = if (dark) Color.Black.copy(.42f) else palette.onSurface.copy(.07f),
-            spotColor = if (dark) Color.Black.copy(.55f) else palette.onSurface.copy(.13f)
-        ).clip(CircleShape)
+        if (dock == null && !rail && !home) {
+            // 最后几行可以正常滑到导航上方，底部窄缝不再露出被截断的字。
+            val canvas = palette.background
+            Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(DockBottom + 26.dp)
+                .background(remember(canvas) {
+                    Brush.verticalGradient(0f to canvas.copy(alpha = 0f), .76f to canvas, 1f to canvas)
+                }))
+        }
+        val shell = when {
+            dock != null -> bounds
+            dark -> bounds.shadow(10.dp, CircleShape, ambientColor = Color.Black.copy(.42f),
+                spotColor = Color.Black.copy(.55f)).clip(CircleShape)
+            // 浅色导航只比白卡片深一点。用小范围的软投影分层，不描边。
+            else -> bounds.dropShadow(CircleShape, remember {
+                DockShadow(radius = 8.dp, color = Color(0x190f172a), offset = DpOffset(0.dp, 1.dp))
+            }).clip(CircleShape)
+        }
         Box(shell) {
             // 只有导航尺寸的图层使用 RenderEffect，复用同一帧正文绘制指令。
             if (layer != null) {
                 Spacer(Modifier.matchParentSize().blur(22.dp).drawBehind {
-                    val lift = if (page == Page.Home) keyboard.getBottom(this) else 0
-                    translate((size.width - layer.size.width) / 2, size.height + DockBottom.toPx() + lift - layer.size.height) {
+                    translate((size.width - layer.size.width) / 2, size.height + DockBottom.toPx() - layer.size.height) {
                         drawLayer(layer)
                     }
                 })
             }
-            val fill = palette.surface.copy(if (layer == null) .98f else if (dark) .82f else .86f)
+            val fill = if (dock == null) palette.navigationSurface(blurred = layer != null)
+                else palette.surface.copy(alpha = .98f)
             SurfaceOverlay(dock) {
                 Box(Modifier.fillMaxSize()
                     .componentSurface(ComponentPart.Navigation, CircleShape, fill) { background(fill) }
@@ -200,7 +210,7 @@ private fun Track(page: Page, rail: Boolean, menu: Boolean, go: (Page) -> Unit) 
         val w = if (rail) maxWidth else maxWidth / pages.size
         val h = if (rail) maxHeight / pages.size else maxHeight
         val colors = palette
-        val indicator = remember(colors) { colors.navigationIndicator() }
+        val indicator = if (glassComponents) colors.primaryContainer else colors.navigationIndicator()
         Spacer(Modifier.size(w, h).padding(horizontal = 1.dp).graphicsLayer {
             translationX = if (rail) 0f else position * w.toPx()
             translationY = if (rail) position * h.toPx() else 0f

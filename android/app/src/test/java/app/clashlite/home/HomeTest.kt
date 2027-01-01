@@ -162,9 +162,9 @@ class HomeTest {
 
     @Test fun nodeStripUsesThePageFieldInsteadOfTheAccentOrBlackOverlay() {
         for (dark in listOf(false, true)) {
-            val standard = liteColors(dark, 0)
+            val standard = liteColors(dark)
             for (accent in listOf(0L, 0xffec4899, 0xffff0000, 0xffffffff, 0xff000000)) {
-                val colors = liteColors(dark, accent.toInt())
+                val colors = standard.copy(primary = androidx.compose.ui.graphics.Color(accent.toInt()))
                 val idle = colors.homeNodeColors(false)
                 val expanded = colors.homeNodeColors(true)
                 assertEquals(standard.homeNodeColors(false), idle)

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from changelog import VERSION, archive, changes, is_preview, read_log, render, version_key
+from changelog import VERSION, archive, changes, is_preview, read_log, render_release, version_key
 from release_matrix import ANDROID_ABIS, matrix
 from verify_release import (
     check_workspace_versions,
@@ -89,7 +89,7 @@ def plan(ref, platform, mode, bump, channel, resume="", suffix=""):
         "version": version, "tag": f"v{version}", "previous": base, "source": source,
         "day": datetime.now(timezone.utc).date().isoformat(),
         "matrix": matrix(platform), "entries": len(items),
-    }, render(items)
+    }, render_release(items)
 
 
 def prepare(version):

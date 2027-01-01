@@ -55,7 +55,7 @@ internal fun DocumentSheet(client: ServiceClient, id: String, title: String,
         }
     }
     LiteDialog(tr(label), ::back, secure = true) {
-        if (editor.pending || editor.opening) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (editor.pending || editor.opening) BusyIndicator()
         if (editor.opening) return@LiteDialog
         when (editor.pane) {
             DocumentPane.Reload, DocumentPane.Discard -> {

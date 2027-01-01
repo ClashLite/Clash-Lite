@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 
+// 与旧 Android 客户端共用本机的专用校验值。未配置的构建不提供组件预览入口。
+val previewAccess = providers.gradleProperty("clashLiteDebugAccessFile").orNull?.let { file(it) }
+    ?: providers.environmentVariable("LOCALAPPDATA").orNull?.let { file("$it/ClashLite-Signing/debug-access.txt") }
+val previewVerifier = previewAccess?.let { providers.fileContents(layout.file(provider { it })).asText.orNull }
+    ?.trim().orEmpty()
+require(previewVerifier.isEmpty() || previewVerifier.matches(Regex("[a-zA-Z0-9+/]{22}==[.][a-zA-Z0-9+/]{43}=")))
+
 // Keep one ABI in each APK. Other targets must not overwrite the ARM64
 // Dev APK or leave native objects in its generated source directory.
 val runtimeAbi = providers.gradleProperty("clashLiteAbi").getOrElse("arm64-v8a")
@@ -116,6 +123,7 @@ android {
     bundle.language.enableSplit = false
     defaultConfig {
         applicationId = if (upgradeCode == null) "app.clashlite.android" else "app.clashlite"
+        buildConfigField("String", "PREVIEW_VERIFIER", "\"$previewVerifier\"")
         manifestPlaceholders["clashLiteLabel"] = if (upgradeCode == null) "ClashLite Dev" else "ClashLite"
         manifestPlaceholders["clashLiteUpdates"] = (upgradeCode != null).toString()
         ndk { abiFilters += runtimeAbi }

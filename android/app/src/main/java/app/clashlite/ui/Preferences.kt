@@ -1,15 +1,9 @@
 package app.clashlite.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
@@ -48,25 +42,19 @@ internal object SettingHighlight : Shape {
 }
 
 @Composable
-private fun Modifier.settingFeedback(source: MutableInteractionSource): Modifier {
-    if (glassComponents) return glassMenuFeedback(source, shape = SettingHighlight)
-    val hovered by source.collectIsHoveredAsState()
-    val pressed by source.collectIsPressedAsState()
-    val focused by source.collectIsFocusedAsState()
-    val tint by animateColorAsState(
-        palette.primary.copy(alpha = when {
-            pressed -> .16f
-            hovered || focused -> .10f
-            else -> 0f
-        }), tween(if (pressed) 0 else 90), label = "settingHighlight"
-    )
-    return background(tint, SettingHighlight)
-}
+private fun Modifier.settingFeedback(source: MutableInteractionSource): Modifier =
+    glassMenuFeedback(source, shape = SettingHighlight)
 
 @Composable
-internal fun Modifier.settingClick(open: () -> Unit): Modifier {
+internal fun Modifier.settingClick(open: () -> Unit): Modifier = settingClick(null, null, open)
+
+@Composable
+internal fun Modifier.settingClick(holdLabel: String?, hold: (() -> Unit)?, open: () -> Unit): Modifier {
     val source = remember { MutableInteractionSource() }
-    return settingFeedback(source).clickable(source, null, role = Role.Button, onClick = open)
+    val feedback = settingFeedback(source)
+    return if (hold == null) feedback.clickable(source, null, role = Role.Button, onClick = open)
+    else feedback.combinedClickable(source, null, role = Role.Button,
+        onLongClickLabel = holdLabel, onLongClick = hold, onClick = open)
 }
 
 @Composable
@@ -144,7 +132,7 @@ internal fun SheetAction(icon: Int, label: String, detail: String? = null,
     val glass = glassComponents
     Row(Modifier.fillMaxWidth().clip(controlShape).menuFeedback(source, enabled, danger = danger)
         .then(if (enabled) Modifier else Modifier.graphicsLayer { alpha = .48f })
-        .clickable(source, if (glass) null else LocalIndication.current,
+        .clickable(source, null,
             enabled = enabled, role = Role.Button, onClick = click)
         .heightIn(min = 50.dp).padding(horizontal = if (glass) 10.dp else 4.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -1,8 +1,16 @@
 # 变更片段
 
-每个并行任务在 `.changes/<任务名>.md` 写自己的更新日志条目（一行一条，
-格式 `- **标题**：说明`，规则与根目录 `ChangeLog.md` 的 Unreleased 一致），
-互不修改同一文件。集成时聚合一次：
+在各自的 `.changes/<任务名>.md` 写[待发布更新](../CONTRIBUTING.md#待发布更新)，按适用平台分组。三桌面系统共用写 [桌面端]，四端共用写 [全平台]。不同平台可有同名标题。
+
+```markdown
+[Android]:
+1. **下载提示**：显示百分比。
+
+[macOS、Linux]:
+1. **托盘图标**：改进深色模式下的对比度。
+```
+
+集成时聚合一次。
 
 ```sh
 python3 scripts/change_fragments.py check       # 只校验并报告冲突

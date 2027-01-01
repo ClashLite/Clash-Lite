@@ -1,7 +1,6 @@
 package app.clashlite.pages
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -119,7 +118,7 @@ internal fun ExtensionReport(
     LiteDialog(tr(target.title), close, secure = true) {
         val current = data
         when {
-            !client.ready -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            !client.ready -> BusyIndicator()
             attempt == 0 -> {
                 Caption(tr(R.string.enhance_impact_note))
                 DialogFooter {
@@ -128,7 +127,7 @@ internal fun ExtensionReport(
                 }
             }
             loading -> {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                BusyIndicator()
                 if (report.total > 0) Caption("${report.done} / ${report.total}")
                 LiteTool(close) { Text(tr(R.string.cancel)) }
             }

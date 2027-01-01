@@ -19,17 +19,19 @@ import app.clashlite.android.ServiceClient
 import app.clashlite.ui.*
 
 @Composable
-internal fun SoftwareInfo(client: ServiceClient) {
+internal fun SoftwareInfo(client: ServiceClient, openGallery: () -> Unit) {
     val state = client.state
     var licenses by remember { mutableStateOf(false) }
     Panel(contentPadding = SettingInsets) {
         Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(vertical = if (LocalPageFrame.current.rail) 10.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BrandMark(about = true)
-            Column(Modifier.weight(1f)) {
-                Text("ClashLite", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                val label = if (officialBuild) R.string.mobile_release_version else R.string.mobile_app_version
-                Caption(tr(label, BuildConfig.VERSION_NAME))
+            DebugEntry(Modifier.weight(1f), openGallery) {
+                BrandMark(about = true)
+                Column(Modifier.weight(1f)) {
+                    Text("ClashLite", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    val label = if (officialBuild) R.string.mobile_release_version else R.string.mobile_app_version
+                    Caption(tr(label, BuildConfig.VERSION_NAME))
+                }
             }
             UpdateButton(client)
         }
@@ -50,6 +52,19 @@ internal fun SoftwareInfo(client: ServiceClient) {
     if (licenses) LicenseSheet { licenses = false }
 }
 
+internal enum class ProjectLink(val title: Int, val mark: Int, val destination: String, val url: String) {
+    Website(R.string.about_website, R.drawable.ic_globe_02, "clashlite.github.io",
+        "https://clashlite.github.io/ClashLite-web/"),
+    Source(R.string.about_source, R.drawable.mark_github, "ClashLite / Clash-Lite",
+        "https://github.com/ClashLite/Clash-Lite"),
+    Web(R.string.about_repository, R.drawable.mark_github, "ClashLite / ClashLite-web",
+        "https://github.com/ClashLite/ClashLite-web"),
+    Community(R.string.about_community, R.drawable.mark_telegram, "Telegram",
+        "https://t.me/+aDylVteIMMJhZGU1"),
+    Glass(R.string.about_glass, R.drawable.mark_github, "ershisiqiaomingyue / liquid-glass-compose",
+        "https://github.com/ershisiqiaomingyue/liquid-glass-compose")
+}
+
 @Composable
 internal fun ProjectLinks(client: ServiceClient) {
     val context = LocalContext.current
@@ -59,35 +74,27 @@ internal fun ProjectLinks(client: ServiceClient) {
             .onFailure { client.problem(resources.getString(R.string.mobile_external_failed)) }
     }
     SectionPanel(R.drawable.ic_link_01, tr(R.string.about_section_links)) {
-        ProjectLink(R.string.about_website, R.drawable.ic_globe_02, "clashlite.github.io") {
-            open("https://clashlite.github.io/ClashLite-web/")
-        }
-        SettingDivider()
-        ProjectLink(R.string.about_source, R.drawable.mark_github, "ClashLite / Clash-Lite") {
-            open("https://github.com/ClashLite/Clash-Lite")
-        }
-        SettingDivider()
-        ProjectLink(R.string.about_repository, R.drawable.mark_github, "ClashLite / ClashLite-web") {
-            open("https://github.com/ClashLite/ClashLite-web")
-        }
-        SettingDivider()
-        ProjectLink(R.string.about_community, R.drawable.mark_telegram, "Telegram") {
-            open("https://t.me/+aDylVteIMMJhZGU1")
+        ProjectLink.entries.forEachIndexed { index, link ->
+            if (index > 0) SettingDivider()
+            ProjectLinkRow(link, open = { open(link.url) }, copy = {
+                copyText(context, client, link.url, R.string.about_link_copied,
+                    R.string.about_link_copy_failed, sensitive = false)
+            })
         }
     }
 }
 
 @Composable
-private fun ProjectLink(title: Int, mark: Int, destination: String, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().settingClick(open)
+private fun ProjectLinkRow(link: ProjectLink, open: () -> Unit, copy: () -> Unit) {
+    Row(Modifier.fillMaxWidth().settingClick(tr(R.string.about_copy_link), copy, open)
         .heightIn(min = SettingHeight).padding(horizontal = 3.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-            Glyph(mark, size = 22.dp)
+            Glyph(link.mark, size = 22.dp)
         }
         Column(Modifier.weight(1f)) {
-            Text(tr(title), fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Caption(destination)
+            Text(tr(link.title), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Caption(link.destination)
         }
         Glyph(R.drawable.ic_arrow_up_right, size = 16.dp)
     }

@@ -1,7 +1,6 @@
 package app.clashlite.pages
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -100,7 +99,7 @@ internal fun BandwidthPanel(client: ServiceClient, tools: NetworkTools) {
         if (running) LiteTool(tools::cancelSpeed, enabled = client.ready && !tools.loading) { Text(tr(R.string.cancel)) }
         else LiteTool({ asking = true }, enabled = enabled) { Text(tr(R.string.probe_action)) }
     }) {
-        if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (running) BusyIndicator()
         SettingRow(group) { ValueTag(quantityText(R.plurals.mobile_count, data.optInt("members"))) }
         if (data.text("message").isNotBlank()) Caption(data.text("message"))
         val from = data.optInt("offset")

@@ -532,7 +532,7 @@ internal fun QuickNodes(client: ServiceClient, close: () -> Unit) {
                     // 和节点页共用点击反馈，负载均衡只提示自动调度，不发送切换命令。
                     val enabled = ready && target == null
                     Row(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        .background(if (node.selected) palette.primaryContainer else palette.surface)
+                        .nodeRowFill(node.selected)
                         .then(if (enabled) Modifier.semantics { selected = node.selected }.optionHover()
                             .clickable(role = Role.Button) {
                                 val notice = page.noticeFor(client.state, client.ready, node)

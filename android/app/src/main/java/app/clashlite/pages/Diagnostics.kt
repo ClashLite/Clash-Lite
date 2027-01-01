@@ -24,16 +24,20 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.PersistableBundle
 
-internal fun copySensitiveText(context: Context, client: ServiceClient, text: String) {
+internal fun copySensitiveText(context: Context, client: ServiceClient, text: String) =
+    copyText(context, client, text, R.string.copied, R.string.log_copy_failed)
+
+internal fun copyText(context: Context, client: ServiceClient, text: String,
+    success: Int, failed: Int, sensitive: Boolean = true) {
     val copied = runCatching {
         val clip = ClipData.newPlainText("ClashLite", text)
-        clip.description.extras = PersistableBundle().apply {
+        if (sensitive) clip.description.extras = PersistableBundle().apply {
             putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
         requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
     }
-    if (copied.isSuccess) client.success(context.getString(R.string.copied))
-    else client.problem(context.getString(R.string.log_copy_failed))
+    if (copied.isSuccess) client.success(context.getString(success))
+    else client.problem(context.getString(failed))
 }
 
 /** The same profile can restart in the same second. A new service can also reuse core IDs. */

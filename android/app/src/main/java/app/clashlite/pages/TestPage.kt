@@ -212,7 +212,7 @@ private fun ProbeChoice(client: ServiceClient, page: Members, target: String?, c
                         choose(node.name)
                     }
                 }
-                if (loading) item(-2) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (loading) item(-2) { BusyIndicator() }
                 else if (rows.isEmpty()) item(-3) { Caption(tr(R.string.no_results)) }
                 else if (rows.size < (data?.count ?: 0)) item(-4) {
                     LiteTool({ loading = true }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }

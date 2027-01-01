@@ -1,11 +1,39 @@
 package app.clashlite.android
 
+import androidx.compose.runtime.*
 import app.clashlite.R
 
-internal enum class NoticeKind { Normal, Success, Failure }
+internal enum class NoticeKind { Normal, Success, Failure, Warning, Danger, Confirm }
 
 // Repeating the same message is a new event and must restart the display timer.
 internal class Notice(val message: String, val kind: NoticeKind)
+
+// 滑动只收起进度显示。服务仍保留最新读数来核对任务完成、失败及下一次下载。
+internal class TaskIndicator {
+    var visible by mutableStateOf<TaskProgress?>(null)
+        private set
+    var ticket by mutableLongStateOf(0)
+        private set
+    var value: TaskProgress? = null
+        set(next) {
+            val last = field
+            field = next
+            val fresh = next != null && (last == null || !next.completed &&
+                (last.completed || next.operation() != last.operation()))
+            if (fresh) ticket++
+            if (fresh || visible != null) visible = next
+        }
+
+    fun hide(expected: Long) {
+        if (expected == ticket) visible = null
+    }
+
+    private fun TaskProgress.operation() = when (title) {
+        R.string.task_geo_site, R.string.task_geo_ip -> R.string.task_geo
+        R.string.task_refresh, R.string.task_subscription, R.string.task_smart -> R.string.task_catalog
+        else -> title
+    }
+}
 
 internal data class TaskProgress(val title: Int, val done: Long = 0, val total: Long = 0,
     val download: Boolean = false, val completed: Boolean = false) {

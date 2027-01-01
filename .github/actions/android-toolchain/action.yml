@@ -6,7 +6,7 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: ershisiqiaomingyue/liquid-glass-compose
-        ref: 54c55078cd88b65a410ff6bafa8bcce044d793b8 # Liquid Glass Compose, GlassTag, dialog safety and menu feedback
+        ref: a8b88ab046905afc5b9a8e0d99f4a2016e5549ee # Liquid Glass Compose, swipe dismissal and field focus
         path: .local/liquid-glass-compose
         persist-credentials: false
     - uses: actions/setup-python@v7

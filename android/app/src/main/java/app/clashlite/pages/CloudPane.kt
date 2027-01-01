@@ -1,7 +1,6 @@
 package app.clashlite.pages
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -142,7 +141,7 @@ internal fun CloudPane(client: ServiceClient, preview: (JSONObject) -> Unit) {
             saved = -1
         } else try { load() } finally { busy = false }
     }
-    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (busy) BusyIndicator()
     if (revision < 0) {
         if (!busy) LiteTool({ runRequest { load() } }) { Text(tr(R.string.cloud_refresh)) }
         return

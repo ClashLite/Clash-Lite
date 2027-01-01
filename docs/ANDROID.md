@@ -100,7 +100,7 @@ Android 9 起支持安装（最低 API 28，目标 API 36）。Android 9 可以�
 ```powershell
 # 联调尚未推送的组件版本时，改用包含该提交的本地仓库路径作为克隆来源。
 git clone --no-checkout https://github.com/ershisiqiaomingyue/liquid-glass-compose.git .local/liquid-glass-compose
-git -C .local/liquid-glass-compose checkout --detach 54c55078cd88b65a410ff6bafa8bcce044d793b8
+git -C .local/liquid-glass-compose checkout --detach a8b88ab046905afc5b9a8e0d99f4a2016e5549ee
 python -B scripts/android_compact.py --source .local/concord-src --abi arm64-v8a --out .local/dev-api28
 if ($LASTEXITCODE) { throw "Dev Concord" }
 python -B scripts/android.py prepare --compose --compact-geo --abi arm64-v8a --concord .local/dev-api28/concord
@@ -114,6 +114,8 @@ python -B android/tests/test_verify_device.py
 ```
 
 产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。更换架构时使用[单架构构建及复核](#compose-单架构与低版本复核)，避免覆盖日常 AAR。比较体积前使用干净构建。构建会逐项核对打入 APK 的原生库与准备目录，阻止剥离符号或二次加工破坏内核摘要校验。
+
+如需在关于页连续点击五次打开组件预览，可用 `-PclashLiteDebugAccessFile=<绝对路径>` 指定本机校验文件，Windows 默认读取 `%LOCALAPPDATA%/ClashLite-Signing/debug-access.txt`。文件仅有一行，由 Base64 编码的 16 字节随机盐和 32 字节派生值组成，中间用 `.` 分隔。派生算法为 PBKDF2-HMAC-SHA256，迭代 600,000 次。缺少校验值时不启用入口。校验值会随 APK 分发，仅用于限制本地组件演示，勿复用其他密码。校验文件、口令和签名密钥均不进仓库。
 
 ### Compose 构建与迁移包
 
@@ -298,7 +300,7 @@ APK 缩小 5,110,520 字节（15.2%）。ARM64 内核仅调整八个包的大小
 | M05、M06、M08、M09 | 文件、链接、二维码和分享 | 共用解析、协议和去重逻辑。系统选择器、分享 Intent、前台相机和主动粘贴负责输入。见[协议范围](#订阅与协议回归) |
 | M07 | 更新、取消、重试、合并、版本、编辑、排序和历史 | 走订阅服务，失败和并发冲突不覆盖有效内容。锁屏和服务存活情况分开记录 |
 | M10 | YAML、脚本、配置检查、迁移、备份与 WebDAV | 复用共享扩展和归档。用系统文档授权代替文件路径，预览、确认、取消和回滚按实际落盘结果验收 |
-| M12 | 语言、主题、强调色、启动页与搜索 | 保存至 Android 偏好。验收查找和重启恢复，不比对样式 |
+| M12 | 语言、主题、组件风格、启动页与搜索 | 保存至 Android 偏好。验收查找和重启恢复，不比对样式 |
 | M13 | 自动选择、负载均衡、手选、测速、收藏、分组与链式代理 | 共用节点类型和选择语义。用真实回包验证固定、解除、编辑、删除和多跳。测速不自动切换，除非用户勾选 |
 | M14、M15 | 连接筛选、暂停、断开、转规则、日志过滤与复制 | 历史行只属于对应订阅和内核。连接转规则基于可验证的包名或域名。日志采集与显示过滤分开 |
 | M16 | IPv6、嗅探、DNS 例外、端口回退、TUN | 复用配置和校验，系统授权和路由交给 VpnService。运行中的监听和接管名单受保护 |
@@ -1204,7 +1206,7 @@ M261DB 和 24129PN74C，Android 17，ARM64。只在独立 Dev 与 QA 包内使�
 | [x] | M12 | Dev `9e7119dd`。从设置搜索“默认启动页”，取消后回到常规。改为订阅、英文、深色及 `#EC4899` 后结束 Dev 冷启，打开英文订阅页，回设置核对四项保持。恢复主题与语言跟随系统、品牌蓝和首页，再次冷启进入中文亮色首页。见 `m12-hit`、`m12-restart`、`m12-persist`、`m12-system`、`m12-default-cold`。 |
 | 部分 | M13 | 1,200 个节点分成 4 × 200、2 × 199 和其他地区 2 个。首屏计数 48/1200，选日本为 48/200，再搜美国 QA-1200 为 0/0，清除后为 48/1200。当前选中节点保持，重启后保留单列。见 second/m13-country、m13-japan、m13-japan-negative、m13-all-again、m13-initial-final。 |
 | [x] | M13 | 24129PN74C，Dev 04e12c1c。原分组和规则均引用 WebExit，替换前原版无法启用副本。新版选择 AppExit 后预览 1 个分组、2 条规则，两个包三路回包从 90/91/90 变为 90/90/90，撤销重启用恢复 90/91/90。三次通过 Android Binder 拒绝离页和重开后的过期确认，旧关闭不影响新编辑器。链 AppExit → WebExit 在首跳日志确认双跳，Alpha 与 Beta 分别为 91、90。存在指派时禁止删除，清除后删除并回到 90、90。见 second/m13-replace-preview、m13-changed-replies-fixed、m13-undo-replies-fixed、m13-stale-a 至 c、m13-hop-replies、m13-guard-hop、m13-chain-after。 |
-| [x] | M12 配色单测 | `ThemeTest` 复现浅色下预设粉色 `#EC4899` 被压成 `#A7306B`。修复后，导航的当前图标保留色卡值，普通图标为浅色下 `#555555`、深色下 `#C4C4C4`。两种主题、8 个预设和 8 个边界色均通过。另在 JVM 按 RGB 每通道 16 档抽样，8,192 组图标、文字与底色对比通过。未验新版真机外观。 |
+| [x] | M12 旧版配色单测（取色器已移除） | `ThemeTest` 复现浅色下预设粉色 `#EC4899` 被压成 `#A7306B`。修复后，导航的当前图标保留色卡值，普通图标为浅色下 `#555555`、深色下 `#C4C4C4`。两种主题、8 个预设和 8 个边界色均通过。另在 JVM 按 RGB 每通道 16 档抽样，8,192 组图标、文字与底色对比通过。未验新版真机外观。 |
 
 </details>
 
@@ -1434,6 +1436,11 @@ M261DB 和 24129PN74C，Android 17，ARM64。只在独立 Dev 与 QA 包内使�
 | [x] | M04、M19 · 返回首页 | 同一网络、订阅、路由模式、出口、端口、连接起点和内核代次下，重绑时保留掩码并由服务复核缓存。离开前台清除明文，切换任一出口条件后丢弃旧结果。JVM 覆盖电源外观、路由身份、过期与迟到的明文响应 | [首页测试](../android/app/src/test/java/app/clashlite/home/HomeTest.kt) |
 | [x] | M17、M19 · 冷启动与重绑 | Rust 合成用例覆盖上次保存了运行中和 TUN 的配置，Android 首次发布及重复绑定均未入队启动指令，桌面仍按偏好启动一次。M261DB 上覆盖安装 ARM64 Dev（摘要前 12 位 `b6f5162dbbc7`），冷启动及再次切回 Dev 均显示未连接。另一实例 0.6.3 的 VPN 编号、创建时间和服务进程未变。未在此轮开启 Dev VPN 或重启手机 | [共享会话](../src/session.rs)、[移动入口](../crates/clashlite-android-ffi/src/lib.rs) |
 | [x] | Z05q · 首页导航材质 | 同一台 M261DB，未连接的 Dev 首页。核对流量、电源、节点入口和底部导航的深浅色实机截图，已恢复跟随系统。Android JVM 255 项通过，Lint 0 错误、6 警告。此前短采样的包使用旧材质，性能数字不适用于本次构建 | [首页控件](../android/app/src/main/java/app/clashlite/ui/GlassControls.kt)、`.local/glass-integration/dev11-final.log` |
+| [x] | Z05q · 卡片选中色与主题预览 | 玻璃卡片只在选中时叠渐变。JVM 覆盖默认蓝、自定义粉色和两种明暗模式下的选中与未选中颜色。M261DB 已覆盖安装 ARM64 Dev（`ee1a8710cae9`），在跟随系统下核对三项单选状态，地球缩略图已在同一设备预览。原有 VPN 保持连接。Android JVM 256 项通过，Lint 0 错误、6 警告。未做四页完整明暗截图回归 | [主题预览](../android/app/src/main/java/app/clashlite/pages/ThemeChoices.kt)、[卡片测试](../android/app/src/test/java/app/clashlite/ui/ComponentStyleTest.kt)、`.local/glass-integration/dev14-final.log` |
+| [x] | Z05r · 消息与交互反馈 | M261DB，Android 17，ARM64 Dev（`e86f5a6126aa`）。在本轮 Dev 迭代中核对底部消息向左、顶部消息向右滑出，任务完成时原位收窄，键盘弹出前后导航位置不变。逐一长按五个项目链接，停留在关于页并显示复制提示。该包复测组件库链接，浅色按压使用中性浅灰。含首页节点选择器对比度与强调色隔离在内的 Android JVM 266 项、组件库 46 项、打包及工作流脚本 109 项通过。Lint 0 错误、6 警告 | [应用提示](../android/app/src/main/java/app/clashlite/ui/Notice.kt)、[样式测试](../android/app/src/test/java/app/clashlite/ui/ComponentStyleTest.kt) |
+| [x] | Z05s · 组件预览与兼容提醒 | 同机在关于页验证连点五次、错误密码拒绝、正确密码进入，预览更新下载、校验与安装界面。玻璃兼容提醒在调试页模拟，判断条件有 JVM 覆盖。未在低内存或旧系统真机测帧率 | [调试入口](../android/app/src/main/java/app/clashlite/pages/DebugEntry.kt)、[兼容判断测试](../android/app/src/test/java/app/clashlite/pages/GlassWarningTest.kt) |
+| [x] | Z05t · 外观与悬浮导航 | M261DB，Android 17，独立 ARM64 Dev（`c5a9cff840eb`）。覆盖安装后在「常规」核对外观仅有组件风格和明暗模式，语言及自动查询出口 IP 单列。对照「关于」同一位置，白卡片与近白导航通过投影分层，导航下方没有残留文字。正式版 VPN 的网络编号与创建时间不变。明暗导航的卡片分层、文字对比度和固定配色由 JVM 覆盖。Android JVM 267 项通过，Lint 0 错误、6 警告 | [外观](../android/app/src/main/java/app/clashlite/pages/ThemeChoices.kt)、[导航](../android/app/src/main/java/app/clashlite/ui/Dock.kt)、[主题测试](../android/app/src/test/java/app/clashlite/ui/ThemeTest.kt) |
+| [x] | Z05u · 普通组件与下载提示 | 24129PN74C，ARM64 独立 Dev（`6647818ba47e`）。默认深色风格实测顶部转圈与百分比同行、完成后原位收窄、总量未知显示已接收大小。调试预览切换下载、校验和就绪，按钮等宽，下载大小、速率、剩余时间可见，未运行安装器。使用独立测试工具调用本应用的无障碍控件，测试后已移除工具，未连接 VPN。Android JVM 268 项通过，Lint 0 错误、6 警告 | [任务提示](../android/app/src/main/java/app/clashlite/ui/Notice.kt)、[更新面板](../android/app/src/main/java/app/clashlite/pages/UpdatePanel.kt) |
 
 </details>
 

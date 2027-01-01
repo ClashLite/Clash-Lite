@@ -30,12 +30,32 @@ internal fun GlassPanel(
     shape: Shape = panelShape, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit
 ) {
     val target = if (onClick == null) modifier else modifier.clip(shape).clickable(onClick = onClick)
-    // 普通面板直接使用库的 Frosted 材质。选中行才使用强调色，滚动时不分配逐卡采样层。
-    GlassCard(modifier = target.fillMaxWidth(), shape = shape, contentPadding = padding,
-        tintColor = if (highlighted) palette.primaryContainer else null) {
-        if (spacing == 0.dp) content()
-        else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+    val plane = cardBackdrop()
+    val tint = GlassTheme.colors.panelTint(highlighted)
+    val wash = if (tint == null) Modifier else Modifier.panelWash(tint, shape)
+    // 共享页面的静态背景。Clear 不做逐卡高斯模糊，低版本与独立窗口使用静态材质。
+    CompositionLocalProvider(
+        LocalGlassBackdrop provides plane,
+        LocalGlassLighting provides if (plane == null) GlassLighting.Reference else GlassLighting.Studio
+    ) {
+        GlassCard(modifier = target.fillMaxWidth(), shape = shape, contentPadding = PaddingValues(0.dp),
+            surface = if (plane == null) GlassSurface.Hybrid else GlassSurface.Clear) {
+            // 内部的按钮、下拉框和嵌套面板不重复折射页面背景。
+            CompositionLocalProvider(LocalGlassBackdrop provides null, LocalGlassLighting provides GlassLighting.Reference) {
+                SurfaceOverlay(null) {
+                    Column(Modifier.fillMaxWidth().then(wash).padding(padding),
+                        verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+                }
+            }
+        }
     }
+}
+
+@Composable
+internal fun Modifier.nodeRowFill(selected: Boolean): Modifier {
+    if (!glassComponents) return background(if (selected) palette.primaryContainer else palette.surface)
+    val tint = GlassTheme.colors.panelTint(selected) ?: return this
+    return panelWash(tint)
 }
 
 @Composable
@@ -144,6 +164,13 @@ internal fun GlassStatus(label: String, ink: Color, fill: Color, modifier: Modif
 internal fun LiteLoader(modifier: Modifier, strokeWidth: Dp = 2.dp) {
     if (glassComponents) GlassLoader(modifier)
     else CircularProgressIndicator(modifier, strokeWidth = strokeWidth)
+}
+
+@Composable
+internal fun BusyIndicator() {
+    Box(Modifier.fillMaxWidth().heightIn(min = 24.dp), contentAlignment = Alignment.Center) {
+        LiteLoader(Modifier.size(18.dp))
+    }
 }
 
 @Composable

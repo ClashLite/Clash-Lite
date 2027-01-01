@@ -122,7 +122,7 @@ internal fun ProfileEditor(
         }
     }
     FormSheet(tr(panel.title), close, secure = true, footer = actions) {
-        if (loading || saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (loading || saving) BusyIndicator()
         if (loading) return@FormSheet
         if (current == null) { Caption(tr(R.string.profile_error), palette.error); return@FormSheet }
         when (panel) {

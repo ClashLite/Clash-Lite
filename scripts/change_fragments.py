@@ -35,7 +35,11 @@ class Fragment:
 def parse_fragment_text(text, source="<fragment>"):
     entries = []
     seen = {}
-    for lineno, line in enumerate(text.splitlines(), 1):
+    try:
+        rows = list(changelog.normalize_entries(text))
+    except ValueError as exc:
+        raise FragmentError(f"{source}: {exc}") from exc
+    for lineno, line in rows:
         if not line.strip():
             continue
         if not line.startswith("- "):
@@ -52,6 +56,10 @@ def parse_fragment_text(text, source="<fragment>"):
         rendered = len(f"99. {'撤销·' if removed else ''}{title}：{description}")
         if rendered > changelog.MAX_LINE_LEN:
             raise FragmentError(f"{source}:{lineno}: entry exceeds {changelog.MAX_LINE_LEN} chars: {title}")
+        try:
+            changelog.check_scopes({title: (removed, description)})
+        except ValueError as exc:
+            raise FragmentError(f"{source}:{lineno}: {exc}") from exc
         if title in seen:
             raise FragmentError(f"{source}:{lineno}: duplicate title in fragment: {title}")
         seen[title] = lineno

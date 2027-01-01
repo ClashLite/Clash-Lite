@@ -86,7 +86,7 @@ internal fun RouteChoice(client: ServiceClient, targets: Targets, policies: Bool
                     items(matches, key = { it }) { name ->
                         LiteMenuOption(targetLabel(name), name == value) { open = false; choose(name) }
                     }
-                    if (load) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    if (load) item { BusyIndicator() }
                     else if (rows.size < count) item {
                         LiteTool({ load = true }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
                     }
