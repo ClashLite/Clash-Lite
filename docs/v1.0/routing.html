@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Windows 新连接的路径 · Clash Lite 1.0 设计</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page: #f5f8fc;
+      --sheet: #fff;
+      --foreground: #152337;
+      --muted: #506580;
+      --border: #d8e2ed;
+      --blue: #155cc3;
+      --teal: #007665;
+      --red: #b32f36;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #10151f;
+        --sheet: #182130;
+        --foreground: #ecf2fc;
+        --muted: #abbdd6;
+        --border: #324056;
+        --blue: #86bcff;
+        --teal: #62d4c1;
+        --red: #ff9297;
+      }
+    }
+    * { box-sizing: border-box }
+    body {
+      margin: 0; background: var(--page); color: var(--foreground);
+      font: 16px/1.6 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    main { width: min(960px, 94%); margin: clamp(18px, 8vh, 94px) auto }
+    header { margin: 0 4px 24px }
+    header span { color: var(--blue); font-size: 14px; font-weight: 650 }
+    h1 { margin: 6px 0; font-size: clamp(23px, 4vw, 34px); line-height: 1.35 }
+    p { margin: 0; font-size: 15px; color: var(--muted) }
+    #cr-route-v1 {
+      --outline: color-mix(in srgb, var(--foreground) 48%, var(--sheet));
+      --edge: color-mix(in srgb, var(--foreground) 10%, var(--sheet));
+      --ink: var(--blue);
+      --paint: color-mix(in srgb, var(--ink) 12%, var(--sheet));
+      background: var(--sheet); border: 1px solid var(--border); border-radius: 20px;
+      display: grid; gap: 24px; padding: clamp(16px, 4vw, 36px); container-type: inline-size;
+    }
+    #cr-route-v1[data-key="native"], #cr-route-v1[data-key="vpn"] { --ink: var(--teal) }
+    .text-small { font-size: 14px }
+    .text-muted { color: var(--muted) }
+    .viz-controls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px }
+    .btn {
+      font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; min-height: 44px;
+      background: transparent; border: 1px solid transparent; border-radius: 10px; color: var(--muted);
+    }
+    .btn:hover { background: var(--edge); color: var(--foreground) }
+    .btn[aria-pressed="true"] { color: var(--ink); background: var(--paint); border-color: var(--ink) }
+    .btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+    .cr-figure {
+      display: grid; grid-template-columns: minmax(0,1fr) 9% minmax(0,1fr) 9% minmax(0,1fr);
+      align-items: center; row-gap: 8px;
+    }
+    .cr-plate {
+      display: block; width: 100%; max-width: 205px; justify-self: center; overflow: visible;
+      stroke-linejoin: round; stroke-linecap: round; fill: var(--sheet); stroke: var(--outline); stroke-width: 1.1;
+    }
+    .cr-plate :is(path, rect, circle) { vector-effect: non-scaling-stroke }
+    .cr-rail {
+      display: block; width: 100%; height: 17px; color: var(--ink); stroke: currentColor;
+      stroke-width: 1.6; stroke-linecap: round; fill: none;
+    }
+    .cr-down, [hidden] { display: none }
+    .cr-caption { display: grid; justify-items: center; gap: 4px; text-align: center; align-self: start }
+    .cr-caption:nth-of-type(1) { grid-column: 1 }
+    .cr-caption:nth-of-type(2) { grid-column: 3 }
+    .cr-caption:nth-of-type(3) { grid-column: 5 }
+    .cr-key { display: flex; flex-wrap: wrap; gap: 10px 32px; border-top: 1px solid var(--border); padding-top: 18px }
+    .cr-pair { display: flex; gap: 12px; align-items: baseline }
+    .cr-pair .text-muted { flex-shrink: 0 }
+    .cr-stop, [data-key="udp"] .cr-caption:last-child strong { color: var(--red) }
+    [data-key="udp"] .cr-last { color: var(--red); stroke-dasharray: 4 4 }
+    #explanation { margin: 16px 4px; max-width: 54em }
+    @container (max-width: 680px) {
+      .viz-controls { grid-template-columns: repeat(2, 1fr) }
+      .btn { font-size: 14px; padding: 0 4px }
+      .cr-figure { grid-template-columns: 40% minmax(0,1fr); gap: 4px 12px }
+      .cr-plate { grid-column: 1; max-width: 152px }
+      .cr-rail { grid-column: 1; height: 28px }
+      .cr-across { display: none }
+      .cr-down { display: inline }
+      .cr-caption:nth-of-type(n) { grid-column: 2; align-self: center; justify-items: start; text-align: left }
+      .cr-caption:nth-of-type(1) { grid-row: 1 }
+      .cr-caption:nth-of-type(2) { grid-row: 3 }
+      .cr-caption:nth-of-type(3) { grid-row: 5 }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <span>Clash Lite 1.0　/　应用接管设计</span>
+    <h1>Windows 新连接的路径</h1>
+    <p>切换场景，比较应用 A 和对照应用 C 的出口。此图仅说明预期行为，不检测或更改本机网络。</p>
+  </header>
+  <section id="cr-route-v1" data-key="app" aria-label="应用路由场景">
+    <div class="viz-controls" role="group" aria-label="切换网络场景">
+      <button class="btn" type="button" data-case="native" aria-pressed="false">只开系统代理</button>
+      <button class="btn" type="button" data-case="app" aria-pressed="true">按应用接管</button>
+      <button class="btn" type="button" data-case="vpn" aria-pressed="false">公司内网</button>
+      <button class="btn" type="button" data-case="udp" aria-pressed="false">节点不支持 UDP</button>
+    </div>
+    <div class="cr-figure" aria-live="polite" aria-atomic="true">
+      <svg class="cr-plate" viewBox="0 0 190 118" aria-hidden="true">
+        <g transform="matrix(1 .22 -.54 .75 52 9)">
+          <path d="M0 88H125l2 4H2Z M125 0l2 4v88l-2-4Z" fill="var(--edge)"/>
+          <rect width="125" height="88" rx="5"/>
+          <path d="M0 16H125 M35 16V88"/>
+          <path fill="var(--edge)" stroke="none" d="M3 18h30v67H3z"/>
+          <g fill="var(--outline)" stroke="none"><circle cx="10" cy="8" r="2.2"/><circle cx="18" cy="8" r="2.2"/><circle cx="26" cy="8" r="2.2"/></g>
+          <rect x="7" y="26" width="22" height="10" rx="3" fill="var(--paint)" stroke="var(--ink)"/>
+          <path d="M9 45h17M9 54h13M9 63h16" fill="none"/>
+          <path d="M46 37H62M79 37h32M46 74h65" fill="none"/>
+          <g stroke="var(--ink)" fill="var(--paint)">
+            <rect x="62" y="30" width="17" height="14" rx="3"/>
+            <path d="M46 61h10l5-6 6 12 5-15 7 9h30" stroke-width="1.7" fill="none"/>
+            <circle cx="111" cy="61" r="3" fill="var(--ink)"/>
+          </g>
+        </g>
+      </svg>
+      <svg class="cr-rail" aria-hidden="true">
+        <defs><marker id="cr-ps-arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 8 5 1 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+        <line class="cr-across" x1="2%" y1="50%" x2="98%" y2="50%" marker-end="url(#cr-ps-arr)"/>
+        <line class="cr-down" x1="50%" y1="0%" x2="50%" y2="96%" marker-end="url(#cr-ps-arr)"/>
+      </svg>
+      <svg class="cr-plate" viewBox="0 0 190 118" aria-hidden="true">
+        <g transform="matrix(1 .22 -.54 .73 54 29)">
+          <path d="M0 77H120l2 4H2Z M120 0l2 4v77l-2-4Z" fill="var(--edge)"/>
+          <rect width="120" height="77" rx="5"/>
+          <path d="M10 64H105 M10 55H105 M10 46H105" fill="none"/>
+        </g>
+        <g transform="matrix(1 .22 -.54 .73 54 7)">
+          <path d="M0 77H120l2 4H2Z M120 0l2 4v77l-2-4Z" fill="var(--edge)"/>
+          <rect width="120" height="77" rx="5"/>
+          <g fill="none" stroke-width="1.4"><path d="M15 19h19l14 19H68L85 19h20 M15 57h19l14-19H68l17 19h20"/></g>
+          <g stroke="var(--ink)" fill="var(--paint)">
+            <path data-line="engine" d="M15 19h19l14 19H68L85 19h20" fill="none" stroke-width="2.2"/>
+            <path data-line="outside" d="M15 19h19l14 19H68l17 19h20" fill="none" stroke-width="2.2" hidden="hidden"/>
+            <circle cx="15" cy="19" r="5"/><rect x="47" y="29" width="23" height="18" rx="3"/><path d="M53 38h11m-4-4 4 4-4 4" fill="none"/>
+          </g>
+          <circle cx="105" cy="19" r="5"/><circle cx="105" cy="57" r="5"/><circle cx="15" cy="57" r="5"/>
+        </g>
+      </svg>
+      <svg class="cr-rail cr-last" aria-hidden="true">
+        <line class="cr-across" x1="2%" y1="50%" x2="98%" y2="50%" marker-end="url(#cr-ps-arr)"/>
+        <line class="cr-down" x1="50%" y1="0%" x2="50%" y2="96%" marker-end="url(#cr-ps-arr)"/>
+      </svg>
+      <svg class="cr-plate" viewBox="0 0 190 118" aria-hidden="true">
+        <g transform="matrix(1 .22 -.54 .69 56 9)">
+          <path d="M0 62H114v45H0Z" transform="matrix(1 0 .54 1 0 0)" fill="none" stroke="none"/>
+          <path d="M0 62H114l22 40H22Z" fill="var(--edge)"/>
+          <path d="M114 0l22 40v62l-22-40Z" fill="var(--sheet)"/>
+          <rect width="114" height="62" rx="4"/>
+          <g fill="var(--paint)" stroke="var(--ink)">
+            <rect x="16" y="13" width="52" height="36" rx="5"/><path d="M28 25h28M28 37h17" stroke-width="1.7"/>
+          </g>
+          <path d="M80 17h19M80 25h19M80 33h19M80 41h19M11 82h114M125 20v62 M17 72h56M28 92h56"/>
+          <g stroke="none" fill="var(--ink)"><circle cx="105" cy="72" r="3"/><circle cx="116" cy="92" r="3"/></g>
+        </g>
+        <g class="cr-stop" data-stop="" hidden="hidden" transform="translate(140,82)" stroke="currentColor">
+          <circle r="17" stroke-width="2"/><path d="M-6 -6 6 6M6-6-6 6" stroke-width="2.3"/>
+        </g>
+      </svg>
+      <div class="cr-caption"><strong>选定应用 A</strong><span class="text-small text-muted">原生 TCP / UDP</span></div>
+      <div class="cr-caption"><strong>按身份进入 Concord</strong><span class="text-small text-muted">沿用现有转发引擎</span></div>
+      <div class="cr-caption"><strong>指定代理组</strong><span class="text-small text-muted">回包返回原应用</span></div>
+    </div>
+    <div class="cr-key text-small" aria-live="polite">
+      <span class="cr-pair"><span class="text-muted">核对结果</span><span data-test="">目标服务看到代理出口</span></span>
+      <span class="cr-pair"><span class="text-muted">对照应用 C</span><span data-control="">沿原有路径</span></span>
+    </div>
+  </section>
+  <p id="explanation" aria-live="polite">V02 · 让两个应用同时访问同一目标，再互换选中的应用。只有被选中的应用使用指定代理组。</p>
+</main>
+<script>
+  const root = document.getElementById("cr-route-v1")
+  const scenes = {
+    native: {
+      steps: [["应用 A", "忽略系统代理"], ["系统网络栈", "未进入 Concord"], ["原有出口", "按系统路由发送"]],
+      check: "确认应用是否直接建立连接", control: "遵循系统代理设置",
+      note: "V01、V11 · 这个场景假设 A 忽略系统代理，C 遵循系统代理。真实应用是否如此，需要结合实际联网进程、入口和网关记录判断。"
+    },
+    app: {
+      steps: [["选定应用 A", "原生 TCP / UDP"], ["按身份进入 Concord", "沿用现有转发引擎"], ["指定代理组", "回包返回原应用"]],
+      check: "目标服务看到代理出口", control: "沿原有路径",
+      note: "V02 · 让两个应用同时访问同一目标，再互换选中的应用。只有被选中的应用使用指定代理组。"
+    },
+    vpn: {
+      steps: [["选定应用 A", "访问公司网段"], ["已授权的例外", "保留专用路由和解析"], ["公司 VPN", "内网服务可达"]],
+      check: "内网服务收到预期请求", control: "沿原有路径",
+      note: "V08 · 仅允许已核实的公司网例外。若 VPN 路由或内部解析消失，暂停这条请求，避免把公司内网流量送到公共出口。"
+    },
+    udp: {
+      steps: [["选定应用 A", "UDP / QUIC"], ["Concord 检查出口", "授权组无可用 UDP 节点"], ["阻断这条请求", "不回退到直连"]],
+      check: "网关看不到未授权直达首包", control: "沿原有路径",
+      note: "V06 · 旧版回环样本 U04、U15 曾观察到直连。图中是指定代理组保护的目标。只有策略允许且组内还有可用节点时，才可改用其他成员。"
+    }
+  }
+  const buttons = root.querySelectorAll("[data-case]")
+  const captions = root.querySelectorAll(".cr-caption")
+  function render(key) {
+    const scene = scenes[key]
+    root.dataset.key = key
+    buttons.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.case === key)))
+    captions.forEach((caption, i) => {
+      caption.firstElementChild.textContent = scene.steps[i][0]
+      caption.lastElementChild.textContent = scene.steps[i][1]
+    })
+    root.querySelector("[data-test]").textContent = scene.check
+    root.querySelector("[data-control]").textContent = scene.control
+    document.getElementById("explanation").textContent = scene.note
+    const outside = key === "native" || key === "vpn"
+    root.querySelector('[data-line="engine"]').toggleAttribute("hidden", outside)
+    root.querySelector('[data-line="outside"]').toggleAttribute("hidden", !outside)
+    root.querySelector("[data-stop]").toggleAttribute("hidden", key !== "udp")
+    root.querySelectorAll(".cr-last line").forEach(line => {
+      if (key === "udp") line.removeAttribute("marker-end")
+      else line.setAttribute("marker-end", "url(#cr-ps-arr)")
+    })
+  }
+  buttons.forEach(b => b.addEventListener("click", () => render(b.dataset.case)))
+  render(root.dataset.key)
+</script>
+</body>
+</html>
