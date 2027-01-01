@@ -710,6 +710,29 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
         v["tun"]["strict-route"] = true.into();
     }
     v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into(), "tcp://any:53".into()]);
+    #[cfg(not(target_os = "android"))]
+    ensure_tun_route_excludes(v);
+}
+
+#[cfg(not(target_os = "android"))]
+fn ensure_tun_route_excludes(v: &mut Value) {
+    let allow_ipv6 = v["ipv6"].as_bool() != Some(false);
+    let mut list = v["tun"]["route-exclude-address"]
+        .as_sequence()
+        .cloned()
+        .unwrap_or_default();
+    for cidr in crate::dns::TAILSCALE_ROUTE_EXCLUDES {
+        if !allow_ipv6 && cidr.contains(':') {
+            continue;
+        }
+        let entry = Value::String(cidr.to_owned());
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
+    }
+    if !list.is_empty() {
+        v["tun"]["route-exclude-address"] = Value::Sequence(list);
+    }
 }
 
 fn apply_listener_settings(v: &mut Value, prefs: &Preferences, mobile: bool) {
@@ -1708,6 +1731,30 @@ mod tests {
         assert_eq!(
             v["tun"]["dns-hijack"],
             serde_yaml::to_value(["any:53", "tcp://any:53"]).unwrap()
+        );
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn tun_excludes_tailscale_domains_and_routes_preserving_user_entries() {
+        let mut v = Value::Mapping(Default::default());
+        v["tun"]["route-exclude-address"] = serde_yaml::to_value(["192.0.2.0/24"]).unwrap();
+        prepare_tun_dns(&mut v, Vec::new);
+        let filter = v["dns"]["fake-ip-filter"].as_sequence().unwrap();
+        for domain in ["+.tailscale.com", "+.tailscale.io", "+.ts.net"] {
+            assert!(filter.contains(&Value::String(domain.into())), "{domain}");
+        }
+        assert_eq!(
+            v["tun"]["route-exclude-address"],
+            serde_yaml::to_value(["192.0.2.0/24", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]).unwrap()
+        );
+
+        let mut v4_only = Value::Mapping(Default::default());
+        v4_only["ipv6"] = false.into();
+        prepare_tun_dns(&mut v4_only, Vec::new);
+        assert_eq!(
+            v4_only["tun"]["route-exclude-address"],
+            serde_yaml::to_value(["100.64.0.0/10"]).unwrap()
         );
     }
 
