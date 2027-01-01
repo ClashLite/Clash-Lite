@@ -960,6 +960,9 @@ fn serve_with_geo(
                             flows(response);
                             if unresponsive {
                                 tasks.retire();
+                                if let Some(c) = core.as_mut() {
+                                    c.record_exit(&dir, "unresponsive");
+                                }
                                 let issue =
                                     session.core_failed(files.prefs.fail_closed, core.as_ref());
                                 core = None;
@@ -1288,6 +1291,9 @@ fn serve_with_geo(
                             Err(e) => {
                                 history.save(true);
                                 tasks.retire();
+                                if let Some(c) = core.as_mut() {
+                                    c.record_exit(&dir, "poll_lost");
+                                }
                                 let issue =
                                     session.core_failed(files.prefs.fail_closed, core.as_ref());
                                 core = None;

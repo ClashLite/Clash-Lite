@@ -221,7 +221,7 @@ fn open_session(
         .current_dir(home)
         .arg(listener.local_addr().map_err(|_| ipc())?.port().to_string())
         .stdout(Stdio::null());
-    let mut process = Process::spawn_with_input(&mut cmd, Stdio::piped())?;
+    let mut process = Process::spawn_with_input_and_stderr_tail(&mut cmd, Stdio::piped())?;
     let key = token()?;
     writeln!(process.child.stdin.take().ok_or(ipc())?, "{key}").map_err(|_| ipc())?;
     let start = Instant::now();

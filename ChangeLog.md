@@ -1,6 +1,8 @@
 # 更新日志
 
 ## Unreleased
+- **桌面端·回调核心工作线程上限至 4**：将 Concord 的 `TOKIO_WORKER_THREADS` 默认上限由 2 回调至 4（保留外部覆盖），避免并发 TUN、DNS 与控制器流相互阻塞触发误重启（Windows/macOS/Linux）。
+- **桌面端·记录核心脱敏崩溃日志**：Unix 启动核心时捕获最后 4 KiB `stderr`，异常退出或控制器无响应时将退出码/信号及脱敏限长尾部写入 `0o600` 权限的 `core-crash.log`（64 KiB 轮转为 `.1`；Windows 暂仅记录退出码）。
 - **全平台·Tailscale 域名解析**：内置 Fake-IP 过滤列表新增 `+.tailscale.com`、`+.tailscale.io` 和 `+.ts.net`。
 - **桌面端·Tailscale 网段直连**：启用 TUN 时自动将 `100.64.0.0/10` 加入 `tun.route-exclude-address`，开启 IPv6 后同时加入 `fd7a:115c:a1e0::/48`，保留用户已有排除项。
 - **macOS·修复托盘菜单点击无效**：菜单关闭时不再清空菜单项与动作表，避免新版 macOS 在菜单关闭后分发动作时丢失点击；下次打开菜单时重建。仅 macOS 独立托盘。
