@@ -30,13 +30,15 @@ internal fun FlowOrdering(sort: FlowOrder, set: (FlowOrder) -> Unit) {
         IconTool(R.drawable.ic_sorting_05, tr(R.string.connections_sort) + " · " + current, compact = true) {
             open = true
         }
-        LitePopupMenu(open, { open = false }) {
-            labels.forEachIndexed { index, label ->
+        LiteActionMenu(open, { open = false }) {
+            labels.mapIndexed { index, label ->
                 val selected = index == sort.metric
-                LiteMenuOption(if (selected) current else tr(label), selected) {
-                    set(sort.choose(index))
-                    open = false
+                val icon = if (!glassComponents) null else when (index) {
+                    0 -> R.drawable.ic_sorting_05
+                    1, 3 -> R.drawable.ic_arrow_down_line
+                    else -> R.drawable.ic_arrow_up_line
                 }
+                ActionItem(icon, if (selected) current else tr(label), checked = selected) { set(sort.choose(index)) }
             }
         }
     }

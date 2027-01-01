@@ -80,6 +80,22 @@ def link(mobile, out, abi, ndk):
     print(f"CLASHLITE_CONCORD_SHA256={android.verify_concord_binary(cli, abi, ndk)}")
 
 
+def mobile_build_command(abi):
+    """Limit size overrides to the measured Android target and keep Concord's feature set."""
+    target = android.ABI_TARGETS[abi][0]
+    command = ["cargo", "rustc", "--locked", "--release", "--target", target, "-j", "2",
+               "-p", "concord-desktop", "--lib"]
+    linker = ["-C", "link-arg=-lc++abi", "-C", "link-arg=-Wl,-soname,libconcord_mobile.so"]
+    if abi == "arm64-v8a":
+        # Upstream raises these packages from z to 3. Keep its TUN, netstack,
+        # QUIC, TLS, crypto, Tokio and parser profiles, and its unwind boundary.
+        for package in ("easytier-core", "concord-mesh", "concord-tailscale", "concord-transport",
+                        "concord-proxy", "concord-inbound", "concord-download", "concord-group"):
+            command.extend(["--config", f'profile.release.package.{package}.opt-level="z"'])
+        linker.extend(["-C", "link-arg=-Wl,--icf=safe", "-C", "link-arg=-Wl,-O2"])
+    return [*command, "--", *linker]
+
+
 def build(source, out, abi):
     """Compile the shared CLI and JNI adapter in a fresh, isolated checkout."""
     sdk, ndk = android.resolve_sdk_and_ndk()
@@ -88,11 +104,7 @@ def build(source, out, abi):
     android.ensure_concord_ca_bundle(work)
     target, env = android.build_concord_env(sdk, ndk, abi, work / "android.cmake")
     env["CARGO_TARGET_DIR"] = str(work / "target")
-    subprocess.check_call([
-        "cargo", "rustc", "--locked", "--release", "--target", target, "-j", "2",
-        "-p", "concord-desktop", "--lib", "--", "-C", "link-arg=-lc++abi",
-        "-C", "link-arg=-Wl,-soname,libconcord_mobile.so",
-    ], cwd=work, env=env)
+    subprocess.check_call(mobile_build_command(abi), cwd=work, env=env)
     link(work / "target" / target / "release/libconcord_mobile.so", out, abi, ndk)
 
 

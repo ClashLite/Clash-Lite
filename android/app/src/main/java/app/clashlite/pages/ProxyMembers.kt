@@ -33,10 +33,11 @@ import app.clashlite.ui.*
 internal fun ProxyEditActions(
     draft: OverlayDraft, locked: Boolean, copy: () -> Unit, delete: () -> Unit
 ) {
-    if (draft.index != null) ProxyActions(draft.original, !locked) { close ->
-        LiteMenuAction(R.drawable.ic_copy, tr(R.string.overlay_copy)) { close(); copy() }
-        LiteMenuDivider()
-        LiteMenuAction(R.drawable.ic_delete_02, tr(R.string.remove), danger = true) { close(); delete() }
+    if (draft.index != null) ProxyActions(draft.original, !locked) {
+        listOf(
+            ActionItem(R.drawable.ic_copy, tr(R.string.overlay_copy), dividerAfter = true, run = copy),
+            ActionItem(R.drawable.ic_delete_02, tr(R.string.remove), danger = true, run = delete)
+        )
     }
 }
 
@@ -76,13 +77,12 @@ internal fun ProxyMembers(
         itemsIndexed(members, key = { i, _ -> i }) { i, name ->
             if (group && i > 0) Box(Modifier.padding(start = 40.dp)) { SettingDivider() }
             ProxyStep(name, i, count, group) {
-                ProxyActions(name, !locked) { close ->
-                    MoveActions(i, count, close) { destination -> update(draft.move(i, destination)) }
-                    if (count > 1) LiteMenuDivider()
-                    LiteMenuAction(R.drawable.ic_delete_02, tr(R.string.overlay_remove_member), danger = true) {
-                        close()
-                        update(draft.copy(members = members.toMutableList().apply { removeAt(i) }))
-                    }
+                ProxyActions(name, !locked) {
+                    val steps = moveActions(i, count) { destination -> update(draft.move(i, destination)) }
+                    steps.mapIndexed { index, step -> step.copy(dividerAfter = index == steps.lastIndex) } +
+                        ActionItem(R.drawable.ic_delete_02, tr(R.string.overlay_remove_member), danger = true) {
+                            update(draft.copy(members = members.toMutableList().apply { removeAt(i) }))
+                        }
                 }
             }
         }

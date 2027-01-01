@@ -48,7 +48,7 @@ internal suspend fun ServiceClient.exportBackup(context: Context, uri: Uri, link
     val token = response.getLong("token")
     try {
         val bytes = response.getLong("size")
-        withContext(Dispatchers.IO) {
+        writeDocument {
             val source = exportFile(context.cacheDir, response.text("file"), bytes)
             checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { transferArchive(source, bytes, it) }
         }

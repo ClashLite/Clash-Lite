@@ -322,6 +322,13 @@ pub enum Message {
     /// to the service queue, even if another request changes profiles first.
     #[serde(skip)]
     ProfileProxy(u64, crate::proxy::Request),
+    /// Only a stopped, unchanged profile can accept a preview operation.
+    #[serde(skip)]
+    MobilePreview {
+        profile: u64,
+        revision: u64,
+        request: crate::proxy::Request,
+    },
     /// An automatic probe is valid only for the originating VPN connection.
     #[serde(skip)]
     MobileExitDelay {

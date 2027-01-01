@@ -1,7 +1,7 @@
 package app.clashlite.ui
 
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -10,11 +10,11 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -28,33 +28,46 @@ internal fun SheetGrip(modifier: Modifier = Modifier, opacity: Float = .40f) {
     Spacer(modifier.size(36.dp, 4.dp).background(palette.onSurfaceVariant.copy(opacity), CircleShape))
 }
 
-internal fun dismissByPull(distanceDp: Float, speedDp: Float): Boolean =
-    distanceDp >= 32f || (distanceDp >= 8f && speedDp >= 650f)
+internal fun pickerOffset(offset: Float, delta: Float, height: Int): Float =
+    (offset + delta).coerceIn(0f, height.toFloat())
+
+internal fun dismissByPull(distanceDp: Float, speedDp: Float, heightDp: Float): Boolean {
+    if (distanceDp < 8f || speedDp <= -650f) return false
+    val threshold = (heightDp * .32f).coerceIn(32f, 112f).coerceAtMost(heightDp)
+    return speedDp >= 650f || distanceDp >= threshold
+}
 
 @Composable
 internal fun FloatingPicker(
     closeLabel: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit
 ) {
     val density = LocalDensity.current.density
-    val pull = remember { mutableFloatStateOf(0f) }
+    var pull by remember(density) { mutableFloatStateOf(0f) }
+    var height by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var rebound by remember { mutableStateOf<Job?>(null) }
-    val drag = rememberDraggableState { delta ->
-        pull.floatValue = (pull.floatValue + delta).coerceIn(0f, 48f * density)
-    }
-    // 拖动只在顶部横柄区域生效。跟手位移限制在面板与节点胶囊之间的间距内。
-    Surface(Modifier.fillMaxWidth().graphicsLayer { translationY = pull.floatValue * .25f }
-        .panelShadow(floating = true), shape = panelShape, color = palette.surface) {
+    val drag = rememberDraggableState { delta -> pull = pickerOffset(pull, delta, height) }
+    // 仅横柄接收拖动。位移在图层读取，拖动不会重排节点或遮住下方胶囊。
+    val offset = Modifier.fillMaxWidth().onSizeChanged {
+        height = it.height
+        pull = pickerOffset(pull, 0f, height)
+    }.graphicsLayer { translationY = pull }
+    LiteOverlay(if (glassComponents) offset else offset.panelShadow(floating = true), shape = panelShape) {
         Column {
-            Box(Modifier.fillMaxWidth().height(26.dp)
+            Box(Modifier.fillMaxWidth().height(32.dp)
                 .semantics { contentDescription = closeLabel }
                 .draggable(drag, Orientation.Vertical,
-                    onDragStarted = { rebound?.cancel() },
+                    startDragImmediately = rebound?.isActive == true,
+                    onDragStarted = { rebound?.cancel(); rebound = null },
                     onDragStopped = { velocity ->
-                        if (dismissByPull(pull.floatValue / density, velocity / density)) close()
-                        else rebound = scope.launch {
-                            animate(pull.floatValue, 0f, animationSpec = tween(145)) { value, _ ->
-                                pull.floatValue = value
+                        if (dismissByPull(pull / density, velocity / density, height / density)) {
+                            close()
+                        } else if (pull > 0f) {
+                            rebound = scope.launch {
+                                animate(pull, 0f, animationSpec = spring(dampingRatio = 1f, stiffness = 560f)) { value, _ ->
+                                    pull = value
+                                }
+                                rebound = null
                             }
                         }
                     })

@@ -5,7 +5,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -17,7 +17,7 @@ import org.json.JSONObject
 @Composable
 internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val state = client.state
     var data by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -37,7 +37,7 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
     fun begin(value: ExtensionEdit?) { original = value; editor = value; discard = false; trial = null }
     fun dismiss() {
         when {
-            busy -> client.say(context.getString(R.string.enhance_pending_job))
+            busy -> client.say(resources.getString(R.string.enhance_pending_job))
             editor != original -> discard = true
             editor != null -> begin(null)
             else -> close()
@@ -84,7 +84,7 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                         client.state.lastOk
                     }
                     if (done == true) close()
-                    if (done == null) client.problem(context.getString(R.string.mobile_timeout))
+                    if (done == null) client.problem(resources.getString(R.string.mobile_timeout))
                     return@launch
                 }
                 val request = answer.text("request")
@@ -100,7 +100,7 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                                 if (task.action == "save") begin(null)
                                 if (task.action == "delete") selection = null
                                 if (task.action != "preview" && task.action != "cancel") {
-                                    client.success(context.getString(when (task.action) {
+                                    client.success(resources.getString(when (task.action) {
                                         "dry_run" -> R.string.enhance_test_ok
                                         "recover" -> R.string.enhance_recovered
                                         "save" -> R.string.enhance_saved
@@ -116,7 +116,7 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                         delay(180)
                     }
                 }
-                if (response == null) client.problem(context.getString(R.string.mobile_timeout))
+                if (response == null) client.problem(resources.getString(R.string.mobile_timeout))
             } finally { busy = false }
         }
     }
@@ -135,8 +135,8 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                 !snap.optBoolean("storage") -> {
                     Caption(tr(R.string.enhance_corrupt), palette.error)
                     if (profile == null) LiteTool({
-                        review = ExtensionReview(context.getString(R.string.enhance_recover),
-                            context.getString(R.string.enhance_recover_note), version,
+                        review = ExtensionReview(resources.getString(R.string.enhance_recover),
+                            resources.getString(R.string.enhance_recover_note), version,
                             ExtensionAction("recover", "confirmed" to true))
                     }, enabled = !locked) { Text(tr(R.string.enhance_recover)) }
                 }
@@ -148,8 +148,8 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
                             Text(tr(R.string.add))
                         }
                         if (snap.optBoolean("undo")) LiteTool({
-                            review = ExtensionReview(context.getString(R.string.enhance_undo_review),
-                                context.getString(R.string.enhance_undo_note), version, ExtensionAction("undo", "confirmed" to true))
+                            review = ExtensionReview(resources.getString(R.string.enhance_undo_review),
+                                resources.getString(R.string.enhance_undo_note), version, ExtensionAction("undo", "confirmed" to true))
                         }, enabled = !locked, tone = Tone.Plain) { Text(tr(R.string.enhance_undo)) }
                     }
                     if (profile == null) LiteTool({ inspection = ExtensionInspection.Library },
@@ -178,8 +178,8 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
     inspection?.let { target ->
         ExtensionReport(client, profile, version, target, { inspection = null }) {
             inspection = null
-            review = ExtensionReview(context.getString(R.string.enhance_restore),
-                context.getString(R.string.enhance_restore_note), version, ExtensionAction("restore",
+            review = ExtensionReview(resources.getString(R.string.enhance_restore),
+                resources.getString(R.string.enhance_restore_note), version, ExtensionAction("restore",
                     "id" to it.id, "index" to it.index, "confirmed" to true))
         }
     }

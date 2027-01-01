@@ -7,9 +7,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.core.net.toUri
@@ -24,9 +23,9 @@ internal fun SoftwareInfo(client: ServiceClient) {
     val state = client.state
     var licenses by remember { mutableStateOf(false) }
     Panel(contentPadding = SettingInsets) {
-        Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(vertical = 3.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(vertical = if (LocalPageFrame.current.rail) 10.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(48.dp))
+            BrandMark(about = true)
             Column(Modifier.weight(1f)) {
                 Text("ClashLite", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 val label = if (officialBuild) R.string.mobile_release_version else R.string.mobile_app_version
@@ -54,9 +53,10 @@ internal fun SoftwareInfo(client: ServiceClient) {
 @Composable
 internal fun ProjectLinks(client: ServiceClient) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
-            .onFailure { client.problem(context.getString(R.string.mobile_external_failed)) }
+            .onFailure { client.problem(resources.getString(R.string.mobile_external_failed)) }
     }
     SectionPanel(R.drawable.ic_link_01, tr(R.string.about_section_links)) {
         ProjectLink(R.string.about_website, R.drawable.ic_globe_02, "clashlite.github.io") {
@@ -79,7 +79,7 @@ internal fun ProjectLinks(client: ServiceClient) {
 
 @Composable
 private fun ProjectLink(title: Int, mark: Int, destination: String, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().optionHover().clickable(role = Role.Button, onClick = open)
+    Row(Modifier.fillMaxWidth().settingClick(open)
         .heightIn(min = SettingHeight).padding(horizontal = 3.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {

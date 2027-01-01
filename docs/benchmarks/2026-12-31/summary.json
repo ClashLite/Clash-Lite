@@ -1,0 +1,164 @@
+{
+  "date": "2026-12-31",
+  "device": {
+    "model": "24129PN74C",
+    "platform": "Android",
+    "os_version": 17,
+    "api": 37
+  },
+  "version": "0.6.3",
+  "variant": "Dev",
+  "abi": "arm64-v8a",
+  "concord": "v0.1.1+5",
+  "synthetic": true,
+  "source": "samples.csv",
+  "builds": {
+    "before": {
+      "apk_bytes": 28517364,
+      "sha256": "032fa0966ecaba9f26990faf8ae393576b102db33346d4f9e74680386e1bf34b"
+    },
+    "after": {
+      "apk_bytes": 28522880,
+      "sha256": "652d0d266ed24cb713f47b4ec7f4ce1e234ac918977f637d3aa3a26cb2d4b1df"
+    }
+  },
+  "pss_kib": [
+    {
+      "build": "before",
+      "phase": "offline_single",
+      "nodes": 1200,
+      "vpn_connected": false,
+      "sample_count": 5,
+      "median": 127576,
+      "sample_max": 157512
+    },
+    {
+      "build": "before",
+      "phase": "offline_grid",
+      "nodes": 1200,
+      "vpn_connected": false,
+      "sample_count": 5,
+      "median": 131585,
+      "sample_max": 171500
+    },
+    {
+      "build": "before",
+      "phase": "connected_grid",
+      "nodes": 1200,
+      "vpn_connected": true,
+      "sample_count": 5,
+      "median": 156239,
+      "sample_max": 185443
+    },
+    {
+      "build": "before",
+      "phase": "remove_task",
+      "nodes": 1200,
+      "vpn_connected": true,
+      "sample_count": 5,
+      "median": 116183,
+      "sample_max": 121371
+    },
+    {
+      "build": "after",
+      "phase": "offline_single",
+      "nodes": 1200,
+      "vpn_connected": false,
+      "sample_count": 5,
+      "median": 125974,
+      "sample_max": 144631
+    },
+    {
+      "build": "after",
+      "phase": "offline_grid",
+      "nodes": 1200,
+      "vpn_connected": false,
+      "sample_count": 5,
+      "median": 128936,
+      "sample_max": 152100
+    },
+    {
+      "build": "after",
+      "phase": "connected_grid",
+      "nodes": 1200,
+      "vpn_connected": true,
+      "sample_count": 5,
+      "median": 132347,
+      "sample_max": 152671
+    },
+    {
+      "build": "after",
+      "phase": "remove_task",
+      "nodes": 1200,
+      "vpn_connected": true,
+      "sample_count": 5,
+      "median": 47028,
+      "sample_max": 47244
+    },
+    {
+      "build": "after",
+      "phase": "back",
+      "nodes": 120,
+      "vpn_connected": true,
+      "sample_count": 5,
+      "median": 46284,
+      "sample_max": 46352
+    },
+    {
+      "build": "after",
+      "phase": "home",
+      "nodes": 120,
+      "vpn_connected": true,
+      "sample_count": 5,
+      "median": 117000,
+      "sample_max": 118134
+    },
+    {
+      "build": "after",
+      "phase": "home_then_remove_task",
+      "nodes": 120,
+      "vpn_connected": true,
+      "sample_count": 5,
+      "median": 46448,
+      "sample_max": 46540
+    }
+  ],
+  "offline_grid_1200_scroll": [
+    {
+      "build": "before",
+      "run": 1,
+      "fps": 60.62,
+      "p95_interval_ms": 16.477397,
+      "late_frames": 2,
+      "dropped_frames": 0,
+      "buffer_stuffing": 697
+    },
+    {
+      "build": "before",
+      "run": 2,
+      "fps": 60.63,
+      "p95_interval_ms": 16.47578,
+      "late_frames": 2,
+      "dropped_frames": 0,
+      "buffer_stuffing": 695
+    },
+    {
+      "build": "after",
+      "run": 1,
+      "fps": 60.72,
+      "p95_interval_ms": 16.473385,
+      "late_frames": 2,
+      "dropped_frames": 0,
+      "buffer_stuffing": 691
+    },
+    {
+      "build": "after",
+      "run": 2,
+      "fps": 60.72,
+      "p95_interval_ms": 16.473333,
+      "late_frames": 3,
+      "dropped_frames": 0,
+      "buffer_stuffing": 0
+    }
+  ]
+}

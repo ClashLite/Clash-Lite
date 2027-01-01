@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -23,6 +24,7 @@ import java.util.Date
 @Composable
 internal fun rememberMigration(client: ServiceClient): () -> Unit {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var show by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -31,7 +33,7 @@ internal fun rememberMigration(client: ServiceClient): () -> Unit {
     var confirm by remember { mutableStateOf("") }
     var document by remember { mutableStateOf<Uri?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (it == null) client.say(context.getString(R.string.mobile_cancel_pick))
+        if (it == null) client.say(resources.getString(R.string.mobile_cancel_pick))
         else document = it
         show = true
     }
@@ -46,7 +48,7 @@ internal fun rememberMigration(client: ServiceClient): () -> Unit {
                 val ready = withTimeoutOrNull(8_000) { snapshotFlow { client.ready }.first { it } }
                 if (ready != true) {
                     result = null
-                    client.problem(context.getString(R.string.mobile_service_failed))
+                    client.problem(resources.getString(R.string.mobile_service_failed))
                     return@launch
                 }
                 val updated = withTimeout(90_000) {
@@ -64,22 +66,22 @@ internal fun rememberMigration(client: ServiceClient): () -> Unit {
                         client.problem(updated.issue)
                     action == "preview" && updated.plan != null -> confirm = "apply"
                     action == "apply" && (updated.undo?.optLong("id") != previous?.plan?.optLong("token") || updated.loaded) ->
-                        client.problem(context.getString(R.string.migration_issue))
+                        client.problem(resources.getString(R.string.migration_issue))
                     action in listOf("undo", "discard") && updated.undo != null ->
-                        client.problem(context.getString(R.string.migration_stale))
-                    action == "preview" -> client.problem(context.getString(R.string.migration_stale))
+                        client.problem(resources.getString(R.string.migration_stale))
+                    action == "preview" -> client.problem(resources.getString(R.string.migration_stale))
                     action != null && updated.notice.isNotEmpty() -> client.success(updated.notice)
                 }
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
                 result = null
-                client.problem(context.getString(R.string.mobile_timeout))
+                client.problem(resources.getString(R.string.mobile_timeout))
             } catch (_: TransferStale) {
                 result = null
-                client.problem(context.getString(R.string.migration_stale))
+                client.problem(resources.getString(R.string.migration_stale))
             } catch (_: Exception) {
                 result = null
-                client.problem(context.getString(R.string.migration_issue))
+                client.problem(resources.getString(R.string.migration_issue))
             } finally {
                 busy = false
             }
@@ -127,7 +129,7 @@ internal fun rememberMigration(client: ServiceClient): () -> Unit {
                     show = false
                     runCatching { pick.launch(arrayOf("*/*")) }.onFailure {
                         show = true
-                        client.problem(context.getString(R.string.mobile_bad_document))
+                        client.problem(resources.getString(R.string.mobile_bad_document))
                     }
                 }, Modifier.fillMaxWidth(), enabled = enabled) { Text(tr(R.string.migration_choose)) }
             }

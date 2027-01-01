@@ -1002,6 +1002,7 @@ fn android_backend(config: &Value, relay: bool, lookup: bool) -> Result<bool> {
 enum Launch {
     Primary,
     Bandwidth,
+    Latency,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -1014,7 +1015,7 @@ impl Launch {
     ) -> Result<bool> {
         // The disposable controller listens on loopback only. It never owns a
         // system interface or the process-wide engine of the running VPN.
-        if self == Self::Bandwidth {
+        if self != Self::Primary {
             return Ok(false);
         }
         prepare_android_dns(config, hints);
@@ -1380,6 +1381,11 @@ impl Core {
         Self::launch(files, dir, None, raw, Launch::Bandwidth)
     }
 
+    /// A short-lived authenticated controller only. No proxy listener or TUN.
+    pub(crate) fn start_latency_probe(files: &Files, dir: &Path, raw: &str) -> Result<Self> {
+        Self::launch(files, dir, None, raw, Launch::Latency)
+    }
+
     fn launch(
         files: &Files,
         dir: &Path,
@@ -1392,8 +1398,16 @@ impl Core {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| crate::i18n::t().core.secret_failed)?;
         let key: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
-        let (mut v, reservations, _hints) =
-            prepare(raw, addr.port(), &key, files.prefs, &files.dns)?;
+        let (mut v, reservations, _hints) = if _purpose == Launch::Latency {
+            let (mut v, hints) = sanitized_profile(raw, addr.port(), &key)?;
+            apply_profile_settings(&mut v, &files.prefs, &files.dns)?;
+            for listener in ["mixed-port", "port", "socks-port"] {
+                v[listener] = 0.into();
+            }
+            (v, Vec::new(), hints)
+        } else {
+            prepare(raw, addr.port(), &key, files.prefs, &files.dns)?
+        };
         apply_smart_dns(&mut v, files)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut tun_dns_snapshot = Vec::new();

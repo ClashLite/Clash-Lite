@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -27,6 +28,7 @@ private data class ArchivePick(val uri: Uri, val write: Boolean, val links: Bool
 @Composable
 internal fun rememberArchive(client: ServiceClient): () -> Unit {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var show by remember { mutableStateOf(false) }
     var links by remember { mutableStateOf(false) }
     var remote by remember { mutableStateOf(false) }
@@ -45,13 +47,13 @@ internal fun rememberArchive(client: ServiceClient): () -> Unit {
     val scope = rememberCoroutineScope()
     val busy = file != null || restoring != null
     var progress by remember(busy) { mutableStateOf(busy) }
-    fun error() = client.problem(context.getString(R.string.archive_problem))
+    fun error() = client.problem(resources.getString(R.string.archive_problem))
     fun cancelPreview() { preview = null }
     LaunchedEffect(file) {
         val pick = file ?: return@LaunchedEffect
         try {
             val bound = withTimeoutOrNull(8000) { snapshotFlow { client.ready }.first { it } }
-            if (bound != true) client.problem(context.getString(R.string.mobile_service_failed))
+            if (bound != true) client.problem(resources.getString(R.string.mobile_service_failed))
             else if (pick.write) client.exportBackup(context, pick.uri, pick.links)
             else {
                 val result = client.previewBackup(context, pick.uri) ?: return@LaunchedEffect
@@ -71,7 +73,7 @@ internal fun rememberArchive(client: ServiceClient): () -> Unit {
         if (restoring != null) {
             delay(60_000)
             restoring = null
-            client.problem(context.getString(R.string.mobile_timeout))
+            client.problem(resources.getString(R.string.mobile_timeout))
         }
     }
     DisposableEffect(preview) {
@@ -141,7 +143,7 @@ internal fun rememberArchive(client: ServiceClient): () -> Unit {
         when {
             busy -> progress = true
             client.ready -> { links = false; remote = false; show = true }
-            else -> client.say(context.getString(R.string.mobile_service_start))
+            else -> client.say(resources.getString(R.string.mobile_service_start))
         }
     }
 }

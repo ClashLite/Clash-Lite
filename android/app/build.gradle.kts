@@ -1,7 +1,6 @@
 plugins {
-    id("com.android.application") version "8.11.0"
-    id("org.jetbrains.kotlin.android") version "2.1.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
+    id("com.android.application") version "9.2.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 
 // Keep one ABI in each APK. Other targets must not overwrite the ARM64
@@ -67,6 +66,13 @@ val androidAssets by tasks.registering(Sync::class) {
         from("../../assets/ui") { include("LICENSE-lucide.txt") }
         from("../../assets/marks") { include("LICENSE-devicon.txt") }
         from("../../assets/flags") { include("LICENSE-flag-icons.txt") }
+        from("../../.local/liquid-glass-compose") {
+            include("LICENSE", "NOTICE")
+            rename { "liquid-glass-$it.txt" }
+        }
+        from("../../.local/liquid-glass-compose/liquid-glass/src/commonMain/resources/META-INF") {
+            include("LICENSE-liquid-glass-web.txt")
+        }
     }
 }
 
@@ -101,7 +107,9 @@ val compactGeo by tasks.registering(Exec::class) {
 
 android {
     namespace = "app.clashlite"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
     ndkVersion = "27.2.12479018"
     androidResources { localeFilters += listOf("en", "zh") }
     // The language selected in Settings also works offline after installing a bundle.
@@ -121,12 +129,12 @@ android {
         sourceSets.getByName("release").manifest.srcFile("src/upgrade/AndroidManifest.xml")
     }
     sourceSets.getByName("main") {
-        java.srcDir("../java/src")
-        java.srcDir(regionAssets.map { it.dir("java") })
-        res.srcDir(regionAssets.map { it.dir("res") })
-        assets.srcDir(layout.buildDirectory.dir("generated/mobileAssets"))
-        res.srcDir("../res")
-        jniLibs.srcDir(layout.buildDirectory.dir("generated/engine"))
+        java.directories += "../java/src"
+        kotlin.directories += regionAssets.get().dir("java").asFile.path
+        res.directories += regionAssets.get().dir("res").asFile.path
+        assets.directories += layout.buildDirectory.dir("generated/mobileAssets").get().asFile.path
+        res.directories += "../res"
+        jniLibs.directories += layout.buildDirectory.dir("generated/engine").get().asFile.path
     }
     packaging {
         jniLibs.useLegacyPackaging = true
@@ -167,8 +175,9 @@ dependencies {
     else implementation(files("../libs/geodata-bundle.aar"))
     // Concord owns the TUN directly. The legacy relay requires API 29.
     implementation(platform("androidx.compose:compose-bom:2025.06.01"))
-    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.compose.material3:material3")
+    implementation("io.github.ershisiqiaomingyue:liquid-glass:0.2.0")
 }
 
 // Cargo owns incremental invalidation, including assets read from build.rs.
@@ -178,6 +187,7 @@ val prepareEngine by tasks.registering(Exec::class) {
         "scripts/android_compose.py", "--abi", runtimeAbi, "--min-api", runtimeApi.toString(),
         "--output", layout.buildDirectory.dir("generated/engine").get().asFile)
     if (upgradeCode != null) args("--upgrade-code", upgradeCode.toString())
+    if (measureDev) args("--minified")
     if (sharedCore != null) args("--shared-core", sharedCore)
     if (sharedDigest != null) args("--shared-digest", sharedDigest)
     if (concordCli != null) args("--concord", concordCli)

@@ -641,7 +641,7 @@ fn stale_delay_results_are_discarded_after_kernel_switch() {
     tx.send(DelayUpdate::Done(Ok(()))).unwrap();
     assert!(matches!(
         poll_delay_task(&mut slot, epoch2),
-        Some(DelayPoll::Done(Ok(())))
+        Some(DelayPoll::Done(Ok(()), _))
     ));
     assert!(slot.is_none());
 }
@@ -892,7 +892,7 @@ fn retire_drops_old_replies_and_worker_exit_is_reported() {
     drop(tx);
     assert!(matches!(
         poll_delay_task(&mut delay, current),
-        Some(DelayPoll::Done(Err(_)))
+        Some(DelayPoll::Done(Err(_), _))
     ));
 }
 
@@ -1163,7 +1163,7 @@ fn deterministic_event_sequence_never_delivers_retired_results() {
                             .send(DelayUpdate::Done(Err(expected.clone())))
                             .unwrap();
                         match poll_delay_task(&mut tasks.delay, tasks.epoch) {
-                            Some(DelayPoll::Done(Err(message))) => {
+                            Some(DelayPoll::Done(Err(message), _)) => {
                                 assert_eq!(message, expected, "step {step}");
                                 assert!(
                                     !retired_ids.contains(&id),

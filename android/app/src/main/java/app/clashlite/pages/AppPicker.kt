@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -29,7 +30,7 @@ internal fun ApplicationRules(
     overrides: Overrides? = null, choices: Targets? = null
 ) {
     val draft = scope.draft
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val targets = overrides?.rows.orEmpty()
     // 保存状态放在列表上层，滚出可见区域不会取消已提交的修改。
     var opened by remember(client.generation, client.state.id, draft?.mode) {
@@ -41,22 +42,24 @@ internal fun ApplicationRules(
     }
     if (save != null && !save.pending && !save.current) ExpiredEditor(client, { opened = null })
     if (!supportsAppRoutes) LaunchedEffect(client) {
-        client.say(context.getString(R.string.mobile_owner_android10))
+        client.say(resources.getString(R.string.mobile_owner_android10))
     }
     // 编辑 VPN 范围只更换行尾控件。应用目录、分页、搜索和图标继续使用同一个列表。
     AppPicker(client, bottom, draft?.packages ?: targets.keys, draft) { app, icons ->
         if (draft != null) {
             val checked = draft.mode == CaptureMode.All || app.id in draft.packages
-            AppRow(app, icons, {
+            val enabled = draft.mode != CaptureMode.All && !scope.saving && !client.state.scopeLocked
+            val toggle = {
                 if (!scope.saving && !client.state.scopeLocked) {
                     val next = scope.draft?.toggle(app.id)
                     if (next?.saveError == R.string.mobile_scope_limit && app.id !in draft.packages) {
-                        client.problem(context.getString(R.string.mobile_scope_limit))
+                        client.problem(resources.getString(R.string.mobile_scope_limit))
                     } else scope.draft = next
                 }
-            }, checked = checked, enabled = draft.mode != CaptureMode.All && !scope.saving && !client.state.scopeLocked) {
+            }
+            AppRow(app, icons, toggle, checked = checked, enabled = enabled) {
                 if (draft.mode == CaptureMode.All) Glyph(R.drawable.ic_tick_02, size = 18.dp)
-                else LiteSwitch(checked)
+                else LiteSwitch(checked, enabled) { if (it != checked) toggle() }
             }
         } else {
             val target = targets[app.id]
@@ -66,7 +69,7 @@ internal fun ApplicationRules(
             val enabled = (!unavailable || target != null) && !client.state.busy &&
                 save?.pending != true && client.ready && !scope.saving
             val show = {
-                if (overrides == null || choices == null) client.say(context.getString(R.string.mobile_scope_profile))
+                if (overrides == null || choices == null) client.say(resources.getString(R.string.mobile_scope_profile))
                 else opened = AppSelection(app.id, target, overrides.version)
             }
             val expanded = choice?.name == app.id && save?.current == true && !save.pending

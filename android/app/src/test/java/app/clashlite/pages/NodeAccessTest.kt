@@ -9,16 +9,17 @@ import org.junit.Test
 class NodeAccessTest {
     private val online = Overview(phase = "running", connected = true)
 
-    @Test fun inactiveVpnAndLocalCoreExposeReadOnlyGroups() {
+    @Test fun stoppedAndLocalOnlyAllowSelectionAndManualProbes() {
         for (state in listOf(Overview(phase = "idle", id = "1"), online.copy(connected = false, id = "1"))) {
             assertEquals(true, state.canBrowseNodes(true))
             assertEquals(false, state.canBrowseNodes(false))
             assertEquals(false, state.copy(id = "").canBrowseNodes(true))
-            assertEquals(R.string.mobile_nodes_need_vpn, state.nodeActionBlock(true))
-            assertEquals(R.string.mobile_nodes_need_vpn, nodeActionNotice(state, true, true, false))
+            assertNull(state.nodeActionBlock(true))
+            assertNull(nodeActionNotice(state, true, true, false))
+            assertEquals(R.string.mobile_auto_group, nodeActionNotice(state, true, false, false))
         }
         assertEquals(R.string.mobile_service_start, online.nodeActionBlock(false))
-        assertEquals(R.string.mobile_nodes_need_vpn, online.copy(phase = "idle").nodeActionBlock(true))
+        assertEquals(R.string.mobile_connecting, online.copy(phase = "idle").nodeActionBlock(true))
         assertNull(online.nodeActionBlock(true))
     }
 
@@ -28,7 +29,7 @@ class NodeAccessTest {
             online.copy(busy = true, connected = false, phase = "idle")
         )) {
             assertEquals(true, transition.copy(id = "1").canBrowseNodes(true))
-            assertEquals(true, transition.nodeActionBlock(true) != null)
+            assertEquals(true, nodeActionNotice(transition, true, true, false) != null)
         }
         assertEquals(R.string.mobile_connecting, online.copy(authorizing = true).nodeActionBlock(true))
         assertEquals(R.string.mobile_connecting, Overview(phase = "starting").nodeActionBlock(true))
@@ -44,13 +45,24 @@ class NodeAccessTest {
         }
     }
 
-    @Test fun onlyLiveManualChangesReachTheCore() {
+    @Test fun loadBalancingAndRedundantChoicesStayGuarded() {
         assertNull(nodeActionNotice(online, ready = true, selectable = true, selected = false))
         assertEquals(R.string.mobile_busy, nodeActionNotice(online.copy(busy = true), true, true, false))
         assertEquals(R.string.mobile_auto_group, nodeActionNotice(online, true, false, false))
         assertEquals(R.string.mobile_same_node, nodeActionNotice(online, true, true, true))
-        assertEquals(R.string.mobile_nodes_need_vpn,
+        assertEquals(R.string.mobile_auto_group,
             nodeActionNotice(online.copy(connected = false), true, false, true))
+    }
+
+    @Test fun preselectionAndLatencyRemainSeparateFromAConnectedExit() {
+        val idle = Overview(phase = "idle", id = "1")
+        val page = Members(listOf(Group("Pick", "Selector")), "Pick", "", "", true, emptyList(), 3, false)
+        assertEquals(R.string.mobile_node_preselected, page.selectionMessage(idle))
+        assertEquals(R.string.mobile_node_changed, page.selectionMessage(online))
+        assertEquals("Pick", page.probeGroup(idle = true))
+        assertEquals("", page.copy(endpoints = false).probeGroup(idle = true))
+        assertEquals("Pick", page.copy(endpoints = false).probeGroup(idle = false))
+        assertEquals("", page.copy(empty = true).probeGroup(idle = false))
     }
 
     @Test fun aSingleGroupNeedsNoTabAndStillSelectsTheOriginalProxy() {

@@ -1,5 +1,6 @@
 package app.clashlite.home
 
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.runtime.MonotonicFrameClock
@@ -45,6 +46,62 @@ class StarGlobeTest {
         assertEquals(start, motion.angles.value)
         motion.move(start, lookup = false, measured = true, reducedMotion = false)
         assertEquals(start, motion.settled)
+    }
+
+    @Test fun slowMotionCoalescesHighRefreshFramesWithoutLosingTime() = runBlocking {
+        suspend fun phases(hz: Int, lookup: Boolean, speed: Float = 1f): List<Float> {
+            val clock = object : MonotonicFrameClock {
+                var tick = 0
+                override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                    if (tick > hz) awaitCancellation()
+                    return onFrame(tick++ * 1_000_000_000L / hz)
+                }
+            }
+            val scale = object : MotionDurationScale { override val scaleFactor = speed }
+            val phases = mutableListOf<Float>()
+            val job = launch(clock + scale, start = CoroutineStart.UNDISPATCHED) {
+                repeatHomeMotion(1000, lookup) { phases.add(it) }
+            }
+            job.cancelAndJoin()
+            return phases
+        }
+        for (hz in listOf(60, 90, 120, 144)) {
+            val idle = phases(hz, false)
+            assertEquals(30, idle.size)
+            assertEquals(0f, minOf(idle.last(), 1f - idle.last()), .001f)
+            val lookup = phases(hz, true, speed = 2f)
+            assertEquals(60, lookup.size)
+            assertEquals(.5f, lookup.last(), .001f)
+        }
+        assertTrue(phases(120, false, speed = 0f).isEmpty())
+    }
+
+    @Test fun batchedShorelinesNeverJoinHiddenPointsOrSeparateIslands() {
+        val lines = GlobeLines(2)
+        val projection = GlobeProjection(0f, 0f)
+        val origin = Offset(2f, 3f)
+        val coast = floatArrayOf(0f, 0f, 1f, 1f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 0f)
+        lines.project(coast, projection, origin, 5f)
+        assertEquals(4, lines.size)
+        lines.project(coast, projection, origin, 5f)
+        assertArrayEquals(floatArrayOf(2f, 3f, 7f, 3f, 2f, 3f, 7f, 3f), lines.coordinates, .001f)
+        val buffer = lines.coordinates
+        lines.reset()
+        lines.project(floatArrayOf(0f, 0f, -1f), projection, origin, 5f)
+        assertEquals(0, lines.size)
+        assertSame(buffer, lines.coordinates)
+    }
+
+    @Test fun dotAndSegmentQuadsUseOnlyVisibleSamplesAndSkipZeroLengthEdges() {
+        val vertices = FloatArray(8)
+        val dots = floatArrayOf(200f, 110f, 4f, 5f)
+        assertEquals(1, GlobeBatch.fill(vertices, dots, 2, 4, true, 1.5f))
+        assertArrayEquals(floatArrayOf(2.5f, 3.5f, 5.5f, 3.5f, 5.5f, 6.5f, 2.5f, 6.5f),
+            vertices, .001f)
+        val edges = floatArrayOf(4f, 5f, 4f, 5f, 3f, 2f, 3f, 8f)
+        assertEquals(1, GlobeBatch.fill(vertices, edges, 0, edges.size, false, 1f))
+        assertArrayEquals(floatArrayOf(4f, 2f, 4f, 8f, 2f, 8f, 2f, 2f), vertices, .001f)
+        assertEquals(0, GlobeBatch.fill(vertices, edges, 0, 4, false, 1f))
     }
 
     @Test fun frontFaceAndDateLine() {

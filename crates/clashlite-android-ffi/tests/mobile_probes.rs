@@ -32,6 +32,7 @@ fn reject(packet: Value, why: &str) {
 // separate from user-requested probes, so a background check cannot satisfy one.
 struct Health {
     port: u16,
+    contacts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     task: Option<thread::JoinHandle<usize>>,
 }
@@ -46,6 +47,8 @@ impl Health {
         server.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
+        let contacts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = contacts.clone();
         let task = thread::spawn(move || {
             let mut hits = 0;
             while !done.load(Ordering::Acquire) {
@@ -57,6 +60,7 @@ impl Health {
                     }
                     Err(e) => panic!("listen: {e}"),
                 };
+                seen.fetch_add(1, Ordering::Relaxed);
                 socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -86,6 +90,7 @@ impl Health {
         });
         Self {
             port,
+            contacts,
             stop,
             task: Some(task),
         }
@@ -387,8 +392,74 @@ rules:
     let batch = json!({"op":"delay","id":id,"group":GROUP});
     let single = |node: &str| json!({"op":"delay_node","id":id,"node":node});
     let cancel = json!({"op":"cancel_delay","id":id});
-    call(json!({"op":"refresh"}));
     call(json!({"op":"open","page":"Proxy"}));
+    until("local preview", |s| {
+        s["phase"] == "idle" && page(GROUP)["count"] == 3
+    });
+    assert_eq!(page(GROUP)["selectable"], true);
+    assert_eq!(page("Balance")["selectable"], false);
+    reject(
+        json!({"op":"select","id":id,"group":"Balance","node":"health-a"}),
+        "invalid",
+    );
+    reject(
+        json!({"op":"select","id":id,"group":GROUP,"node":"health-a"}),
+        "invalid",
+    );
+    reject(old_batch.clone(), "profile");
+    call(json!({"op":"select","id":id,"group":GROUP,"node":B}));
+    until("saved before core start", |s| {
+        s["phase"] == "idle" && page(GROUP)["current"] == B && s["node"] == B
+    });
+    call(json!({"op":"select","id":id,"group":"Auto","node":"health-b"}));
+    until("pin before core start", |_| {
+        page("Auto")["fixed_target"] == "health-b"
+    });
+    call(json!({"op":"unpin","id":id,"group":"Auto"}));
+    until("unpin before core start", |_| {
+        page("Auto")["fixed"] == false
+    });
+    call(single(B));
+    let hold = probe(&b);
+    until("idle single running", |s| s["testing_node"] == B);
+    drop(TcpListener::bind(("127.0.0.1", port)).expect("no configured listener during preview"));
+    reject(batch.clone(), "busy");
+    call(cancel.clone());
+    until("idle cancelled", |s| s["testing"] == false);
+    drop(hold);
+    call(single(A));
+    respond(probe(&a), 31);
+    until("idle single result", |s| {
+        s["testing"] == false && node(A)["delay"].as_u64().is_some_and(|ms| ms > 0)
+    });
+    call(batch.clone());
+    thread::scope(|scope| {
+        scope.spawn(|| respond(probe(&a), 242));
+        scope.spawn(|| respond(probe(&b), 30));
+        drop(probe(&c));
+    });
+    until("idle batch result", |s| {
+        s["testing"] == false && node(C)["delay"] == 0
+    });
+    assert!(node(A)["delay"].as_u64().unwrap() > node(B)["delay"].as_u64().unwrap());
+    assert!(node(B)["delay"].as_u64().unwrap() > 0);
+    assert_eq!(page(GROUP)["current"], B);
+    assert_eq!(session::status().phase, clashlite::service::Phase::Idle);
+    assert!(session::status().http_port.is_none());
+    assert!(!session::status().network.tun());
+    saved_delays(temp.path(), id, &[A, B, C]);
+    assert_eq!(
+        background.contacts.load(Ordering::Relaxed),
+        0,
+        "manual probes must not start unrelated group health checks"
+    );
+    call(json!({"op":"refresh"}));
+    // Restore the persisted selection in the real controller, not only in the preview.
+    until("local core restored B", |s| {
+        s["phase"] == "running" && s["node"] == B
+    });
+    round_trip(port, &origin, &b, 148);
+    call(json!({"op":"select","id":id,"group":GROUP,"node":A}));
     until("local core", |s| s["phase"] == "running" && s["node"] == A);
     live_diagnosis(&a, &dns);
     reject(old_batch, "profile");

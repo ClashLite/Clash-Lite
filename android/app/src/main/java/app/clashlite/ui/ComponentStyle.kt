@@ -9,8 +9,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.painter.Painter
 
 internal enum class ComponentPart {
-    Button, Filter, Input, Search, Select, Tag, SwitchTrack, SwitchThumb,
-    SegmentTrack, SegmentIndicator, Navigation, NavigationIndicator
+    Card, Button, Filter, Input, Search, Select, SelectMenu, Tag, SwitchTrack, SwitchThumb,
+    SegmentTrack, SegmentIndicator, Navigation, NavigationIndicator, Power, HomeNode
 }
 
 // 仅暴露绘制所需的状态，不向主题传递输入内容、订阅或业务回调。

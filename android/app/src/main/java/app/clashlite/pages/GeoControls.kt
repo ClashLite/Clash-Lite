@@ -26,7 +26,7 @@ internal fun GeoControls(client: ServiceClient) {
         geo.bundled -> tr(R.string.geo_bundled)
         else -> DateFormat.getDateInstance(DateFormat.MEDIUM, locale).format(Date(geo.updated * 1000))
     }
-    SettingRow(tr(R.string.geo_title), status, open = { if (enabled) open = true }) {
+    SettingRow(tr(R.string.geo_title), status, open = if (enabled) ({ open = true }) else null) {
         LiteTool({ open = true }, enabled = enabled) {
             Text(tr(R.string.geo_manage))
             Glyph(R.drawable.ic_arrow_right_01, size = 15.dp)
@@ -55,7 +55,25 @@ private fun GeoSources(client: ServiceClient, status: String, close: () -> Unit)
     if (!saving && client.ready && previous != geo.updated) return ExpiredEditor(client, close, R.string.geo_changed)
     val enabled = client.ready && !geo.busy && !saving && previous == geo.updated
     val back = { if (reset) reset = false else close() }
-    LiteDialog(tr(if (reset) R.string.geo_reset else R.string.geo_title), back, secure = true) {
+    LiteDialog(tr(if (reset) R.string.geo_reset else R.string.geo_title), back, secure = true, actions = {
+        DialogAction(back, enabled = !saving, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
+        DialogAction({
+            val change = JSONObject().put("action", if (reset) "reset" else "update")
+                .put("updated", previous).put("confirmed", true)
+            if (!reset) {
+                change.put("site", if (defaults) "" else site.trim())
+                    .put("mmdb", if (defaults) "" else mmdb.trim()).put("defaults", defaults)
+            }
+            saving = true
+            scope.launch {
+                try {
+                    if (client.request("geodata", "command" to change) != null) close()
+                } finally { saving = false }
+            }
+        }, enabled = enabled && (!reset || geo.canReset)) {
+            Text(tr(if (reset) R.string.geo_reset else R.string.geo_update))
+        }
+    }) {
         Caption(status)
         when {
             reset -> Text(tr(R.string.geo_confirm))
@@ -76,24 +94,5 @@ private fun GeoSources(client: ServiceClient, status: String, close: () -> Unit)
             }
         }
         if (client.state.phase == "running") Caption(tr(R.string.geo_restart))
-        DialogFooter {
-            DialogAction(back, enabled = !saving, tone = Tone.Plain) { Text(tr(R.string.cancel)) }
-            DialogAction({
-                val change = JSONObject().put("action", if (reset) "reset" else "update")
-                    .put("updated", previous).put("confirmed", true)
-                if (!reset) {
-                    change.put("site", if (defaults) "" else site.trim())
-                        .put("mmdb", if (defaults) "" else mmdb.trim()).put("defaults", defaults)
-                }
-                saving = true
-                scope.launch {
-                    try {
-                        if (client.request("geodata", "command" to change) != null) close()
-                    } finally { saving = false }
-                }
-            }, enabled = enabled && (!reset || geo.canReset)) {
-                Text(tr(if (reset) R.string.geo_reset else R.string.geo_update))
-            }
-        }
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource as tr
@@ -32,9 +33,9 @@ internal fun HomeHeader() {
         PageHeader(Page.Home)
         return
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.pageHeaderInsets().fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
+        BrandMark()
         Text("Clash Lite", Modifier.semantics { heading() }, fontSize = 16.5.sp,
             fontWeight = FontWeight.SemiBold, letterSpacing = (-.3).sp)
     }
@@ -72,6 +73,9 @@ private fun ConnectionStatus(state: Overview, client: ServiceClient) {
     }
 }
 
+// 已连接时保留电源外观。重绑完成前的点击由 rememberVpnToggle 拦截，不发送命令。
+internal fun Overview.powerAvailable(ready: Boolean) = connected || (ready && canRequestVpn)
+
 @Composable
 internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle: () -> Unit) {
     val state = client.state
@@ -102,12 +106,11 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
     val exit = rememberExit(client, foreground)
     val motionActive = client.ready && foreground && !expanded && !traffic && LocalWindowInfo.current.isWindowFocused
     val pulse = if (state.connected && motionActive) {
-        rememberInfiniteTransition(label = "home").animateFloat(0f, 1f,
-            infiniteRepeatable(tween(3400, easing = LinearEasing)), label = "breath")
+        produceState(0f) { repeatHomeMotion(3400) { value = it } }
     } else null
-    val available = client.ready && (state.connected || state.canRequestVpn)
+    val available = state.powerAvailable(client.ready)
     BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = bottom), contentAlignment = Alignment.Center) {
-        val width = minOf(maxWidth, 436.dp)
+        val width = maxWidth
         val stage = homeStageHeight(maxHeight)
         Box(Modifier.width(width).fillMaxHeight()) {
             BoxWithConstraints(Modifier.fillMaxWidth().height(stage), contentAlignment = Alignment.Center) {
@@ -150,12 +153,15 @@ internal fun Home(client: ServiceClient, bottom: Dp, go: (Page) -> Unit, toggle:
                     indication = null, onClickLabel = tr(R.string.cancel), onClick = dismiss))
             }
             BoxWithConstraints(Modifier.matchParentSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
-                val showStrip = !expanded || enoughRoomForNodeStrip(maxHeight)
+                val picker = remember { MutableTransitionState(false) }
+                picker.targetState = expanded
+                val showStrip = (!picker.currentState && !expanded) || enoughRoomForNodeStrip(maxHeight)
                 val limit = pickerHeight(stage)
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.animation.AnimatedVisibility(expanded, modifier = Modifier.weight(1f, fill = false),
-                        enter = expandVertically(expandFrom = Alignment.Bottom, animationSpec = tween(200)) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom, animationSpec = tween(160)) + fadeOut()) {
+                    androidx.compose.animation.AnimatedVisibility(picker,
+                        modifier = Modifier.weight(1f, fill = false).clipToBounds(),
+                        enter = slideInVertically(tween(200)) { it },
+                        exit = slideOutVertically(tween(165, easing = FastOutLinearInEasing)) { it }) {
                         Box(Modifier.heightIn(max = limit)) {
                             QuickNodes(client, dismiss)
                         }
@@ -219,31 +225,36 @@ internal fun nodeDetails(protocol: String, udp: Boolean, group: String = ""): St
 @Composable
 private fun NodeStrip(state: Overview, expanded: Boolean, click: () -> Unit) {
     val direct = state.mode == "direct"
-    val live = state.nodeActionBlock(true) == null
+    val ready = state.nodeActionBlock(true) == null
     val label = when {
-        !live -> tr(R.string.mobile_browse_nodes)
-        direct -> tr(R.string.direct)
+        !ready -> tr(R.string.mobile_browse_nodes)
+        direct && state.phase == "running" -> tr(R.string.direct)
         state.node.isNotBlank() -> flaggedNodeLabel(state.node, state.region)
         else -> tr(R.string.mobile_select_exit)
     }
     val (ink, fill) = palette.homeNodeColors(expanded)
-    val interactions = remember { MutableInteractionSource() }
-    Row(Modifier.fillMaxWidth().clip(CircleShape)
-        .componentSurface(ComponentPart.Select, CircleShape, fill, interactions, active = expanded) { background(fill) }
-        .clickable(interactionSource = interactions, indication = LocalIndication.current,
-            role = Role.Button, onClick = click).height(NodeStripHeight)
-        .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally)) {
-        RegionBadge(if (!live || direct) "" else state.region)
+    val content: @Composable RowScope.() -> Unit = {
+        RegionBadge(if (!ready || direct) "" else state.region)
         Text(label, Modifier.weight(1f, fill = false), color = ink,
             fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (live && !direct && state.node.isNotEmpty()) {
+        if (ready && !direct && state.node.isNotEmpty()) {
             if (state.testingNode == state.node) {
-                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
-            } else DelayLabel(state.nodeDelay)
+                LiteLoader(Modifier.size(15.dp), strokeWidth = 2.dp)
+            } else if (state.nodeDelay >= 0 || state.phase == "running") DelayLabel(state.nodeDelay)
         }
         Glyph(if (expanded) R.drawable.ic_arrow_down_01 else R.drawable.ic_arrow_up_01,
             size = 16.dp)
     }
+    if (glassComponents) {
+        HomeNodeButton(expanded, NodeStripHeight, click, content)
+        return
+    }
+    val interactions = remember { MutableInteractionSource() }
+    Row(Modifier.fillMaxWidth().clip(CircleShape)
+        .componentSurface(ComponentPart.HomeNode, CircleShape, fill, interactions, active = expanded) { background(fill) }
+        .clickable(interactionSource = interactions, indication = LocalIndication.current,
+            role = Role.Button, onClick = click).height(NodeStripHeight)
+        .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), content = content)
 }

@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,7 +75,7 @@ internal fun ProfileEditor(
         ProfileInspection(client, id, name, panel, close)
         return
     }
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var data by remember { mutableStateOf<JSONObject?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -101,7 +101,7 @@ internal fun ProfileEditor(
                     client.state.lastOk
                 }
                 if (ok == true) close()
-                else if (ok == null) client.problem(context.getString(R.string.mobile_timeout))
+                else if (ok == null) client.problem(resources.getString(R.string.mobile_timeout))
                 else revision = client.state.results
             } finally { saving = false }
         }

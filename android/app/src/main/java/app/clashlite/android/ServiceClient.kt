@@ -59,6 +59,18 @@ internal data class Overview(
         else -> 1000L
     }
 
+    // Binder 确认命令入队时，Rust 可能还没发布新快照。只等同一订阅的一次状态变化。
+    fun waitingForNodeResult(op: String, previous: Overview): Boolean {
+        if (id.isBlank() || id != previous.id || phase != previous.phase || results != previous.results ||
+            coreGeneration != previous.coreGeneration) return false
+        return when (op) {
+            "delay", "delay_node" -> !testing && revision == previous.revision
+            "cancel_delay" -> testing
+            "select", "unpin" -> !saveFailed && revision == previous.revision
+            else -> false
+        }
+    }
+
     fun sameGroupSource(previous: Overview) =
         phase == "running" && id.isNotEmpty() && id == previous.id && coreGeneration > 0L &&
             coreGeneration == previous.coreGeneration && results == previous.results
@@ -438,9 +450,15 @@ internal class ServiceClient(private val context: Context, private val scope: Co
             return
         }
         scope.launch {
-            if (request(op, *fields) != null) {
-                onAccepted()
-                sample()
+            val before = state
+            val bindingId = generation
+            if (request(op, *fields) == null) return@launch
+            onAccepted()
+            if (!sample()) return@launch
+            // 只补读一次，不重发命令，也不改变空闲时的一秒采样周期。
+            if (state.waitingForNodeResult(op, before)) {
+                delay(90)
+                if (ready && generation == bindingId && state.waitingForNodeResult(op, before)) sample()
             }
         }
     }

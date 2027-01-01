@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -60,21 +61,14 @@ internal fun NodeOverflow(
                 Spacer(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp)
                     .size(5.dp).background(palette.iconInk, CircleShape))
             }
-            LitePopupMenu(open, { open = false }, actions = true) {
-                commands.forEach { command ->
+            LiteActionMenu(open, { open = false }) {
+                val items = commands.mapIndexed { i, command ->
                     val enabled = !state.busy || (command != NodeCommand.Chains && command != NodeCommand.Editor)
-                    LiteMenuAction(command.icon, tr(command.title), enabled = enabled) {
-                        open = false
-                        run(command)
-                    }
+                    ActionItem(command.icon, tr(command.title), enabled,
+                        dividerAfter = sources != null && i == commands.lastIndex) { run(command) }
                 }
-                if (sources != null) {
-                    LiteMenuDivider()
-                    LiteMenuAction(R.drawable.ic_rss, tr(R.string.mobile_feeds_title)) {
-                        open = false
-                        sources.open()
-                    }
-                }
+                if (sources == null) items else items +
+                    ActionItem(R.drawable.ic_rss, tr(R.string.mobile_feeds_title)) { sources.open() }
             }
         }
     }
@@ -104,7 +98,7 @@ internal data class NodeChange(
 
 @Composable
 internal fun NodeFeedback(client: ServiceClient, change: NodeChange?, page: Members?, clear: () -> Unit) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val count = client.state.favoriteCount
     LaunchedEffect(change, page?.group, page?.fixed, page?.fixedTarget, page?.current, count, client.state.saveFailed) {
         if (change == null) return@LaunchedEffect
@@ -112,8 +106,8 @@ internal fun NodeFeedback(client: ServiceClient, change: NodeChange?, page: Memb
             clear()
         } else if (change.matches(page, count)) {
             if (change.selected != null && page?.usingFallback == true) {
-                client.say(context.getString(R.string.node_pin_fallback))
-            } else client.success(context.getString(change.message))
+                client.say(resources.getString(R.string.node_pin_fallback))
+            } else client.success(resources.getString(change.message))
             clear()
         }
     }
@@ -121,7 +115,7 @@ internal fun NodeFeedback(client: ServiceClient, change: NodeChange?, page: Memb
         if (change == null) return@LaunchedEffect
         delay(5500)
         clear()
-        client.problem(context.getString(R.string.mobile_timeout))
+        client.problem(resources.getString(R.string.mobile_timeout))
     }
 }
 
@@ -221,7 +215,8 @@ internal fun NodeActions(
                 SheetAction(R.drawable.ic_tick_02, tr(R.string.node_choose)) { close(); select() }
                 SettingDivider()
             }
-            if (!client.state.testing) {
+            if (!client.state.testing && !client.state.bandwidth && !client.state.busy &&
+                (client.state.phase == "running" || node.endpoint)) {
                 SheetAction(R.drawable.ic_flash, tr(R.string.ping)) {
                     close()
                     client.send("delay_node", "id" to profileId, "node" to node.name)

@@ -65,65 +65,84 @@ internal fun UpdatePanel(
         else -> R.drawable.ic_arrow_up_line
     }
     val surface = palette.surface
+    UpdateSurface(title, tone, secondary) {
+        Box(Modifier.size(74.dp).background(tone.copy(.065f), CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(56.dp).background(Brush.linearGradient(listOf(tone.copy(.12f), tone.copy(.23f))), CircleShape)
+                .border(1.dp, Color.White.copy(if (palette.isDark) .12f else .7f), CircleShape),
+                contentAlignment = Alignment.Center) { Glyph(symbol, size = 32.dp) }
+        }
+        if (!glassComponents) Text(title, Modifier.padding(top = 10.dp).semantics { heading() }, color = palette.onSurface,
+            fontSize = 21.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        if (update.version.isNotBlank()) VersionLine(update, palette.accentText(surface))
+        if (!permission && !failed) ReleaseNotes(client, update.version, tone, !verifying)
+        when {
+            permission -> StatusText(tr(R.string.upgrade_why))
+            failed -> StatusText(update.message.ifBlank { tr(R.string.upgrade_invalid) }, readableInk(palette.error, surface))
+            verifying -> {
+                StatusText(tr(R.string.upgrade_verify))
+                LinearProgressIndicator(Modifier.padding(top = 9.dp).fillMaxWidth().height(6.dp).clip(CircleShape),
+                    color = tone, trackColor = tone.copy(.11f))
+            }
+            loading -> TransferDetails(update, tone)
+            ready -> StatusText(tr(R.string.upgrade_ready), readableInk(tone, surface))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 21.dp).height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ActionButton(Modifier.weight(1f), when {
+                permission -> R.string.cancel
+                ready -> R.string.upgrade_later_install
+                loading || verifying -> R.string.upgrade_hide
+                else -> R.string.upgrade_later
+            }, null, false, !installing, secondary)
+            val action = when {
+                permission -> R.string.upgrade_settings
+                failed -> R.string.retry_ip
+                verifying -> R.string.upgrade_busy
+                ready -> R.string.upgrade_install
+                loading -> R.string.upgrade_cancel
+                else -> R.string.upgrade_fetch
+            }
+            val icon = when {
+                verifying -> null
+                permission -> R.drawable.ic_arrow_up_right
+                failed -> R.drawable.ic_refresh
+                ready -> R.drawable.ic_tick_02
+                loading -> R.drawable.ic_cancel_01
+                else -> R.drawable.ic_arrow_down_line
+            }
+            ActionButton(Modifier.weight(1.55f), action, icon, true, !verifying, primary)
+        }
+    }
+}
+
+@Composable
+private fun UpdateSurface(title: String, tone: Color, secondary: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (glassComponents) {
+        LiteDialog(title, secondary) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, content = content)
+        }
+        return
+    }
     Dialog(onDismissRequest = secondary, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scroll = rememberScrollState()
         Column(Modifier.padding(horizontal = 22.dp, vertical = 12.dp).widthIn(max = 380.dp).fillMaxWidth()
             .semantics { paneTitle = title }.clip(RoundedCornerShape(30.dp))
-            .background(surface).background(Brush.verticalGradient(listOf(tone.copy(.075f), Color.Transparent),
+            .background(palette.surface).background(Brush.verticalGradient(listOf(tone.copy(.075f), Color.Transparent),
                 endY = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.toPx() }))
             .verticalScroll(scroll).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(74.dp).background(tone.copy(.065f), CircleShape), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(56.dp).background(Brush.linearGradient(listOf(tone.copy(.12f), tone.copy(.23f))), CircleShape)
-                    .border(1.dp, Color.White.copy(if (palette.isDark) .12f else .7f), CircleShape),
-                    contentAlignment = Alignment.Center) { Glyph(symbol, size = 32.dp) }
-            }
-            Text(title, Modifier.padding(top = 10.dp).semantics { heading() }, color = palette.onSurface,
-                fontSize = 21.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            if (update.version.isNotBlank()) VersionLine(update, palette.accentText(surface))
-            if (!permission && !failed) ReleaseNotes(client, update.version, tone, !verifying)
-            when {
-                permission -> StatusText(tr(R.string.upgrade_why))
-                failed -> StatusText(update.message.ifBlank { tr(R.string.upgrade_invalid) }, readableInk(palette.error, surface))
-                verifying -> {
-                    StatusText(tr(R.string.upgrade_verify))
-                    LinearProgressIndicator(Modifier.padding(top = 9.dp).fillMaxWidth().height(6.dp).clip(CircleShape),
-                        color = tone, trackColor = tone.copy(.11f))
-                }
-                loading -> TransferDetails(update, tone)
-                ready -> StatusText(tr(R.string.upgrade_ready), readableInk(tone, surface))
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 21.dp).height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ActionButton(Modifier.weight(1f), when {
-                    permission -> R.string.cancel
-                    ready -> R.string.upgrade_later_install
-                    loading || verifying -> R.string.upgrade_hide
-                    else -> R.string.upgrade_later
-                }, null, false, !installing, secondary)
-                val action = when {
-                    permission -> R.string.upgrade_settings
-                    failed -> R.string.retry_ip
-                    verifying -> R.string.upgrade_busy
-                    ready -> R.string.upgrade_install
-                    loading -> R.string.upgrade_cancel
-                    else -> R.string.upgrade_fetch
-                }
-                val icon = when {
-                    verifying -> null
-                    permission -> R.drawable.ic_arrow_up_right
-                    failed -> R.drawable.ic_refresh
-                    ready -> R.drawable.ic_tick_02
-                    loading -> R.drawable.ic_cancel_01
-                    else -> R.drawable.ic_arrow_down_line
-                }
-                ActionButton(Modifier.weight(1.55f), action, icon, true, !verifying, primary)
-            }
+            content()
         }
     }
 }
 
 @Composable
 private fun ActionButton(modifier: Modifier, label: Int, icon: Int?, filled: Boolean, enabled: Boolean, click: () -> Unit) {
+    if (glassComponents) {
+        LiteAction(click, modifier, enabled, if (filled) Tone.Primary else Tone.Plain, icon) {
+            Text(tr(label), textAlign = TextAlign.Center)
+        }
+        return
+    }
     val bg = if (filled) palette.primary else palette.primaryContainer
     val ink = if (filled) palette.onPrimary else palette.accentText(bg)
     Row(modifier.fillMaxHeight().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp)).background(bg)

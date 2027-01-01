@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -77,6 +78,7 @@ private suspend fun ServiceClient.logs(query: LogQuery, frame: Long?, pages: Int
 @Composable
 internal fun LogPage(client: ServiceClient, bottom: Dp) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val clock = remember(androidx.compose.ui.platform.LocalConfiguration.current.locales[0]) {
         DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
     }
@@ -132,7 +134,7 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
             if (copy) copySensitiveText(context, client, line) else detail = line
         }
     }
-    Feed(bottom, floatingBar = {
+    Feed(bottom, floatingTabs = true, floatingBar = {
         Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             LiteSegments(listOf(tr(R.string.mobile_app), tr(R.string.mobile_kernel)), if (core) 1 else 0,
                 Modifier.weight(1f), compact = true, onCanvas = true) { core = it == 1 }
@@ -210,7 +212,7 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
             val title = tr(labels[i]) + " · " + (snapshot?.levels?.getOrNull(i) ?: 0)
             fun toggle() {
                 val next = selectLogLevel(mask, bit, core)
-                if (next == 0) client.say(context.getString(R.string.log_level_zero))
+                if (next == 0) client.say(resources.getString(R.string.log_level_zero))
                 else if (core) coreMask = next
                 else { appMask = next; showLevels = false }
             }
@@ -254,7 +256,7 @@ internal fun LogPage(client: ServiceClient, bottom: Dp) {
             DialogAction({
                 client.send("clear_logs", "confirmed" to true) {
                     clear = false; paused = null; refresh++
-                    client.success(context.getString(R.string.log_cleared))
+                    client.success(resources.getString(R.string.log_cleared))
                 }
             }, tone = Tone.Danger) { Text(tr(R.string.log_all_clear)) }
         }

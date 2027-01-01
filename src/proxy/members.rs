@@ -54,7 +54,32 @@ impl LocalGroup {
 }
 
 impl Snapshot {
-    /// Display only. Mutations and route resolution still require Concord's live members.
+    /// Local-only members, in the same order as the paged preview. Avoid
+    /// treating a provider-only alias as a real node or a built-in policy
+    /// (e.g. DIRECT) as permission to send a direct request.
+    pub fn preview_targets(&self, group: &str) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut shown = self.groups.iter().filter(|g| g.shown(self.mode)).peekable();
+        if shown.peek().is_none() && group == crate::i18n::t().groups.all_nodes {
+            return self
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.is_endpoint())
+                .map(|(name, _)| name.clone())
+                .collect();
+        }
+        let Some(selected) = shown.find(|g| g.name == group) else {
+            return vec![];
+        };
+        self.listed_members(selected)
+            .filter(|name| {
+                self.nodes.get(*name).is_some_and(Node::is_endpoint) && seen.insert(*name)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Local lists can store a preference. Live routing still requires Concord's membership check.
     pub fn listed_members<'a>(&'a self, group: &'a Group) -> impl Iterator<Item = &'a String> {
         group.members.iter().chain(
             self.local_groups

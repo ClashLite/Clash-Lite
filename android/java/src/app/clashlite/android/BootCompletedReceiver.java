@@ -1,5 +1,6 @@
 package app.clashlite.android;
 
+import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,7 +9,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.net.VpnService;
+import android.os.Process;
 
 /**
  * Reminds opted-in users to reconnect from the app. Receiving the boot
@@ -34,13 +35,22 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
             Context app = context.getApplicationContext();
             SharedPreferences prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             boolean optedIn = prefs.getBoolean(KEY_AUTO_CONNECT_BOOT, false);
-            if (optedIn && NoticePolicy.mayRemind(optedIn, VpnService.prepare(app) == null,
+            if (optedIn && NoticePolicy.mayRemind(optedIn, hasConsent(app),
                     ClashLiteVpnService.isRunning(), canNotify(app))) {
                 postResumeNotification(app);
             }
         } catch (Throwable ignored) {
             // Never crash during boot broadcast delivery.
         }
+    }
+
+    // Android can redeliver BOOT_COMPLETED on app launch. VpnService.prepare()
+    // may take over an existing VPN, so only check our own grant for a reminder.
+    @SuppressWarnings("deprecation")
+    private static boolean hasConsent(Context app) {
+        AppOpsManager ops = app.getSystemService(AppOpsManager.class);
+        return ops != null && ops.checkOpNoThrow("android:activate_vpn", Process.myUid(),
+                app.getPackageName()) == AppOpsManager.MODE_ALLOWED;
     }
 
     static void clearReminder(Context context) {

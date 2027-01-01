@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -42,6 +43,7 @@ private data class ProfileRow(
 internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, clearShare: () -> Unit) {
     val state = client.state
     val context = LocalContext.current
+    val resources = LocalResources.current
     var rows by remember(client.generation) { mutableStateOf<List<ProfileRow>>(emptyList()) }
     var requested by remember { mutableIntStateOf(1) }
     val batch = remember(client.generation) { BatchSelection() }
@@ -69,7 +71,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         dialog = true
     }
     fun selected(uri: android.net.Uri?, image: Boolean) {
-        if (uri == null) client.say(context.getString(R.string.mobile_cancel_pick))
+        if (uri == null) client.say(resources.getString(R.string.mobile_cancel_pick))
         else document = Pick(uri, image)
     }
     val pickLocal = rememberLocalPicker(client) { selected(it, false) }
@@ -85,7 +87,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
             when (share) {
                 is IncomingShare.Text -> draft(share.value)
                 is IncomingShare.Document -> confirmation = share.pick
-                is IncomingShare.Error -> client.problem(context.getString(share.message))
+                is IncomingShare.Error -> client.problem(resources.getString(share.message))
             }
             clearShare()
         }
@@ -108,7 +110,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
             if (result.optLong("revision", -1) != state.results ||
                 result.optLong("removal_ticket") != state.removalTicket) return@LaunchedEffect
             if (i == 0) {
-                if (batch.read(result, state.busy)) client.problem(context.getString(R.string.profile_stale))
+                if (batch.read(result, state.busy)) client.problem(resources.getString(R.string.profile_stale))
                 removed = removalForPage(requestedAt, result.text("removed"), state.removalTicket)
             }
             val chunk = result.array("rows").objects()
@@ -121,7 +123,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
 
     val busy = state.busy || importing || (rows.isNotEmpty() && rows.first().revision != state.results)
     PageHeader(Page.Profiles) {
-        if (busy && !headerTaskVisible()) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+        if (busy && !headerTaskVisible()) LiteLoader(Modifier.size(22.dp), strokeWidth = 2.dp)
         if (batch.choosing) IconTool(R.drawable.ic_cancel_01, tr(R.string.cancel)) { batch.reset() }
         else if (!busy) {
             IconTool(R.drawable.ic_code, tr(R.string.enhance_global)) { global = true }
@@ -130,34 +132,36 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
         }
     }
     val canUpdate = batch.ids.isNotEmpty() && batch.ids.all { id -> rows.any { it.id == id && it.remote } }
-    Feed(bottom, floatingBar = {
-        BatchBar(client, batch, canUpdate, busy)
-        if (!batch.choosing && !batch.updating) Row(Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LiteAction({ draft("") }, Modifier.weight(1f), !busy, icon = R.drawable.ic_link_01) {
-                Text(tr(R.string.remote), maxLines = 1)
+    PageBody {
+        Feed(bottom, floatingBar = {
+            BatchBar(client, batch, canUpdate, busy)
+            if (!batch.choosing && !batch.updating) Row(Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LiteAction({ draft("") }, Modifier.weight(1f), !busy, icon = R.drawable.ic_link_01) {
+                    Text(tr(R.string.remote), maxLines = 1)
+                }
+                LiteAction(pickLocal, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_folder_open) {
+                    Text(tr(R.string.local_yaml), maxLines = 1)
+                }
+                IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
             }
-            LiteAction(pickLocal, Modifier.weight(1f), !busy, tone = Tone.Secondary, icon = R.drawable.ic_folder_open) {
-                Text(tr(R.string.local_yaml), maxLines = 1)
+        }) {
+            if (rows.isEmpty()) {
+                item("empty") {
+                    EmptyHint(tr(if (busy || state.count > 0) R.string.mobile_loading else R.string.mobile_no_profile),
+                        Modifier.fillParentMaxHeight())
+                }
+                return@Feed
             }
-            IconTool(R.drawable.ic_qr_code, tr(R.string.mobile_qr_scan), enabled = !busy) { scanning = true }
-        }
-    }) {
-        if (rows.isEmpty()) {
-            item("empty") {
-                EmptyHint(tr(if (busy || state.count > 0) R.string.mobile_loading else R.string.mobile_no_profile),
-                    Modifier.fillParentMaxHeight())
+            items(rows, key = ProfileRow::id) { row ->
+                ProfileCard(row, busy, batch, {
+                    if (batch.choosing) batch.toggle(row.id)
+                    else if (!busy && !row.active) client.send("select_profile", "id" to row.id)
+                }, { editing = row })
             }
-            return@Feed
-        }
-        items(rows, key = ProfileRow::id) { row ->
-            ProfileCard(row, busy, batch, {
-                if (batch.choosing) batch.toggle(row.id)
-                else if (!busy && !row.active) client.send("select_profile", "id" to row.id)
-            }, { editing = row })
-        }
-        if (state.count > rows.size) item("more") {
-            LiteTool({ requested++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+            if (state.count > rows.size) item("more") {
+                LiteTool({ requested++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_load_more)) }
+            }
         }
     }
     removed?.takeIf { it.matches(state.removalTicket) }?.let { item ->
@@ -180,7 +184,7 @@ internal fun Profiles(client: ServiceClient, bottom: Dp, share: IncomingShare?, 
     if (scanning) QrScanner(client, close = { scanning = false }, album = {
         scanning = false
         runCatching { imagePicker.launch(arrayOf("image/*")) }
-            .onFailure { client.problem(context.getString(R.string.mobile_storage)) }
+            .onFailure { client.problem(resources.getString(R.string.mobile_storage)) }
     }) { value ->
         scanning = false
         draft(value)
@@ -210,9 +214,11 @@ private fun ProfileRefresh(client: ServiceClient, batch: BatchSelection) {
         IconTool(R.drawable.ic_refresh, if (all) tr(R.string.update_all) else retryLabel) {
             if (all && retry) opened = true else refresh(retry)
         }
-        LitePopupMenu(opened, { opened = false }, actions = true) {
-            LiteMenuAction(R.drawable.ic_refresh, retryLabel) { refresh(true) }
-            LiteMenuAction(R.drawable.ic_refresh, tr(R.string.update_all)) { refresh(false) }
+        LiteActionMenu(opened, { opened = false }) {
+            listOf(
+                ActionItem(R.drawable.ic_refresh, retryLabel) { refresh(true) },
+                ActionItem(R.drawable.ic_refresh, tr(R.string.update_all)) { refresh(false) }
+            )
         }
     }
 }
@@ -243,7 +249,7 @@ private fun ProfileCard(row: ProfileRow, busy: Boolean, batch: BatchSelection, s
                     if (row.outcome == "failed") palette.error else palette.onSurfaceVariant)
                 row.quota?.let { QuotaReadout(it) }
             }
-            if (batch.choosing) LiteSwitch(selected)
+            if (batch.choosing) BatchCheck(selected, !busy, select)
             else IconTool(R.drawable.ic_more, tr(R.string.mobile_menu), !busy, onClick = edit)
         }
         if (row.missing > 0) Caption(tr(R.string.profile_missing_count, row.missing), palette.error)
@@ -255,7 +261,7 @@ private fun ProfileCard(row: ProfileRow, busy: Boolean, batch: BatchSelection, s
                 Caption(title)
                 if (row.updated in 1..(Long.MAX_VALUE / 1000)) Caption(date.format(Date(row.updated * 1000)))
             }
-            if (row.active) ValueTag(tr(R.string.active_profile), TagTone.Positive)
+            if (row.active) ValueTag(tr(R.string.active_profile), TagTone.Positive, showDot = true)
             else if (!batch.choosing) LiteTool(select, enabled = !busy, tone = Tone.Plain) { Text(tr(R.string.mobile_select)) }
         }
     }
@@ -264,6 +270,7 @@ private fun ProfileCard(row: ProfileRow, busy: Boolean, batch: BatchSelection, s
 @Composable
 private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Unit, open: (Pick) -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     // Do not save the URL in Bundle or include it in diagnostic events.
     var input by remember(initial) { mutableStateOf(initial) }
     var submitted by remember { mutableStateOf(false) }
@@ -272,7 +279,7 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
         when (val item = IncomingShare.paste(context)) {
             is IncomingShare.Text -> input = item.value
             is IncomingShare.Document -> open(item.pick)
-            is IncomingShare.Error -> client.problem(context.getString(item.message))
+            is IncomingShare.Error -> client.problem(resources.getString(item.message))
         }
     }
     FormSheet(tr(R.string.import_title), close, secure = true, footer = {
@@ -283,7 +290,7 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
             submitted = true
             scope.launch {
                 if (IncomingShare.text(input) is IncomingShare.Error) {
-                    client.problem(context.getString(R.string.mobile_share_large))
+                    client.problem(resources.getString(R.string.mobile_share_large))
                     submitted = false
                 } else if (client.request("import", "text" to input.trim()) != null) close()
                 else submitted = false

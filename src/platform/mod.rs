@@ -34,6 +34,19 @@ pub fn spawn_compact(name: &str, stack_bytes: usize, f: impl FnOnce() + Send + '
 
 /// Asks the platform allocator to return unused cached pages to the OS.
 pub fn trim_memory() {
+    #[cfg(target_os = "android")]
+    {
+        // Bionic <malloc.h>, API 28+. Purge free pages after dropping UI caches.
+        // Do not change the allocator's decay policy for ongoing VPN traffic.
+        const M_PURGE: std::ffi::c_int = -101;
+        unsafe extern "C" {
+            fn mallopt(option: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // SAFETY: M_PURGE ignores the integer value and takes no pointers.
+        unsafe {
+            mallopt(M_PURGE, 0);
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {

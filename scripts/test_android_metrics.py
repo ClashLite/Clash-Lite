@@ -42,6 +42,18 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(result["max_interval_ms"], 30.333333)
         self.assertEqual(result["dropped_tokens"], 1)
 
+    def test_longest_interval_time_counts_presentations_not_drops_or_duplicate_layers(self):
+        rows = [dict(frame=i, end_ns=4_000_000_000 + ms * 1_000_000,
+                     jank="Non Animating", present="Unspecified Present")
+                for i, ms in enumerate((0, 50, 182, 198, 250, 382))]
+        rows.extend([rows[2], dict(frame=100, end_ns=None, jank="None", present="Dropped Frame")])
+        result = m.frame_summary(reversed(rows))
+        self.assertEqual(result["max_interval_ms"], 132)
+        self.assertEqual(result["max_interval_end_ms"], 182)
+        self.assertEqual(result["intervals_over_50_ms"], 3)
+        self.assertEqual(result["dropped_tokens"], 1)
+        self.assertEqual(result["janky_tokens"], 0)
+
     def test_fixture_sizes(self):
         for size in (120, 1200):
             data = m.fixture(size)
@@ -105,6 +117,35 @@ class MetricsTests(unittest.TestCase):
         self.assertTrue(stats["process_changed"])
         with self.assertRaises(ValueError):
             m.memory_summary([])
+
+    def test_pss_by_role_includes_missing_processes_and_independent_peaks(self):
+        def sample(ui, vpn):
+            return {"processes": {name: {"role": name, "pss_kib": pss, "start": 1}
+                                  for name, pss in (("ui", ui), ("vpn", vpn)) if pss}}
+        stats = m.memory_summary([sample(70, 20), sample(50, 45), sample(0, 40)])
+        self.assertEqual(stats["peak_observed_pss_kib"], 95)
+        self.assertEqual(stats["median_pss_kib"], 90)
+        self.assertEqual(stats["median_by_role_kib"], {"ui": 50, "vpn": 40})
+        self.assertTrue(stats["process_changed"])
+
+    def test_repeated_capture_catches_intermediate_usb_and_process_changes(self):
+        dev = m.Device("synthetic")
+        def point(t):
+            return {"t": t, "wakeups": 0, "battery": {"powered": t == 2, "charge_uah": 30000 - t},
+                    "processes": {"11": {"role": "ui", "start": 1, "ticks": t, "pss_kib": t * 100}}}
+        rows = [point(t) for t in range(5)]
+        rows[1]["processes"]["45"] = {"role": "worker", "start": 3, "ticks": 2, "pss_kib": 900}
+        with patch.object(dev, "identity", return_value=(1, 5, "a" * 64)), \
+             patch.object(dev, "shell", return_value="100"), \
+             patch.object(dev, "sample", side_effect=rows), patch.object(m.time, "sleep"):
+            result = dev.record(8, None, None, samples=5)
+        self.assertEqual(result["intermediate"], rows[1:-1])
+        self.assertEqual(result["memory"]["median_pss_kib"], 300)
+        self.assertIsNone(result["summary"]["device_charge_used_uah"])
+        self.assertIsNone(result["summary"]["cpu_one_core_pct"])
+        for trace, samples in ((Path("frame.trace"), 3), (None, 1), (None, 10)):
+            with self.assertRaises(ValueError):
+                dev.record(8, trace, None, samples=samples)
 
     def test_exact_dev_identity_only(self):
         dev = m.Device("synthetic")

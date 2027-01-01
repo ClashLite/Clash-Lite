@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import app.clashlite.R
 
 // Cold launch must not turn a completed or pending connection off. A missing
@@ -22,12 +23,13 @@ internal fun Overview.canStartFromTile(request: Long, now: Long) =
 @Composable
 internal fun rememberVpnToggle(client: ServiceClient): () -> Unit {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var pending by rememberSaveable { mutableStateOf("") }
     var granted by rememberSaveable { mutableStateOf(false) }
     fun rejected() {
         pending = ""
         granted = false
-        client.problem(context.getString(R.string.mobile_denied))
+        client.problem(resources.getString(R.string.mobile_denied))
     }
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == Activity.RESULT_OK) granted = true else rejected()
@@ -48,17 +50,17 @@ internal fun rememberVpnToggle(client: ServiceClient): () -> Unit {
         granted = false
         pending = ""
         if (client.state.canResumeGrant(active)) {
-            client.send("connect") { client.say(context.getString(R.string.mobile_connecting)) }
+            client.send("connect") { client.say(resources.getString(R.string.mobile_connecting)) }
         } else if (!client.state.connected) {
-            client.say(context.getString(R.string.mobile_busy))
+            client.say(resources.getString(R.string.mobile_busy))
         }
     }
     return {
         when {
-            !client.ready -> client.say(context.getString(R.string.mobile_service_start))
+            !client.ready -> client.say(resources.getString(R.string.mobile_service_start))
             client.state.connected -> client.send("stop")
-            pending.isNotEmpty() || client.state.authorizing -> client.say(context.getString(R.string.mobile_busy))
-            client.state.id.isBlank() -> client.say(context.getString(R.string.mobile_no_profile))
+            pending.isNotEmpty() || client.state.authorizing -> client.say(resources.getString(R.string.mobile_busy))
+            client.state.id.isBlank() -> client.say(resources.getString(R.string.mobile_no_profile))
             else -> {
                 pending = client.state.id
                 if (Build.VERSION.SDK_INT >= 33 &&

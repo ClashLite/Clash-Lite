@@ -113,7 +113,7 @@ internal fun ProfileHistory(client: ServiceClient, id: String, title: String, re
         }
         else -> LiteSheet(tr(R.string.history), close, scrollState = scroll) {
             when {
-                loading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                loading -> LiteLoader(Modifier.size(20.dp), strokeWidth = 2.dp)
                 error -> Caption(tr(R.string.mobile_history_loading_failed))
                 versions.isEmpty() -> Caption(tr(R.string.mobile_no_history))
                 else -> versions.forEachIndexed { i, row ->

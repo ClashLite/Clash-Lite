@@ -32,7 +32,7 @@ impl LocalService {
     pub fn open(data: &Path) -> Self {
         let exe = std::env::var_os("CLASHLITE_TEST_EXE").expect("set CLASHLITE_TEST_EXE");
         delay_cache::init(data);
-        session::install(data.to_owned(), true, true);
+        session::install_mobile(data.to_owned());
         let tx = service::start_with_paths(
             data.to_owned(),
             exe.into(),

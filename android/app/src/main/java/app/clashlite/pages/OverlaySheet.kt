@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -22,6 +23,7 @@ import org.json.JSONObject
 internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () -> Unit) {
     val state = client.state
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf(start.section) }
     var search by remember(section) { mutableStateOf(start.editGroup.orEmpty()) }
@@ -54,7 +56,7 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
     }
     fun dismiss() {
         when {
-            loading || waiting != null -> client.say(context.getString(R.string.mobile_busy))
+            loading || waiting != null -> client.say(resources.getString(R.string.mobile_busy))
             match -> match = false
             draft == null -> close()
             draft != baseline -> discard = true
@@ -80,7 +82,7 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
             try {
                 val result = client.overlay(state.id, "apply", "version" to version, "change" to change) ?: return@launch
                 when {
-                    result.has("line") -> client.problem(context.getString(R.string.overlay_line_error, result.getInt("line")))
+                    result.has("line") -> client.problem(resources.getString(R.string.overlay_line_error, result.getInt("line")))
                     result.has("issue") -> client.problem(result.text("issue"))
                     result.optBoolean("accepted") -> waiting = result.getLong("version")
                 }
@@ -99,7 +101,7 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
             }
             EditResult.Changed -> {
                 begin(null)
-                client.problem(context.getString(R.string.overlay_changed))
+                client.problem(resources.getString(R.string.overlay_changed))
             }
         }
         waiting = null
@@ -108,7 +110,7 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
         if (waiting == null) return@LaunchedEffect
         delay(30_000)
         waiting = null
-        client.problem(context.getString(R.string.mobile_timeout))
+        client.problem(resources.getString(R.string.mobile_timeout))
     }
     LaunchedEffect(client.ready, state.id, section, search, pages, state.results, state.busy, retry) {
         if (!client.ready || state.busy) return@LaunchedEffect
@@ -205,7 +207,7 @@ internal fun OverlaySheet(client: ServiceClient, start: OverlayStart, close: () 
                                     val lines = result.array("rows").strings()
                                     bytes += lines.sumOf { it.toByteArray().size + 1 }
                                     if (lines.isEmpty() || bytes > 256 * 1024) {
-                                        client.problem(context.getString(R.string.mobile_large))
+                                        client.problem(resources.getString(R.string.mobile_large))
                                         return@launch
                                     }
                                     rows.addAll(lines)

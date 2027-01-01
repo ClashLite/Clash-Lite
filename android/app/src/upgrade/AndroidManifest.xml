@@ -3,6 +3,7 @@
     <application>
         <provider
             android:name="app.clashlite.android.UpdateProvider"
+            android:process=":vpn"
             android:authorities="${applicationId}.updates"
             android:exported="false"
             android:grantUriPermissions="true" />

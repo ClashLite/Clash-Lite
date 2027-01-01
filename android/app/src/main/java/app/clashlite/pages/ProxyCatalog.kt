@@ -32,29 +32,21 @@ internal fun OverlaySection.editorTitle(existing: Boolean) = when {
 // 菜单跟随当前行。切换分组、刷新或开始保存时不保留旧行的操作。
 @Composable
 internal fun ProxyActions(
-    label: String, enabled: Boolean, commands: @Composable ColumnScope.(close: () -> Unit) -> Unit
+    label: String, enabled: Boolean, commands: @Composable () -> List<ActionItem>
 ) {
     var open by remember(enabled, label) { mutableStateOf(false) }
     Box {
         IconTool(R.drawable.ic_more, tr(R.string.overlay_more_actions, label),
             enabled = enabled, compact = true) { open = true }
-        LitePopupMenu(open, { open = false }, actions = true) {
-            commands { open = false }
-        }
+        LiteActionMenu(open, { open = false }, commands)
     }
 }
 
 @Composable
-internal fun MoveActions(index: Int, total: Int, close: () -> Unit, move: (Int) -> Unit) {
-    if (index > 0) LiteMenuAction(R.drawable.ic_arrow_up_line, tr(R.string.overlay_up)) {
-        close()
-        move(index - 1)
-    }
-    if (index + 1 < total) LiteMenuAction(R.drawable.ic_arrow_down_line, tr(R.string.overlay_down)) {
-        close()
-        move(index + 1)
-    }
-}
+internal fun moveActions(index: Int, total: Int, move: (Int) -> Unit): List<ActionItem> = listOfNotNull(
+    if (index > 0) ActionItem(R.drawable.ic_arrow_up_line, tr(R.string.overlay_up)) { move(index - 1) } else null,
+    if (index + 1 < total) ActionItem(R.drawable.ic_arrow_down_line, tr(R.string.overlay_down)) { move(index + 1) } else null
+)
 
 @Composable
 internal fun ProxyCatalog(
@@ -96,12 +88,9 @@ internal fun ProxyCatalog(
                 if (pos != 0) Box(Modifier.padding(start = 50.dp)) { SettingDivider() }
                 ProxySummary(row, group, compact, locked, { open(row) }) {
                     if (page.total > 1 && search.isBlank()) {
-                        ProxyActions(row.name, !locked) { close ->
-                            LiteMenuAction(R.drawable.ic_pencil, tr(R.string.edit)) {
-                                close()
-                                open(row)
-                            }
-                            MoveActions(row.index, page.total, close) { move(row.index, it) }
+                        ProxyActions(row.name, !locked) {
+                            listOf(ActionItem(R.drawable.ic_pencil, tr(R.string.edit)) { open(row) }) +
+                                moveActions(row.index, page.total) { move(row.index, it) }
                         }
                     } else Glyph(R.drawable.ic_arrow_right_01, size = 16.dp)
                 }

@@ -17,8 +17,8 @@ mod catalog;
 mod legacy;
 mod lifecycle;
 mod net;
+mod preview;
 mod queries;
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) use queries::invalidate_rules_cache;
 mod repair;
 mod revive;
@@ -260,6 +260,44 @@ enum DelayUpdate {
     Done(Result<(), String>),
 }
 
+// Both an active controller and an isolated preview use the same probe URL,
+// timeout, concurrency limit and per-node progress channel.
+fn measure_members(
+    controller: crate::proxy::Controller,
+    probe: crate::proxy::Probe,
+    members: Vec<String>,
+    tx: &Sender<DelayUpdate>,
+    cancel: &std::sync::Arc<AtomicBool>,
+) {
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+        members,
+    )));
+    let workers = queue.lock().map(|q| q.len()).unwrap_or(1).clamp(1, 8);
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let queue = queue.clone();
+        let controller = controller.clone();
+        let tx = tx.clone();
+        let cancel = cancel.clone();
+        handles.push(std::thread::spawn(move || {
+            while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                let next = queue.lock().ok().and_then(|mut q| q.pop_front());
+                let Some(name) = next else { break };
+                let delay = controller.measure_node_delay(&name, probe).unwrap_or(0);
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if tx.send(DelayUpdate::Node { name, delay }).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        let _ = handle.join();
+    }
+}
+
 /// Generation of one core instance. The payload stays private so only
 /// `Default` and `next` (on retire) can mint a generation inside this
 /// module; a connection token remains a plain `u64` and can never be
@@ -435,7 +473,7 @@ fn observe_enhance_sources(
 
 enum DelayPoll {
     Progress(Vec<(String, u64)>),
-    Done(Result<(), String>),
+    Done(Result<(), String>, Vec<(String, u64)>),
 }
 
 pub(crate) fn service_poll_interval(task_busy: bool) -> Duration {
@@ -475,12 +513,15 @@ fn poll_delay_task(slot: &mut Option<DelayTask>, current_epoch: CoreEpoch) -> Op
             }
             Ok(DelayUpdate::Done(result)) => {
                 *slot = None;
-                return Some(DelayPoll::Done(result));
+                return Some(DelayPoll::Done(result, updates));
             }
             Err(mpsc::TryRecvError::Empty) => break,
             Err(mpsc::TryRecvError::Disconnected) => {
                 *slot = None;
-                return Some(DelayPoll::Done(Err(t().service.delay_interrupted.into())));
+                return Some(DelayPoll::Done(
+                    Err(t().service.delay_interrupted.into()),
+                    updates,
+                ));
             }
         }
     }
@@ -987,7 +1028,7 @@ fn serve_with_geo(
                         groups(Ok(next));
                     }
                 }
-                Some(DelayPoll::Done(result)) => {
+                Some(DelayPoll::Done(result, updates)) => {
                     // Concord records a zero delay on a timeout even when the
                     // probe request returns 504. Read it before clearing the spinner.
                     if let Some(c) = core.as_mut() {
@@ -995,6 +1036,14 @@ fn serve_with_geo(
                             c.controller
                                 .apply(crate::proxy::Request::Refresh, &mut c.mode),
                         );
+                    } else if !updates.is_empty()
+                        && let Some(current) = crate::session::groups()
+                        && let Some(next) =
+                            merge_delays(std::sync::Arc::unwrap_or_clone(current), updates)
+                    {
+                        // A short probe may complete in one poll, after its
+                        // private controller has already been released.
+                        groups(Ok(next));
                     }
                     crate::delay_cache::finish_probe();
                     view.delay_group = None;
@@ -1268,6 +1317,7 @@ fn serve_with_geo(
                     .chain(refresh.map(|interval| interval.saturating_sub(proxy_checked.elapsed())))
                     .chain(revive.wait(std::time::Instant::now()))
                     .chain(geo_task.as_ref().map(|_| Duration::from_millis(200)))
+                    .chain(tasks.delay.as_ref().map(|_| service_poll_interval(true)))
                     .min()
             {
                 match rx.recv_timeout(wait) {
@@ -1608,6 +1658,49 @@ fn serve_with_geo(
                     }
                     Message::Proxy(crate::proxy::Request::NodeDelay(node))
                 }
+                Message::MobilePreview {
+                    profile,
+                    revision,
+                    request,
+                } => {
+                    if core.is_some()
+                        || view.phase != Phase::Idle
+                        || view.tun_authorizing
+                        || files.profiles.active_id() != Some(profile)
+                        || revision != crate::session::library_results()
+                        || pending.is_some()
+                        || crate::session::groups_stale()
+                    {
+                        view.notice = Some(t().studio.stale.into());
+                        view.notice_success = Some(false);
+                    } else if let Some(current) = crate::session::groups() {
+                        let mut snapshot = std::sync::Arc::unwrap_or_clone(current);
+                        let result = preview::apply(
+                            request,
+                            &mut snapshot,
+                            &mut files,
+                            &mut view,
+                            &mut tasks,
+                            &path,
+                        );
+                        match result {
+                            Ok(()) => {
+                                // Publish testing flags before the cleared delay snapshot.
+                                publish(&view, false, &updater);
+                                groups(Ok(snapshot));
+                                continue;
+                            }
+                            Err(message) => {
+                                view.notice = Some(message.into());
+                                view.notice_success = Some(false);
+                            }
+                        }
+                    }
+                    publish(&view, pending.is_some(), &updater);
+                    view.notice = None;
+                    view.notice_success = None;
+                    continue;
+                }
                 Message::ProfileProxy(id, req) => {
                     if files.profiles.active_id() != Some(id) {
                         continue;
@@ -1649,6 +1742,7 @@ fn serve_with_geo(
                 | Message::MobileCancelUpdates(_)
                 | Message::ProfileCloseConnections { .. }
                 | Message::MobileExitDelay { .. }
+                | Message::MobilePreview { .. }
                 | Message::ProfileProxy(..) => {
                     unreachable!("normalized before dispatch")
                 }
@@ -2272,37 +2366,7 @@ fn serve_with_geo(
                                     ));
                                     return;
                                 }
-                                let queue = std::sync::Arc::new(std::sync::Mutex::new(
-                                    std::collections::VecDeque::from(members),
-                                ));
-                                let workers =
-                                    queue.lock().map(|q| q.len()).unwrap_or(1).clamp(1, 8);
-                                let mut handles = Vec::with_capacity(workers);
-                                for _ in 0..workers {
-                                    let queue = queue.clone();
-                                    let controller = controller.clone();
-                                    let tx = tx.clone();
-                                    let cancel = cancel.clone();
-                                    handles.push(std::thread::spawn(move || {
-                                        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                                            let next =
-                                                queue.lock().ok().and_then(|mut q| q.pop_front());
-                                            let Some(name) = next else { break };
-                                            let delay = controller
-                                                .measure_node_delay(&name, probe)
-                                                .unwrap_or(0);
-                                            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                                                break;
-                                            }
-                                            if tx.send(DelayUpdate::Node { name, delay }).is_err() {
-                                                break;
-                                            }
-                                        }
-                                    }));
-                                }
-                                for handle in handles {
-                                    let _ = handle.join();
-                                }
+                                measure_members(controller, probe, members, &tx, &cancel);
                                 if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                     let _ = tx.send(DelayUpdate::Done(Ok(())));
                                 }
@@ -2324,7 +2388,12 @@ fn serve_with_geo(
                             groups(reply);
                         }
                     } else if matches!(req, Request::Refresh) {
-                        groups(crate::proxy::preview(&files.yaml));
+                        groups(crate::proxy::preview(&files.yaml).map(|mut preview| {
+                            if let Some(choices) = files.profiles.choices() {
+                                choices.restore_preview(&mut preview);
+                            }
+                            merge_delay_snapshot(&tasks.delay, tasks.epoch, preview)
+                        }));
                     } else {
                         groups(Err(t().service.start_first.into()))
                     }
@@ -2751,6 +2820,9 @@ fn serve_with_geo(
                         view.dns = files.dns.clone();
                         view.save_failed = false;
                         if subscription {
+                            if core.is_none() && tasks.cancel_active_delay(&mut view) {
+                                crate::delay_cache::finish_probe();
+                            }
                             let status = Status::idle(&files);
                             view.yaml = status.yaml;
                             view.library = status.library;

@@ -4,7 +4,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.*
@@ -17,7 +16,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.stringResource as tr
@@ -33,10 +31,11 @@ internal fun Feed(
     state: LazyListState = rememberLazyListState(),
     spacing: Dp = 14.dp,
     fadeTop: Boolean = false,
+    floatingTabs: Boolean = false,
     floatingBar: (@Composable ColumnScope.() -> Unit)? = null,
     body: LazyListScope.() -> Unit
 ) {
-    FloatingList(state, floatingBar = floatingBar, fadeTop = fadeTop) { edge, top ->
+    FloatingList(state, floatingBar = floatingBar, fadeTop = fadeTop, floatingTabs = floatingTabs) { edge, top ->
         LazyColumn(modifier = edge, state = state, contentPadding = PaddingValues(top = top, bottom = bottom),
             verticalArrangement = Arrangement.spacedBy(spacing), content = body)
     }
@@ -49,7 +48,8 @@ internal fun FloatingList(
     modifier: Modifier = Modifier,
     floatingBar: (@Composable ColumnScope.() -> Unit)?,
     fadeTop: Boolean = false,
-    canvas: Color = palette.background,
+    floatingTabs: Boolean = false,
+    canvas: Color = pageCanvasColor(),
     content: @Composable (edge: Modifier, top: Dp) -> Unit
 ) {
     val overlap = if (floatingBar == null) 0.dp else 30.dp
@@ -78,9 +78,13 @@ internal fun FloatingList(
             }
         }
     }
+    val tabs = rememberSurfaceLayer(SurfaceArea.Tabs, enabled = floatingTabs && floatingBar != null)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(-overlap)) {
-        if (floatingBar != null) Column(Modifier.fillMaxWidth().zIndex(1f), content = floatingBar)
-        content(edge, top)
+        if (floatingBar != null) SurfaceOverlay(tabs) {
+            Column(Modifier.fillMaxWidth().zIndex(1f), content = floatingBar)
+        }
+        // 在渐隐之前取样。标签和列表是兄弟层，玻璃不会把文字和滑块重复绘入背景。
+        content(edge.then(tabs?.source ?: Modifier), top)
     }
 }
 
@@ -110,8 +114,7 @@ fun Toggle(
     label: String, checked: Boolean, subtitle: String? = null, enabled: Boolean = true,
     icon: Int? = null, onChange: (Boolean) -> Unit
 ) {
-    val interaction = if (enabled) Modifier.optionHover() else Modifier.graphicsLayer { alpha = .55f }
-    Row(Modifier.fillMaxWidth().then(interaction).toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+    Row(Modifier.fillMaxWidth().settingToggle(checked, enabled, onChange)
         .heightIn(min = SettingHeight), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
             Glyph(icon, size = 17.dp)
@@ -121,7 +124,7 @@ fun Toggle(
             Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) Caption(subtitle)
         }
-        LiteSwitch(checked)
+        LiteSwitch(checked, enabled, onChange)
     }
 }
 

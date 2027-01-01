@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.unit.dp
 import app.clashlite.R
@@ -90,6 +91,7 @@ private class ConfigReview(val client: ServiceClient, val id: String, val draft:
 @Composable
 internal fun ConfigCheck(client: ServiceClient, id: String, draft: Long?, close: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val review = remember(client, client.generation, id, draft) { ConfigReview(client, id, draft) }
     DisposableEffect(review) { onDispose(review::release) }
@@ -105,7 +107,7 @@ internal fun ConfigCheck(client: ServiceClient, id: String, draft: Long?, close:
     } else if (page == null || stale) {
         if (stale) {
             if (ready && !review.newRequest) LaunchedEffect(review) {
-                client.problem(context.getString(R.string.check_stale))
+                client.problem(resources.getString(R.string.check_stale))
             }
         } else Caption(tr(R.string.check_no_reply), palette.error)
         LiteTool(again, enabled = enabled) { Text(tr(R.string.mobile_retry)) }

@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import time
 import uuid
@@ -54,7 +55,11 @@ def frame_summary(rows):
     times = sorted(set(frames.values()))
     if len(times) < 2:
         raise ValueError("Not enough Dev frames. Check FrameTimeline support and scroll throughout capture.")
-    gaps = sorted(b - a for a, b in zip(times, times[1:]))
+    intervals = [b - a for a, b in zip(times, times[1:])]
+    gaps = sorted(intervals)
+    # Locate the first longest interval relative to this app's first presentation.
+    # A pause between gestures can also leave a gap, independently of dropped frames.
+    longest_end = times[1 + intervals.index(gaps[-1])] - times[0]
     return {"frames": len(times), "janky_tokens": len(jank), "dropped_tokens": len(drops),
             "late_tokens": len(late),
             "flags": dict(sorted(Counter(x for labels in reasons.values() for x in labels).items())),
@@ -63,7 +68,8 @@ def frame_summary(rows):
             "p50_interval_ms": gaps[math.ceil(len(gaps) * .50) - 1] / 1e6,
             "p95_interval_ms": gaps[math.ceil(len(gaps) * .95) - 1] / 1e6,
             "p99_interval_ms": gaps[math.ceil(len(gaps) * .99) - 1] / 1e6,
-            "max_interval_ms": gaps[-1] / 1e6}
+            "max_interval_ms": gaps[-1] / 1e6, "max_interval_end_ms": longest_end / 1e6,
+            "intervals_over_50_ms": sum(gap > 50_000_000 for gap in gaps)}
 
 
 def fixture(count):
@@ -112,7 +118,11 @@ def memory_summary(samples):
             by_role[proc["role"]] += proc["pss_kib"]
         totals.append(dict(by_role))
         identities.add(tuple(sorted((pid, proc["start"]) for pid, proc in sample["processes"].items())))
-    return {"peak_observed_pss_kib": max(sum(roles.values()) for roles in totals),
+    # Sum by UID at each instant first. Peaks in different processes need not overlap.
+    pss = [sum(roles.values()) for roles in totals]
+    roles = sorted(set().union(*totals))
+    return {"peak_observed_pss_kib": max(pss), "median_pss_kib": median(pss),
+            "median_by_role_kib": {r: median(row.get(r, 0) for row in totals) for r in roles},
             "start_by_role_kib": totals[0], "end_by_role_kib": totals[-1],
             "process_changed": len(identities) != 1}
 
@@ -201,10 +211,15 @@ class Device:
                 "battery": battery_info(self.shell("dumpsys battery")),
                 "wakeups": wakeups(self.shell(f"dumpsys batterystats --checkin {APP}"), uid)}
 
-    def record(self, seconds, trace, processor):
+    def record(self, seconds, trace, processor, samples=2):
+        if not 2 <= samples <= seconds + 1:
+            raise ValueError("Use at least two PSS samples, at least one second apart")
+        if trace and samples != 2:
+            raise ValueError("Do not run meminfo during a frame trace")
         uid, version, digest = self.identity()
         tick = self.shell("getconf CLK_TCK 2>/dev/null || true").strip()
         start = self.sample(uid)
+        snapshots = [start]
         if trace:
             if trace.exists():
                 raise FileExistsError(trace)
@@ -214,18 +229,29 @@ class Device:
                       f'duration_ms: {seconds * 1000}\n')
             try:
                 self.shell(f"perfetto --txt -c - -o {name}", data=config, timeout=seconds + 30)
-                end = self.sample(uid)
+                snapshots.append(self.sample(uid))
                 subprocess.run(self.prefix + ["pull", name, str(trace)], check=True, timeout=40)
             finally:
                 self.shell(f"rm -f {name}")
         else:
-            time.sleep(seconds)
-            end = self.sample(uid)
+            origin = time.monotonic()
+            for index in range(1, samples):
+                deadline = origin + seconds * index / (samples - 1)
+                time.sleep(max(0, deadline - time.monotonic()))
+                snapshots.append(self.sample(uid))
+        end = snapshots[-1]
         if self.identity() != (uid, version, digest):
             raise RuntimeError("Package changed during capture")
         result = {"app": APP, "version_code": version, "sha256": digest, "start": start, "end": end,
                   "summary": summary(start, end, int(tick) if tick.isdigit() else None)}
-        result["memory"] = memory_summary([start, end])
+        result["memory"] = memory_summary(snapshots)
+        if samples > 2:
+            result["intermediate"] = snapshots[1:-1]
+            if result["memory"]["process_changed"]:
+                result["summary"]["cpu_one_core_pct"] = None
+            # Reconnecting USB for one reading also invalidates the charge delta.
+            if any(s["battery"]["powered"] is not False for s in snapshots):
+                result["summary"]["device_charge_used_uah"] = None
         if trace and processor:
             result["frames"] = analyze(processor, trace)
         return result
@@ -244,6 +270,7 @@ def main():
     capture = actions.add_parser("capture")
     capture.add_argument("--serial", required=True)
     capture.add_argument("--seconds", type=int, default=20)
+    capture.add_argument("--samples", type=int, default=2, help="PSS readings including start and end")
     capture.add_argument("--trace", type=Path)
     capture.add_argument("--processor")
     frames = actions.add_parser("frames")
@@ -257,7 +284,9 @@ def main():
     else:
         if not 2 <= args.seconds <= (60 if args.trace else 7200):
             parser.error("Use 2–60 seconds for traces or 2–7200 for power samples")
-        result = Device(args.serial).record(args.seconds, args.trace, args.processor)
+        if not 2 <= args.samples <= args.seconds + 1 or (args.trace and args.samples != 2):
+            parser.error("Use two samples for a trace or 2 to seconds + 1 for a standalone capture")
+        result = Device(args.serial).record(args.seconds, args.trace, args.processor, args.samples)
     print(json.dumps(result, indent=2))
 
 

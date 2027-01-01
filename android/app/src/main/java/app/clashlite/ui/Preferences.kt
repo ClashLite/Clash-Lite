@@ -1,10 +1,25 @@
 package app.clashlite.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,9 +32,49 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.*
 import app.clashlite.R
+import io.github.ershisiqiaomingyue.liquidglass.components.glassMenuFeedback
 
 internal val SettingHeight = 54.dp
 internal val SettingInsets = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+
+// 留出分割线上下的空隙，左右借用卡片内边距。只改变底色，整行仍能点按。
+internal object SettingHighlight : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
+        with(density) {
+            val side = 8.dp.toPx()
+            val gap = 4.dp.toPx().coerceAtMost(size.height / 2)
+            Outline.Rounded(RoundRect(-side, gap, size.width + side, size.height - gap, CornerRadius(12.dp.toPx())))
+        }
+}
+
+@Composable
+private fun Modifier.settingFeedback(source: MutableInteractionSource): Modifier {
+    if (glassComponents) return glassMenuFeedback(source, shape = SettingHighlight)
+    val hovered by source.collectIsHoveredAsState()
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val tint by animateColorAsState(
+        palette.primary.copy(alpha = when {
+            pressed -> .16f
+            hovered || focused -> .10f
+            else -> 0f
+        }), tween(if (pressed) 0 else 90), label = "settingHighlight"
+    )
+    return background(tint, SettingHighlight)
+}
+
+@Composable
+internal fun Modifier.settingClick(open: () -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return settingFeedback(source).clickable(source, null, role = Role.Button, onClick = open)
+}
+
+@Composable
+internal fun Modifier.settingToggle(checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return (if (enabled) settingFeedback(source) else graphicsLayer { alpha = .55f })
+        .toggleable(checked, source, null, enabled = enabled, role = Role.Switch, onValueChange = change)
+}
 
 // 按实际字体排布完整标签。优先一行，空间不足时均分两行，大字号回退到下拉选择。
 internal fun tabColumns(available: Int, cell: Int, count: Int): Int = when {
@@ -58,7 +113,7 @@ internal fun SettingRow(
     open: (() -> Unit)? = null, mark: ChoiceMark? = null, detailLines: Int = Int.MAX_VALUE,
     detailEnd: (@Composable () -> Unit)? = null, trailing: @Composable () -> Unit
 ) {
-    val interaction = if (open == null) Modifier else Modifier.optionHover().clickable(role = Role.Button, onClick = open)
+    val interaction = if (open == null) Modifier else Modifier.settingClick(open)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val limit = maxWidth * .54f
         Row(Modifier.fillMaxWidth().then(interaction).heightIn(min = SettingHeight).padding(vertical = 3.dp),
@@ -85,9 +140,13 @@ internal fun SettingRow(
 internal fun SheetAction(icon: Int, label: String, detail: String? = null,
     danger: Boolean = false, drillIn: Boolean = false, enabled: Boolean = true, click: () -> Unit) {
     val ink = if (danger) palette.error else palette.onSurface
-    val interaction = if (enabled) Modifier.optionHover() else Modifier.graphicsLayer { alpha = .48f }
-    Row(Modifier.fillMaxWidth().then(interaction).clickable(enabled = enabled, role = Role.Button, onClick = click)
-        .heightIn(min = 50.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+    val source = remember { MutableInteractionSource() }
+    val glass = glassComponents
+    Row(Modifier.fillMaxWidth().clip(controlShape).menuFeedback(source, enabled, danger = danger)
+        .then(if (enabled) Modifier else Modifier.graphicsLayer { alpha = .48f })
+        .clickable(source, if (glass) null else LocalIndication.current,
+            enabled = enabled, role = Role.Button, onClick = click)
+        .heightIn(min = 50.dp).padding(horizontal = if (glass) 10.dp else 4.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph(icon, size = 19.dp)
         Text(label, Modifier.weight(1f), fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = ink)
@@ -119,14 +178,20 @@ internal fun SettingSelect(
     var open by remember(enabled) { mutableStateOf(false) }
     val label = selectedText ?: labels.getOrNull(selected) ?: "—"
     val menu: @Composable (Boolean) -> Unit = { stacked ->
-        SelectTrigger(label, open, enabled = enabled && labels.isNotEmpty(), fill = stacked,
-            modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
-            mark = marks?.getOrNull(selected)) { open = true }
-        LitePopupMenu(open, { open = false }) {
-            labels.forEachIndexed { index, label ->
-                LiteMenuOption(label, index == selected, mark = marks?.getOrNull(index)) {
-                    open = false
-                    if (index != selected) choose(index)
+        if (glassComponents) {
+            GlassChoice(labels, selected, enabled, marks, selectedText, stacked) {
+                if (it != selected) choose(it)
+            }
+        } else {
+            SelectTrigger(label, open, enabled = enabled && labels.isNotEmpty(), fill = stacked,
+                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
+                mark = marks?.getOrNull(selected)) { open = true }
+            LitePopupMenu(open, { open = false }, compact = true) {
+                labels.forEachIndexed { index, label ->
+                    LiteMenuOption(label, index == selected, mark = marks?.getOrNull(index), compact = true) {
+                        open = false
+                        if (index != selected) choose(index)
+                    }
                 }
             }
         }
@@ -136,14 +201,18 @@ internal fun SettingSelect(
         val text = LocalTextStyle.current
         val density = LocalDensity.current
         val width = constraints.maxWidth
-        val stack = remember(width, title, label, icon, marks, text, density, measure) {
+        val glass = glassComponents
+        val stack = remember(width, title, label, icon, marks, text, density, measure, glass) {
             val left = measure.measure(title, text.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                 softWrap = false).size.width
             val right = measure.measure(label, text.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                 softWrap = false).size.width
             with(density) {
-                stackedSelect(width, left + (if (icon == null) 10.dp else 39.dp).roundToPx(),
-                    right + (if (marks == null) 44.dp else 66.dp).roundToPx())
+                val chrome = if (glass) (if (marks == null) 64.dp else 82.dp)
+                    else (if (marks == null) 44.dp else 66.dp)
+                val labelWidth = right + chrome.roundToPx()
+                (glass && labelWidth > width * .54f) ||
+                    stackedSelect(width, left + (if (icon == null) 10.dp else 39.dp).roundToPx(), labelWidth)
             }
         }
         if (stack) {

@@ -38,6 +38,15 @@ class NoticeTest {
         assertEquals(IntOffset(60, 140), noticePosition(short, IntOffset.Zero, popup, 264, true))
     }
 
+    @Test fun aSideCutoutAndAnOffsetDialogStillUseTheWindowCenter() {
+        val safe = IntRect(180, 42, 1330, 900)
+        val dialog = IntOffset(290, 180)
+        val top = dialog + noticePosition(safe, dialog, IntSize(236, 42), 8, windowCenter = 690)
+        assertEquals(IntOffset(572, 50), top)
+        val bottom = dialog + noticePosition(safe, dialog, IntSize(1100, 48), 12, true, 690)
+        assertEquals(IntOffset(180, 840), bottom)
+    }
+
     @Test fun dialogSheetAndActivityShareTheSameSafeTop() {
         val safe = IntRect(0, 140, 1120, 2376)
         val popup = IntSize(920, 162)

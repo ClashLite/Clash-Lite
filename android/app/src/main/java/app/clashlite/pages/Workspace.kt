@@ -11,6 +11,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.*
 import app.clashlite.home.HomeHeader
 import androidx.compose.ui.res.stringResource as tr
@@ -30,19 +31,34 @@ internal enum class Tool(val title: Int, val icon: Int, val page: String) {
     Settings(R.string.settings, R.drawable.ic_settings_02, "Settings")
 }
 
-// 本地内核可以独立运行，浏览订阅与更改实时出口需要不同的条件。
+// 已停机时可以预选和按需测速。授权、启动和重载期间只能浏览。
 internal fun Overview.canBrowseNodes(ready: Boolean) = ready && available && id.isNotBlank()
 
 internal fun Overview.nodeActionBlock(ready: Boolean): Int? = when {
-    !ready -> R.string.mobile_service_start
-    authorizing || phase == "starting" -> R.string.mobile_connecting
-    !connected || phase != "running" -> R.string.mobile_nodes_need_vpn
+    !ready || !available -> R.string.mobile_service_start
+    authorizing || phase == "starting" || (connected && phase != "running") -> R.string.mobile_connecting
     else -> null
+}
+
+// 导航和各页的可恢复状态由窗口持有。材质切换会替换页面宿主，不能重新读取启动页。
+internal class WorkspaceState(
+    val page: MutableState<Page>,
+    val tool: MutableState<Tool?>,
+    val saved: SaveableStateHolder
+)
+
+@Composable
+internal fun rememberWorkspaceState(): WorkspaceState {
+    val context = LocalContext.current
+    val page = rememberSaveable { mutableStateOf(context.readStartupPage()) }
+    val tool = rememberSaveable { mutableStateOf<Tool?>(null) }
+    val saved = rememberSaveableStateHolder()
+    return remember(page, tool, saved) { WorkspaceState(page, tool, saved) }
 }
 
 @Composable
 internal fun Workspace(
-    client: ServiceClient,
+    client: ServiceClient, navigation: WorkspaceState,
     share: IncomingShare?, clearShare: () -> Unit,
     showNodes: Boolean, clearNodes: () -> Unit,
     tileStart: Long, clearTile: () -> Unit, appearance: @Composable () -> Unit
@@ -66,17 +82,16 @@ internal fun Workspace(
                             Text(tr(R.string.legacy_current_only))
                         }
                     }
-                } else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                } else LiteLoader(Modifier.size(24.dp), strokeWidth = 2.dp)
             }
         }
         return
     }
-    val context = LocalContext.current
-    var page by rememberSaveable { mutableStateOf(context.readStartupPage()) }
-    var tool by rememberSaveable { mutableStateOf<Tool?>(null) }
+    val resources = LocalResources.current
+    var page by navigation.page
+    var tool by navigation.tool
     var menu by remember { mutableStateOf(false) }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    val saved = rememberSaveableStateHolder()
     val toggle = rememberVpnToggle(client)
     // 展开更多不切换页面，也不让后台停止当前页面的数据订阅。
     val go: (Page) -> Unit = { target ->
@@ -107,7 +122,7 @@ internal fun Workspace(
         clearTile()
         go(Page.Home)
         if (state.canStartFromTile(tileStart, android.os.SystemClock.elapsedRealtime())) toggle()
-        else if (!state.connected) client.say(context.getString(R.string.mobile_busy))
+        else if (!state.connected) client.say(resources.getString(R.string.mobile_busy))
     }
     LaunchedEffect(showNodes, client.ready) {
         if (showNodes && client.ready) {
@@ -125,28 +140,37 @@ internal fun Workspace(
     LaunchedEffect(client.ready, client.generation, rustPage, state.phase, state.id) {
         if (client.ready) client.request("open", "page" to rustPage)
     }
-    Box(Modifier.fillMaxSize().background(palette.background)
-        .then(if (tab == Page.Home) Modifier.homeGlow(state.connected) else Modifier)
-        .windowInsetsPadding(if (tab == Page.Home)
-            WindowInsets.systemBars.union(WindowInsets.displayCutout) else WindowInsets.safeDrawing)) {
-        DockFrame(tab, go, menu) { bottom ->
-            BoxWithConstraints(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
-                val edge = if (maxWidth < 350.dp) 14.dp else 20.dp
+    val isHome = tab == Page.Home
+    PageCanvas(
+        insets = if (isHome) WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            else WindowInsets.safeDrawing,
+        isHome = isHome,
+        modifier = if (isHome) Modifier.homeGlow(state.connected) else Modifier
+    ) {
+        DockFrame(tab, go, menu, menuContent = {
+            MoreMenu(current, { menu = false }) {
+                menu = false
+                tool = it
+            }
+        }) { bottom ->
+            BoxWithConstraints(Modifier.fillMaxSize()) {
                 val showBrand = tab == Page.Home && (maxHeight >= 460.dp || headerTaskVisible())
-                Column(Modifier.fillMaxSize().padding(horizontal = edge)) {
+                Column(Modifier.fillMaxSize()) {
                     if (showBrand) HomeHeader()
                     if (client.failure || !loaded) {
                         if (tab != Page.Home) PageHeader(current?.title ?: tab.title)
-                        EmptyHint(tr(if (client.failure) R.string.mobile_service_failed else R.string.mobile_service_start),
-                            Modifier.weight(1f).padding(bottom = bottom)) {
-                            if (client.failure) LiteAction(client::retry) { Text(tr(R.string.mobile_retry)) }
-                            else CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        PageBody {
+                            EmptyHint(tr(if (client.failure) R.string.mobile_service_failed else R.string.mobile_service_start),
+                                Modifier.weight(1f).padding(bottom = bottom)) {
+                                if (client.failure) LiteAction(client::retry) { Text(tr(R.string.mobile_retry)) }
+                                else LiteLoader(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            }
                         }
-                    } else saved.SaveableStateProvider(current?.page ?: page.name) {
+                    } else navigation.saved.SaveableStateProvider(current?.page ?: page.name) {
                         when (current) {
                             Tool.Settings -> Settings(client, bottom, appearance)
                             null -> when (page) {
-                                Page.Home -> Home(client, bottom, go, toggle)
+                                Page.Home -> PageBody { Home(client, bottom, go, toggle) }
                                 Page.Nodes -> Nodes(client, bottom, go)
                                 Page.Profiles -> Profiles(client, bottom, share, clearShare)
                                 Page.Rules -> Rules(client, bottom, go)
@@ -154,16 +178,12 @@ internal fun Workspace(
                             }
                             else -> {
                                 PageHeader(current.title)
-                                Diagnostics(client, bottom, current)
+                                PageBody { Diagnostics(client, bottom, current) }
                             }
                         }
                     }
                 }
             }
-        }
-        if (menu) MoreMenu(current, { menu = false }) {
-            menu = false
-            tool = it
         }
     }
 }
@@ -182,6 +202,19 @@ private fun MoreMenu(selected: Tool?, dismiss: () -> Unit, choose: (Tool) -> Uni
         val width = minOf(236.dp, maxWidth - if (rail) 106.dp else inset * 2)
         val height = (maxHeight - if (rail) 20.dp else 98.dp).coerceAtLeast(96.dp)
         val label = tr(R.string.mobile_more)
+        if (glassComponents) {
+            val commands = Tool.entries.map { item ->
+                ActionItem(item.icon, tr(item.title), checked = item == selected) { choose(item) }
+            }
+            val anchor = if (rail) {
+                // 4 行，各 48 dp，上下各有 6 dp 边距。高度不足时库内滚动。
+                val top = ((maxHeight - 204.dp) / 2).coerceAtLeast(8.dp)
+                Modifier.align(Alignment.TopStart).padding(start = 86.dp, top = top)
+            } else Modifier.align(Alignment.BottomEnd)
+                .padding(end = inset, bottom = DockHeight + DockBottom + 8.dp)
+            GlassDockMenu(label, commands, dismiss, anchor.width(width).height(1.dp))
+            return@BoxWithConstraints
+        }
         androidx.compose.ui.window.Popup(
             alignment = align, offset = offset, onDismissRequest = dismiss,
             properties = androidx.compose.ui.window.PopupProperties(focusable = true)

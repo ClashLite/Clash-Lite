@@ -224,7 +224,7 @@
     <string name="mobile_optimized">Optimized</string>
     <string name="mobile_tile">Quick Settings tile</string>
     <string name="mobile_tile_remove">Remove Quick Settings tile</string>
-    <string name="mobile_tile_remove_detail">This disables the ClashLite tile without disconnecting the VPN. You can add it again here.</string>
+    <string name="mobile_tile_remove_detail">This disables the tile and leaves your VPN unchanged. If a slot remains, edit Quick Settings to remove it.</string>
     <string name="mobile_tile_disabled">Quick Settings tile disabled</string>
     <string name="mobile_tile_error">Could not change the tile. Try again.</string>
     <string name="mobile_tile_added">Quick Settings tile added</string>
@@ -236,7 +236,8 @@
     <string name="mobile_licenses">Third-party licenses</string>
     <string name="mobile_license_source">View notices</string>
     <string name="mobile_license_failed">Could not load the license text</string>
-    <string name="mobile_nodes_need_vpn">Connect the VPN to switch nodes</string>
+    <string name="mobile_preselection">Next node</string>
+    <string name="mobile_node_preselected">Node saved for the next connection</string>
     <string name="mobile_browse_nodes">View nodes</string>
     <string name="mobile_preview_empty">No local nodes. Connect the VPN to load providers.</string>
     <string name="mobile_auto_group">This group manages its nodes automatically</string>

@@ -5,6 +5,7 @@ import android.provider.Settings
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource as tr
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -18,9 +19,10 @@ import org.json.JSONObject
 @Composable
 internal fun SystemControls(client: ServiceClient) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     fun open(intent: Intent) {
         runCatching { context.startActivity(intent) }.onFailure {
-            client.problem(context.getString(R.string.vpn_settings_missing))
+            client.problem(resources.getString(R.string.vpn_settings_missing))
         }
     }
     SectionPanel(R.drawable.ic_power, "Android · VPN", action = { VpnStateTag(client.state) }) {
@@ -114,6 +116,7 @@ internal fun Overview.activeListeners(): List<LocalListener> {
 @Composable
 internal fun PortControl(client: ServiceClient) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val state = client.state
     val configured = state.savedPort.takeIf { it > 0 }?.toString().orEmpty()
     val active = remember(client.ready, state.phase, state.port, state.listeners) {
@@ -142,7 +145,7 @@ internal fun PortControl(client: ServiceClient) {
         if (client.ready && state.coreGeneration == client.state.coreGeneration &&
             target in client.state.activeListeners()) {
             copySensitiveText(context, client, target.address)
-        } else client.problem(context.getString(R.string.mobile_missing_port))
+        } else client.problem(resources.getString(R.string.mobile_missing_port))
     }
     val open: (() -> Unit)? = if (listener == null) null else ({
         if (active.size > 1) menu = true else copy(listener)
@@ -150,13 +153,9 @@ internal fun PortControl(client: ServiceClient) {
     SettingRow(title, detail, open = open) {
         if (listener != null) {
             ValueTag(listener.port.toString(), TagTone.Accent, R.drawable.ic_copy)
-            LitePopupMenu(menu, { menu = false }) {
-                active.forEach { item ->
-                    LiteMenuOption("${item.protocol} ${item.address}", false) {
-                        menu = false
-                        copy(item)
-                    }
-                }
+            LiteActionMenu(menu, { menu = false }) {
+                val icon = if (glassComponents) R.drawable.ic_copy else null
+                active.map { item -> ActionItem(icon, "${item.protocol} ${item.address}") { copy(item) } }
             }
         } else if (locked) {
             ValueTag(if (state.phase == "running") tr(R.string.mobile_missing_port)

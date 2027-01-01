@@ -15,6 +15,9 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.*
 import androidx.compose.ui.input.pointer.pointerInput
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassTabBar
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassTabBarItem
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -30,6 +33,41 @@ import androidx.compose.ui.text.font.FontWeight
 internal val DockWidth = 390.dp
 internal val DockHeight = 60.dp
 internal val DockBottom = 8.dp
+internal val PageWidthLimit = 780.dp
+private val RailSpace = 80.dp
+
+// 页头使用整个安全窗口；只有正文限宽并为侧栏留出空间。
+internal class PageFrame(
+    width: Dp, height: Dp, home: Boolean = false, safeStart: Dp = 0.dp, safeEnd: Dp = 0.dp,
+) {
+    val rail = useNavigationRail(width, height)
+    val edge = if (width < 350.dp) 14.dp else 20.dp
+    val widthLimit = if (home) 436.dp + edge * 2 else PageWidthLimit
+    val headerStart = if (rail && height < 460.dp) RailSpace + edge else edge
+
+    // 仅借用正文限宽后的留白，抵消侧栏和不对称的挖孔。分屏时优先保住可读宽度。
+    private val reserved = if (rail) RailSpace else 0.dp
+    private val spare = (width - reserved - widthLimit).coerceAtLeast(0.dp)
+    private val balance = (safeStart + reserved - safeEnd).coerceIn(-spare, spare)
+    val bodyStart = reserved + (-balance).coerceAtLeast(0.dp)
+    val bodyEnd = balance.coerceAtLeast(0.dp)
+}
+internal val LocalPageFrame = staticCompositionLocalOf { PageFrame(360.dp, 720.dp) }
+
+@Composable
+internal fun Modifier.pageHeaderInsets(): Modifier {
+    val frame = LocalPageFrame.current
+    return this.padding(start = frame.headerStart, end = frame.edge)
+}
+
+@Composable
+internal fun PageBody(content: @Composable ColumnScope.() -> Unit) {
+    val frame = LocalPageFrame.current
+    Box(Modifier.fillMaxSize().padding(start = frame.bodyStart, end = frame.bodyEnd), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = frame.widthLimit).fillMaxSize().padding(horizontal = frame.edge), content = content)
+    }
+}
+
 internal fun useNavigationRail(width: Dp, height: Dp) = width >= 600.dp && height >= 280.dp
 
 enum class Page(val title: Int, val icon: Int) {
@@ -55,29 +93,53 @@ internal fun ColorScheme.navigationIndicator(): Color {
 }
 
 @Composable
-fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (Dp) -> Unit) {
+fun DockFrame(
+    page: Page, go: (Page) -> Unit, menu: Boolean,
+    menuContent: @Composable () -> Unit, body: @Composable (Dp) -> Unit
+) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val rail = useNavigationRail(maxWidth, maxHeight)
+        val direction = LocalLayoutDirection.current
+        val safe = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
+        val start = safe.calculateStartPadding(direction)
+        val end = safe.calculateEndPadding(direction)
+        val home = page == Page.Home
+        val frame = remember(maxWidth, maxHeight, home, start, end) {
+            PageFrame(maxWidth, maxHeight, home, start, end)
+        }
+        val rail = frame.rail
         val keyboard = WindowInsets.ime.exclude(WindowInsets.systemBars)
-        val layer = if (!rail && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
-        val source = if (layer == null) Modifier else Modifier.drawWithContent {
+        val dock = rememberSurfaceLayer(SurfaceArea.Dock)
+        val layer = if (dock == null && !rail && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
+        val source = if (layer == null) dock?.source ?: Modifier else Modifier.drawWithContent {
             layer.record { this@drawWithContent.drawContent() }
             drawLayer(layer)
         }
-        Box(Modifier.fillMaxSize().then(source).padding(start = if (rail) 80.dp else 0.dp),
-            contentAlignment = Alignment.TopCenter) {
-            body(if (rail) 12.dp else DockHeight + DockBottom + 20.dp)
+        Box(Modifier.fillMaxSize().then(source), contentAlignment = Alignment.TopCenter) {
+            CompositionLocalProvider(LocalPageFrame provides frame) {
+                body(if (rail) 12.dp else DockHeight + DockBottom + 20.dp)
+            }
         }
         val bounds = if (rail) Modifier.align(Alignment.CenterStart).padding(start = 12.dp).size(64.dp, minOf(340.dp, maxHeight - 20.dp))
             else Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = DockBottom)
                 .width(minOf(DockWidth, maxWidth - 32.dp)).height(DockHeight)
+        // 菜单借用导航栏已经录下的内容，避免重复采样整页，也不把菜单录进自身。
+        if (menu) SurfaceOverlay(dock) {
+            GlassLayer(SurfaceArea.Dock, menuContent)
+        }
+        if (dock != null && !rail) {
+            SurfaceOverlay(dock) {
+                GlassDock(activePage(page, menu), go, bounds)
+            }
+            return@BoxWithConstraints
+        }
         val dark = palette.isDark
-        Box(bounds.shadow(
+        val shell = if (dock != null) bounds else bounds.shadow(
             elevation = if (dark) 10.dp else 8.dp,
             shape = CircleShape,
             ambientColor = if (dark) Color.Black.copy(.42f) else palette.onSurface.copy(.07f),
             spotColor = if (dark) Color.Black.copy(.55f) else palette.onSurface.copy(.13f)
-        ).clip(CircleShape)) {
+        ).clip(CircleShape)
+        Box(shell) {
             // 只有导航尺寸的图层使用 RenderEffect，复用同一帧正文绘制指令。
             if (layer != null) {
                 Spacer(Modifier.matchParentSize().blur(22.dp).drawBehind {
@@ -88,12 +150,32 @@ fun DockFrame(page: Page, go: (Page) -> Unit, menu: Boolean, body: @Composable (
                 })
             }
             val fill = palette.surface.copy(if (layer == null) .98f else if (dark) .82f else .86f)
-            Box(Modifier.fillMaxSize()
-                .componentSurface(ComponentPart.Navigation, CircleShape, fill) { background(fill) }
-                .padding(6.dp)) {
-                Track(page, rail, menu, go)
+            SurfaceOverlay(dock) {
+                Box(Modifier.fillMaxSize()
+                    .componentSurface(ComponentPart.Navigation, CircleShape, fill) { background(fill) }
+                    .padding(6.dp)) {
+                    Track(page, rail, menu, go)
+                }
             }
         }
+    }
+}
+
+internal fun reselectDock(index: Int, go: (Page) -> Unit) {
+    if (index == Page.More.ordinal) go(Page.More)
+}
+
+@Composable
+private fun GlassDock(active: Page, go: (Page) -> Unit, modifier: Modifier) {
+    val pages = Page.entries
+    val items = pages.map { item ->
+        GlassTabBarItem(item.name, stringResource(item.title), requireNotNull(glassGlyph(item.icon)),
+            isAction = item == Page.More)
+    }
+    GlassLayer(SurfaceArea.Dock) {
+        GlassTabBar(items, active.ordinal, { go(pages[it]) },
+            modifier, height = DockHeight, accentColor = palette.onPrimaryContainer,
+            onReselect = { reselectDock(it, go) })
     }
 }
 

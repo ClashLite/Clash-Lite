@@ -34,6 +34,32 @@ class MemberPagerTest {
         }
     }
 
+    @Test fun appendingPagesDoesNotRevisitOldRowsOrMutateAPublishedWindow() = runBlocking {
+        val pager = MemberPager()
+        var accesses = 0
+        suspend fun fetch(at: Int): Members {
+            val page = block(at, 1200, chunk = 1 + (at * 7 + 11) % 48)
+            return page.copy(rows = object : AbstractList<Server>() {
+                override val size = page.rows.size
+                override fun get(index: Int): Server {
+                    accesses++
+                    return page.rows[index]
+                }
+            })
+        }
+        val early = requireNotNull(pager.read(2, ::fetch))
+        val firstSize = early.rows.size
+        val all = requireNotNull(pager.read(1200, ::fetch))
+        assertEquals(0, accesses)
+        assertEquals(firstSize, early.rows.size)
+        assertEquals(1200, all.rows.size)
+        for (index in all.rows.indices.reversed()) assertEquals(index, all.rows[index].ms)
+        assertSame(early.rows.last(), all.rows[firstSize - 1])
+        assertThrows(IndexOutOfBoundsException::class.java) { early.rows[firstSize] }
+        assertThrows(IndexOutOfBoundsException::class.java) { all.rows[-1] }
+        Unit
+    }
+
     @Test fun regionOptionsLabelCountsWithoutChangingTheFilterKey() {
         val locale = java.util.Locale.ENGLISH
         assertEquals("Japan · 4", regionOption("JP", 4, locale, "Other"))

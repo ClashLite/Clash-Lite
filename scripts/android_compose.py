@@ -189,6 +189,11 @@ def engine_environment(source: dict[str, str], upgrade_code: int | None) -> dict
     return {**source, "CLASHLITE_OFFICIAL_RELEASE": "1" if upgrade_code is not None else "0"}
 
 
+def engine_profile(upgrade_code: int | None, *, minified: bool) -> str:
+    """Use the same optimized FFI for measured Dev and signed upgrades, independent of identity."""
+    return "release" if minified or upgrade_code is not None else "preview"
+
+
 def engine_toolchain(tools: Path, min_api: int, upgrade_code: int | None, abi: str = ABI, *,
                      shared_runtime: bool = False) -> dict[str, str]:
     if min_api != MIN_API:
@@ -249,7 +254,8 @@ def engine_archive(stage: Path, ndk: Path, shared: Path | None, upgrade_code: in
 
 
 def build(output: Path, upgrade_code: int | None = None, min_api: int = MIN_API, shared: Path | None = None,
-          abi: str = ABI, concord: Path | None = None, *, shared_digest: str | None = None) -> None:
+          abi: str = ABI, concord: Path | None = None, *, shared_digest: str | None = None,
+          minified: bool = False) -> None:
     if shared is None and concord is None and not CONCORD_AAR.is_file():
         raise SystemExit("Prepare Concord and Geo inputs with scripts/android.py prepare --compose first")
     _, ndk = resolve_sdk_and_ndk()
@@ -282,13 +288,14 @@ def build(output: Path, upgrade_code: int | None = None, min_api: int = MIN_API,
             **compilers,
         })
         env.setdefault("CARGO_BUILD_JOBS", "2")
+        profile = engine_profile(upgrade_code, minified=minified)
         subprocess.run([
-            "cargo", "build", "--locked", "--profile", "preview", "--target", target,
+            "cargo", "build", "--locked", "--profile", profile, "--target", target,
             "-p", "clashlite-android-ffi",
         ], cwd=ROOT, env=env, check=True)
         dest = stage / LIB
         target_dir = ROOT / env.get("CARGO_TARGET_DIR", "target")
-        shutil.copyfile(target_dir / target / "preview" / LIB, dest)
+        shutil.copyfile(target_dir / target / profile / LIB, dest)
         subprocess.run([tools / ("llvm-strip" + suffix), "--strip-unneeded", dest], check=True)
         symbols = subprocess.check_output([readelf, "--dyn-syms", "--wide", dest], text=True)
         check_runtime_symbols(symbols)
@@ -319,7 +326,7 @@ if __name__ == "__main__":
     parser.add_argument("--shared-digest", help="SHA-256 of the measured libconcord_mobile.so for an upgrade")
     parser.add_argument("--min-api", type=int, choices=(MIN_API,), default=MIN_API)
     parser.add_argument("--version", help="Expected version name when verifying the packaged manifest")
-    parser.add_argument("--minified", action="store_true", help="Check packaged Baseline Profiles")
+    parser.add_argument("--minified", action="store_true", help="Optimize the measured FFI or check packaged Baseline Profiles")
     args = parser.parse_args()
     if args.compact_geo:
         if args.upgrade_code is not None:
@@ -330,4 +337,4 @@ if __name__ == "__main__":
                         version=args.version, upgrade_code=args.upgrade_code, minified=args.minified)
     else:
         build(args.output, args.upgrade_code, args.min_api, args.shared_core, args.abi, args.concord,
-              shared_digest=args.shared_digest)
+              shared_digest=args.shared_digest, minified=args.minified)

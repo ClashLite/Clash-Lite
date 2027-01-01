@@ -2,6 +2,7 @@ package app.clashlite.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.*
@@ -11,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -27,6 +29,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
@@ -38,6 +43,10 @@ import androidx.compose.foundation.selection.selectable
 import app.clashlite.R
 import app.clashlite.android.Notice
 import app.clashlite.android.NoticeKind
+import io.github.ershisiqiaomingyue.liquidglass.core.GlassColors
+import io.github.ershisiqiaomingyue.liquidglass.core.LocalGlassColors
+import io.github.ershisiqiaomingyue.liquidglass.core.LocalReducedGlass
+import io.github.ershisiqiaomingyue.liquidglass.components.GlassIcon
 
 val palette @Composable get() = MaterialTheme.colorScheme
 val panelShape = RoundedCornerShape(22.dp)
@@ -119,10 +128,12 @@ internal fun ColorScheme.panelBorder(highlighted: Boolean = false): BorderStroke
 
 // 同一层级使用同一组阴影。暗色卡片依靠表面色区分，避免出现黑边。
 @Composable
-internal fun Modifier.panelShadow(shape: Shape = panelShape, floating: Boolean = false): Modifier {
-    if (palette.isDark) return this
+internal fun Modifier.panelShadow(
+    shape: Shape = panelShape, floating: Boolean = false, clipContent: Boolean = false
+): Modifier {
+    if (palette.isDark) return if (clipContent) clip(shape) else this
     val tint = palette.onSurface
-    return shadow(if (floating) 12.dp else 5.dp, shape, clip = false,
+    return shadow(if (floating) 12.dp else 5.dp, shape, clip = clipContent,
         ambientColor = tint.copy(if (floating) .55f else .19f),
         spotColor = tint.copy(if (floating) .35f else .12f))
 }
@@ -161,19 +172,46 @@ internal fun liteColors(dark: Boolean, accent: Int): ColorScheme {
 internal fun LiteTheme(
     dark: Boolean, accent: Int = 0, components: ComponentStyle? = null, content: @Composable () -> Unit
 ) {
-    val colors = remember(dark,accent) { liteColors(dark, accent) }
+    val glass = components === GlassComponentStyle
+    val glassColors = if (glass) remember(dark, accent) { glassColors(dark, accent) }
+        else LocalGlassColors.current
+    val colors = remember(dark, accent, glass, glassColors) {
+        if (glass) glassColors.materialColors() else liteColors(dark, accent)
+    }
+    val reduce = glass && (android.os.Build.VERSION.SDK_INT < 31 ||
+        !androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated)
     MaterialTheme(colorScheme = colors,
         shapes = Shapes(small = controlShape, medium = RoundedCornerShape(16.dp), large = panelShape,
             extraLarge = RoundedCornerShape(26.dp))) {
         CompositionLocalProvider(
             LocalContentColor provides palette.onSurface,
             LocalComponentStyle provides components,
+            LocalGlassColors provides glassColors,
+            LocalReducedGlass provides (reduce || LocalReducedGlass.current),
+            LocalRegionImages provides remember { RegionImages() },
             content = content
         )
     }
 }
 
 internal val CardContentGap = 6.dp
+
+// 背景和阴影一起交给材质。透明卡片下保留实色卡片的投影会露出方形阴影。
+@Composable
+internal fun Modifier.panelMaterial(
+    highlighted: Boolean, shape: Shape = panelShape, fill: Color = palette.surface,
+    clipContent: Boolean = false
+): Modifier {
+    val skin = Modifier.componentSurface(ComponentPart.Card, shape, fill, active = highlighted) { this }
+    val panel = fillMaxWidth()
+    if (skin !== Modifier) return (if (clipContent) panel.clip(shape) else panel).then(skin)
+    // 节点行自行裁剪，普通卡片由 Surface 裁剪。默认投影与节点圆角共用图层。
+    return when {
+        !clipContent -> panel.panelShadow(shape).background(fill, shape)
+        highlighted -> panel.clip(shape).background(fill)
+        else -> panel.panelShadow(shape, clipContent = true).background(fill)
+    }
+}
 
 @Composable
 fun Panel(
@@ -183,6 +221,10 @@ fun Panel(
     contentSpacing: Dp = 0.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (glassComponents) {
+        GlassPanel(modifier, highlighted, contentPadding, contentSpacing, content = content)
+        return
+    }
     val c = palette
     val dark = c.isDark
     val wash = if (highlighted) {
@@ -200,9 +242,10 @@ fun Panel(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth().panelShadow(),
+        modifier = modifier.panelMaterial(highlighted),
         shape = panelShape,
-        color = c.surface,
+        color = Color.Transparent,
+        contentColor = c.onSurface,
         border = c.panelBorder(highlighted),
         tonalElevation = 0.dp
     ) {
@@ -218,17 +261,40 @@ fun ClickablePanel(
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (glassComponents) {
+        GlassPanel(modifier, highlighted, contentPadding, onClick = onClick, content = content)
+        return
+    }
     val c = palette
     Surface(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth().panelShadow(),
+        modifier = modifier.panelMaterial(highlighted),
         shape = panelShape,
-        color = c.surface,
+        color = Color.Transparent,
+        contentColor = c.onSurface,
         border = c.panelBorder(highlighted),
         tonalElevation = 0.dp
     ) {
         Column(Modifier.padding(contentPadding), content = content)
     }
+}
+
+@Composable
+internal fun LiteInsetPanel(content: @Composable () -> Unit) {
+    val shape = MaterialTheme.shapes.medium
+    if (glassComponents) GlassPanel(Modifier, false, PaddingValues(0.dp), shape = shape) { content() }
+    else Surface(shape = shape, color = palette.surfaceContainerLow, content = content)
+}
+
+@Composable
+internal fun NodePanel(
+    highlighted: Boolean, shape: Shape, fill: Color, modifier: Modifier, padding: PaddingValues,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (glassComponents) {
+        GlassPanel(Modifier.clip(shape).then(modifier), highlighted, padding, shape = shape, content = content)
+    } else Column(Modifier.panelMaterial(highlighted, shape, fill, clipContent = true)
+        .then(modifier).padding(padding), content = content)
 }
 
 @Composable
@@ -249,7 +315,17 @@ fun Caption(value: String, color: Color = palette.onSurfaceVariant, maxLines: In
 }
 
 @Composable
-fun Glyph(id: Int, label: String? = null, size: Dp = 22.dp, enabled: Boolean = true, onFill: Color? = null) {
+fun Glyph(id: Int, label: String? = null, size: Dp = 22.dp, enabled: Boolean = true, onFill: Color? = null,
+          animationKey: Int? = null) {
+    if (glassComponents && onFill == null) {
+        val vector = glassGlyph(id)
+        if (vector != null) {
+            val bounds = Modifier.size(size)
+            GlassIcon(vector, label, if (enabled) bounds else bounds.graphicsLayer { alpha = .46f },
+                animationKey = animationKey)
+            return
+        }
+    }
     val colors = palette
     val ink = if (onFill == null) colors.iconInk else colors.iconOn(onFill)
     DrawGlyph(id, label, size, if (enabled) ink else ink.copy(alpha = .46f))
@@ -257,12 +333,19 @@ fun Glyph(id: Int, label: String? = null, size: Dp = 22.dp, enabled: Boolean = t
 
 @Composable
 internal fun NavigationGlyph(page: Page, selected: Boolean) {
-    DrawGlyph(page.icon, null, 19.dp, palette.navigationIcon(selected))
+    if (glassComponents) Glyph(page.icon, size = 19.dp)
+    else DrawGlyph(page.icon, null, 19.dp, palette.navigationIcon(selected))
 }
 
 @Composable
-internal fun DrawGlyph(id: Int, label: String?, size: Dp, ink: Color) {
-    val painter = componentIcon(id) { painterResource(id) }
+internal fun glyphPainter(id: Int): Painter = componentIcon(id) { painterResource(id) }
+
+@Composable
+internal fun DrawGlyph(id: Int, label: String?, size: Dp, ink: Color) =
+    DrawGlyph(glyphPainter(id), label, size, ink)
+
+@Composable
+internal fun DrawGlyph(painter: Painter, label: String?, size: Dp, ink: Color = palette.iconInk) {
     Icon(painter, label, Modifier.size(size), ink)
 }
 
@@ -284,22 +367,35 @@ private fun ModalHeader(title: String, close: () -> Unit, dismiss: String,
     }
 }
 
+internal fun modalProperties(secure: Boolean) = DialogProperties(usePlatformDefaultWidth = false,
+    securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+        else androidx.compose.ui.window.SecureFlagPolicy.Inherit)
+
 @Composable
-fun LiteDialog(title: String, close: () -> Unit, dismiss: String = stringResource(R.string.close_panel), secure: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
-    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false,
-        securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-            else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
+fun LiteDialog(
+    title: String, close: () -> Unit, dismiss: String = stringResource(R.string.close_panel),
+    secure: Boolean = false, actions: (@Composable RowScope.() -> Unit)? = null,
+    body: @Composable ColumnScope.() -> Unit
+) {
+    val properties = modalProperties(secure)
+    if (glassComponents) {
+        GlassModal(title, dismiss, close, properties, actions = actions, body = body)
+        return
+    }
+    Dialog(close, properties = properties) {
         NoticeOverlay()
-        Surface(Modifier.padding(horizontal = 20.dp, vertical = 16.dp).widthIn(max = 440.dp)
+        LiteOverlay(Modifier.padding(horizontal = 20.dp, vertical = 16.dp).widthIn(max = 440.dp)
             .fillMaxWidth().semantics { paneTitle = title }, shape = MaterialTheme.shapes.extraLarge,
-            color = palette.surface, border = null,
-            shadowElevation = if (palette.isDark) 0.dp else 12.dp, tonalElevation = 0.dp) {
+            elevation = if (palette.isDark) 0.dp else 12.dp) {
             Column(Modifier.padding(bottom = 18.dp)) {
                 ModalHeader(title, close, dismiss)
                 val scroll = rememberScrollState()
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = 20.dp)
                     .scrollBar(scroll).verticalScroll(scroll).padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp), content = body)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    body()
+                    if (actions != null) DialogFooter(actions = actions)
+                }
             }
         }
     }
@@ -324,15 +420,16 @@ fun LiteSheet(
     val maxHeight = sheetHeightLimit(with(density) { size.height.toDp() }, scrollBody)
     val width = if (with(density) { size.width.toDp() } < 600.dp) Dp.Unspecified else 520.dp
     // 让抽屉本身绘制安全区背景。Material 协调拖动、列表滚动、键盘和系统导航栏。
+    val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     ModalBottomSheet(onDismissRequest = close, containerColor = palette.surface, tonalElevation = 0.dp,
         contentColor = palette.onSurface, dragHandle = null, sheetMaxWidth = width,
         scrimColor = palette.scrim.copy(if (palette.isDark) .56f else .30f),
         properties = ModalBottomSheetProperties(securePolicy = if (secure)
             androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)) {
+        shape = sheetShape) {
         NoticeOverlay()
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).padding(bottom = 8.dp)) {
+        SheetBody(Modifier.fillMaxWidth().heightIn(max = maxHeight).padding(bottom = 8.dp), sheetShape) {
             ModalHeader(title, close, stringResource(R.string.close_panel), sheet = true, leading = leading)
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = 18.dp)) {
                 SettingDivider()
@@ -369,19 +466,28 @@ fun LitePopupMenu(
     close: () -> Unit,
     modifier: Modifier = Modifier,
     actions: Boolean = false,
+    compact: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     // 短操作按最长一项展开，选择器仍为当前值和勾选图标留出位置。
-    val minimum = if (actions) 112.dp else 176.dp
+    if (glassComponents) {
+        GlassOptionPopup(expanded, close, modifier, content)
+        return
+    }
+    val minimum = if (actions || compact) 112.dp else 176.dp
+    val shape = RoundedCornerShape(16.dp)
+    val fill = palette.surfaceContainerHigh
+    val menu = if (actions || !expanded) modifier else
+        modifier.componentSurface(ComponentPart.SelectMenu, shape, fill) { this }
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = close,
-        modifier = modifier.widthIn(min = minimum, max = 300.dp).heightIn(max = 380.dp),
+        modifier = menu.widthIn(min = minimum, max = 300.dp).heightIn(max = 380.dp),
         offset = if (actions) DpOffset(0.dp, 4.dp) else DpOffset.Zero,
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
         shadowElevation = 8.dp,
         tonalElevation = 0.dp,
-        containerColor = palette.surfaceContainerHigh,
+        containerColor = fill,
         content = content
     )
 }
@@ -393,6 +499,7 @@ fun LiteMenuOption(
     mark: ChoiceMark? = null,
     editSelected: String? = null,
     maxLines: Int = Int.MAX_VALUE,
+    compact: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -402,10 +509,13 @@ fun LiteMenuOption(
     }
     // Android omits ACTION_CLICK on a checked radio button. Some menus also
     // let the user open the editor for the currently selected item.
+    val source = remember { MutableInteractionSource() }
+    val ripple = if (glassComponents) null else LocalIndication.current
     val action = if (selected && editSelected != null)
-        Modifier.clickable(role = Role.Button, onClickLabel = editSelected, onClick = onClick)
-    else Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick)
-    MenuRow(label, mark, ink, fill, selected, action, maxLines, trailing)
+        Modifier.clickable(source, ripple, role = Role.Button, onClickLabel = editSelected, onClick = onClick)
+    else Modifier.selectable(selected, source, ripple, role = Role.RadioButton, onClick = onClick)
+    MenuRow(label, mark, ink, if (glassComponents) Color.Transparent else fill, selected,
+        Modifier.menuFeedback(source, selected = selected).then(action), maxLines, trailing, compact)
 }
 
 internal fun ColorScheme.menuActionInk(danger: Boolean): Color =
@@ -415,7 +525,10 @@ internal fun ColorScheme.menuActionInk(danger: Boolean): Color =
 internal fun LiteMenuAction(
     icon: Int, label: String, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit
 ) {
-    val action = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    val source = remember { MutableInteractionSource() }
+    val action = Modifier.menuFeedback(source, enabled, danger = danger)
+        .clickable(source, if (glassComponents) null else LocalIndication.current,
+            enabled = enabled, role = Role.Button, onClick = onClick)
         .then(if (enabled) Modifier else Modifier.graphicsLayer { alpha = .46f })
     MenuRow(label, ChoiceMark.Icon(icon, monochrome = true), palette.menuActionInk(danger),
         Color.Transparent, false, action)
@@ -428,17 +541,17 @@ internal fun LiteMenuDivider() {
 
 @Composable
 private fun MenuRow(
-    label: String, mark: ChoiceMark?, ink: Color, fill: Color, selected: Boolean, action: Modifier,
-    maxLines: Int = Int.MAX_VALUE, trailing: (@Composable () -> Unit)? = null
+    label: String, mark: ChoiceMark?, ink: Color, fill: Color, selected: Boolean, modifier: Modifier,
+    maxLines: Int = Int.MAX_VALUE, trailing: (@Composable () -> Unit)? = null, compact: Boolean = false
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 6.dp).clip(RoundedCornerShape(12.dp))
             .background(fill)
-            .optionHover()
-            .then(action)
-            .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            .then(modifier)
+            .heightIn(min = if (compact) 40.dp else if (glassComponents) 48.dp else 44.dp)
+            .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 5.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)
     ) {
         if (mark != null) SelectMark(mark)
         Text(
@@ -456,6 +569,11 @@ private fun MenuRow(
 @Composable
 fun ChoiceMenu(title: String, options: List<String>, selected: Int, searchable: Boolean = false,
                onCanvas: Boolean = false, choose: (Int) -> Unit) {
+    if (glassComponents && !searchable && options.size <= 32) {
+        if (title.isBlank()) GlassChoice(options, selected, fill = true, choose = choose)
+        else SettingRow(title) { GlassChoice(options, selected, choose = choose) }
+        return
+    }
     var open by remember { mutableStateOf(false) }
     var width by remember { mutableIntStateOf(0) }
     val trigger = if (title.isBlank()) Modifier.onSizeChanged { width = it.width } else Modifier
@@ -526,7 +644,7 @@ internal fun DialogFooter(
 ) {
     if (divided) HorizontalDivider(color = palette.outlineVariant)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        DialogButtons(if (fullWidth) Modifier.fillMaxWidth() else Modifier, actions)
+        DialogButtons(if (fullWidth || glassComponents) Modifier.fillMaxWidth() else Modifier, actions)
     }
 }
 
@@ -546,6 +664,10 @@ internal fun RowScope.DialogAction(
     tone: Tone = Tone.Primary,
     content: @Composable RowScope.() -> Unit
 ) {
+    if (glassComponents) {
+        GlassModalAction(onClick, tone, enabled, content)
+        return
+    }
     ProvideTextStyle(LocalTextStyle.current.copy(textAlign = TextAlign.Center)) {
         LiteAction(onClick, Modifier.weight(1f).widthIn(min = 80.dp).fillMaxHeight(),
             enabled = enabled, tone = tone, content = content)
@@ -595,14 +717,15 @@ internal fun Capsule(notice: Notice, modifier: Modifier, actions: (@Composable R
 // 诊断列表提供独立的滚动空间，标题和关闭入口始终可见。
 @Composable
 internal fun ToolDialog(title: String,close: () -> Unit, secure: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    Dialog(close,properties = DialogProperties(usePlatformDefaultWidth = false,
-        securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-            else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
+    val properties = modalProperties(secure)
+    if (glassComponents) {
+        GlassModal(title, stringResource(R.string.close_panel), close, properties, wide = true, body = content)
+        return
+    }
+    Dialog(close, properties = properties) {
         NoticeOverlay()
-        Surface(Modifier.padding(12.dp).widthIn(max = 800.dp).fillMaxWidth().fillMaxHeight(.94f)
-            .semantics { paneTitle = title },shape = panelShape,
-            color = palette.surface, border = null,
-            shadowElevation = 0.dp, tonalElevation = 0.dp) {
+        LiteOverlay(Modifier.padding(12.dp).widthIn(max = 800.dp).fillMaxWidth().fillMaxHeight(.94f)
+            .semantics { paneTitle = title }, shape = panelShape) {
             Column(Modifier.padding(bottom = 10.dp)) {
                 ModalHeader(title, close, stringResource(R.string.close_panel))
                 val scroll = rememberScrollState()
@@ -618,6 +741,17 @@ internal fun SettingDivider() {
     HorizontalDivider(thickness = 1.dp, color = palette.outlineVariant)
 }
 
+internal fun brandSize(rail: Boolean, about: Boolean) = when {
+    about -> if (rail) 56.dp else 48.dp
+    rail -> 30.dp
+    else -> 25.dp
+}
+
+@Composable
+internal fun BrandMark(about: Boolean = false) {
+    Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.requiredSize(brandSize(LocalPageFrame.current.rail, about)))
+}
+
 @Composable
 internal fun PageHeader(page: Page, actions: @Composable RowScope.() -> Unit = {}) {
     PageHeader(page.title, actions)
@@ -627,14 +761,15 @@ internal fun PageHeader(page: Page, actions: @Composable RowScope.() -> Unit = {
 internal fun PageHeader(title: Int, actions: @Composable RowScope.() -> Unit = {}) {
     val label = stringResource(title)
     val task = headerTaskVisible()
+    val windowWidth = if (task) LocalWindowInfo.current.containerSize.width else 0
     val style = LocalTextStyle.current.copy(color = LocalContentColor.current, fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp, lineHeight = 27.sp, letterSpacing = (-.4).sp)
     val minimum = if (task) with(LocalDensity.current) { 172.dp.roundToPx() }
         else rememberTextMeasurer().measure(label, style, maxLines = 1, softWrap = false).size.width
     // Preserve full touch targets. Only move tools below the heading when the
     // translated title cannot fit at the minimum font size, including font scale.
-    Layout(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), content = {
-        Image(painterResource(R.drawable.ic_clash_lite), null, Modifier.size(25.dp))
+    Layout(modifier = Modifier.pageHeaderInsets().fillMaxWidth().heightIn(min = 52.dp), content = {
+        BrandMark()
         if (task) HeaderTask()
         else BasicText(label, Modifier.semantics { heading() }, style = style,
             autoSize = TextAutoSize.StepBased(18.sp, 21.sp, .5.sp),
@@ -656,10 +791,13 @@ internal fun PageHeader(title: Int, actions: @Composable RowScope.() -> Unit = {
         layout(width, height) {
             val center = (if (stacked) height - tools.height else height) / 2
             logo.placeRelative(0, center - logo.height / 2)
-            // A long-running update occupies the title slot. Keep the logo and
-            // action targets clear even on pages with multiple tools.
-            val start = if (task) ((width - heading.width) / 2)
-                .coerceIn(leading, leading + textWidth - heading.width) else leading
+            // 按实际窗口定位。侧栏、分屏和单侧开孔都可能让页头中心偏离窗口中心。
+            val start = if (task) {
+                val left = coordinates?.positionInWindow()?.x?.roundToInt()
+                val origin = if (left != null && layoutDirection == LayoutDirection.Rtl) windowWidth - left - width else left
+                val middle = if (origin != null && windowWidth > 0) windowWidth / 2 - origin else width / 2
+                centeredStart(middle, heading.width, leading, leading + textWidth)
+            } else leading
             heading.placeRelative(start, center - heading.height / 2)
             tools.placeRelative(width - tools.width, if (stacked) height - tools.height else (height - tools.height) / 2)
         }
