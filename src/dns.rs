@@ -8,7 +8,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub const MAX_SERVERS: usize = 8;
 pub const MAX_POLICIES: usize = 64;
 pub const SECURE_UPSTREAMS: [&str; 2] = ["https://1.1.1.1/dns-query", "tls://1.0.0.1:853"];
-pub const FAKE_IP_FILTER: [&str; 19] = [
+pub const FAKE_IP_FILTER: [&str; 22] = [
     "*.lan",
     "*.local",
     "+.local",
@@ -28,7 +28,11 @@ pub const FAKE_IP_FILTER: [&str; 19] = [
     "+.weixin.qq.com",
     "stun.*.*",
     "stun.*.*.*",
+    "+.tailscale.com",
+    "+.tailscale.io",
+    "+.ts.net",
 ];
+pub const TAILSCALE_ROUTE_EXCLUDES: [&str; 2] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
