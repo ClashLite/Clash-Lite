@@ -497,6 +497,20 @@ fn platform_sections_support_brackets_inline_lists_and_case() {
 }
 
 #[test]
+fn number_across_visible_sections_only() {
+    let body = "[macos]:1.支持 13.2 2.菜单\n[Android]:1.手机\n[桌面端]:1. 窗口\n[全平台]:1. 通用\n2.0.1 说明";
+    assert_eq!(
+        platform_changelog(body, "macos"),
+        "1.支持 13.2\n2.菜单\n3. 窗口\n4. 通用\n2.0.1 说明"
+    );
+    assert_eq!(
+        platform_changelog(body, "android"),
+        "1.手机\n2. 通用\n2.0.1 说明"
+    );
+    assert_eq!(platform_changelog("5. 旧说明", "linux"), "5. 旧说明");
+}
+
+#[test]
 fn release_notes_select_platform_in_both_channels() {
     let input = "## 本版更新\n### 桌面端\n1. **窗口**：桌面\n### Android\n1. **手机**：测速\n### Linux、macOS\n2. 托盘\n### 全平台\n- 通用\n## 安装\n其它";
     assert_eq!(

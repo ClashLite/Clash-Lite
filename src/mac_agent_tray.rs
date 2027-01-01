@@ -552,12 +552,11 @@ define_class!(
         }
 
         #[unsafe(method(menuDidClose:))]
-        fn menu_did_close(&self, menu: &NSMenu) {
-            menu.removeAllItems();
-            ACTIONS.with_borrow_mut(|slot| {
-                slot.clear();
-                slot.shrink_to_fit();
-            });
+        fn menu_did_close(&self, _menu: &NSMenu) {
+            // Do not drop the items or the action table here: recent macOS
+            // dispatches the chosen item's action after the menu closes, so
+            // clearing either makes every tray item a no-op. fill_menu
+            // rebuilds both on the next open.
             crate::platform::trim_memory();
         }
     }

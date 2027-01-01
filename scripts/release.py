@@ -75,8 +75,9 @@ def plan(ref, platform, mode, bump, channel, resume="", suffix=""):
         items = sections[resume]
     else:
         # Allow main to keep cutting 0.5.x stable patches while a newer 0.6.0-alpha.x
-        # preview line already exists on another branch.
-        if channel == "stable" and bump != "continue":
+        # preview line already exists on another branch. A -fix release likewise
+        # continues the latest stable line instead of promoting a newer preview.
+        if channel == "stable" and (bump != "continue" or suffix == "fix"):
             stable_tags = [t for t in tags if not is_preview(t)]
             base = max([local, *stable_tags], key=version_key)
         version = next_version(base, bump, channel, suffix)

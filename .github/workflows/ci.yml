@@ -11,9 +11,9 @@ on:
         options: [check, build, full]
         default: check
       scope:
-        description: auto 对比上一次提交，custom 按下面的勾选运行
+        description: auto 对比上一次提交，custom 自选平台，website 只检查官网同步
         type: choice
-        options: [auto, all, desktop, windows, macos, linux, android, custom]
+        options: [auto, all, desktop, windows, macos, linux, android, custom, website]
         default: auto
       coverage:
         description: 每端默认目标或所有架构和格式
@@ -85,6 +85,15 @@ jobs:
           python3 -m unittest scripts.test_check.WorkflowGuardTests scripts.test_check.CiTargetsTests scripts.test_changelog
           if [[ -n "$BASE" ]] && ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=""; fi
           python3 scripts/changelog.py check --base "$BASE"
+      - name: Review website impact (offline)
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 -m unittest scripts.test_website_sync
+          if [[ -z "$BEFORE" ]]; then
+            BEFORE=$(git rev-parse --verify HEAD^ 2>/dev/null || printf '%040d' 0)
+          fi
+          python3 scripts/check_website_sync.py --before "$BEFORE" --after "$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows:
     needs: plan

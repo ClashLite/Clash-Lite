@@ -151,14 +151,23 @@ def render_release(items):
 
 def platform_notes(notes, platform):
     """Select the same sections as the client's GitHub fallback. Preserve legacy notes."""
-    visible = True
+    visible, grouped = True, False
     lines = []
+    number = 0
     for line in notes.splitlines():
         scope, text = heading_and_text(line)
         if scope is not None:
             visible = platform in scope_targets(scope)
-        if visible and text:
-            lines.extend(numbered_lines(text))
+            grouped = True
+        if not visible or not text:
+            continue
+        for item in numbered_lines(text):
+            # Each section starts at 1. Keep one sequence after stripping the headings.
+            if NUMBERED.match(item):
+                number += 1
+                if grouped:
+                    item = str(number) + item[item.index("."):]
+            lines.append(item)
     return "\n".join(lines).strip()
 
 
@@ -178,7 +187,8 @@ def version_key(version):
     return (int(major), int(minor), int(patch), rank, int(number or 0))
 
 
-def read_log(path=LOG):
+def read_sections(path=LOG):
+    """Keep source text for the website alongside the validated entries."""
     sections = {}
     for section in re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.M)[1:]:
         heading, _, body = section.partition("\n")
@@ -212,10 +222,14 @@ def read_log(path=LOG):
             items[title] = (removed, description)
         if not items and key != "Unreleased":
             raise ValueError(f"Empty release: {key}")
-        sections[key] = items
+        sections[key] = (body, items)
     if "Unreleased" not in sections:
         raise ValueError("Missing ## Unreleased")
     return sections
+
+
+def read_log(path=LOG):
+    return {key: items for key, (_, items) in read_sections(path).items()}
 
 
 def changes(sections, stable):

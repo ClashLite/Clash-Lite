@@ -99,6 +99,13 @@ class PlatformNoteTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     changelog.read_log()
 
+    def test_number_across_visible_sections_only(self):
+        notes = ("[macos]:1.支持 13.2 2.菜单\n[Android]:1.手机\n"
+                 "[桌面端]:1. 窗口\n[全平台]:1. 通用\n2.0.1 说明")
+        self.assertEqual(changelog.platform_notes(notes, "macos"), "1.支持 13.2\n2.菜单\n3. 窗口\n4. 通用\n2.0.1 说明")
+        self.assertEqual(changelog.platform_notes(notes, "android"), "1.手机\n2. 通用\n2.0.1 说明")
+        self.assertEqual(changelog.platform_notes("5. 旧说明", "linux"), "5. 旧说明")
+
     def test_platform_filter_compact_input_and_version_numbers(self):
         notes = "[macos]:1.修复 13.2 2.新增菜单\n[Windows]：1.文件\n[桌面端]:共用\n[android]:手机"
         self.assertEqual(changelog.platform_notes(notes, "macos"), "1.修复 13.2\n2.新增菜单\n共用")
@@ -472,6 +479,16 @@ class ReleaseTests(unittest.TestCase):
             publish.publish(MAIN, released, "v1.0.1", "publish", "v1.0.1")
             self.assertIn("--latest=true", gh.call_args.args)
             self.assertIn("--prerelease=false", gh.call_args.args)
+
+    def test_stable_fix_continues_stable_line_beside_newer_preview(self):
+        with repository():
+            git("switch", "-qc", "feature")
+            git("commit", "-q", "--allow-empty", "-m", "Preview work")
+            git("tag", "v1.1.0-alpha.2")
+            git("switch", "-q", "main")
+            data, _ = plan(MAIN, "all", "preview", "continue", "stable", "", "fix")
+            self.assertEqual(data["tag"], "v1.0.0-fix")
+            self.assertEqual(data["previous"], "1.0.0")
 
     @patch("publish.verify_draft", new=lambda tag, expected: None)
     @patch("publish.verified_assets", new=lambda tag, directory: {})

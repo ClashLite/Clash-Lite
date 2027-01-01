@@ -140,6 +140,7 @@ OFFLINE_SCRIPT_TESTS = (
     "test_packaging.py",
     "test_screenshot_compare.py",
     "test_site_notes.py",
+    "test_website_sync.py",
     "test_task_tree.py",
     "test_tooling.py",
     "test_update_manifest.py",
@@ -470,6 +471,7 @@ def build_steps(
     steps.extend(
         [
             ("changelog-check", [py, str(ROOT / "scripts" / "changelog.py"), "check"]),
+            ("website-sync", [py, str(ROOT / "scripts" / "check_website_sync.py")]),
             ("changelog-audit", [py, str(ROOT / "scripts" / "changelog.py"), "audit"]),
             ("changelog-preview", [py, str(ROOT / "scripts" / "changelog.py"), "preview"]),
             (
@@ -694,6 +696,14 @@ def main(argv=None):
         if not args.json:
             print(f"BLOCKED: cannot list script tests ({exc})", file=sys.stderr)
         return finish("BLOCKED", _EXIT_BLOCKED)
+
+    if args.changed:
+        if mode == "targeted":
+            steps.append(("website-sync", [sys.executable or "python3", str(ROOT / "scripts" / "check_website_sync.py")]))
+        if args.base:
+            for name, command in steps:
+                if name == "website-sync":
+                    command.extend(["--base", args.base])
 
     has_cargo_test = any(name.startswith("cargo-test") for name, _cmd in steps)
     if (

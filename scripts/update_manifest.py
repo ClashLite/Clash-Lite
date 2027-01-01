@@ -48,8 +48,12 @@ def read_sums(path):
 def read_notes(path):
     if path is None:
         return ""
+    return extract_notes(Path(path).read_text(encoding="utf-8"))
+
+
+def extract_notes(body):
     lines = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in body.splitlines():
         line = line.strip()
         if heading_and_text(line)[0]:
             lines.append(line)

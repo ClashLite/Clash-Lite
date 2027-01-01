@@ -22,6 +22,7 @@ SCRIPT_TEST_MAP = {
     "task_report": "test_task_report.py",
     "verify_integration": "test_verify_integration.py",
     "check": "test_check.py",
+    "check_website_sync": "test_website_sync.py",
     "check_changes": "test_check.py",
     "ci_targets": "test_check.py",
     "desktop_ci": "test_packaging.py",

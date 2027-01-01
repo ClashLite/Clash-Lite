@@ -45,6 +45,21 @@ class SiteNotesTests(unittest.TestCase):
         self.assertEqual(merged["v1.3.0"], "1. **新版**：说明")
         self.assertNotIn("v1.1.0-beta.1", merged)
 
+    def test_grouped_fallback_matches_release_file_without_regrouping_legacy_notes(self):
+        groups = "### [Android]:\n\n1. 手机\n\n### [桌面端]:\n1. 窗口"
+        self.log.write_text("# 更新日志\n\n## Unreleased\n\n## v1.3.0 - 2026-02-20\n" + groups +
+                            "\n\n## v1.2.0 - 2026-02-01\n1. **macOS·菜单**：保留原格式\n",
+                            encoding="utf-8")
+        current = self.dir / "changes.md"
+        current.write_text("## 本版更新\n" + groups, encoding="utf-8")
+        saved = site_notes.update_notes({}, "v1.4.0", current, self.log)
+        self.assertEqual(saved["v1.4.0"], groups.replace("\n\n", "\n"))
+        self.assertEqual(saved["v1.3.0"], saved["v1.4.0"])
+        self.assertEqual(saved["v1.2.0"], "1. **macOS·菜单**：保留原格式")
+        self.assertEqual(site_notes.update_notes({}, "v1.4.0", groups, self.log), saved)
+        self.assertEqual(site_notes.update_notes({"v1.3.0": "手动校正"}, "v1.4.0", current,
+                                                 self.log)["v1.3.0"], "手动校正")
+
     def test_preview_release_leaves_notes_unchanged(self):
         existing = {"v1.0.0": "old"}
         merged = site_notes.update_notes(existing, "v1.3.0-alpha.1", "1. **预览**：说明\n", self.log)

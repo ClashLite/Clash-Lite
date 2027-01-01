@@ -299,6 +299,8 @@ fn platform_changelog(body: &str, platform: &str) -> String {
     let start = body.lines().position(|l| heading(l.trim()));
     let mut notes = String::new();
     let mut visible = true;
+    let mut grouped = false;
+    let mut number = 0usize;
     'lines: for line in body.lines().skip(start.map_or(0, |i| i + 1)) {
         let line = line.trim();
         if start.is_some() && (line.starts_with("## ") || line.starts_with("# ")) {
@@ -306,6 +308,7 @@ fn platform_changelog(body: &str, platform: &str) -> String {
         }
         let line = if let Some((show, tail)) = note_section(line, platform) {
             visible = show;
+            grouped = true;
             tail
         } else {
             line
@@ -315,7 +318,14 @@ fn platform_changelog(body: &str, platform: &str) -> String {
         }
         let line = line.trim_start_matches('#').trim();
         for item in compact_notes(line) {
-            let text = note_text(item);
+            let mut text = note_text(item);
+            // Mirror platform_notes in scripts/changelog.py after hiding section headings.
+            if starts_note_number(item) {
+                number += 1;
+                if grouped && let Some(dot) = text.find('.') {
+                    text.replace_range(..dot, &number.to_string());
+                }
+            }
             if !notes.is_empty() {
                 notes.push('\n');
             }

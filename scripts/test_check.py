@@ -64,6 +64,7 @@ class CheckScriptTests(unittest.TestCase):
         self.assertIn("clippy", steps)
         self.assertIn("cargo-test", steps)
         self.assertIn("changelog-check", steps)
+        self.assertIn("website-sync", steps)
         self.assertIn("changelog-audit", steps)
         self.assertIn("changelog-preview", steps)
         self.assertIn("changelog-stable", steps)
@@ -106,6 +107,7 @@ class CheckScriptTests(unittest.TestCase):
                 "test_packaging.py",
                 "test_screenshot_compare.py",
                 "test_site_notes.py",
+                "test_website_sync.py",
                 "test_task_tree.py",
                 "test_tooling.py",
                 "test_update_manifest.py",
@@ -591,6 +593,7 @@ class CheckChangesTests(unittest.TestCase):
             ("android_ci", "test_android.py"),
             ("android_release", "test_android_release.py"),
             ("ci_targets", "test_check.py"),
+            ("check_website_sync", "test_website_sync.py"),
         ):
             with self.subTest(script=script):
                 changes = [check_changes.Change("M", f"scripts/{script}.py")]
@@ -736,9 +739,10 @@ class ChangedMainTests(unittest.TestCase):
         changes = [check_changes.Change("M", "scripts/check.py")]
         code, out, run = self._run_changed(["--changed"], changes, _ok_runner())
         self.assertEqual(code, 0)
-        self.assertEqual(run.call_count, 1)
-        self.assertIn("unittest", run.call_args.args[0])
-        self.assertTrue(run.call_args.args[0][-1].endswith("test_check.py"))
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("unittest", run.call_args_list[0].args[0])
+        self.assertTrue(run.call_args_list[0].args[0][-1].endswith("test_check.py"))
+        self.assertTrue(run.call_args.args[0][-1].endswith("check_website_sync.py"))
         self.assertIn("TARGETED-OK", out)
         self.assertNotIn("ALL CHECKS PASSED.", out)
         self.assertNotIn("RESULT: PASS", out)
@@ -786,7 +790,8 @@ class ChangedMainTests(unittest.TestCase):
         self.assertEqual(payload["result"], "TARGETED-OK")
         self.assertFalse(payload["overall_pass"])
         self.assertEqual(payload["mode"], "targeted")
-        self.assertEqual(len(payload["steps"]), 1)
+        self.assertEqual(len(payload["steps"]), 2)
+        self.assertEqual(payload["steps"][1]["name"], "website-sync")
         step = payload["steps"][0]
         self.assertEqual(step["tests"], 2)
         self.assertGreaterEqual(step["duration_s"], 0)
@@ -1277,6 +1282,7 @@ class CiTargetsTests(unittest.TestCase):
             (["src/network.rs", "src/network/windows.rs"], ci.ALL),
             (["scripts/concord-android.lock"], {"android"}),
             (["README.md", "docs/GUIDE.md", "ChangeLog.md"], set()),
+            (["scripts/check_website_sync.py", "scripts/test_website_sync.py"], set()),
             ([], ci.ALL),
         ]
         for name in ["src/service.rs", "src/service/session.rs", "src/rules.rs", "src/subscriptions/a.rs",
@@ -1312,6 +1318,9 @@ class CiTargetsTests(unittest.TestCase):
             selected = {p for i, p in enumerate(sorted(ci.ALL)) if count & (1 << i)}
             result = plan(custom=selected)
             self.assertEqual({p for p in ci.ALL if result[p] == "true"}, selected)
+        self.assertTrue(all(plan("check", "website")[os] == "false" for os in ci.ALL))
+        with self.assertRaises(ValueError):
+            plan("build", "website")
         self.assertEqual(plan(scope="desktop")["android"], "false")
         self.assertEqual(plan(scope="windows")["windows_format"], "exe")
         self.assertEqual(plan(scope="macos")["macos_arch"], "arm64")
