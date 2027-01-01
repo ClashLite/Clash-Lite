@@ -7,8 +7,10 @@ import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import io.github.ershisiqiaomingyue.liquidglass.components.glassMenuFeedback
+import io.github.ershisiqiaomingyue.liquidglass.components.LocalGlassMenuHighlight
 import io.github.ershisiqiaomingyue.liquidglass.components.GlassInput
 import io.github.ershisiqiaomingyue.liquidglass.components.GlassSearch
+import io.github.ershisiqiaomingyue.liquidglass.components.glassFieldStyle
 import io.github.ershisiqiaomingyue.liquidglass.core.GlassSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -68,7 +70,9 @@ internal fun ColorScheme.controlColors(tone: Tone, enabled: Boolean): Pair<Color
 internal fun Modifier.optionHover(clipContent: Boolean = true): Modifier {
     val source = remember { MutableInteractionSource() }
     val hover by source.collectIsHoveredAsState()
-    val tint by animateColorAsState(palette.primary.copy(if (hover) .10f else 0f), tween(110), label = "hover")
+    val shade = LocalGlassMenuHighlight.current
+    val tint by animateColorAsState(shade.feedbackTint(pressed = false, hovered = hover),
+        tween(110), label = "hover")
     return (if (clipContent) clip(controlShape) else this).hoverable(source).background(tint)
 }
 
@@ -78,8 +82,7 @@ internal fun Modifier.menuFeedback(
     source: MutableInteractionSource, enabled: Boolean = true, selected: Boolean = false, danger: Boolean = false
 ): Modifier {
     if (!enabled) return this
-    return if (glassComponents) glassMenuFeedback(source, selected = selected, destructive = danger)
-        else optionHover(clipContent = false)
+    return glassMenuFeedback(source, selected = selected && glassComponents, destructive = danger)
 }
 
 @Composable
@@ -89,12 +92,13 @@ private fun Modifier.feedback(
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val hovered by source.collectIsHoveredAsState()
+    val tint = LocalGlassMenuHighlight.current.feedbackTint(pressed, hovered || (focused && !outlineFocus))
     val scale by animateFloatAsState(if (pressed) .966f else 1f, spring(.78f, 640f), label = "press")
     return graphicsLayer { scaleX = scale; scaleY = scale }.clip(shape)
         .then(if (focused && outlineFocus) Modifier.border(1.5.dp, ink, shape) else Modifier)
-        .then(if (hovered || (focused && !outlineFocus)) Modifier.drawWithContent {
+        .then(if (tint.alpha > 0f) Modifier.drawWithContent {
             drawContent()
-            drawRect(ink.copy(.10f))
+            drawRect(tint)
         } else Modifier)
 }
 
@@ -110,24 +114,25 @@ fun LiteAction(
     }
     val c = palette
     val source = remember { MutableInteractionSource() }
+    val size = if (compact) GlassSize.Sm else GlassSize.Md
     val (colorBg, rawInk) = c.controlColors(tone, enabled)
     val bg by animateColorAsState(colorBg, tween(130), label = "actionBg")
     val ink by animateColorAsState(rawInk, tween(130), label = "actionInk")
     val weight = if (tone == Tone.Primary || tone == Tone.Accent) FontWeight.SemiBold else FontWeight.Medium
     Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
-        .padding(vertical = if (compact) 7.dp else 4.dp)
+        .padding(vertical = (48.dp - size.height) / 2)
         .then(if (tone == Tone.Primary && enabled && !c.isDark) Modifier.shadow(
             6.dp, CircleShape, clip = false, ambientColor = bg.copy(.18f), spotColor = bg.copy(.32f)) else Modifier)
         .feedback(source, CircleShape)
         .componentSurface(ComponentPart.Button, CircleShape, bg, source, enabled) { background(bg) }
-        .heightIn(min = if (compact) 34.dp else 40.dp)
+        .heightIn(min = size.height)
         .padding(horizontal = if (compact) 13.dp else 16.dp, vertical = if (compact) 5.dp else 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(size.contentGap, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         CompositionLocalProvider(LocalContentColor provides ink) {
             ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(color = ink, fontWeight = weight,
-                fontSize = if (compact) 13.sp else 14.sp, lineHeight = 18.sp, letterSpacing = 0.sp)) {
+                fontSize = size.fontSize, lineHeight = 18.sp, letterSpacing = 0.sp)) {
                 if (icon != null) Glyph(icon, size = 16.dp, enabled = enabled,
                     onFill = if (enabled && tone == Tone.Primary) colorBg else null)
                 content()
@@ -149,20 +154,12 @@ internal fun ModalClose(label: String, close: () -> Unit) {
         return
     }
     val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val hovered by source.collectIsHoveredAsState()
-    val active = pressed || hovered
     val c = palette
-    val base = if (c.isDark) c.surfaceContainer else c.surfaceContainerLow
-    val fill by animateColorAsState(when {
-        pressed -> c.strongTint
-        hovered -> c.primaryContainer
-        else -> base
-    }, tween(100), label = "closeBackground")
+    val fill = if (c.isDark) c.surfaceContainer else c.surfaceContainerLow
     Box(Modifier.size(48.dp)
         .clickable(source, null, role = Role.Button, onClick = close)
-        .padding(7.dp).feedback(source, CircleShape, ink = c.iconInk)
-        .componentSurface(ComponentPart.Button, CircleShape, fill, source, active = active) { background(fill) },
+        .padding(8.dp).feedback(source, CircleShape, ink = c.iconInk)
+        .componentSurface(ComponentPart.Button, CircleShape, fill, source) { background(fill) },
         contentAlignment = Alignment.Center) {
         Glyph(R.drawable.ic_cancel_01, label, 18.dp)
     }
@@ -233,9 +230,9 @@ fun LiteFilter(
     val behavior = if (exclusive) Modifier.selectable(active, source, null, role = Role.RadioButton, onClick = click)
         else Modifier.toggleable(active, source, null, role = Role.Checkbox) { click() }
     Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).then(behavior)
-        .padding(vertical = 7.dp).feedback(source, CircleShape, outlineFocus = false)
+        .padding(vertical = (48.dp - GlassSize.Sm.height) / 2).feedback(source, CircleShape, outlineFocus = false)
         .componentSurface(ComponentPart.Filter, CircleShape, color, source, active = active) { background(color) }
-        .heightIn(min = 34.dp).padding(horizontal = 13.dp, vertical = 5.dp),
+        .heightIn(min = GlassSize.Sm.height).padding(horizontal = 13.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Glyph(icon, size = 16.dp)
@@ -332,7 +329,11 @@ private fun FieldBody(
     val focused by source.collectIsFocusedAsState()
     val focus = LocalFocusManager.current
     val c = palette
-    val accent = if (error) c.error else c.primary
+    val accent = when {
+        error -> c.error
+        glassComponents -> glassFieldStyle().cursor
+        else -> c.primary
+    }
     val shape = if (search) CircleShape else fieldShape
     val edge by animateColorAsState(when {
         error -> c.error
@@ -351,7 +352,7 @@ private fun FieldBody(
             lineHeight = if (search) 20.sp else 21.sp,
             fontFamily = if (multi) FontFamily.Monospace else FontFamily.Default)
     val options = KeyboardOptions(
-            keyboardType = if (secret) KeyboardType.Password else keyboard,
+            keyboardType = if (secret && keyboard != KeyboardType.NumberPassword) KeyboardType.Password else keyboard,
             autoCorrectEnabled = false,
             imeAction = when { multi -> ImeAction.Default; search -> ImeAction.Search; else -> ImeAction.Done })
     val actions = KeyboardActions(onDone = { focus.clearFocus() }, onSearch = { focus.clearFocus() })
@@ -432,7 +433,8 @@ private fun FieldBody(
             // Give the leading symbol the same space as the trailing icon action.
             val paired = inlineHint && icon != null && trailing != null
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = if (paired) 4.dp else 14.dp),
+                Modifier.fillMaxWidth().heightIn(min = if (multi) 52.dp else GlassSize.Lg.height)
+                    .padding(horizontal = if (paired) 4.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (icon != null) {
@@ -809,7 +811,7 @@ internal fun SelectMark(mark: ChoiceMark, iconSize: Dp = 16.dp, enabled: Boolean
     }
 }
 
-// 仅用于固定语义色或中性底。用户选择的强调色由 accentText 处理。
+// 仅用于固定语义色或中性底。主题主色由 accentText 处理。
 internal fun readableInk(ink: Color, background: Color, minimum: Float = 4.5f): Color {
     var result = ink
     val target = contrastInk(background)
@@ -828,10 +830,15 @@ internal fun ColorScheme.fieldFill(onCanvas: Boolean, focused: Boolean = false):
 }
 
 internal fun ColorScheme.selectColors(
-    enabled: Boolean, highlighted: Boolean, onCanvas: Boolean = false
+    enabled: Boolean, highlighted: Boolean, onCanvas: Boolean = false, pressed: Boolean = false
 ): Pair<Color, Color> {
     val base = fieldFill(onCanvas)
-    val fill = if (enabled && highlighted) lerp(base, onSurface, if (isDark) .08f else .06f) else base
+    val fill = when {
+        !enabled || !highlighted -> base
+        // 直接放在页面上的选择器没有卡片衬底，向正文色靠近以保留与背景的对比。
+        onCanvas -> lerp(base, onSurface, if (isDark) .08f else .06f)
+        else -> navigationHighlight(isDark).feedbackTint(pressed, hovered = true).compositeOver(base)
+    }
     return readableInk(if (enabled) onSurface else onSurfaceVariant, fill) to fill
 }
 
@@ -852,15 +859,15 @@ internal fun SelectTrigger(
     val pressed by source.collectIsPressedAsState()
     val colors = palette
     val active = expanded || hovered || focused || pressed
-    val (ink, tint) = remember(colors, enabled, active, onCanvas) {
-        colors.selectColors(enabled, active, onCanvas)
+    val (ink, tint) = remember(colors, enabled, active, onCanvas, pressed) {
+        colors.selectColors(enabled, active, onCanvas, pressed)
     }
     val surface by animateColorAsState(tint, tween(130), label = "select-fill")
     val shape = if (fill) controlShape else RoundedCornerShape(18.dp)
     // 保留 48 dp 触控区。包含键盘焦点在内，所有状态均用底色反馈，不画外框。
     Row(modifier.heightIn(min = 48.dp)
         .clickable(source, null, enabled = enabled, role = Role.Button, onClick = onClick)
-        .padding(vertical = 6.dp)
+        .padding(vertical = (48.dp - GlassSize.Md.height) / 2)
         .componentSurface(ComponentPart.Select, shape, surface, source, enabled, active) {
             clip(shape).background(surface)
         }
@@ -868,7 +875,7 @@ internal fun SelectTrigger(
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (mark != null) SelectMark(mark, enabled = enabled)
         Text(label, Modifier.weight(1f, fill = fill), fontSize = 13.sp, lineHeight = 18.sp,
-            color = ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+            color = ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
         Box(Modifier.graphicsLayer { rotationZ = angle }) {
             Glyph(R.drawable.ic_arrow_down_01, size = 14.dp, enabled = enabled)
         }

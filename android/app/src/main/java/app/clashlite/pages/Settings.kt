@@ -1,6 +1,9 @@
 package app.clashlite.pages
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.core.content.edit
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -20,9 +23,10 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 private enum class Section(val tab: Int, vararg val terms: Int) {
-    Appearance(R.string.pref_general, R.string.appearance, R.string.theme, R.string.lang, R.string.pref_accent,
+    Appearance(R.string.pref_general, R.string.appearance, R.string.theme,
         R.string.pref_component_style, R.string.pref_style_default, R.string.pref_style_glass,
-        R.string.pick_color, R.string.mobile_auto_ip),
+        R.string.light, R.string.dark, R.string.system),
+    Preferences(R.string.pref_general, R.string.pref_language_home, R.string.lang, R.string.mobile_auto_ip),
     Startup(R.string.pref_general, R.string.mobile_startup, R.string.mobile_start_page,
         R.string.mobile_boot_reminder, R.string.mobile_battery),
     System(R.string.pref_general, R.string.vpn_settings, R.string.vpn_notifications, R.string.mobile_notify_settings,
@@ -50,13 +54,19 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    // 仅在当前设置页面有效。保留「关于」的滚动位置，但不保存解锁状态。
+    val list = rememberLazyListState()
+    var preview by remember { mutableStateOf(false) }
+    if (preview) {
+        DebugGallery(bottom) { preview = false }
+        return
+    }
     var dns by remember { mutableStateOf(false) }
     var tunnel by remember { mutableStateOf(false) }
     val report = rememberExport(client)
     val archive = rememberArchive(client)
     val migration = rememberMigration(client)
     val state = client.state
-    val list = rememberLazyListState()
     val closeSearch = { searching = false; query = "" }
     BackHandler(searching || tab != 0) {
         if (searching) closeSearch() else tab = 0
@@ -94,6 +104,7 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
             items(matched, key = { it.name }) { section ->
                 when (section) {
                     Section.Appearance -> appearance()
+                    Section.Preferences -> LanguageAndHome(client)
                     Section.Startup -> StartupControls(client, policy)
                     Section.System -> SystemControls(client)
                     Section.Reports -> Reports(client, report, archive, migration)
@@ -127,7 +138,7 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
                         }
                     }
                     Section.Engine -> EngineControls(client)
-                    Section.Software -> SoftwareInfo(client)
+                    Section.Software -> SoftwareInfo(client) { preview = true }
                     Section.Links -> ProjectLinks(client)
                 }
             }
@@ -135,4 +146,22 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
     }
     if (dns) DnsEditor(client) { dns = false }
     if (tunnel) TunnelPreview(client) { tunnel = false }
+}
+
+@Composable
+private fun LanguageAndHome(client: ServiceClient) {
+    val activity = LocalActivity.current ?: return
+    val prefs = remember(activity) { activity.getSharedPreferences("appearance", Context.MODE_PRIVATE) }
+    val language = remember(prefs) { prefs.getInt("language", 0) }
+    SectionPanel(R.drawable.ic_home_01, tr(R.string.pref_language_home)) {
+        SettingSelect(tr(R.string.lang), listOf(tr(R.string.system), "简体中文", "English"), language) {
+            if (language != it) {
+                prefs.edit { putInt("language", it) }
+                activity.recreate()
+            }
+        }
+        SettingDivider()
+        Toggle(tr(R.string.mobile_auto_ip), client.autoIp,
+            tr(R.string.mobile_auto_ip_note), onChange = client::changeAutoIp)
+    }
 }

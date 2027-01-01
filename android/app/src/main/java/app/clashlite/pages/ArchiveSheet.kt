@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -114,7 +113,7 @@ internal fun rememberArchive(client: ServiceClient): () -> Unit {
         }
     }
     if (busy && progress) LiteDialog(tr(R.string.archive_busy), { progress = false }, secure = true) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        BusyIndicator()
     }
     preview?.takeIf { !busy }?.let { info ->
         LiteDialog(tr(R.string.archive_checked), ::cancelPreview, secure = true) {

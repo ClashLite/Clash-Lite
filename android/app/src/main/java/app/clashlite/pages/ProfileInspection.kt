@@ -2,7 +2,6 @@ package app.clashlite.pages
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,7 +52,7 @@ internal fun ProfileInspection(client: ServiceClient, id: String, name: String, 
     if (!client.ready || epoch != client.generation || revision != client.state.results) return
     FormSheet(tr(panel.title), close, secure = true) {
         Caption(name)
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (loading) BusyIndicator()
         else if (qr) {
             if (qrCells(rows)) {
                 val label = tr(R.string.profile_qr)

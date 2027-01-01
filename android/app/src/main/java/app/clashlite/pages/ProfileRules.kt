@@ -3,7 +3,6 @@ package app.clashlite.pages
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -142,7 +141,7 @@ internal fun ProfileRulesSheet(client: ServiceClient, targets: Targets, close: (
         Toggle(tr(R.string.rule_modified_only), changed) { changed = it }
         when {
             failed -> LiteTool({ retry++ }, Modifier.fillMaxWidth()) { Text(tr(R.string.mobile_retry)) }
-            current == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            current == null -> BusyIndicator()
             current.items.isEmpty() -> Box(Modifier.fillMaxWidth().padding(vertical = 16.dp),
                 contentAlignment = Alignment.Center) {
                 Caption(tr(if (current.total == 0) R.string.rule_empty_profile else R.string.no_results))

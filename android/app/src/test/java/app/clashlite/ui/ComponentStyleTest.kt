@@ -15,9 +15,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import app.clashlite.R
+import app.clashlite.android.ClientUpdate
 import app.clashlite.android.NoticeKind
 import app.clashlite.android.TaskProgress
 import app.clashlite.pages.Tool
+import app.clashlite.pages.downloadIndicator
 import io.github.ershisiqiaomingyue.liquidglass.components.GlassTagTone
 import io.github.ershisiqiaomingyue.liquidglass.core.GlassIcons
 import io.github.ershisiqiaomingyue.liquidglass.components.GlassToastKind
@@ -93,9 +95,9 @@ class ComponentStyleTest {
             LiteTheme(dark = false) {
                 assertNull(LocalComponentStyle.current)
                 result += Layout.sample(ComponentPart.Select)
-                LiteTheme(dark = true, accent = 0xffec4899.toInt(), components = example) {
+                LiteTheme(dark = true, components = example) {
                     assertTrue(palette.isDark)
-                    assertEquals(Color(0xffec4899), palette.primary)
+                    assertEquals(liteColors(true).primary, palette.primary)
                     assertSame(icon, componentIcon(R.drawable.ic_search_01) { error("overridden") })
                     assertSame(defaultIcon, componentIcon(R.drawable.ic_eye) { defaultIcon })
                     result += Layout.sample(ComponentPart.Select)
@@ -127,7 +129,17 @@ class ComponentStyleTest {
             }
         }
         assertEquals(ComponentPart.entries + ComponentPart.entries, visited.map { it.part })
-        assertEquals(setOf(liteColors(false, 0).primary, liteColors(true, 0).primary), visited.map { it.fill }.toSet())
+        assertEquals(setOf(liteColors(false).primary, liteColors(true).primary), visited.map { it.fill }.toSet())
+    }
+
+    @Test fun glassCardsUseTheOriginalGradientOnlyForTheSelection() {
+        for (dark in listOf(false, true)) {
+            val glass = glassColors(dark)
+            val regular = liteColors(dark)
+            val active = requireNotNull(glass.panelTint(true))
+            assertEquals(regular.primary.copy(alpha = if (dark) .13f else .10f), active)
+            assertNull(glass.panelTint(false))
+        }
     }
 
     @Test fun glassControlsDoNotRequireOrCaptureAnOverlay() {
@@ -135,6 +147,7 @@ class ComponentStyleTest {
         val controls = setOf(ComponentPart.Input, ComponentPart.Search)
         val parts = mapOf(
             SurfaceArea.Home to emptySet(),
+            SurfaceArea.Cards to emptySet(),
             SurfaceArea.Dock to setOf(ComponentPart.Navigation, ComponentPart.NavigationIndicator),
             SurfaceArea.Tabs to setOf(ComponentPart.SegmentTrack, ComponentPart.SegmentIndicator)
         )
@@ -147,10 +160,10 @@ class ComponentStyleTest {
                         for (area in parts.keys) assertNull(rememberSurfaceLayer(area))
                         for (part in ComponentPart.entries) assertEquals(original, Layout.sample(part))
                     }
-                    LiteTheme(dark, accent = 0xffec4899.toInt(), components = GlassComponentStyle) {
-                        assertEquals(Color(0xffec4899), palette.primary)
+                    LiteTheme(dark, components = GlassComponentStyle) {
+                        assertEquals(glassColors(dark).accentVibrant, palette.primary)
                         assertEquals(dark, GlassTheme.colors.isDark)
-                        assertEquals(palette.primary, GlassTheme.colors.accent)
+                        assertSame(glassColors(dark), GlassTheme.colors)
                         assertEquals(GlassTheme.colors.pageBg, pageCanvasColor())
                         assertEquals(GlassTheme.colors.text, palette.onSurface)
                         assertTrue(palette.onSurface.contrastAgainst(pageCanvasColor()) >= 4.5f)
@@ -163,6 +176,7 @@ class ComponentStyleTest {
                             val layer = requireNotNull(rememberSurfaceLayer(area, sample = false))
                             assertSame(Modifier, layer.source)
                             SurfaceOverlay(layer) {
+                                assertNull(cardBackdrop())
                                 for (part in ComponentPart.entries) {
                                     val rendered = Layout.sample(part)
                                     assertEquals("$area/$part", part in expected || part in controls, rendered != original)
@@ -177,22 +191,38 @@ class ComponentStyleTest {
         }
     }
 
-    @Test fun stockColorsAndCustomAccentsAreScopedToTheCurrentStyle() {
+    @Test fun eachComponentStyleUsesItsOwnFixedPalette() {
         for (dark in listOf(false, true)) {
             val stock = if (dark) GlassColors.Dark else GlassColors.Light
-            assertSame(stock, glassColors(dark, 0))
-            val regular = liteColors(dark, 0)
-            for (accent in listOf(0, 0xffec4899.toInt(), 0xffffffff.toInt(), 0xff000000.toInt())) {
-                val tokens = glassColors(dark, accent)
-                val glass = tokens.materialColors()
-                assertEquals(stock.pageBg, glass.background)
-                assertEquals(stock.panelBg, glass.surface)
-                assertEquals(stock.text, glass.onSurface)
-                assertEquals(if (accent == 0) stock.accentVibrant else Color(accent), glass.primary)
-                assertTrue(glass.onSurfaceVariant.contrastAgainst(glass.surface) >= 4.5f)
-                assertTrue(glass.onPrimaryContainer.contrastAgainst(glass.primaryContainer) >= 4.5f)
-                for (ms in listOf(30, 140, 365, 700)) assertEquals(regular.latencyColor(ms), glass.latencyColor(ms))
-                assertNotEquals(regular.background, glass.background)
+            assertSame(stock, glassColors(dark))
+            val regular = liteColors(dark)
+            val glass = glassColors(dark).materialColors()
+            assertEquals(stock.pageBg, glass.background)
+            assertEquals(stock.panelBg, glass.surface)
+            assertEquals(stock.text, glass.onSurface)
+            assertEquals(stock.accentVibrant, glass.primary)
+            assertTrue(glass.onSurfaceVariant.contrastAgainst(glass.surface) >= 4.5f)
+            assertTrue(glass.onPrimaryContainer.contrastAgainst(glass.primaryContainer) >= 4.5f)
+            for (ms in listOf(30, 140, 365, 700)) assertEquals(regular.latencyColor(ms), glass.latencyColor(ms))
+            assertNotEquals(regular.background, glass.background)
+        }
+    }
+
+    @Test fun hoverAndPressAreSofterThanTheLensAndIndependentOfTheAccent() {
+        for (dark in listOf(false, true)) {
+            val lens = navigationHighlight(dark)
+            val hover = lens.feedbackTint(pressed = false, hovered = true)
+            val press = lens.feedbackTint(pressed = true, hovered = false)
+            assertTrue(hover.alpha > 0f && hover.alpha < press.alpha && press.alpha < lens.alpha)
+            assertEquals(0f, lens.feedbackTint(false, false).alpha, 0f)
+            assertEquals(press, lens.feedbackTint(true, true))
+            val base = liteColors(dark)
+            for (accent in listOf(0xffff5599.toInt(), 0xffffffff.toInt(), 0xff00ff00.toInt())) {
+                val scheme = base.copy(primary = Color(accent))
+                assertEquals(base.selectColors(true, true), scheme.selectColors(true, true))
+                assertEquals(base.selectColors(true, true, pressed = true),
+                    scheme.selectColors(true, true, pressed = true))
+                assertEquals(base.selectColors(false, false), scheme.selectColors(false, true, pressed = true))
             }
         }
     }
@@ -233,7 +263,7 @@ class ComponentStyleTest {
         assertEquals(GlassIcons.Code, glassGlyph(R.drawable.ic_code))
     }
 
-    @Test fun labelsUseSemanticTonesIndependentlyOfThePickedAccent() {
+    @Test fun labelsUseSemanticTones() {
         assertEquals(GlassTagTone.Neutral, TagTone.Muted.glassTone())
         assertEquals(GlassTagTone.Success, TagTone.Positive.glassTone())
         assertEquals(GlassTagTone.Accent, TagTone.Accent.glassTone())
@@ -249,19 +279,37 @@ class ComponentStyleTest {
         assertFalse(useGlassTabs(0, true, false, false, 1.5f))
     }
 
+    @Test fun apkProgressSharesTheInlineTaskFormatAndWaitsForVerification() {
+        val transfer = ClientUpdate(status = "downloading", size = 100, received = 17)
+        assertEquals("17%", transfer.downloadIndicator().valueLabel())
+        assertEquals("0%", transfer.copy(received = 0).downloadIndicator().valueLabel())
+        assertEquals("99%", transfer.copy(received = 100).downloadIndicator().valueLabel())
+        assertEquals("99%", transfer.copy(size = Long.MAX_VALUE, received = Long.MAX_VALUE).downloadIndicator().valueLabel())
+        assertNull(transfer.copy(size = 0).downloadIndicator().valueLabel())
+        assertNull(transfer.copy(size = -1).downloadIndicator().valueLabel())
+        assertNull(transfer.copy(status = "verifying").downloadIndicator().valueLabel())
+    }
+
     @Test fun glassProgressRespectsIndeterminateAndVerifiedStates() {
         val download = TaskProgress(R.string.task_subscription, done = 512L, total = 1024L, download = true)
+        assertEquals("50%", download.glassProgress().valueLabel())
+        assertNull(download.copy(completed = true).glassProgress().valueLabel())
         assertEquals(50, download.glassProgress().percent)
         assertEquals(99, download.copy(done = 1024L).glassProgress().percent)
         assertEquals(100, download.copy(completed = true).glassProgress().percent)
+        assertFalse(download.copy(completed = true).glassProgress().showCompletedPercent)
         for (total in listOf(0L, -1L, 511L)) {
             val unknown = download.copy(total = total).glassProgress()
             assertNull(unknown.percent)
             assertFalse(unknown.detail.isNullOrBlank())
+            assertEquals(unknown.detail, unknown.valueLabel())
         }
         assertNull(download.copy(download = false, total = 0).glassProgress().detail)
         assertEquals(GlassToastKind.Info, NoticeKind.Normal.glassKind())
         assertEquals(GlassToastKind.Success, NoticeKind.Success.glassKind())
         assertEquals(GlassToastKind.Error, NoticeKind.Failure.glassKind())
+        assertEquals(GlassToastKind.Warning, NoticeKind.Warning.glassKind())
+        assertEquals(GlassToastKind.Danger, NoticeKind.Danger.glassKind())
+        assertEquals(GlassToastKind.Confirm, NoticeKind.Confirm.glassKind())
     }
 }

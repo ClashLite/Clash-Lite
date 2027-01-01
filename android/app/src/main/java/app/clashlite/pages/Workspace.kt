@@ -142,8 +142,7 @@ internal fun Workspace(
     }
     val isHome = tab == Page.Home
     PageCanvas(
-        insets = if (isHome) WindowInsets.systemBars.union(WindowInsets.displayCutout)
-            else WindowInsets.safeDrawing,
+        insets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
         isHome = isHome,
         modifier = if (isHome) Modifier.homeGlow(state.connected) else Modifier
     ) {
@@ -153,7 +152,8 @@ internal fun Workspace(
                 tool = it
             }
         }) { bottom ->
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            // 键盘只压缩正文可用区域。悬浮导航留在窗口底部，由输入法自然盖住。
+            BoxWithConstraints(Modifier.fillMaxSize().then(if (isHome) Modifier else Modifier.imePadding())) {
                 val showBrand = tab == Page.Home && (maxHeight >= 460.dp || headerTaskVisible())
                 Column(Modifier.fillMaxSize()) {
                     if (showBrand) HomeHeader()

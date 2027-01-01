@@ -26,6 +26,142 @@ RUNTIME_FILES = frozenset(
 EXEMPT_COMMIT_TYPES = frozenset({"ci", "test", "docs", "style", "chore", "build", "release"})
 
 
+PLATFORMS = {"Android": "android", "macOS": "macos", "Linux": "linux", "Windows": "windows"}
+DESKTOP = frozenset(PLATFORMS.values()) - {"android"}
+
+
+GROUP = re.compile(r"(?:###\s+)?\[([^\]\n]+)\]\s*[:：]\s*(.*)")
+NUMBERED = re.compile(r"^[1-9]\d{0,2}\.(?!\d)\s*(\S.*)")
+LABELS = {name.casefold(): name for name in PLATFORMS}
+
+
+def canonical_scope(value):
+    if value in ("桌面端", "全平台"):
+        return value
+    names = [LABELS.get(s.strip().casefold()) for s in re.split("[、，,+]", value)]
+    if None in names or len(set(names)) != len(names):
+        return ""
+    targets = {PLATFORMS[name] for name in names}
+    if targets == DESKTOP or len(targets) == len(PLATFORMS):
+        return ""
+    return "、".join(name for name in PLATFORMS if name in names)
+
+
+def scope_targets(scope):
+    if scope == "全平台":
+        return frozenset(PLATFORMS.values())
+    if scope == "桌面端":
+        return DESKTOP
+    names = canonical_scope(scope)
+    return frozenset(PLATFORMS[name] for name in names.split("、")) if names else frozenset()
+
+
+def heading_and_text(line):
+    match = GROUP.fullmatch(line.strip())
+    if match:
+        return canonical_scope(match[1]), match[2]
+    if line.startswith("### ") and (scope := canonical_scope(line[4:].strip())):
+        return scope, ""
+    return None, line
+
+
+def numbered_lines(line):
+    # Split compact "1.xxx 2.yyy" lists without splitting version numbers.
+    if NUMBERED.match(line):
+        return re.split(r"[ \t]+(?=[1-9]\d{0,2}\.(?!\d)\s*\S)", line)
+    return [line]
+
+
+def normalize_entries(body):
+    """Turn a scoped block into the existing unique title keys, keeping source line numbers."""
+    scope, pending = "", False
+    for line_number, line in enumerate(body.splitlines(), 1):
+        if not line.strip():
+            continue
+        group, text = heading_and_text(line)
+        if group is not None:
+            if not group or pending:
+                raise ValueError(f"Invalid or empty platform group on line {line_number}")
+            scope, pending = group, True
+            if not text:
+                continue
+        if not scope:
+            yield line_number, line
+            continue
+        for item in numbered_lines(text.strip()):
+            if match := ENTRY.fullmatch(item):
+                removed, label, detail = match.groups()
+            else:
+                content = NUMBERED.match(item)
+                value = content[1] if content else item
+                if (not content and group is None) or "**" in value:
+                    raise ValueError(f"Expected a numbered platform entry on line {line_number}")
+                label, _, detail = value.partition("：")
+                label = label.strip()
+                detail = detail.strip() or label
+                removed = ""
+            # A fragment merged into a grouped log can carry its own explicit platform.
+            if "·" not in label or not canonical_scope(label.partition("·")[0]):
+                label = f"{scope}·{label}"
+            yield line_number, f"- **{removed or ''}{label}**：{detail}"
+            pending = False
+    if pending:
+        raise ValueError(f"Empty platform group: {scope}")
+
+
+def check_scopes(items, previous=None):
+    """Only newly written entries are required to carry a platform prefix."""
+    previous = previous or {}
+    for title, entry in items.items():
+        if previous.get(title) == entry:
+            continue
+        scope, _, label = title.partition("·")
+        if not scope_targets(scope) or not label.strip() or label.strip() != label:
+            raise ValueError(f"Missing or invalid platform in '{title}'. "
+                             "Use Android·标题 / macOS·标题 / Linux·标题 / Windows·标题 / "
+                             "桌面端·标题 / 全平台·标题 or a platform list separated by 、")
+
+
+def previous_unreleased(base):
+    # Check uncommitted edits locally and the complete push range in CI.
+    ref = base if base and base.strip("0") else "HEAD"
+    old = subprocess.run(["git", "show", f"{ref}:ChangeLog.md"], capture_output=True, encoding="utf-8")
+    if old.returncode:
+        return {}
+    block = old.stdout.partition("## Unreleased\n")[2].split("\n## ", 1)[0]
+    return {m[2]: (bool(m[1]), m[3]) for _, line in normalize_entries(block) if (m := ENTRY.fullmatch(line))}
+
+
+def render_release(items):
+    """Keep archive/withdrawal keys intact. Group only rendered release notes."""
+    blocks = {}
+    for title, entry in items.items():
+        scope, _, label = title.partition("·")
+        scope = canonical_scope(scope)
+        if not scope:
+            scope, label = "", title
+        blocks.setdefault(scope, []).append((label, entry))
+    result = []
+    if "" in blocks:
+        result.append(render(dict(blocks.pop(""))))
+    for scope, group in blocks.items():
+        result.append(f"### [{scope}]:\n\n{_render_rows(group, compact=True)}")
+    return "\n\n".join(result)
+
+
+def platform_notes(notes, platform):
+    """Select the same sections as the client's GitHub fallback. Preserve legacy notes."""
+    visible = True
+    lines = []
+    for line in notes.splitlines():
+        scope, text = heading_and_text(line)
+        if scope is not None:
+            visible = platform in scope_targets(scope)
+        if visible and text:
+            lines.extend(numbered_lines(text))
+    return "\n".join(lines).strip()
+
+
 def is_preview(version):
     match = VERSION.fullmatch(version)
     if not match:
@@ -59,7 +195,7 @@ def read_log(path=LOG):
         if key in sections:
             raise ValueError(f"Duplicate heading: {key}")
         items = {}
-        for line in body.splitlines():
+        for _, line in normalize_entries(body):
             if not line.strip():
                 continue
             match = ENTRY.fullmatch(line)
@@ -97,10 +233,17 @@ def changes(sections, stable):
 
 
 def render(items):
-    return "\n".join(
-        f"{i}. **{'撤销·' if removed else ''}{title}**：{description}"
-        for i, (title, (removed, description)) in enumerate(items.items(), 1)
-    )
+    return _render_rows(items.items())
+
+
+def _render_rows(rows, *, compact=False):
+    lines = []
+    for number, (title, (removed, description)) in enumerate(rows, 1):
+        if compact and not removed and title == description:
+            lines.append(f"{number}. {title}")
+        else:
+            lines.append(f"{number}. **{'撤销·' if removed else ''}{title}**：{description}")
+    return "\n".join(lines)
 
 
 def archive(tag, day, path=LOG):
@@ -114,7 +257,7 @@ def archive(tag, day, path=LOG):
     header, _, rest = original.partition("## Unreleased\n")
     history = re.search(r"^## v", rest, re.M)
     tail = "\n" + rest[history.start():] if history else ""
-    path.write_text(f"{header}## Unreleased\n\n## {tag} - {day}\n\n{render(items)}\n{tail}", encoding="utf-8")
+    path.write_text(f"{header}## Unreleased\n\n## {tag} - {day}\n\n{render_release(items)}\n{tail}", encoding="utf-8")
 
 
 def latest_archived_tag(sections):
@@ -228,7 +371,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     log = read_log()
     if args.command == "notes":
-        print(render(log[args.tag]))
+        print(render_release(log[args.tag]))
     elif args.command == "audit":
         base = args.base or latest_archived_tag(log)
         if not base:
@@ -241,9 +384,10 @@ if __name__ == "__main__":
         for warning in unreleased_warnings(log):
             print(f"Warning: {warning}")
     else:
-        print(render(changes(log, args.stable)))
+        print(render_release(changes(log, args.stable)))
     if args.command == "check":
         import change_fragments
+        check_scopes(log["Unreleased"], previous_unreleased(args.base))
         change_fragments.aggregate(dry_run=True)
         for warning in unreleased_warnings(log):
             print(f"::warning::{warning}")

@@ -124,7 +124,7 @@ internal class ServiceClient(private val context: Context, private val scope: Co
         private set
     val notices = mutableStateOf<Notice?>(null)
     // Byte changes only invalidate the top overlay, not the workspace.
-    val progress = mutableStateOf<TaskProgress?>(null)
+    val progress = TaskIndicator()
 
     private var binding: ServiceConnection? = null
     private var port: RuntimePort? = null

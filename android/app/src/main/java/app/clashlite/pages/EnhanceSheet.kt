@@ -1,7 +1,6 @@
 package app.clashlite.pages
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -122,7 +121,7 @@ internal fun EnhanceSheet(client: ServiceClient, profile: String?, title: String
     }
     LiteSheet(title, ::dismiss, secure = true) {
         Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (busy || running) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy || running) BusyIndicator()
             val draft = editor
             val snap = data
             when {

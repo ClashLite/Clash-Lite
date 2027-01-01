@@ -228,8 +228,68 @@ fn note_text(line: &str) -> String {
     line.replace("**", "")
 }
 
+// These tokens identify sections of the release feed independently of the UI locale.
+fn note_scope_matches(scope: &str, platform: &str) -> Option<bool> {
+    match scope {
+        "全平台" => Some(true), // l10n: data
+        "桌面端" => Some(matches!(platform, "windows" | "macos" | "linux")), // l10n: data
+        _ => {
+            let mut visible = false;
+            for name in scope.split(['、', '，', ',', '+']) {
+                let os = name.trim().to_ascii_lowercase();
+                if !matches!(os.as_str(), "android" | "macos" | "linux" | "windows") {
+                    return None;
+                }
+                visible |= os == platform;
+            }
+            Some(visible)
+        }
+    }
+}
+
+fn note_section<'a>(line: &'a str, platform: &str) -> Option<(bool, &'a str)> {
+    let heading = line.strip_prefix("### ");
+    let content = heading.unwrap_or(line).trim_start();
+    if let Some((name, tail)) = content.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let text = tail.trim_start().strip_prefix([':', '：'])?.trim();
+        return Some((
+            note_scope_matches(name.trim(), platform).unwrap_or(false),
+            text,
+        ));
+    }
+    Some((note_scope_matches(heading?.trim(), platform)?, ""))
+}
+
+// A list may share a line. A period followed by another digit belongs to a version number.
+fn starts_note_number(line: &str) -> bool {
+    let digits = line.bytes().take(4).take_while(u8::is_ascii_digit).count();
+    (1..=3).contains(&digits)
+        && !line.starts_with('0')
+        && line[digits..]
+            .strip_prefix('.')
+            .is_some_and(|tail| !tail.is_empty() && !tail.as_bytes()[0].is_ascii_digit())
+}
+
+fn compact_notes(mut line: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if line.is_empty() {
+            return None;
+        }
+        if starts_note_number(line) {
+            for (pos, _) in line.match_indices([' ', '\t']) {
+                if starts_note_number(&line[pos + 1..]) {
+                    let item = line[..pos].trim_end();
+                    line = &line[pos + 1..];
+                    return Some(item);
+                }
+            }
+        }
+        Some(std::mem::take(&mut line))
+    })
+}
+
 // Show just the changelog from our release template, never render remote HTML.
-fn changelog(body: &str) -> String {
+fn platform_changelog(body: &str, platform: &str) -> String {
     let heading = |line: &str| {
         matches!(
             line.trim_matches('#').trim().to_ascii_lowercase().as_str(),
@@ -238,23 +298,32 @@ fn changelog(body: &str) -> String {
     };
     let start = body.lines().position(|l| heading(l.trim()));
     let mut notes = String::new();
-    for line in body.lines().skip(start.map_or(0, |i| i + 1)) {
+    let mut visible = true;
+    'lines: for line in body.lines().skip(start.map_or(0, |i| i + 1)) {
         let line = line.trim();
         if start.is_some() && (line.starts_with("## ") || line.starts_with("# ")) {
             break;
         }
-        if line.is_empty() || line.starts_with('|') || line.starts_with("<!--") {
+        let line = if let Some((show, tail)) = note_section(line, platform) {
+            visible = show;
+            tail
+        } else {
+            line
+        };
+        if !visible || line.is_empty() || line.starts_with('|') || line.starts_with("<!--") {
             continue;
         }
         let line = line.trim_start_matches('#').trim();
-        let text = note_text(line);
-        if !notes.is_empty() {
-            notes.push('\n');
-        }
-        notes.extend(text.chars().filter(|c| !c.is_control()).take(512));
-        if notes.len() >= 16384 {
-            notes.push('…');
-            break;
+        for item in compact_notes(line) {
+            let text = note_text(item);
+            if !notes.is_empty() {
+                notes.push('\n');
+            }
+            notes.extend(text.chars().filter(|c| !c.is_control()).take(512));
+            if notes.len() >= 16384 {
+                notes.push('…');
+                break 'lines;
+            }
         }
     }
     if notes.is_empty() {
@@ -327,7 +396,12 @@ fn package_from(release: Release, version: String, android: Option<&str>) -> Res
         return Ok(State::Missing(version));
     };
     let tag = release.tag_name;
-    let notes = changelog(release.body.as_deref().unwrap_or_default());
+    let platform = if android.is_some() {
+        "android"
+    } else {
+        std::env::consts::OS
+    };
+    let notes = platform_changelog(release.body.as_deref().unwrap_or_default(), platform);
     let format = Format::of(&asset.name);
     let sha256 = asset
         .digest
@@ -441,7 +515,7 @@ fn select_manifest(
     Some(State::Available(Package {
         tag: format!("v{version}"),
         version: version.to_string(),
-        notes: changelog(entry.notes.as_deref().unwrap_or_default()),
+        notes: platform_changelog(entry.notes.as_deref().unwrap_or_default(), platform),
         installer: format.launches(),
         size: entry.size,
         sha256: entry.sha256.to_ascii_lowercase(),

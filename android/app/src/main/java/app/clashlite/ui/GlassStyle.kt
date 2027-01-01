@@ -1,6 +1,7 @@
 package app.clashlite.ui
 
 import android.os.Build
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -8,8 +9,11 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -23,16 +27,11 @@ import io.github.ershisiqiaomingyue.liquidglass.core.*
 
 internal val glassComponents @Composable get() = LocalComponentStyle.current === GlassComponentStyle
 
-internal fun glassColors(dark: Boolean, accent: Int): GlassColors {
-    val colors = if (dark) GlassColors.Dark else GlassColors.Light
-    if (accent == 0) return colors
-    val custom = Color(accent).copy(alpha = 1f)
-    return colors.copy(accent = custom, accentVibrant = custom)
-}
+internal fun glassColors(dark: Boolean): GlassColors = if (dark) GlassColors.Dark else GlassColors.Light
 
-// 同一页里的自绘内容、系统容器和库组件共享一套中性色。测速与状态色不跟随用户强调色。
+// 自绘内容与组件库共享明暗色板，测速与状态保留各自语义色。
 internal fun GlassColors.materialColors(): ColorScheme {
-    val base = liteColors(isDark, 0)
+    val base = liteColors(isDark)
     val panel = panelBg
     val selected = accentVibrant.copy(alpha = if (isDark) .22f else .11f).compositeOver(panel)
     val muted = readableInk(textMuted, panel)
@@ -43,8 +42,7 @@ internal fun GlassColors.materialColors(): ColorScheme {
         surfaceContainer = well.compositeOver(control), surfaceContainerHigh = control,
         outlineVariant = panelBorder, outline = hairline,
         primary = accentVibrant,
-        onPrimary = if (accentVibrant == GlassColors.Light.accentVibrant ||
-            accentVibrant == GlassColors.Dark.accentVibrant) Color.White else contrastInk(accentVibrant),
+        onPrimary = Color.White,
         primaryContainer = selected, onPrimaryContainer = readableInk(accentVibrant, selected),
         error = readableInk(danger, panel), tertiary = readableInk(success, panel)
     )
@@ -98,22 +96,38 @@ internal fun glassGlyph(id: Int): ImageVector? = when (id) {
     else -> null
 }
 
-// 只有这些浮层需要实时取样。普通控件透出底下的颜色，不录入列表或其他窗口。
+// 卡片只看静态光场，浮层才看其下方的列表。三者不共享含有正文的采样源。
 internal enum class SurfaceArea {
-    Home, Dock, Tabs;
+    Home, Cards, Dock, Tabs;
 
     fun accepts(part: ComponentPart) = when (this) {
-        Home -> false // 首页直接使用 GlassButton，避免给同一透镜重复绘制材质。
+        Home, Cards -> false // 直接使用 GlassButton / GlassCard，避免重复绘制材质。
         Dock -> part == ComponentPart.Navigation || part == ComponentPart.NavigationIndicator
         Tabs -> part == ComponentPart.SegmentTrack || part == ComponentPart.SegmentIndicator
     }
 }
 
-internal class SurfaceLayer(val area: SurfaceArea, val backdrop: LayerBackdrop?) {
+internal class SurfaceLayer(val area: SurfaceArea, val backdrop: LayerBackdrop?, val owner: View? = null) {
     val source = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop)
 }
 
 private val LocalSurfaceLayer = compositionLocalOf<SurfaceLayer?> { null }
+
+// 共享背景只画中性光。选中颜色由卡片本身绘制，不能透到普通卡片上。
+private fun DrawScope.cardReflections(dark: Boolean) {
+    if (size.isEmpty()) return
+    drawRect(if (dark) Color(0xff222222) else Color.White)
+    val radius = size.minDimension * .86f
+    val reflection = if (dark) Color.White.copy(alpha = .035f) else Color.Black.copy(alpha = .025f)
+    val stops = listOf(reflection, reflection.copy(alpha = 0f))
+    drawRect(Brush.radialGradient(stops,
+        Offset(size.width * .12f, size.height * .22f), radius))
+    drawRect(Brush.radialGradient(stops,
+        Offset(size.width * .90f, size.height * .81f), radius))
+}
+
+internal fun GlassColors.panelTint(highlighted: Boolean): Color? =
+    if (highlighted) liteColors(isDark).selectionTint else null
 
 @Composable
 internal fun rememberSurfaceLayer(
@@ -121,11 +135,26 @@ internal fun rememberSurfaceLayer(
 ): SurfaceLayer? {
     if (!enabled || !glassComponents) return null
     // 低版本和软件绘制直接使用库的静态材质，不分配离屏图层。
-    val backdrop = if (sample && Build.VERSION.SDK_INT >= 31 && LocalView.current.isHardwareAccelerated &&
-        GlassTheme.rendering != GlassRendering.Basic) {
-        rememberLayerBackdrop { drawContent() }
+    val supported = sample && Build.VERSION.SDK_INT >= 31 && LocalView.current.isHardwareAccelerated &&
+        GlassTheme.rendering != GlassRendering.Basic
+    val cards = area == SurfaceArea.Cards
+    val owner = if (supported && (!cards || GlassTheme.rendering == GlassRendering.Refraction))
+        LocalView.current else null
+    val backdrop = if (owner != null) {
+        if (cards) {
+            val dark = GlassTheme.colors.isDark
+            key(dark) { rememberLayerBackdrop { cardReflections(dark) } }
+        } else rememberLayerBackdrop { drawContent() }
     } else null
-    return remember(area, backdrop) { SurfaceLayer(area, backdrop) }
+    return remember(area, backdrop, owner) { SurfaceLayer(area, backdrop, owner) }
+}
+
+@Composable
+internal fun cardBackdrop(): LayerBackdrop? {
+    val layer = LocalSurfaceLayer.current ?: return null
+    if (layer.area != SurfaceArea.Cards || layer.backdrop == null) return null
+    // Dialog 和 Popup 可以继承组合上下文，但 Android 窗口不同，不能跨窗口采样。
+    return layer.backdrop.takeIf { layer.owner === LocalView.current }
 }
 
 @Composable
@@ -167,7 +196,7 @@ internal fun PageCanvas(
     insets: WindowInsets, isHome: Boolean, modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val home = rememberSurfaceLayer(SurfaceArea.Home, enabled = isHome)
+    val background = rememberSurfaceLayer(if (isHome) SurfaceArea.Home else SurfaceArea.Cards)
     val glass = LocalComponentStyle.current === GlassComponentStyle
     val page = pageCanvasColor()
     if (!glass) {
@@ -177,11 +206,11 @@ internal fun PageCanvas(
         }
         return
     }
-    // 纯色宿主只提供画布颜色。首页光晕单独供电源和节点选择器取样。
+    // 输入框、按钮和开关沿用轻量纯色宿主，只有页面卡片与首页透镜会读这张背景。
     GlassBackdropHost(backgroundColor = page) {
-        if (isHome) Spacer(Modifier.matchParentSize().then(home?.source ?: Modifier)
-            .background(page).then(modifier))
-        SurfaceOverlay(home) { Box(Modifier.fillMaxSize().windowInsetsPadding(insets), content = content) }
+        if (isHome || background?.backdrop != null) Spacer(Modifier.matchParentSize()
+            .then(background?.source ?: Modifier).background(page).then(modifier))
+        SurfaceOverlay(background) { Box(Modifier.fillMaxSize().windowInsetsPadding(insets), content = content) }
     }
 }
 

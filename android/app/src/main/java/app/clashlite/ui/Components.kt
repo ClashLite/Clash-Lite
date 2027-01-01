@@ -25,9 +25,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -43,7 +44,7 @@ import androidx.compose.foundation.selection.selectable
 import app.clashlite.R
 import app.clashlite.android.Notice
 import app.clashlite.android.NoticeKind
-import io.github.ershisiqiaomingyue.liquidglass.core.GlassColors
+import io.github.ershisiqiaomingyue.liquidglass.components.LocalGlassMenuHighlight
 import io.github.ershisiqiaomingyue.liquidglass.core.LocalGlassColors
 import io.github.ershisiqiaomingyue.liquidglass.core.LocalReducedGlass
 import io.github.ershisiqiaomingyue.liquidglass.components.GlassIcon
@@ -72,7 +73,7 @@ internal val ColorScheme.amber: Color
     get() = if (isDark) Color(0xffffc166) else Color(0xffc97a06)
 internal val ColorScheme.idlePower: Color
     get() = if (isDark) surfaceContainer else Color(0xffe7edf5)
-// 普通图标独立于正文、按钮和强调色。实色底上的符号只在黑白之间取色。
+// 普通图标独立于正文、按钮和主题主色。实色底上的符号只在黑白之间取色。
 internal val ColorScheme.iconInk: Color
     get() = if (isDark) Color(0xffc4c4c4) else Color(0xff555555)
 
@@ -94,9 +95,18 @@ private val night = darkColorScheme(
 )
 
 internal val ColorScheme.isDark: Boolean get() = background.luminance() < .4f
+internal fun navigationHighlight(dark: Boolean): Color =
+    glassColors(dark).tabHighlight
+
+// 普通交互沿用玻璃导航选中层的色相。品牌色只参与明确选中的控件。
+internal fun Color.feedbackTint(pressed: Boolean, hovered: Boolean): Color = copy(alpha = alpha * when {
+    pressed -> .80f
+    hovered -> .60f
+    else -> 0f
+})
 internal val ColorScheme.progressInk: Color get() = if (isDark) night.primary else day.primary
 
-// 测速颜色不参与用户取色。延迟沿用桌面分档，带宽按原始字节/秒分档。
+// 测速使用独立语义色。延迟沿用桌面分档，带宽按原始字节/秒分档。
 private enum class Measurement(val light: Color, val dark: Color) {
     Fast(Color(0xff006b4b), Color(0xff77e6b7)),
     Good(Color(0xff155eb4), Color(0xff9acbff)),
@@ -156,27 +166,16 @@ private fun ColorScheme.tintSurface(tint: Color, base: Color, opacity: Float, mi
     return onSurface.copy(alpha = .10f).compositeOver(base)
 }
 
-internal fun liteColors(dark: Boolean, accent: Int): ColorScheme {
-    val base = if (dark) night else day
-    if (accent == 0) return base
-    // 色卡原值用于实色控件，浅底只叠透明度。小字对比不足时换正文色，不压暗色卡。
-    val primary = Color(accent).copy(alpha = 1f)
-    val background = base.tintSurface(primary, base.surface, if (dark) .21f else .10f)
-    val ink = if (primary.contrastAgainst(background) >= 4.5f) primary else base.onSurface
-    return base.copy(primary = primary,
-        onPrimary = contrastInk(primary),
-        primaryContainer = background, onPrimaryContainer = ink)
-}
+internal fun liteColors(dark: Boolean): ColorScheme = if (dark) night else day
 
 @Composable
 internal fun LiteTheme(
-    dark: Boolean, accent: Int = 0, components: ComponentStyle? = null, content: @Composable () -> Unit
+    dark: Boolean, components: ComponentStyle? = null, content: @Composable () -> Unit
 ) {
     val glass = components === GlassComponentStyle
-    val glassColors = if (glass) remember(dark, accent) { glassColors(dark, accent) }
-        else LocalGlassColors.current
-    val colors = remember(dark, accent, glass, glassColors) {
-        if (glass) glassColors.materialColors() else liteColors(dark, accent)
+    val glassColors = if (glass) glassColors(dark) else LocalGlassColors.current
+    val colors = remember(dark, glass, glassColors) {
+        if (glass) glassColors.materialColors() else liteColors(dark)
     }
     val reduce = glass && (android.os.Build.VERSION.SDK_INT < 31 ||
         !androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated)
@@ -187,6 +186,7 @@ internal fun LiteTheme(
             LocalContentColor provides palette.onSurface,
             LocalComponentStyle provides components,
             LocalGlassColors provides glassColors,
+            LocalGlassMenuHighlight provides navigationHighlight(dark),
             LocalReducedGlass provides (reduce || LocalReducedGlass.current),
             LocalRegionImages provides remember { RegionImages() },
             content = content
@@ -213,6 +213,22 @@ internal fun Modifier.panelMaterial(
     }
 }
 
+// 原版订阅卡的渐变从右上角向左下淡出。玻璃保留白底和边缘，只在内容下方叠这一层。
+internal val ColorScheme.selectionTint: Color
+    get() = primary.copy(alpha = if (isDark) .13f else .10f)
+
+internal fun Modifier.panelWash(tint: Color, shape: Shape? = null) = drawWithCache {
+    val outline = shape?.createOutline(size, layoutDirection, this)
+    val brush = Brush.linearGradient(
+        listOf(tint, tint.copy(alpha = 0f)),
+        start = Offset(size.width, 0f),
+        end = Offset(size.width * .25f, size.height)
+    )
+    onDrawBehind {
+        if (outline == null) drawRect(brush) else drawOutline(outline, brush)
+    }
+}
+
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
@@ -226,20 +242,7 @@ fun Panel(
         return
     }
     val c = palette
-    val dark = c.isDark
-    val wash = if (highlighted) {
-        Modifier.drawBehind {
-            drawRect(
-                Brush.linearGradient(
-                    listOf(c.primary.copy(if (dark) .13f else .10f), Color.Transparent),
-                    start = Offset(size.width, 0f),
-                    end = Offset(size.width * .25f, size.height)
-                )
-            )
-        }
-    } else {
-        Modifier
-    }
+    val wash = if (highlighted) Modifier.panelWash(c.selectionTint) else Modifier
 
     Surface(
         modifier = modifier.panelMaterial(highlighted),
@@ -510,10 +513,9 @@ fun LiteMenuOption(
     // Android omits ACTION_CLICK on a checked radio button. Some menus also
     // let the user open the editor for the currently selected item.
     val source = remember { MutableInteractionSource() }
-    val ripple = if (glassComponents) null else LocalIndication.current
     val action = if (selected && editSelected != null)
-        Modifier.clickable(source, ripple, role = Role.Button, onClickLabel = editSelected, onClick = onClick)
-    else Modifier.selectable(selected, source, ripple, role = Role.RadioButton, onClick = onClick)
+        Modifier.clickable(source, null, role = Role.Button, onClickLabel = editSelected, onClick = onClick)
+    else Modifier.selectable(selected, source, null, role = Role.RadioButton, onClick = onClick)
     MenuRow(label, mark, ink, if (glassComponents) Color.Transparent else fill, selected,
         Modifier.menuFeedback(source, selected = selected).then(action), maxLines, trailing, compact)
 }
@@ -527,7 +529,7 @@ internal fun LiteMenuAction(
 ) {
     val source = remember { MutableInteractionSource() }
     val action = Modifier.menuFeedback(source, enabled, danger = danger)
-        .clickable(source, if (glassComponents) null else LocalIndication.current,
+        .clickable(source, null,
             enabled = enabled, role = Role.Button, onClick = onClick)
         .then(if (enabled) Modifier else Modifier.graphicsLayer { alpha = .46f })
     MenuRow(label, ChoiceMark.Icon(icon, monochrome = true), palette.menuActionInk(danger),
@@ -548,7 +550,7 @@ private fun MenuRow(
         Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 6.dp).clip(RoundedCornerShape(12.dp))
             .background(fill)
             .then(modifier)
-            .heightIn(min = if (compact) 40.dp else if (glassComponents) 48.dp else 44.dp)
+            .heightIn(min = if (compact) 40.dp else 48.dp)
             .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 5.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)
@@ -626,7 +628,7 @@ internal fun ConfirmActions(
     onCancel: () -> Unit,
     enabled: Boolean,
     tone: Tone = Tone.Primary,
-    fullWidth: Boolean = false,
+    fullWidth: Boolean = true,
     onConfirm: () -> Unit
 ) {
     DialogFooter(fullWidth = fullWidth) {
@@ -639,12 +641,12 @@ internal fun ConfirmActions(
 @Composable
 internal fun DialogFooter(
     divided: Boolean = false,
-    fullWidth: Boolean = false,
+    fullWidth: Boolean = true,
     actions: @Composable RowScope.() -> Unit
 ) {
     if (divided) HorizontalDivider(color = palette.outlineVariant)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        DialogButtons(if (fullWidth || glassComponents) Modifier.fillMaxWidth() else Modifier, actions)
+        DialogButtons(if (fullWidth) Modifier.fillMaxWidth() else Modifier, actions)
     }
 }
 
@@ -676,15 +678,21 @@ internal fun RowScope.DialogAction(
 
 internal data class NoticeColors(val background: Color, val text: Color, val badge: Color)
 
-// 语义色独立于自定义强调色，底色和文字一起随界面明暗切换。
+// 语义色独立于控件主色，底色和文字一起随界面明暗切换。
 internal fun noticeColors(kind: NoticeKind, dark: Boolean): NoticeColors = if (dark) when (kind) {
     NoticeKind.Normal -> NoticeColors(Color(0xff233147), Color(0xffedf4ff), Color(0xff606060))
     NoticeKind.Success -> NoticeColors(Color(0xff173731), Color(0xffc2f3dc), Color(0xff148466))
     NoticeKind.Failure -> NoticeColors(Color(0xff422632), Color(0xffffdbe1), Color(0xffcc3e58))
+    NoticeKind.Warning -> NoticeColors(Color(0xff3b301d), Color(0xffffe6af), Color(0xff966010))
+    NoticeKind.Danger -> NoticeColors(Color(0xff472520), Color(0xffffe2d9), Color(0xffb74027))
+    NoticeKind.Confirm -> NoticeColors(Color(0xff2d2c49), Color(0xffe5e1ff), Color(0xff6355bd))
 } else when (kind) {
     NoticeKind.Normal -> NoticeColors(Color.White, Color(0xff1e293b), Color(0xff555555))
     NoticeKind.Success -> NoticeColors(Color(0xffe7f8f0), Color(0xff126449), Color(0xff0a8061))
     NoticeKind.Failure -> NoticeColors(Color(0xffffeff1), Color(0xffa72540), Color(0xffc53050))
+    NoticeKind.Warning -> NoticeColors(Color(0xfffff6df), Color(0xff78500d), Color(0xff90610d))
+    NoticeKind.Danger -> NoticeColors(Color(0xfffff1eb), Color(0xff9f321c), Color(0xffbf4123))
+    NoticeKind.Confirm -> NoticeColors(Color(0xfff1efff), Color(0xff4b3da0), Color(0xff6252be))
 }
 
 @Composable
@@ -694,21 +702,25 @@ internal fun Capsule(notice: Notice, modifier: Modifier, actions: (@Composable R
     Surface(modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = shape,
         color = colors.background, contentColor = colors.text,
         border = BorderStroke(1.dp, colors.badge.copy(.14f)), shadowElevation = 5.dp) {
-        val padding = if (actions == null) PaddingValues(start = 9.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
+        val padding = if (actions == null) PaddingValues(start = 10.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
             else PaddingValues(start = 10.dp, end = 4.dp)
-        Row(Modifier.heightIn(min = 42.dp).padding(padding),
+        Row(Modifier.heightIn(min = if (actions == null) 40.dp else 48.dp).padding(padding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (actions == null) 9.dp else 6.dp)) {
             Box(Modifier.size(24.dp).background(colors.badge, CircleShape), contentAlignment = Alignment.Center) {
                 when (notice.kind) {
                     NoticeKind.Success -> Glyph(R.drawable.ic_tick_02, size = 15.dp, onFill = colors.badge)
                     NoticeKind.Failure -> Glyph(R.drawable.ic_cancel_01, size = 15.dp, onFill = colors.badge)
-                    NoticeKind.Normal -> Text("i", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 16.sp)
+                    else -> Text(when (notice.kind) {
+                        NoticeKind.Normal -> "i"
+                        NoticeKind.Confirm -> "?"
+                        else -> "!"
+                    }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 16.sp)
                 }
             }
-            Text(notice.message, Modifier.weight(1f, fill = false), fontSize = 13.5.sp,
+            Text(notice.message, Modifier.weight(1f, fill = false), fontSize = 14.sp,
                 maxLines = if (actions == null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
-                lineHeight = 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Start)
+                lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Start)
             actions?.invoke(this)
         }
     }
@@ -798,7 +810,8 @@ internal fun PageHeader(title: Int, actions: @Composable RowScope.() -> Unit = {
                 val middle = if (origin != null && windowWidth > 0) windowWidth / 2 - origin else width / 2
                 centeredStart(middle, heading.width, leading, leading + textWidth)
             } else leading
-            heading.placeRelative(start, center - heading.height / 2)
+            // 横滑进度提示时需要覆盖两侧的图标，避免关闭按钮压在移动的文字上。
+            heading.placeRelative(start, center - heading.height / 2, zIndex = if (task) 1f else 0f)
             tools.placeRelative(width - tools.width, if (stacked) height - tools.height else (height - tools.height) / 2)
         }
     }

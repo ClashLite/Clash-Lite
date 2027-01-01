@@ -5,6 +5,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TaskProgressTest {
+    @Test fun swipingDoesNotCancelWorkOrReplayLaterBytesAndCompletion() {
+        val indicator = TaskIndicator()
+        val first = TaskProgress(R.string.task_geo_site, 1, 10, download = true)
+        indicator.value = first
+        val previous = indicator.ticket
+        assertEquals(first, indicator.visible)
+        indicator.hide(previous)
+        indicator.value = first.copy(done = 9)
+        assertNull(indicator.visible)
+        assertEquals(9L, indicator.value?.done)
+        indicator.value = first.copy(title = R.string.task_geo_ip)
+        assertNull(indicator.visible)
+        indicator.value = indicator.value?.finish("geo")
+        assertTrue(indicator.value?.completed == true)
+        assertNull(indicator.visible)
+        indicator.value = first
+        indicator.hide(previous)
+        assertEquals(first, indicator.visible)
+        indicator.value = null
+        assertNull(indicator.visible)
+    }
+
+    @Test fun dismissedTaskDoesNotSuppressTheNextTaskOrRetry() {
+        val indicator = TaskIndicator()
+        val next = TaskProgress(R.string.task_subscription)
+        indicator.value = TaskProgress(R.string.mobile_connecting)
+        indicator.hide(indicator.ticket)
+        indicator.value = next
+        assertEquals(next, indicator.visible)
+        indicator.hide(indicator.ticket)
+        indicator.value = null
+        indicator.value = next
+        assertEquals(next, indicator.visible)
+    }
+
     @Test fun onlyTheActiveDownloadConsumesItsOwnSuccessNotice() {
         val profile = TaskProgress(R.string.task_subscription, 43, 91, download = true)
         val done = profile.finish("catalog")!!

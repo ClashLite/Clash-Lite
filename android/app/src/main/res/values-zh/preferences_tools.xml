@@ -7,17 +7,18 @@
     <string name="pref_general">常规</string>
     <string name="pref_network">网络</string>
     <string name="pref_about">关于</string>
-    <string name="pref_accent">强调色</string>
+    <string name="pref_language_home">语言与首页</string>
     <string name="pref_component_style">组件风格</string>
     <string name="pref_style_default">默认</string>
     <string name="pref_style_glass">液态玻璃</string>
+    <string name="pref_glass_prompt">开启液态玻璃？</string>
+    <string name="pref_glass_static">当前设备不支持实时模糊和折射，将使用静态磨砂效果。滑动时可能不够流畅。</string>
+    <string name="pref_glass_blur">当前系统支持实时模糊，但无法显示完整的玻璃折射效果。滑动时可能不够流畅。</string>
+    <string name="pref_glass_low_ram">设备内存较小，开启后滚动列表或切换页面时可能出现卡顿。</string>
+    <string name="pref_glass_pressure">当前可用内存紧张，开启后可能出现卡顿。建议释放内存后再试。</string>
+    <string name="pref_glass_continue">继续开启</string>
     <string name="pref_search">搜索设置</string>
-    <string name="pref_hex">十六进制色值</string>
-    <string name="pref_apply">应用颜色</string>
-    <string name="pref_default">品牌蓝</string>
-    <string name="pref_color">颜色 %1$s</string>
     <string name="pref_port">端口</string>
-    <string name="pick_color">取色卡</string>
     <string name="about_core">内核</string>
     <string name="about_ui">界面框架</string>
     <string name="about_section_info">软件信息</string>
@@ -26,4 +27,8 @@
     <string name="about_source">源代码</string>
     <string name="about_repository">官网仓库</string>
     <string name="about_community">交流群</string>
+    <string name="about_glass">液态玻璃组件库 · 欢迎共创</string>
+    <string name="about_copy_link">复制链接地址</string>
+    <string name="about_link_copied">链接已复制</string>
+    <string name="about_link_copy_failed">复制链接失败</string>
 </resources>

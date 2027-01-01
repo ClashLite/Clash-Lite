@@ -23,6 +23,31 @@ class ManifestTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
+    def test_scope_notes_in_manifest_and_legacy_fallback(self):
+        notes = self.dir / "notes.md"
+        notes.write_text("## 本版更新\n### Android\n1. **手机**：测试\n### 桌面端\n1. **电脑**：测试\n"
+                         "### Linux、macOS\n1. **托盘**：测试\n### 全平台\n1. **通用**：测试\n", encoding="utf-8")
+        scoped = update_manifest.read_notes(notes)
+        mobile = update_manifest.android_entry("v1.2.3", "arm64-v8a", 42, "a" * 64, scoped)
+        self.assertIn("手机", mobile["notes"])
+        self.assertNotIn("电脑", mobile["notes"])
+        self.assertIn("通用", mobile["notes"])
+        self.assertNotIn("###", mobile["notes"])
+        self.release("v1.2.3")
+        sums = update_manifest.read_sums(self.dir / "SHA256SUMS.txt")
+        for entry in update_manifest.entries("v1.2.3", self.dir, sums, scoped):
+            self.assertIn("电脑", entry["notes"])
+            self.assertNotIn("手机", entry["notes"])
+            self.assertEqual("托盘" in entry["notes"], entry["platform"] != "windows")
+        desktop = update_manifest.platform_notes(scoped, "windows")
+        self.assertIn("电脑", desktop)
+        self.assertNotIn("手机", desktop)
+        self.assertNotIn("托盘", desktop)
+        self.assertIn("托盘", update_manifest.platform_notes(scoped, "linux"))
+        self.assertIn("托盘", update_manifest.platform_notes(scoped, "macos"))
+        self.assertEqual(update_manifest.platform_notes("原始说明", "android"), "原始说明")
+        self.assertEqual(update_manifest.platform_notes("### 桌面端\n仅桌面", "android"), "")
+
     def release(self, tag):
         version = tag[1:]
         lines = []

@@ -64,6 +64,62 @@ def repository():
             os.chdir(before)
 
 
+class PlatformNoteTests(unittest.TestCase):
+    def test_scope_required_only_for_new_or_revised_entries(self):
+        old = {"旧条目": (False, "不动历史")}
+        changelog.check_scopes(old, old)
+        for title in ("未标分类", "桌面·旧写法", "Android·", "Android、Android·重复",
+                      "Windows、macOS、Linux·应写桌面端", "macOS、Linux、Windows、Android·应写全平台"):
+            with self.subTest(title=title), self.assertRaisesRegex(ValueError, "platform"):
+                changelog.check_scopes({title: (False, "new")}, old)
+        with self.assertRaisesRegex(ValueError, "platform"):
+            changelog.check_scopes({"旧条目": (False, "新改动")}, old)
+
+    def test_baseline_compares_ci_commit_and_uncommitted_work(self):
+        with repository():
+            current = changelog.read_log()["Unreleased"]
+            self.assertEqual(changelog.previous_unreleased(""), current)
+            LOG.write_text(BASE + "- **A**：one\n- **未分类**：bad\n", encoding="utf-8")
+            git("commit", "-qam", "Unscoped")
+            with self.assertRaisesRegex(ValueError, "platform"):
+                changelog.check_scopes(changelog.read_log()["Unreleased"], changelog.previous_unreleased("HEAD~1"))
+
+    def test_brackets_inline_blocks_and_archive_roundtrip(self):
+        with repository():
+            LOG.write_text(BASE + "[macos]:1.优化托盘 2.兼容 13.2\n[windows]：\n1. **窗口**：记忆位置\n"
+                           "[桌面端]:\n2. 通用操作\n[Android]:修复节点列表\n", encoding="utf-8")
+            entries = changelog.read_log()["Unreleased"]
+            self.assertEqual(list(entries), ["macOS·优化托盘", "macOS·兼容 13.2", "Windows·窗口",
+                                              "桌面端·通用操作", "Android·修复节点列表"])
+            changelog.check_scopes(entries)
+            changelog.archive("v1.0.1", DAY)
+            self.assertEqual(changelog.read_log()["v1.0.1"], entries)
+            for invalid in ("[Windos]:1.拼写", "[macOS]:", "[Android]:\n[Linux]:1.空组"):
+                LOG.write_text(BASE + invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    changelog.read_log()
+
+    def test_platform_filter_compact_input_and_version_numbers(self):
+        notes = "[macos]:1.修复 13.2 2.新增菜单\n[Windows]：1.文件\n[桌面端]:共用\n[android]:手机"
+        self.assertEqual(changelog.platform_notes(notes, "macos"), "1.修复 13.2\n2.新增菜单\n共用")
+        self.assertEqual(changelog.platform_notes(notes, "windows"), "1.文件\n共用")
+        self.assertEqual(changelog.platform_notes(notes, "android"), "手机")
+
+    def test_grouping_keeps_full_archive_keys_and_legacy_text(self):
+        changes = {"桌面端·窗口": (False, "还原"), "Android·测速": (False, "手动"),
+                   "macOS、Linux·托盘": (False, "更新"), "Android·预览": (True, "撤销"),
+                   "全平台·版本": (False, "说明")}
+        changelog.check_scopes(changes)
+        output = changelog.render_release(changes)
+        self.assertEqual(output.count("### [Android]:"), 1)
+        self.assertIn("### [桌面端]:", output)
+        self.assertIn("### [macOS、Linux]:", output)
+        self.assertIn("**撤销·预览**", output)
+        self.assertIn("**Android·测速**", changelog.render(changes))
+        self.assertEqual(changelog.render_release({"旧条目": (False, "原样")}), "1. **旧条目**：原样")
+        self.assertEqual(changelog.render_release({}), "")
+
+
 class ReleaseTests(unittest.TestCase):
     def test_draft_assets_match_exactly_before_publication(self):
         import json

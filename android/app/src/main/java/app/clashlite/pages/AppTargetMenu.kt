@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource as tr
@@ -48,7 +47,7 @@ internal fun BoxScope.AppTargetMenu(
         val status = access
         when {
             failed -> LiteMenuAction(R.drawable.ic_refresh, tr(R.string.mobile_retry)) { retry++ }
-            status == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            status == null -> BusyIndicator()
             !status.editable -> MenuNote(tr(if (supportsAppRoutes) R.string.mobile_owner_required else R.string.mobile_owner_unavailable))
             else -> {
                 var search by remember { mutableStateOf("") }
@@ -102,7 +101,7 @@ private fun ColumnScope.TargetList(
         if (more) item {
             if (failed) LiteMenuAction(R.drawable.ic_refresh, tr(R.string.mobile_retry)) { failed = false }
             else {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                BusyIndicator()
                 LaunchedEffect(rows.size) {
                     val offset = rows.size
                     if (offset == 0) delay(160)
