@@ -15,11 +15,12 @@ Clash Lite 通过 [ClashLite/concord](https://github.com/ClashLite/concord) 维�
 | 组织 fork | [main · 97cb089](https://github.com/ClashLite/concord/commit/97cb089a9871cfc993ff7aa70e43fe43ef8fdae6)，独有 4 个提交，含一次上游合并，共改动 7 个文件 |
 | 上游候选 | [main · c6d556a](https://github.com/concord-net/concord/commit/c6d556a108df6e2127832515b945c9c2cc086fa1)，尚有 7 个提交、35 个改动文件 |
 | 同时改动 | 仅 `bins/desktop/src/main.rs`。fork 改 macOS 内存分配器，上游改权限检查。该文件可三方合并 |
-| 验证结论 | 原版准备成功，合并候选的 Android 准备失败。没有实际合入、打标签或构建完整 APK |
+| 修复前的预演 | 原版准备成功，合并候选的 Android 准备失败。当时仅验证了准备步骤 |
+| 修复后的复核 | 两套完整源码均构建出 ARM64 Dev APK。详见 [R01 构建记录](../ANDROID.md#r01-concord-打包复核) |
 
 须保留并复核 [macOS jemalloc](https://github.com/ClashLite/concord/commit/03e3ba0c9a6e6d5c446ddd1dbdc4c8ff137d316f)、[桌面构建参数](https://github.com/ClashLite/concord/commit/86fa5406ad6072cada206196400c42c3b0b03a40) 和 [fork 发布条件](https://github.com/ClashLite/concord/commit/72da0c678dc0294b7e6897424cb5810dad4efdff)。上游包含 SOCKS5 关闭时序、Windows 路径处理、测试和 Android 构建预算等变更。查看两侧差异时区分 [fork 独有提交](https://github.com/ClashLite/concord/compare/5cd37d9cd8c8e5073773b2dfe5a053f7d433170d...97cb089a9871cfc993ff7aa70e43fe43ef8fdae6) 与 [上游新增提交](https://github.com/concord-net/concord/compare/5cd37d9cd8c8e5073773b2dfe5a053f7d433170d...c6d556a108df6e2127832515b945c9c2cc086fa1)。
 
-### Android 为何会失败
+### Android 旧版适配器为何失败
 
 [旧入口](https://github.com/ClashLite/concord/blob/97cb089a9871cfc993ff7aa70e43fe43ef8fdae6/bins/desktop/src/main.rs#L15-L21) 使用 `#[cfg(unix)]` 和导入别名 `use concord_platform::runs_as_root as is_privileged;`。[上游入口](https://github.com/concord-net/concord/blob/c6d556a108df6e2127832515b945c9c2cc086fa1/bins/desktop/src/main.rs#L15-L21) 改为直接导入 `use concord_platform::is_privileged;`。[客户端打包脚本](https://github.com/ClashLite/Clash-Lite/blob/b2b705add0977832c52c4914bd5184c6c3cae1c3/scripts/android_compact.py#L39-L51) 逐字替换旧写法，要求唯一命中。导入变更导致 `stage()` 在第 48 行抛出 `Concord layout changed; review the shared Android adapter`。
 
@@ -39,7 +40,7 @@ python -B -c "import sys; from pathlib import Path; sys.path.insert(0,'scripts')
 
 运行前将 `./candidate-input` 和 `./candidate-output` 换成各自的临时目录路径。只对照入口时上述三个文件均取自已锁定内核，候选仅替换入口。验证真实构建时使用完整的候选源码和干净输出目录，不能用最小样本代替 APK。
 
-**M0 修复目标**　短期覆盖新旧两种明确支持的导入与意外布局，检查运行入口的权限语义、CLI 和 JNI 导出，未知布局仍须失败。长期将共享构建入口放入 fork，减少对桌面源码做文本替换。在新旧版本都经过 Android 验证前，保留原始锁定组合。
+**修复后复查**　[当前适配器](../../scripts/android_compact.py) 识别旧版 Unix 别名和新版统一导入，拒绝缺失、重复及未知的导入。两者都保留 Android 的应用权限语义。后续同步仍需使用真实候选构建，再按 [M0 验收要求](validation.md) 核对桌面兼容与回退。长期将共享构建入口放入 fork，减少对桌面源码做文本替换。升级验收完成前保留原始锁定组合。
 
 ## 分支建议
 

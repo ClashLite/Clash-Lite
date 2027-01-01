@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 import android
 
@@ -15,6 +16,21 @@ def replace_once(text, needle, replacement):
     if text.count(needle) != 1:
         raise ValueError("Concord layout changed; review the shared Android adapter")
     return text.replace(needle, replacement)
+
+
+def remove_privilege_import(code):
+    # Only remove a whole import between declarations. A leftover cfg could
+    # silently disable the next item in the generated Android entry point.
+    supported = (
+        "#[cfg(unix)]\nuse concord_platform::runs_as_root as is_privileged;\n",
+        "use concord_platform::is_privileged;\n",
+    )
+    if code.count("is_privileged;") == 1:
+        for declaration in supported:
+            before, match, after = code.partition(declaration)
+            if match and (not before or re.search(r"^use .+;\n\Z", before, re.MULTILINE)):
+                return before + after
+    raise ValueError("Concord layout changed; review the desktop privilege import")
 
 
 def stage(source, dest):
@@ -43,9 +59,8 @@ concord-android = { path = "../android" }
     code = (desktop / "src/main.rs").read_text(encoding="utf-8")
     code = replace_once(code, "fn main() -> ExitCode {", "fn cli(mut args: impl Iterator<Item = String>) -> ExitCode {")
     code = replace_once(code, "    let mut args = std::env::args().skip(1);\n", "")
-    # The desktop binary checks Unix root privileges using a macOS/Linux-only
-    # export. Android runs under the app UID and receives TUN via VpnService.
-    code = replace_once(code, "#[cfg(unix)]\nuse concord_platform::runs_as_root as is_privileged;\n", "")
+    # Android runs under the app UID and receives TUN via VpnService.
+    code = remove_privilege_import(code)
     code = replace_once(code, "privileged: is_privileged(),", "privileged: false,")
     bridge = (ROOT / "android/native/cli.rs").read_text(encoding="utf-8")
     (desktop / "src/shared.rs").write_text(code + "\n" + bridge, encoding="utf-8")
@@ -96,6 +111,25 @@ def mobile_build_command(abi):
     return [*command, "--", *linker]
 
 
+def run_windows_cargo(command, work, env):
+    """Retry in the same target directory if sccache expands a rustc response file past Win32's limit."""
+    for attempt in range(2):
+        overflow = False
+        with subprocess.Popen(command, cwd=work, env=env, stderr=subprocess.PIPE,
+                              text=True, encoding="utf-8", errors="replace") as proc:
+            for line in proc.stderr:
+                sys.stderr.write(line)
+                if line.startswith("sccache:") and "os error 206" in line:
+                    overflow = True
+        if proc.returncode == 0:
+            return
+        if attempt or not overflow or env.get("RUSTC_WRAPPER") == "":
+            raise subprocess.CalledProcessError(proc.returncode, command)
+        print("Retrying Concord without sccache after Windows error 206", file=sys.stderr)
+        # An empty override also disables a wrapper inherited from Cargo config.
+        env = {**env, "RUSTC_WRAPPER": ""}
+
+
 def build(source, out, abi):
     """Compile the shared CLI and JNI adapter in a fresh, isolated checkout."""
     sdk, ndk = android.resolve_sdk_and_ndk()
@@ -104,7 +138,11 @@ def build(source, out, abi):
     android.ensure_concord_ca_bundle(work)
     target, env = android.build_concord_env(sdk, ndk, abi, work / "android.cmake")
     env["CARGO_TARGET_DIR"] = str(work / "target")
-    subprocess.check_call(mobile_build_command(abi), cwd=work, env=env)
+    command = mobile_build_command(abi)
+    if os.name == "nt":
+        run_windows_cargo(command, work, env)
+    else:
+        subprocess.check_call(command, cwd=work, env=env)
     link(work / "target" / target / "release/libconcord_mobile.so", out, abi, ndk)
 
 
