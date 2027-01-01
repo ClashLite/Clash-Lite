@@ -122,7 +122,7 @@ class AndroidReleaseTests(unittest.TestCase):
             root = Path(tmp)
             with self.assertRaises(ValueError):
                 release.signing_inputs(root, VERSION, 9, SOURCE)
-            for abi in release.android.ABI_TARGETS:
+            for abi in release.ANDROID_ABIS:
                 d = root / f"unsigned-android-{abi}"
                 d.mkdir()
                 info = release.metadata(VERSION, 9, SOURCE, abi)
@@ -130,7 +130,12 @@ class AndroidReleaseTests(unittest.TestCase):
                 path.write_bytes(b"fixture")
                 info.update(core="core", payload="payload", sha256=release.android.sha256_file(path))
                 (d / "candidate.json").write_text(json.dumps(info), encoding="utf8")
-            self.assertEqual(len(release.signing_inputs(root, VERSION, 9, SOURCE)), 3)
+            self.assertEqual(len(release.signing_inputs(root, VERSION, 9, SOURCE)), 1)
+            extra = root / "unsigned-android-x86_64"
+            extra.mkdir()
+            with self.assertRaisesRegex(ValueError, "unexpected unsigned"):
+                release.signing_inputs(root, VERSION, 9, SOURCE)
+            extra.rmdir()
             for fields in ((VERSION, 10, SOURCE), (VERSION, 9, "a" * 40)):
                 with self.assertRaises(ValueError):
                     release.signing_inputs(root, *fields)
@@ -138,10 +143,20 @@ class AndroidReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.signing_inputs(root, VERSION, 9, SOURCE)
 
+    def test_only_arm64_can_be_published(self):
+        self.assertEqual(release.ANDROID_ABIS, (ABI,))
+        for abi in ("x86_64", "armeabi-v7a", "all"):
+            with self.assertRaises(ValueError):
+                release.metadata(VERSION, 9, SOURCE, abi)
+        with patch.object(os, "environ", {}), patch.object(release, "signing_inputs") as inputs:
+            with self.assertRaisesRegex(ValueError, "secrets are missing"):
+                release.sign(None, None, VERSION, 9, SOURCE)
+            inputs.assert_not_called()
+
     def test_partial_signing_never_exposes_output_or_sidecars(self):
         secrets = dict(zip(release.SECRETS, [base64.b64encode(b"fake").decode(), "example", "alias"]))
         inputs = [("source.apk", dict(release.metadata(VERSION, 9, SOURCE, abi), core="c", payload="p"))
-                  for abi in release.android.ABI_TARGETS]
+                  for abi in release.ANDROID_ABIS]
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, "tool", return_value="apksigner"), \
                 patch.object(release, "signing_inputs", return_value=inputs):
             root = Path(tmp)
@@ -154,7 +169,7 @@ class AndroidReleaseTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0)
 
             with patch.object(os, "environ", secrets.copy()), patch.object(subprocess, "run", side_effect=sign), \
-                    patch.object(release, "verify_file", side_effect=[("c", "p"), ("c", "changed")]):
+                    patch.object(release, "verify_file", return_value=("c", "changed")):
                 with self.assertRaisesRegex(ValueError, "contents changed"):
                     release.sign(root, out, VERSION, 9, SOURCE)
             self.assertEqual(list(root.iterdir()), [])

@@ -1466,10 +1466,20 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertNotIn("secrets: inherit", release)
         android = release.split("\n  android:\n", 1)[1].split("\n  android-plan:", 1)[0]
         self.assertIn("(inputs.mode == 'build' && inputs.include_android)", android)
-        self.assertIn("|| inputs.mode == 'draft' || inputs.mode == 'publish'", android)
+        self.assertIn("needs.signing-ready.result == 'success'", android)
+        self.assertIn("[preview, build, draft, publish, android]", mode)
+        ready = release.split("\n  signing-ready:\n", 1)[1].split("\n  validate:", 1)[0]
+        self.assertIn("environment: android-release", ready)
+        self.assertIn("refs/heads/main", ready)
+        self.assertNotIn("actions/checkout", ready)
+        self.assertIn("inputs.mode == 'draft' || inputs.mode == 'publish' || inputs.mode == 'android'", ready)
         self.assertIn("source: ${{ needs.validate.outputs.source }}", android)
-        self.assertIn("'arm64-v8a' || 'all'", android)
-        self.assertIn("scripts/android_ci.py plan --abi all", release)
+        self.assertIn("abi: arm64-v8a", android)
+        self.assertIn("scripts/android_ci.py plan --abi arm64-v8a", release)
+        self.assertNotIn("--abi all", release)
+        self.assertIn('gh release view "$RESUME"', release)
+        build = release.split("\n  build:\n", 1)[1].split("\n  publish:", 1)[0]
+        self.assertIn("inputs.mode != 'android'", build)
         candidate = release.split("\n  android-candidate:", 1)[1].split("\n  android-sign:", 1)[0]
         self.assertIn("needs: [validate, android, android-plan]", candidate)
         self.assertIn("ref: ${{ needs.validate.outputs.source }}", candidate)
@@ -1478,11 +1488,17 @@ class WorkflowGuardTests(unittest.TestCase):
         sign = release.split("\n  android-sign:", 1)[1].split("\n  build:", 1)[0]
         self.assertIn("needs: [validate, android-plan, android-candidate, build]", sign)
         self.assertIn("environment: android-release", sign)
+        self.assertIn("ref: ${{ github.sha }}", sign)
+        self.assertIn("needs.android-candidate.result == 'success'", sign)
+        self.assertIn("inputs.mode == 'android' && needs.build.result == 'skipped'", sign)
+        self.assertIn("needs.build.result == 'success'", sign)
+        self.assertLess(sign.index("android_release.py verify"), sign.index("actions/upload-artifact"))
         self.assertIn("android_release.py sign", sign)
         for command in ("gradlew", "cargo ", "scripts/release.py prepare", "contents: write"):
             self.assertNotIn(command, sign)
         for key in ("CLASHLITE_KEYSTORE_BASE64", "CLASHLITE_KEYSTORE_PASSWORD", "CLASHLITE_KEY_ALIAS"):
-            self.assertEqual(release.count("secrets." + key), 1)
+            self.assertEqual(release.count("secrets." + key), 2)
+            self.assertEqual(ready.count("secrets." + key + " != ''"), 1)
             self.assertIn("secrets." + key, sign)
             for path in workflows.glob("*.yml"):
                 if path.name != "release.yml":
@@ -1490,6 +1506,8 @@ class WorkflowGuardTests(unittest.TestCase):
         final = release.split("\n  publish:", 1)[1]
         self.assertIn("needs: [validate, build, android-plan, android-sign]", final)
         self.assertIn("environment: desktop-release", final)
+        self.assertIn("if: inputs.mode == 'draft' || inputs.mode == 'publish'\n", final)
+        self.assertNotIn("inputs.mode == 'android'", final)
         self.assertIn("contents: write", final)
         self.assertNotIn("merge-multiple: true", final)
         self.assertEqual(final.count("update_manifest.py --unified"), 3)

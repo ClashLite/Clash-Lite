@@ -60,6 +60,18 @@ class SiteNotesTests(unittest.TestCase):
         self.assertEqual(site_notes.update_notes({"v1.3.0": "手动校正"}, "v1.4.0", current,
                                                  self.log)["v1.3.0"], "手动校正")
 
+    def test_fix_is_a_stable_release_for_archive_merge_and_reread(self):
+        tag = "v1.2.0-fix"
+        changes = "### [Android]:\n1. **连接**：修复说明"
+        self.log.write_text("# 更新日志\n\n## Unreleased\n\n## " + tag + " - 2026-02-20\n" + changes,
+                            encoding="utf-8")
+        self.assertEqual(site_notes.archived_stable(self.log), {tag: changes})
+        merged = site_notes.update_notes({"v1.2.0": "旧版"}, tag, changes)
+        self.assertEqual(list(merged), ["v1.2.0", tag])
+        saved = self.dir / "notes.json"
+        saved.write_text(json.dumps(merged), encoding="utf-8")
+        self.assertEqual(site_notes.load_notes(saved), merged)
+
     def test_preview_release_leaves_notes_unchanged(self):
         existing = {"v1.0.0": "old"}
         merged = site_notes.update_notes(existing, "v1.3.0-alpha.1", "1. **预览**：说明\n", self.log)

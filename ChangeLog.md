@@ -1,7 +1,8 @@
 # 更新日志
 
 ## Unreleased
-- **桌面·默认放行 Tailscale 域名与网段**：内置 Fake-IP 过滤列表新增 `+.tailscale.com`、`+.tailscale.io` 和 `+.ts.net`（含共享层与 Android），桌面端 Windows、macOS、Linux 启用 TUN 时自动合并 `100.64.0.0/10` 及（IPv6 开启时的）`fd7a:115c:a1e0::/48` 至 `tun.route-exclude-address`，保留用户已有排除项。
+- **全平台·Tailscale 域名解析**：内置 Fake-IP 过滤列表新增 `+.tailscale.com`、`+.tailscale.io` 和 `+.ts.net`。
+- **桌面端·Tailscale 网段直连**：启用 TUN 时自动将 `100.64.0.0/10` 加入 `tun.route-exclude-address`，开启 IPv6 后同时加入 `fd7a:115c:a1e0::/48`，保留用户已有排除项。
 - **macOS·修复托盘菜单点击无效**：菜单关闭时不再清空菜单项与动作表，避免新版 macOS 在菜单关闭后分发动作时丢失点击；下次打开菜单时重建。仅 macOS 独立托盘。
 - **全平台·修复版按稳定线递增**：发版计划计算 `-fix` 修复版时以最新稳定版为基线，不再被更高预发布标签带偏到新版本号。仅发布流程。
 - **Android·修复误编桌面GTK提示**：GTK 文本提示仅在桌面 Linux UI 构建中编译，Android 构建不再因缺失 gtk4 依赖失败。适用于 Android 与 Linux。

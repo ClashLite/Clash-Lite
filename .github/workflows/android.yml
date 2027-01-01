@@ -73,7 +73,19 @@ jobs:
       - name: Exercise the Android service and FFI on the host
         run: cargo test --locked --lib --no-default-features --features clashlite/qr -p clashlite -p clashlite-android-ffi
       - name: JVM unit tests and lint
-        run: android/gradlew -p android --no-daemon -x :app:prepareEngine :app:testDebugUnitTest :app:lintDebug
+        shell: bash
+        run: |
+          # Retry transient dependency resolution only. Test, lint and compiler errors must fail immediately.
+          log="$RUNNER_TEMP/gradle-check.log"
+          for attempt in 1 2 3; do
+            if android/gradlew -p android --no-daemon -x :app:prepareEngine :app:testDebugUnitTest :app:lintDebug 2>&1 | tee "$log"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eiq 'could not resolve plugin artifact|received status code (429|50[0234])|read timed out|connection reset' "$log"; then
+              exit 1
+            fi
+            sleep "$((attempt * 10))"
+          done
 
   package-apk:
     name: ${{ inputs.variant }} · ${{ matrix.abi }}

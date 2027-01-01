@@ -107,7 +107,7 @@ class ManifestTests(unittest.TestCase):
             release, rows = self.unified(tag)
             self.assertIn(legacy, rows)
             self.assertNotIn(old, rows)
-            self.assertIn("19 packages", release_status.check(release, rows, tag, unified=True))
+            self.assertIn("17 packages", release_status.check(release, rows, tag, unified=True))
             self.assertEqual(update_manifest.verify_live_manifest(
                 "url", rows, tag=tag, unified=True, fetcher=lambda url: rows, timeout=0), rows)
             keep = {"0.6.2", tag[1:]}
@@ -125,8 +125,8 @@ class ManifestTests(unittest.TestCase):
 
     def test_unified_rejects_missing_abi_tampering_and_duplicate_assets(self):
         tag = "v1.2.3"
-        for kw in ({"omit": "ClashLite-1.2.3-android-armeabi-v7a.apk"},
-                   {"wrong": "ClashLite-1.2.3-android-x86_64.apk"},
+        for kw in ({"omit": "ClashLite-1.2.3-android-arm64-v8a.apk"},
+                   {"wrong": "ClashLite-1.2.3-android-arm64-v8a.apk"},
                    {"wrong": "ClashLite-1.2.3-macos-arm64.dmg"}):
             with self.subTest(kw=kw), self.assertRaises(ValueError):
                 self.unified(tag, **kw)
@@ -137,7 +137,7 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release_status.check(dict(release, assets=items), rows, tag, unified=True)
         apk = next(r for r in rows if r["platform"] == "android")
-        for changed in (rows + [apk], [dict(r, abis=["arm64-v8a"]) if r["platform"] == "android" else r for r in rows]):
+        for changed in (rows + [apk], [dict(r, abis=["x86_64"]) if r["platform"] == "android" else r for r in rows]):
             with self.assertRaises(ValueError):
                 update_manifest.validate_unified(changed, tag)
 
@@ -472,7 +472,7 @@ class ManifestTests(unittest.TestCase):
                 path.write_bytes(data)
                 sums[path.name] = digest
             rows = update_manifest.android_entries(tag, self.dir, sums)
-            self.assertEqual(len(rows), 3)
+            self.assertEqual([r["abis"] for r in rows], [["arm64-v8a"]])
             for row in rows:
                 self.assertEqual(row["version_channel"], ["beta"] if "beta" in tag else ["stable", "beta"])
                 self.assertTrue(row["url"].startswith(update_manifest.REPOSITORY + "/releases/download/"))

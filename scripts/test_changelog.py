@@ -176,7 +176,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertTrue(all(c.args[:2] == ("release", "list") for c in gh.call_args_list))
                 verify.side_effect = None
                 assets = publish.verified_assets("v1.0.1", directory)
-                self.assertEqual(len(assets), 20)
+                self.assertEqual(len(assets), 18)
                 self.assertEqual(assets[sums.name], (sums.stat().st_size, "sha256:" + sha256_file(sums)))
                 path.write_bytes(b"changed after preflight")
                 with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
@@ -398,7 +398,7 @@ class ReleaseTests(unittest.TestCase):
             publish.publish(MAIN, original, "v1.0.1", "publish", "")
             self.assertIn("--latest=true", gh.call_args.args)
             self.assertIn("--prerelease=false", gh.call_args.args)
-            self.assertEqual(len(gh.call_args_list[2].args[3:-1]), 20)
+            self.assertEqual(len(gh.call_args_list[2].args[3:-1]), 18)
             self.assertEqual(git("rev-parse", "v1.0.1"), git("rev-parse", "HEAD"))
             with self.assertRaises(ValueError):
                 plan(MAIN, "all", "publish", "patch", "stable")
@@ -468,6 +468,12 @@ class ReleaseTests(unittest.TestCase):
             # Resume must also succeed on main while v1.1.0-alpha.2 exists.
             git("switch", "-q", "main")
             git("pull", "-q", "--ff-only", "origin", "main")
+            git("commit", "-q", "--allow-empty", "-m", "Repair signing workflow")
+            mobile, _ = plan(MAIN, "all", "android", "continue", "alpha", "v1.0.1")
+            self.assertEqual((mobile["source"], mobile["tag"]), (released, "v1.0.1"))
+            for ref, tag in ((MAIN, ""), (FEATURE, "v1.0.1"), (MAIN, "v1.0.0"), (MAIN, "v1.0.1\n")):
+                with self.assertRaises(ValueError):
+                    plan(ref, "all", "android", "continue", "alpha", tag)
             data, _ = plan(MAIN, "all", "publish", "patch", "stable", "v1.0.1")
             self.assertEqual(data["tag"], "v1.0.1")
             git("checkout", "-q", "--detach", data["source"])
