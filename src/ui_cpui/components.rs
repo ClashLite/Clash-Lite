@@ -16,9 +16,12 @@ fn col(rgb: u32) -> Color {
 }
 
 /// Rgba cache for SVG icons/flags, backed by `ui_shared::raster`'s LRU.
+type IconCacheKey = (String, u32, u32, [u8; 4]);
+type IconCacheEntry = (String, Bitmap);
+
 #[derive(Default)]
 pub struct IconCache {
-    map: HashMap<(String, u32, u32, [u8; 4]), Bitmap>,
+    map: HashMap<IconCacheKey, IconCacheEntry>,
 }
 
 impl IconCache {
@@ -79,7 +82,9 @@ impl IconCache {
             key.to_owned()
         };
         let cache_key = (full_key, w_px, h_px, tint8.unwrap_or([0, 0, 0, 255]));
-        if let Some(bitmap) = self.map.get(&cache_key) {
+        if let Some((cached_svg, bitmap)) = self.map.get(&cache_key)
+            && cached_svg == svg
+        {
             return Some(bitmap.clone());
         }
         let buffer = if cover_right {
@@ -92,7 +97,7 @@ impl IconCache {
             buffer.height,
             std::sync::Arc::clone(&buffer.bytes),
         )?;
-        self.map.insert(cache_key, bitmap.clone());
+        self.map.insert(cache_key, (svg.to_owned(), bitmap.clone()));
         Some(bitmap)
     }
 
@@ -1470,6 +1475,21 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert!(cache.bitmap("k", svg, 20, Some(col(0x0000ff))).is_some());
         assert_eq!(cache.len(), 2);
+        // The same key can describe a theme-dependent drawing. Replacing the
+        // SVG must not silently reuse the previous pixels.
+        let other = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect x="2" y="2" width="6" height="6" fill="#0000ff"/></svg>"##;
+        assert!(cache.bitmap("k", other, 20, None).is_some());
+        assert_eq!(cache.len(), 2);
+        assert_eq!(
+            &cache
+                .map
+                .iter()
+                .find(|(key, _)| key.0 == "k" && key.3 == [0, 0, 0, 255])
+                .unwrap()
+                .1
+                .0,
+            other
+        );
     }
 
     #[test]

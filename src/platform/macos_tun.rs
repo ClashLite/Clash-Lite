@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
     io::{ErrorKind, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
@@ -23,13 +23,11 @@ fn auth() -> &'static str {
     crate::i18n::t().macos_tun.auth
 }
 const WAIT: Duration = Duration::from_millis(50);
-const FAKE_IP_PROBE: &str = "198.18.0.9";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TunRouteCheck {
-    /// Fake-IP traffic is routed into a `utun*` interface.
+    /// Fake-IP traffic is routed into the Concord TUN interface.
     Healthy(String),
-    /// Fake-IP traffic is leaking onto a non-`utun` interface (e.g. `en0`).
+    /// Fake-IP traffic is leaking onto another interface.
     Leaked(String),
     /// Probe unavailable or output unparseable (fail open).
     Unknown,
@@ -44,19 +42,39 @@ fn parse_route_interface(stdout: &str) -> Option<&str> {
     })
 }
 
-fn classify_route_interface(iface: &str) -> TunRouteCheck {
-    if iface.starts_with("utun") {
+/// Concord gives its TUN the first address of the fake-IP range with a `/30`.
+/// The probe stays inside that range and is routed through the same device.
+pub(crate) fn fake_ip_route_target(range: &str) -> Option<(String, String)> {
+    let (addr, prefix) = range.split_once('/')?;
+    let addr: Ipv4Addr = addr.parse().ok()?;
+    let prefix: u8 = prefix.parse().ok()?;
+    if !(8..=30).contains(&prefix) {
+        return None;
+    }
+    let probe = Ipv4Addr::from(u32::from(addr).checked_add(1)?);
+    Some((probe.to_string(), addr.to_string()))
+}
+
+fn ifconfig_has_ipv4(stdout: &str, address: &str) -> bool {
+    stdout.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        matches!((words.next(), words.next()), (Some("inet"), Some(ip)) if ip == address)
+    })
+}
+
+fn classify_route_interface(iface: &str, ifconfig: &str, address: &str) -> TunRouteCheck {
+    if iface.starts_with("utun") && ifconfig_has_ipv4(ifconfig, address) {
         TunRouteCheck::Healthy(iface.to_owned())
     } else {
         TunRouteCheck::Leaked(iface.to_owned())
     }
 }
 
-/// Checks whether the kernel routes Fake-IP (`198.18.0.9`) through a `utun`
-/// interface rather than leaking it onto a physical interface like `en0`.
-pub(crate) fn check_fake_ip_route() -> TunRouteCheck {
+/// Checks whether the kernel routes the Fake-IP probe through our TUN rather
+/// than another VPN's `utun` or onto a physical interface like `en0`.
+pub(crate) fn check_fake_ip_route(probe: &str, address: &str) -> TunRouteCheck {
     let Ok(output) = Command::new("/sbin/route")
-        .args(["-n", "get", FAKE_IP_PROBE])
+        .args(["-n", "get", probe])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -67,7 +85,24 @@ pub(crate) fn check_fake_ip_route() -> TunRouteCheck {
         return TunRouteCheck::Unknown;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    parse_route_interface(&text).map_or(TunRouteCheck::Unknown, classify_route_interface)
+    let Some(iface) = parse_route_interface(&text) else {
+        return TunRouteCheck::Unknown;
+    };
+    if !iface.starts_with("utun") {
+        return TunRouteCheck::Leaked(iface.to_owned());
+    }
+    let Ok(output) = Command::new("/sbin/ifconfig")
+        .arg(iface)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return TunRouteCheck::Unknown;
+    };
+    if !output.status.success() {
+        return TunRouteCheck::Unknown;
+    }
+    classify_route_interface(iface, &String::from_utf8_lossy(&output.stdout), address)
 }
 
 enum RpcError {
@@ -258,12 +293,11 @@ fn open_session(
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| ipc())?;
     listener.set_nonblocking(true).map_err(|_| ipc())?;
     let mut cmd = Command::new(exe);
+    let worker_threads = std::env::var_os("TOKIO_WORKER_THREADS")
+        .unwrap_or_else(|| crate::core::core_worker_threads().to_string().into());
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env(
-            "TOKIO_WORKER_THREADS",
-            crate::core::core_worker_threads().to_string(),
-        )
+        .env("TOKIO_WORKER_THREADS", worker_threads)
         .current_dir(home)
         .arg(listener.local_addr().map_err(|_| ipc())?.port().to_string())
         .stdout(Stdio::null());
@@ -774,7 +808,7 @@ destination: default
 ";
         assert_eq!(parse_route_interface(leaked), Some("en0"));
         assert_eq!(
-            classify_route_interface("en0"),
+            classify_route_interface("en0", "inet 198.18.0.1 --> 198.18.0.0", "198.18.0.1"),
             TunRouteCheck::Leaked("en0".into())
         );
 
@@ -785,14 +819,39 @@ destination: 0.0.0.0
   interface: utun12
 ";
         assert_eq!(parse_route_interface(healthy), Some("utun12"));
+        let own = "\
+utun12: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500
+    inet 198.18.0.1 --> 198.18.0.0 netmask 0xfffffffc
+";
         assert_eq!(
-            classify_route_interface("utun12"),
+            classify_route_interface("utun12", own, "198.18.0.1"),
             TunRouteCheck::Healthy("utun12".into())
+        );
+        let other = "utun11: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500\n\tinet 100.100.100.100 --> 100.100.100.100\n";
+        assert_eq!(
+            classify_route_interface("utun12", other, "198.18.0.1"),
+            TunRouteCheck::Leaked("utun12".into())
         );
 
         assert_eq!(
             parse_route_interface("route: writing to routing socket"),
             None
         );
+    }
+
+    #[test]
+    fn derives_the_concord_route_target_from_the_fake_ip_range() {
+        assert_eq!(
+            fake_ip_route_target("198.18.0.1/16"),
+            Some(("198.18.0.2".into(), "198.18.0.1".into()))
+        );
+        assert_eq!(
+            fake_ip_route_target("198.19.0.1/30"),
+            Some(("198.19.0.2".into(), "198.19.0.1".into()))
+        );
+        assert_eq!(fake_ip_route_target("198.18.0.1"), None);
+        assert_eq!(fake_ip_route_target("not-an-ip/16"), None);
+        assert_eq!(fake_ip_route_target("198.18.0.1/31"), None);
+        assert_eq!(fake_ip_route_target("255.255.255.255/8"), None);
     }
 }

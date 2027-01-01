@@ -253,7 +253,9 @@ fn encode_line<T: serde::Serialize, R>(
             }
             Err(err) => Err(err),
         };
-        if buf.capacity() > 64 * 1024 {
+        // Snapshots routinely cross 64 KiB on a busy profile. Shrinking on
+        // every such write forces the next one to grow the same buffer again.
+        if buf.capacity() > 1024 * 1024 {
             buf.clear();
             buf.shrink_to(16 * 1024);
         }

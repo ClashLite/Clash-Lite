@@ -451,6 +451,7 @@
     "restore_first": "请先完成系统代理恢复。",
     "tun_reauth": "需要重新授权 TUN。",
     "tun_recover_failed": "TUN 启动失败，恢复本地服务失败，请重新启动。",
+    "tun_route_lost": "TUN 路由被其他接口接管，已关闭 TUN。请检查其他 VPN 设置后重试。",
     "tun_auth_interrupted": "TUN 授权中断。",
     "proxy_auth_interrupted": "系统代理授权中断，已保留原设置。",
     "backup_pending": "系统代理备份尚未处理，已暂停网络接管。",

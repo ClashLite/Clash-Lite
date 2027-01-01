@@ -900,10 +900,11 @@ fn serve_with_geo(
                 && tun_route_checked.elapsed() >= Duration::from_secs(10)
                 && let Some(c) = core.as_ref()
                 && c.uses_fake_ip
+                && let Some((probe, address)) = c.tun_route.as_ref()
             {
                 use crate::platform::macos_tun::{TunRouteCheck, check_fake_ip_route};
                 tun_route_checked = std::time::Instant::now();
-                if let TunRouteCheck::Leaked(iface) = check_fake_ip_route() {
+                if let TunRouteCheck::Leaked(iface) = check_fake_ip_route(probe, address) {
                     let can_recover = tun_route_recovered
                         .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
                     if can_recover {
@@ -911,18 +912,28 @@ fn serve_with_geo(
                         let _ = c.set_tun(false);
                         let reenabled = c.set_tun(true);
                         let after = if reenabled.is_ok() {
-                            check_fake_ip_route()
+                            check_fake_ip_route(probe, address)
                         } else {
                             TunRouteCheck::Leaked(iface.clone())
                         };
-                        if matches!(after, TunRouteCheck::Leaked(_)) {
-                            let now = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map_or(0, |d| d.as_secs());
-                            let entry = format!(
-                                "=== {now} reason=tun_route_lost before={iface} after={after:?} ===\n"
-                            );
-                            crate::core::append_crash_log(&dir, &entry);
+                        match after {
+                            TunRouteCheck::Healthy(_) => tun_route_recovered = None,
+                            TunRouteCheck::Leaked(_) => {
+                                let _ = c.set_tun(false);
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |d| d.as_secs());
+                                let entry = format!(
+                                    "=== {now} reason=tun_route_lost before={iface} after={after:?} ===\n"
+                                );
+                                crate::core::append_crash_log(&dir, &entry);
+                                session.mode = session.mode.with_tun(false);
+                                view.network = session.mode;
+                                view.network_error = Some(t().service.tun_route_lost.into());
+                                tun_route_recovered = None;
+                                publish(&view, pending.is_some(), &updater);
+                            }
+                            TunRouteCheck::Unknown => {}
                         }
                     }
                 }
@@ -1236,6 +1247,10 @@ fn serve_with_geo(
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
+            } else if granted {
+                Message::Network(session.mode.with_tun(true))
+            } else if proxy_granted {
+                Message::Network(session.mode.with_system(true))
             } else if revived && files.prefs.auto_restart {
                 Message::Run(Action::Startup)
             } else if geo_restart && core.is_some() && pending.is_none() {
@@ -1250,10 +1265,6 @@ fn serve_with_geo(
             } else if let Some(op) = scheduled {
                 automatic = true;
                 Message::Subscription(op)
-            } else if granted {
-                Message::Network(session.mode.with_tun(true))
-            } else if proxy_granted {
-                Message::Network(session.mode.with_system(true))
             } else if files.prefs.geo_days != 0
                 && (!cfg!(target_os = "android") || session.mode.tun())
                 && geo_task.is_none()

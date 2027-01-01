@@ -451,6 +451,7 @@
     "restore_first": "Finish restoring the system proxy first.",
     "tun_reauth": "TUN needs to be authorized again.",
     "tun_recover_failed": "TUN failed to start and the local service could not be restored. Restart the app.",
+    "tun_route_lost": "Another interface took over TUN routing, so TUN was turned off. Check your other VPN settings and try again.",
     "tun_auth_interrupted": "TUN authorization was interrupted.",
     "proxy_auth_interrupted": "System proxy authorization was interrupted. The original settings were kept.",
     "backup_pending": "The system proxy backup has not been handled yet. Network takeover is paused.",

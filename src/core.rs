@@ -303,6 +303,65 @@ pub(crate) fn profile_geo_needs(v: &Value) -> (bool, bool) {
             break;
         }
     }
+    // DNS matchers can load the same databases without any routing rule
+    // mentioning them. Staging is shared, so missing one here makes a valid
+    // profile fail during the engine's DNS setup.
+    if let Some(dns) = v.get("dns") {
+        let geosite = |text: &str| text.trim().to_ascii_lowercase().starts_with("geosite:");
+        if dns
+            .get("fake-ip-filter")
+            .and_then(Value::as_sequence)
+            .is_some_and(|filters| filters.iter().filter_map(Value::as_str).any(geosite))
+        {
+            need_site = true;
+        }
+        for policy in ["nameserver-policy", "proxy-server-nameserver-policy"] {
+            if dns
+                .get(policy)
+                .and_then(Value::as_mapping)
+                .is_some_and(|entries| entries.keys().filter_map(Value::as_str).any(geosite))
+            {
+                need_site = true;
+            }
+        }
+        if dns
+            .get("fake-ip-filter-mode")
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("rule"))
+            && dns
+                .get("fake-ip-filter")
+                .and_then(Value::as_sequence)
+                .is_some_and(|rules| !rules.is_empty())
+        {
+            return (true, true);
+        }
+        let fallback = dns
+            .get("fallback")
+            .and_then(Value::as_sequence)
+            .is_some_and(|servers| !servers.is_empty());
+        if fallback && let Some(filter) = dns.get("fallback-filter") {
+            if filter.get("geoip").and_then(Value::as_bool) == Some(true)
+                && filter
+                    .get("geoip-code")
+                    .and_then(Value::as_str)
+                    .is_some_and(|code| !code.trim().is_empty())
+            {
+                need_mmdb = true;
+            }
+            if filter
+                .get("geosite")
+                .and_then(Value::as_sequence)
+                .is_some_and(|sites| {
+                    sites
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|site| !site.trim().is_empty())
+                })
+            {
+                need_site = true;
+            }
+        }
+    }
     (need_site, need_mmdb)
 }
 
@@ -1189,6 +1248,8 @@ pub struct Core {
     pub http_port: Option<u16>,
     /// Actual mapping after subscription, user and platform preparation.
     pub(crate) uses_fake_ip: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) tun_route: Option<(String, String)>,
     #[cfg(target_os = "android")]
     pub(crate) tun_ipv6: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1880,6 +1941,10 @@ impl Core {
                     })
                     .collect::<Vec<_>>()
                     .join(" · ");
+                #[cfg(target_os = "macos")]
+                let tun_route = v["dns"]["fake-ip-range"]
+                    .as_str()
+                    .and_then(crate::platform::macos_tun::fake_ip_route_target);
                 return Ok(Self {
                     controller: crate::proxy::Controller {
                         address: addr,
@@ -1906,6 +1971,8 @@ impl Core {
                         .map(|p| p as u16),
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
                     tun_dns_snapshot,
+                    #[cfg(target_os = "macos")]
+                    tun_route,
                     #[cfg(target_os = "linux")]
                     privileged,
                 });
@@ -4119,6 +4186,57 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
         assert_eq!(
             profile_geo_needs(&parse(
                 "rules:\n  - AND,((DOMAIN,a.com),(GEOIP,CN)),DIRECT\n"
+            )),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn profile_geo_needs_includes_dns_matchers_and_fallback_filters() {
+        let parse = |s: &str| serde_yaml::from_str::<Value>(s).unwrap();
+        assert_eq!(
+            profile_geo_needs(&parse("dns:\n  fake-ip-filter:\n    - geosite:cn\n")),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  nameserver-policy:\n    'geosite:cn': 223.5.5.5\n"
+            )),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  proxy-server-nameserver-policy:\n    'GeoSite:ads,cn': 223.5.5.5\n"
+            )),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback: [1.1.1.1]\n  fallback-filter:\n    geoip: true\n    geoip-code: CN\n"
+            )),
+            (false, true)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback: [1.1.1.1]\n  fallback-filter:\n    geoip: true\n"
+            )),
+            (false, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback-filter:\n    geosite: [cn]\n    geoip: true\n    geoip-code: CN\n"
+            )),
+            (false, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback: [1.1.1.1]\n  fallback-filter:\n    geosite: [cn]\n"
+            )),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fake-ip-filter-mode: rule\n  fake-ip-filter:\n    - 'GEOSITE,cn,real-ip'\n"
             )),
             (true, true)
         );

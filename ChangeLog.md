@@ -2,7 +2,13 @@
 
 ## Unreleased
 - **macOS·修复 TUN 误重启**：启用 TUN 且系统同时运行 Tailscale 时，DNS 巡检把被 TUN 接管的 `/etc/resolv.conf` 主解析器和 Tailscale MagicDNS 当成物理网卡 DNS 变化，循环重启内核。改为只比较 `scutil` 中非 `utun` 接口的解析器，Wi‑Fi 换网时仍会刷新。
-- **macOS·TUN 路由自检与恢复**：启用 TUN 且使用 Fake-IP 时每 10 秒检查 `198.18.0.9` 实际路由接口；若因其他 VPN 退出或网络切换漏到非 `utun` 接口（如 `en0`），每 30 秒最多自动重建一次 TUN 路由，仍失败则写入 `core-crash.log` 便于排查。
+- **macOS·TUN 路由自检与恢复**：启用 TUN 且使用 Fake-IP 时每 10 秒检查配置的 Fake-IP 网段实际路由；只把承载该网段地址的 `utun` 接口视为自身，其他 `utun` 或物理接口均按被接管处理。每 30 秒最多重建一次，仍失败则关闭 TUN、更新界面并写入 `core-crash.log`，不再把已失效的 TUN 显示为开启。
+- **macOS·补齐 TUN 接管后的状态**：授权成功或 FATAL 恢复后的 TUN 接管消息优先处理，不再被同一轮自动恢复或订阅刷新覆盖。
+- **macOS·保留显式线程数**：TUN 辅助进程不再清掉显式设置的 `TOKIO_WORKER_THREADS`。
+- **macOS·修复辅助进程分配器设置**：由托盘启动的 helper 不再继承 agent 的 1 个 magazine 限制，按设计使用 2 个；用户显式设置仍优先。
+- **全平台·补齐 DNS 的 Geo 依赖**：仅用 DNS 域名规则或 fallback-filter 引用 GeoSite/GeoIP 时，也会先准备所需数据库，避免优化后误报 Geo 缺失。
+- **桌面端·CPUI 图标缓存按内容刷新**：主题切换后同一图标键不再复用旧 SVG 的像素。
+- **桌面端·IPC 编码缓冲复用**：仅超过 1 MiB 才收缩写出缓冲，常见大快照不再反复扩容和分配。
 - **桌面端·回调核心工作线程上限至 4**：将 Concord 的 `TOKIO_WORKER_THREADS` 默认上限由 2 回调至 4（保留外部覆盖），避免并发 TUN、DNS 与控制器流相互阻塞触发误重启（Windows/macOS/Linux）。
 - **桌面端·记录核心脱敏崩溃日志**：Unix 启动核心时捕获最后 4 KiB `stderr`，异常退出或控制器无响应时将退出码/信号及脱敏限长尾部写入 `0o600` 权限的 `core-crash.log`（64 KiB 轮转为 `.1`；Windows 暂仅记录退出码）。
 - **全平台·Tailscale 域名解析**：内置 Fake-IP 过滤列表新增 `+.tailscale.com`、`+.tailscale.io` 和 `+.ts.net`。
