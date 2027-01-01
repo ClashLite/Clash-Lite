@@ -1488,6 +1488,11 @@ class WorkflowGuardTests(unittest.TestCase):
         sign = release.split("\n  android-sign:", 1)[1].split("\n  build:", 1)[0]
         self.assertIn("needs: [validate, android-plan, android-candidate, build]", sign)
         self.assertIn("environment: android-release", sign)
+        # download-artifact v7 extracts one match directly into path, even with a pattern.
+        self.assertIn("name: unsigned-android-${{ matrix.abi }}", candidate)
+        self.assertIn("name: unsigned-android-arm64-v8a\n          path: candidates/unsigned-android-arm64-v8a\n", sign)
+        self.assertIn("android_release.py sign --dir candidates ", sign)
+        self.assertNotIn("pattern: unsigned-android-", sign)
         self.assertIn("ref: ${{ github.sha }}", sign)
         self.assertIn("needs.android-candidate.result == 'success'", sign)
         self.assertIn("inputs.mode == 'android' && needs.build.result == 'skipped'", sign)
