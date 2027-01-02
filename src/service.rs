@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 mod catalog;
+pub mod failover;
 #[cfg(any(target_os = "android", test))]
 mod legacy;
 mod lifecycle;
