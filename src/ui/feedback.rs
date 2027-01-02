@@ -377,18 +377,6 @@ pub(super) fn control_ring_color(error: bool, emphasized: bool) -> AdaptiveColor
     }
 }
 
-/// Returns hover fill helper re-export for compact copy buttons.
-#[allow(dead_code)]
-pub(super) fn copy_button_hover() -> AdaptiveColor {
-    hover_fill()
-}
-
-/// Neutral icon color re-export for copy controls.
-#[allow(dead_code)]
-pub(super) fn copy_idle_color() -> AdaptiveColor {
-    muted()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

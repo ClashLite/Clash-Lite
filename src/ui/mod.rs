@@ -1310,12 +1310,6 @@ impl Inputs {
             self.toast_progress.set(0.);
         }
     }
-    #[allow(dead_code)]
-    fn notify_task_done(self, task: &str, level: toast::ToastLevel, msg: &str) {
-        self.toast_working_token
-            .set(self.toast_working_token.get_untracked().wrapping_add(1));
-        self.notify_event(toast::ToastRequest::new(level, msg).with_task(task));
-    }
     // Publish speed and history together so a resize or filter change while
     // paused cannot mix a frozen chart with a newer rate.
     fn sync_link_traffic(self) {

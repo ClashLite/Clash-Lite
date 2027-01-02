@@ -878,30 +878,6 @@ fn cascade_rename(lists: &mut Lists, old: &str, new: &str) {
 
 // --- Render -----------------------------------------------------------------
 
-#[allow(dead_code)]
-pub fn open_new_group(member: Option<String>) {
-    with_state(|s| {
-        s.tab = 0;
-        s.editing_group = true;
-        s.editing_chain = false;
-        s.confirm_discard = false;
-        s.error.clear();
-        s.group.open_new(member);
-    });
-}
-
-#[allow(dead_code)]
-pub fn open_new_chain() {
-    with_state(|s| {
-        s.tab = 1;
-        s.editing_chain = true;
-        s.editing_group = false;
-        s.confirm_discard = false;
-        s.error.clear();
-        s.chain.open_new();
-    });
-}
-
 const ICON_PLUS: &str = include_str!("../../../assets/ui/plus.svg");
 const ICON_EARTH: &str = include_str!("../../../assets/ui/earth.svg");
 const ICON_LAYERS: &str = include_str!("../../../assets/ui/layers.svg");

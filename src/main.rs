@@ -346,39 +346,7 @@ fn main() {
                 wait_watch_pipe_eof(std::io::stdin(), session::request_local_quit);
             });
         }
-        #[cfg(feature = "ui-cpui")]
-        if backend == clashlite::preferences::UiBackend::Cpui {
-            if let Err(error) = ui_cpui::run(dir.clone(), page, true) {
-                eprintln!("{error}");
-                std::process::exit(2);
-            }
-            return;
-        }
-        #[cfg(not(feature = "ui"))]
-        {
-            let _ = backend;
-            eprintln!("no frontend compiled in (enable ui or ui-cpui)");
-            std::process::exit(2);
-        }
-        #[cfg(feature = "ui")]
-        {
-            nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
-            let _ = nsh_platform::run_app(
-                nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
-                nsh_platform::AppOptions {
-                    login_item: true,
-                    title: "Clash Lite".to_owned(),
-                    app_id: if dev {
-                        "app.clashlite.nsh.dev"
-                    } else {
-                        "app.clashlite.desktop"
-                    }
-                    .to_owned(),
-                    size: (1100, 720),
-                    ..Default::default()
-                },
-            );
-        }
+        run_frontend(&dir, page, true, dev, backend);
         return;
     }
     #[cfg(any(windows, target_os = "linux"))]
@@ -422,55 +390,8 @@ fn main() {
                     wait_watch_pipe_eof(std::io::stdin(), session::request_local_quit);
                 });
             }
-            #[cfg(feature = "ui-cpui")]
-            if backend == clashlite::preferences::UiBackend::Cpui {
-                if let Err(error) = ui_cpui::run(dir.clone(), page, true) {
-                    eprintln!("{error}");
-                    std::process::exit(2);
-                }
-                // Client mode: exiting the UI must not stop the agent.
-                return;
-            }
-            #[cfg(not(feature = "ui"))]
-            {
-                let _ = backend;
-                eprintln!("no frontend compiled in (enable ui or ui-cpui)");
-                std::process::exit(2);
-            }
-            #[cfg(feature = "ui")]
-            {
-                #[cfg(windows)]
-                let windows_assets = ui::windows_asset_dir();
-                #[cfg(windows)]
-                nsh_platform::set_ui_sets(vec![ui::desktop_widget_registry(
-                    windows_assets.as_deref(),
-                )]);
-                #[cfg(not(windows))]
-                nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
-                #[cfg(target_os = "linux")]
-                platform::hint_ui_text();
-                #[cfg_attr(not(windows), allow(unused_mut))]
-                let mut options = nsh_platform::AppOptions {
-                    login_item: true,
-                    title: "Clash Lite".to_owned(),
-                    app_id: if dev {
-                        "app.clashlite.nsh.dev"
-                    } else {
-                        "app.clashlite.desktop"
-                    }
-                    .to_owned(),
-                    size: (1100, 720),
-                    ..Default::default()
-                };
-                #[cfg(windows)]
-                {
-                    options.asset_base = windows_assets.map(nsh_platform::AssetBase::Directory);
-                }
-                let _ = nsh_platform::run_app(
-                    nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
-                    options,
-                );
-            }
+            run_frontend(&dir, page, true, dev, backend);
+            // Client mode: exiting the UI must not stop the agent.
             return;
         }
     }
@@ -504,17 +425,42 @@ fn main() {
         });
     }
     session::bind_commands(tx);
-    let mut ran_frontend = false;
+    run_frontend(&dir, page, visible, dev, backend);
+    // The UI loop can end without the tray's Quit, for example when the display
+    // goes away. Let the service stop the core and restore the network first.
+    if !session::quit_requested() {
+        session::send(service::Message::Quit);
+        session::wait_quit(std::time::Duration::from_secs(30));
+    }
+    #[cfg(windows)]
+    if session::relaunch_requested()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = std::process::Command::new(exe)
+            .arg(format!("--relaunch-wait={}", std::process::id()))
+            .spawn();
+    }
+}
+
+/// Launches the selected desktop UI frontend (CPUI or NSH).
+fn run_frontend(
+    dir: &std::path::Path,
+    page: clashlite::preferences::Page,
+    visible: bool,
+    dev: bool,
+    backend: clashlite::preferences::UiBackend,
+) {
     #[cfg(feature = "ui-cpui")]
     if backend == clashlite::preferences::UiBackend::Cpui {
-        if let Err(error) = ui_cpui::run(dir.clone(), page, visible) {
+        if let Err(error) = ui_cpui::run(dir.to_path_buf(), page, visible) {
             eprintln!("{error}");
             std::process::exit(2);
         }
-        ran_frontend = true;
+        return;
     }
     #[cfg(feature = "ui")]
-    if !ran_frontend {
+    {
+        let _ = (dir, page, visible, backend);
         #[cfg(windows)]
         let windows_assets = ui::windows_asset_dir();
         #[cfg(windows)]
@@ -544,28 +490,12 @@ fn main() {
             nsh_platform::AppSource::Rust(nsh_platform::Root::of::<ui::App>()),
             options,
         );
-        ran_frontend = true;
     }
-    let _ = ran_frontend;
-    #[cfg(not(any(feature = "ui", feature = "ui-cpui")))]
+    #[cfg(not(feature = "ui"))]
     {
-        let _ = (backend, page, visible);
+        let _ = (dir, page, visible, dev, backend);
         eprintln!("no frontend compiled in (enable ui or ui-cpui)");
         std::process::exit(2);
-    }
-    // The UI loop can end without the tray's Quit, for example when the display
-    // goes away. Let the service stop the core and restore the network first.
-    if !session::quit_requested() {
-        session::send(service::Message::Quit);
-        session::wait_quit(std::time::Duration::from_secs(30));
-    }
-    #[cfg(windows)]
-    if session::relaunch_requested()
-        && let Ok(exe) = std::env::current_exe()
-    {
-        let _ = std::process::Command::new(exe)
-            .arg(format!("--relaunch-wait={}", std::process::id()))
-            .spawn();
     }
 }
 

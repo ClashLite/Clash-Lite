@@ -967,22 +967,9 @@ fn action_save(command: FeatureCommand) -> FeatureReply {
         next.items.push(incoming.clone());
     }
     next.version = STATE_VERSION;
-    next.revision = rt.state.revision.saturating_add(1);
-    let dir = rt.dir.clone().expect("checked initialized");
-    if let Err(code) = write_state(&dir, &next) {
-        return error_reply_raw(
-            envelope,
-            &code,
-            "The enhancement state could not be saved.",
-            true,
-            false,
-        );
+    if let Err(reply) = commit_state(&mut rt, &envelope, next) {
+        return reply;
     }
-    let undo = rt.state.clone();
-    cancel_pending(&mut rt);
-    rt.state = next;
-    rt.undo = Some(undo);
-    rt.state_notice = None;
     let created = existing_index.is_none();
     let mut reply = FeatureReply::ok(
         envelope,
@@ -1002,35 +989,71 @@ fn action_save(command: FeatureCommand) -> FeatureReply {
     reply
 }
 
-fn action_duplicate(command: FeatureCommand) -> FeatureReply {
-    let envelope = command.envelope.clone();
-    let mut rt = lock_runtime();
+fn require_item_mutation(
+    rt: &Runtime,
+    envelope: &RequestEnvelope,
+    payload: &Value,
+) -> Result<(String, usize), FeatureReply> {
     if rt.dir.is_none() {
-        return uninitialized_error(envelope);
+        return Err(uninitialized_error(envelope.clone()));
     }
-    if let Some(reply) = storage_blocked(&rt, envelope.clone()) {
-        return reply;
+    if let Some(reply) = storage_blocked(rt, envelope.clone()) {
+        return Err(reply);
     }
-    if let Some(reply) = mutation_revision_error(&rt, &envelope) {
-        return reply;
+    if let Some(reply) = mutation_revision_error(rt, envelope) {
+        return Err(reply);
     }
-    let Some(id) = payload_id(&command.payload) else {
-        return error_reply_raw(
-            envelope,
+    let Some(id) = payload_id(payload) else {
+        return Err(error_reply_raw(
+            envelope.clone(),
             "enhance.item.id_required",
             "An enhancement ID is required.",
             false,
             true,
-        );
+        ));
     };
     let Some(index) = find_index(&rt.state, &id) else {
-        return error_reply_raw(
-            envelope,
+        return Err(error_reply_raw(
+            envelope.clone(),
             "enhance.item.not_found",
             "The enhancement no longer exists.",
             true,
             true,
-        );
+        ));
+    };
+    Ok((id, index))
+}
+
+fn commit_state(
+    rt: &mut Runtime,
+    envelope: &RequestEnvelope,
+    mut next: StoredState,
+) -> Result<(), FeatureReply> {
+    next.revision = rt.state.revision.saturating_add(1);
+    let dir = rt.dir.clone().expect("checked initialized");
+    if let Err(code) = write_state(&dir, &next) {
+        return Err(error_reply_raw(
+            envelope.clone(),
+            &code,
+            "The enhancement state could not be saved.",
+            true,
+            false,
+        ));
+    }
+    let undo = rt.state.clone();
+    cancel_pending(rt);
+    rt.state = next;
+    rt.undo = Some(undo);
+    rt.state_notice = None;
+    Ok(())
+}
+
+fn action_duplicate(command: FeatureCommand) -> FeatureReply {
+    let envelope = command.envelope.clone();
+    let mut rt = lock_runtime();
+    let (_id, index) = match require_item_mutation(&rt, &envelope, &command.payload) {
+        Ok(found) => found,
+        Err(reply) => return reply,
     };
     if rt.state.items.len() >= MAX_ITEMS {
         return error_reply_raw(
@@ -1068,22 +1091,9 @@ fn action_duplicate(command: FeatureCommand) -> FeatureReply {
     let mut next = rt.state.clone();
     bump_next_id(&mut next.next_id, &copy.id);
     next.items.insert(index + 1, copy.clone());
-    next.revision = rt.state.revision.saturating_add(1);
-    let dir = rt.dir.clone().expect("checked initialized");
-    if let Err(code) = write_state(&dir, &next) {
-        return error_reply_raw(
-            envelope,
-            &code,
-            "The enhancement state could not be saved.",
-            true,
-            false,
-        );
+    if let Err(reply) = commit_state(&mut rt, &envelope, next) {
+        return reply;
     }
-    let undo = rt.state.clone();
-    cancel_pending(&mut rt);
-    rt.state = next;
-    rt.undo = Some(undo);
-    rt.state_notice = None;
     FeatureReply::ok(
         envelope,
         MODULE,
@@ -1094,51 +1104,15 @@ fn action_duplicate(command: FeatureCommand) -> FeatureReply {
 fn action_delete(command: FeatureCommand) -> FeatureReply {
     let envelope = command.envelope.clone();
     let mut rt = lock_runtime();
-    if rt.dir.is_none() {
-        return uninitialized_error(envelope);
-    }
-    if let Some(reply) = storage_blocked(&rt, envelope.clone()) {
-        return reply;
-    }
-    if let Some(reply) = mutation_revision_error(&rt, &envelope) {
-        return reply;
-    }
-    let Some(id) = payload_id(&command.payload) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.id_required",
-            "An enhancement ID is required.",
-            false,
-            true,
-        );
-    };
-    let Some(index) = find_index(&rt.state, &id) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.not_found",
-            "The enhancement no longer exists.",
-            true,
-            true,
-        );
+    let (id, index) = match require_item_mutation(&rt, &envelope, &command.payload) {
+        Ok(found) => found,
+        Err(reply) => return reply,
     };
     let mut next = rt.state.clone();
     next.items.remove(index);
-    next.revision = rt.state.revision.saturating_add(1);
-    let dir = rt.dir.clone().expect("checked initialized");
-    if let Err(code) = write_state(&dir, &next) {
-        return error_reply_raw(
-            envelope,
-            &code,
-            "The enhancement state could not be saved.",
-            true,
-            false,
-        );
+    if let Err(reply) = commit_state(&mut rt, &envelope, next) {
+        return reply;
     }
-    let undo = rt.state.clone();
-    cancel_pending(&mut rt);
-    rt.state = next;
-    rt.undo = Some(undo);
-    rt.state_notice = None;
     FeatureReply::ok(
         envelope,
         MODULE,
@@ -1149,32 +1123,9 @@ fn action_delete(command: FeatureCommand) -> FeatureReply {
 fn action_move(command: FeatureCommand) -> FeatureReply {
     let envelope = command.envelope.clone();
     let mut rt = lock_runtime();
-    if rt.dir.is_none() {
-        return uninitialized_error(envelope);
-    }
-    if let Some(reply) = storage_blocked(&rt, envelope.clone()) {
-        return reply;
-    }
-    if let Some(reply) = mutation_revision_error(&rt, &envelope) {
-        return reply;
-    }
-    let Some(id) = payload_id(&command.payload) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.id_required",
-            "An enhancement ID is required.",
-            false,
-            true,
-        );
-    };
-    let Some(index) = find_index(&rt.state, &id) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.not_found",
-            "The enhancement no longer exists.",
-            true,
-            true,
-        );
+    let (id, index) = match require_item_mutation(&rt, &envelope, &command.payload) {
+        Ok(found) => found,
+        Err(reply) => return reply,
     };
     let item_scope = rt.state.items[index].scope;
     let item_profile = rt.state.items[index].profile_id.clone();
@@ -1234,22 +1185,9 @@ fn action_move(command: FeatureCommand) -> FeatureReply {
         };
         next.items.swap(index, target);
     }
-    next.revision = rt.state.revision.saturating_add(1);
-    let dir = rt.dir.clone().expect("checked initialized");
-    if let Err(code) = write_state(&dir, &next) {
-        return error_reply_raw(
-            envelope,
-            &code,
-            "The enhancement state could not be saved.",
-            true,
-            false,
-        );
+    if let Err(reply) = commit_state(&mut rt, &envelope, next) {
+        return reply;
     }
-    let undo = rt.state.clone();
-    cancel_pending(&mut rt);
-    rt.state = next;
-    rt.undo = Some(undo);
-    rt.state_notice = None;
     FeatureReply::ok(
         envelope,
         MODULE,
@@ -1260,32 +1198,9 @@ fn action_move(command: FeatureCommand) -> FeatureReply {
 fn action_trust(command: FeatureCommand) -> FeatureReply {
     let envelope = command.envelope.clone();
     let mut rt = lock_runtime();
-    if rt.dir.is_none() {
-        return uninitialized_error(envelope);
-    }
-    if let Some(reply) = storage_blocked(&rt, envelope.clone()) {
-        return reply;
-    }
-    if let Some(reply) = mutation_revision_error(&rt, &envelope) {
-        return reply;
-    }
-    let Some(id) = payload_id(&command.payload) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.id_required",
-            "An enhancement ID is required.",
-            false,
-            true,
-        );
-    };
-    let Some(index) = find_index(&rt.state, &id) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.not_found",
-            "The enhancement no longer exists.",
-            true,
-            true,
-        );
+    let (id, index) = match require_item_mutation(&rt, &envelope, &command.payload) {
+        Ok(found) => found,
+        Err(reply) => return reply,
     };
     let trusted = command
         .payload
@@ -1307,22 +1222,9 @@ fn action_trust(command: FeatureCommand) -> FeatureReply {
         next.items[index].trusted_digest = None;
         next.items[index].enabled = false;
     }
-    next.revision = rt.state.revision.saturating_add(1);
-    let dir = rt.dir.clone().expect("checked initialized");
-    if let Err(code) = write_state(&dir, &next) {
-        return error_reply_raw(
-            envelope,
-            &code,
-            "The enhancement state could not be saved.",
-            true,
-            false,
-        );
+    if let Err(reply) = commit_state(&mut rt, &envelope, next) {
+        return reply;
     }
-    let undo = rt.state.clone();
-    cancel_pending(&mut rt);
-    rt.state = next;
-    rt.undo = Some(undo);
-    rt.state_notice = None;
     FeatureReply::ok(
         envelope,
         MODULE,
@@ -1333,32 +1235,9 @@ fn action_trust(command: FeatureCommand) -> FeatureReply {
 fn action_enabled(command: FeatureCommand) -> FeatureReply {
     let envelope = command.envelope.clone();
     let mut rt = lock_runtime();
-    if rt.dir.is_none() {
-        return uninitialized_error(envelope);
-    }
-    if let Some(reply) = storage_blocked(&rt, envelope.clone()) {
-        return reply;
-    }
-    if let Some(reply) = mutation_revision_error(&rt, &envelope) {
-        return reply;
-    }
-    let Some(id) = payload_id(&command.payload) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.id_required",
-            "An enhancement ID is required.",
-            false,
-            true,
-        );
-    };
-    let Some(index) = find_index(&rt.state, &id) else {
-        return error_reply_raw(
-            envelope,
-            "enhance.item.not_found",
-            "The enhancement no longer exists.",
-            true,
-            true,
-        );
+    let (id, index) = match require_item_mutation(&rt, &envelope, &command.payload) {
+        Ok(found) => found,
+        Err(reply) => return reply,
     };
     let Some(enabled) = command.payload.get("enabled").and_then(Value::as_bool) else {
         return error_reply_raw(
@@ -1386,22 +1265,9 @@ fn action_enabled(command: FeatureCommand) -> FeatureReply {
     }
     let mut next = rt.state.clone();
     next.items[index].enabled = enabled;
-    next.revision = rt.state.revision.saturating_add(1);
-    let dir = rt.dir.clone().expect("checked initialized");
-    if let Err(code) = write_state(&dir, &next) {
-        return error_reply_raw(
-            envelope,
-            &code,
-            "The enhancement state could not be saved.",
-            true,
-            false,
-        );
+    if let Err(reply) = commit_state(&mut rt, &envelope, next) {
+        return reply;
     }
-    let undo = rt.state.clone();
-    cancel_pending(&mut rt);
-    rt.state = next;
-    rt.undo = Some(undo);
-    rt.state_notice = None;
     FeatureReply::ok(
         envelope,
         MODULE,

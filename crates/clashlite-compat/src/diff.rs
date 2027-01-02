@@ -108,6 +108,47 @@ fn redacted_placeholder(v: &Value) -> Value {
     }
 }
 
+fn diff_optional(
+    cp: &str,
+    meta: &DiffMeta<'_>,
+    before: Option<&Value>,
+    after: Option<&Value>,
+    out: &mut Vec<DiffEntry>,
+) {
+    match (before, after) {
+        (Some(bv), Some(av)) => walk(cp, meta, bv, av, out),
+        (Some(bv), None) => {
+            let remove = DiffMeta {
+                action: "remove",
+                ..*meta
+            };
+            out.push(DiffEntry::new(
+                cp,
+                "removed",
+                &remove,
+                redact_value(cp, bv),
+                Value::Null,
+                is_sensitive_path(cp),
+            ));
+        }
+        (None, Some(av)) => {
+            let add = DiffMeta {
+                action: "add",
+                ..*meta
+            };
+            out.push(DiffEntry::new(
+                cp,
+                "added",
+                &add,
+                Value::Null,
+                redact_value(cp, av),
+                is_sensitive_path(cp),
+            ));
+        }
+        (None, None) => {}
+    }
+}
+
 fn walk(path: &str, meta: &DiffMeta<'_>, before: &Value, after: &Value, out: &mut Vec<DiffEntry>) {
     if before == after {
         return;
@@ -128,40 +169,7 @@ fn walk(path: &str, meta: &DiffMeta<'_>, before: &Value, after: &Value, out: &mu
             let keys: BTreeSet<&String> = b.keys().chain(a.keys()).collect();
             for k in keys {
                 let cp = key_path(path, k);
-                match (b.get(k), a.get(k)) {
-                    (Some(bv), Some(av)) => walk(&cp, meta, bv, av, out),
-                    (Some(bv), None) => {
-                        let redacted = is_sensitive_path(&cp);
-                        let remove = DiffMeta {
-                            action: "remove",
-                            ..*meta
-                        };
-                        out.push(DiffEntry::new(
-                            &cp,
-                            "removed",
-                            &remove,
-                            redact_value(&cp, bv),
-                            Value::Null,
-                            redacted,
-                        ));
-                    }
-                    (None, Some(av)) => {
-                        let redacted = is_sensitive_path(&cp);
-                        let add = DiffMeta {
-                            action: "add",
-                            ..*meta
-                        };
-                        out.push(DiffEntry::new(
-                            &cp,
-                            "added",
-                            &add,
-                            Value::Null,
-                            redact_value(&cp, av),
-                            redacted,
-                        ));
-                    }
-                    (None, None) => {}
-                }
+                diff_optional(&cp, meta, b.get(k), a.get(k), out);
             }
         }
         (Value::Array(b), Value::Array(a)) => {
@@ -190,40 +198,7 @@ fn walk(path: &str, meta: &DiffMeta<'_>, before: &Value, after: &Value, out: &mu
             let max = b.len().max(a.len());
             for i in 0..max {
                 let cp = index_path(path, i);
-                match (b.get(i), a.get(i)) {
-                    (Some(bv), Some(av)) => walk(&cp, meta, bv, av, out),
-                    (Some(bv), None) => {
-                        let redacted = is_sensitive_path(&cp);
-                        let remove = DiffMeta {
-                            action: "remove",
-                            ..*meta
-                        };
-                        out.push(DiffEntry::new(
-                            &cp,
-                            "removed",
-                            &remove,
-                            redact_value(&cp, bv),
-                            Value::Null,
-                            redacted,
-                        ));
-                    }
-                    (None, Some(av)) => {
-                        let redacted = is_sensitive_path(&cp);
-                        let add = DiffMeta {
-                            action: "add",
-                            ..*meta
-                        };
-                        out.push(DiffEntry::new(
-                            &cp,
-                            "added",
-                            &add,
-                            Value::Null,
-                            redact_value(&cp, av),
-                            redacted,
-                        ));
-                    }
-                    (None, None) => {}
-                }
+                diff_optional(&cp, meta, b.get(i), a.get(i), out);
             }
         }
         _ => {
