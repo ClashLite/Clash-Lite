@@ -100,7 +100,7 @@
   "fb_ipcidr": "IP CIDR entries",
   "fb_domain": "Domains",
   "tun_title": "TUN settings",
-  "tun_hint": "TUN and listening settings are local only. Saved values never enable a host takeover.",
+  "tun_hint": "The runtime fixes the TUN stack to mixed, enables automatic routing and interface detection, and hijacks DNS. Only strict route, MTU and excluded routes are configurable. TUN and listening settings are local only and never enable a host takeover. Claimed settings that the engine ignores are not shown.",
   "tun_stack": "Stack",
   "tun_auto_route": "Auto route",
   "tun_auto_detect": "Auto-detect interface",

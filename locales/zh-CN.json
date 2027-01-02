@@ -78,6 +78,7 @@
     "macos_helper_timeout": "系统代理助手执行超时，请重试。",
     "macos_helper_denied": "系统代理助手权限校验未通过，请重新授权。",
     "macos_policy": "系统代理变更请求被安全策略拒绝。",
+    "macos_exceptions": "系统代理例外列表超过 macOS 限制（最多 128 项、每项最多 253 字节），请先在系统设置中精简例外列表。",
     "macos_helper_apply": "macOS 未能应用系统代理，请检查网络设置权限。"
   },
   "backup": {
@@ -253,6 +254,7 @@
     "changed": "系统代理已被其他程序修改，已保留外部设置。",
     "retry": "系统代理恢复失败，请重试或检查系统代理设置。",
     "port_unknown": "无法确认原代理端口状态，已保留当前设置。",
+    "recovery_port_busy": "原代理端口仍被占用，系统代理尚未恢复。请关闭占用该端口的程序后重启 Clash Lite。",
     "vpn_active": "检测到 VPN 客户端正在运行，已跳过本次系统代理和 TUN 自动开启，可手动开启。",
     "existing": "已有系统代理或 PAC，已保留原设置。",
     "address_taken": "该代理地址已被设置，请先检查系统代理。",

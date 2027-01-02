@@ -197,13 +197,13 @@ class ReleaseTests(unittest.TestCase):
 
     def test_versions(self):
         for old, bump, channel, expected in [
-            ("1.2.3", "major", "alpha", "2.0.0-alpha.1"),
-            ("1.2.3", "minor", "beta", "1.3.0-beta.1"),
+            ("1.2.3", "major", "rc", "2.0.0-rc.1"),
+            ("1.2.3", "minor", "rc", "1.3.0-rc.1"),
             ("1.2.3", "minor", "rc", "1.3.0-rc.1"),
             ("1.2.3", "patch", "stable", "1.2.4"),
-            ("1.2.3-alpha.9", "continue", "alpha", "1.2.3-alpha.10"),
-            ("1.2.3-alpha.10", "continue", "beta", "1.2.3-beta.1"),
-            ("1.2.3-beta.9", "continue", "beta", "1.2.3-beta.10"),
+            ("1.2.3-alpha.9", "continue", "rc", "1.2.3-rc.1"),
+            ("1.2.3-alpha.10", "continue", "rc", "1.2.3-rc.1"),
+            ("1.2.3-beta.9", "continue", "rc", "1.2.3-rc.1"),
             ("1.2.3-beta.10", "continue", "rc", "1.2.3-rc.1"),
             ("1.2.3-rc.9", "continue", "rc", "1.2.3-rc.10"),
             ("1.2.3-rc.10", "continue", "stable", "1.2.3"),
@@ -220,13 +220,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertLess(changelog.version_key("0.6.1"), changelog.version_key("0.6.1-fix"))
         with self.assertRaises(ValueError):
             next_version("0.6.0", "patch", "rc", "fix")
-        for old, channel in [
-            ("1.2.3-beta.1", "alpha"),
-            ("1.2.3-rc.1", "beta"),
-            ("1.2.3-rc.1", "alpha"),
-        ]:
+        for channel in ("alpha", "beta"):
             with self.assertRaises(ValueError):
-                next_version(old, "continue", channel)
+                next_version("1.2.3", "patch", channel)
         with self.assertRaises(ValueError):
             next_version("1.2.3", "continue", "stable")
         with self.assertRaises(ValueError):
@@ -365,16 +361,16 @@ class ReleaseTests(unittest.TestCase):
             data, notes = plan(MAIN, "all", "publish", "continue", "stable")
             self.assertNotIn("Experimental", notes)
             self.assertEqual(data["tag"], "v1.1.0")
-            self.assertEqual(plan(FEATURE, "all", "publish", "continue", "alpha")[0]["tag"],
-                             "v1.1.0-alpha.11")
-            # Main can still cut 1.0.x stable patches while 1.1.0-alpha.x previews exist.
+            self.assertEqual(plan(FEATURE, "all", "publish", "continue", "rc")[0]["tag"],
+                             "v1.1.0-rc.1")
+            # Main can still cut 1.0.x stable patches while rc previews exist.
             patch_plan, _ = plan(MAIN, "all", "publish", "patch", "stable")
             self.assertEqual(patch_plan["tag"], "v1.0.1")
             self.assertEqual(patch_plan["previous"], "1.0.0")
             git("tag", "v1.0.1")
             self.assertEqual(plan(MAIN, "all", "publish", "patch", "stable")[0]["tag"], "v1.0.2")
-            self.assertEqual(plan(FEATURE, "all", "publish", "continue", "alpha")[0]["tag"],
-                             "v1.1.0-alpha.11")
+            self.assertEqual(plan(FEATURE, "all", "publish", "continue", "rc")[0]["tag"],
+                             "v1.1.0-rc.1")
             self.assertEqual(len(plan(FEATURE, "macos", "build", "patch", "stable")[0]["matrix"]["include"]), 2)
             for ref, platform, mode, channel in [
                 (FEATURE, "all", "publish", "stable"), (FEATURE, "all", "draft", "stable"),
@@ -424,10 +420,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(git("ls-remote", "origin", "refs/tags/" + tag).split()[0], released)
             self.assertIn(tag[1:], Path("Cargo.lock").read_text())
             with self.assertRaises(ValueError):
-                plan(MAIN, "all", "publish", "continue", "alpha", tag)
+                plan(MAIN, "all", "publish", "continue", "rc", tag)
             git("commit", "-q", "--allow-empty", "-m", "Later work")
             git("push", "-q", "origin", "feature")
-            data, notes = plan(FEATURE, "all", "publish", "continue", "alpha", tag)
+            data, notes = plan(FEATURE, "all", "publish", "continue", "rc", tag)
             self.assertEqual(data["source"], released)
             git("checkout", "-q", "--detach", data["source"])
             self.assertEqual(data["tag"], tag)
@@ -469,11 +465,11 @@ class ReleaseTests(unittest.TestCase):
             git("switch", "-q", "main")
             git("pull", "-q", "--ff-only", "origin", "main")
             git("commit", "-q", "--allow-empty", "-m", "Repair signing workflow")
-            mobile, _ = plan(MAIN, "all", "android", "continue", "alpha", "v1.0.1")
+            mobile, _ = plan(MAIN, "all", "android", "continue", "rc", "v1.0.1")
             self.assertEqual((mobile["source"], mobile["tag"]), (released, "v1.0.1"))
             for ref, tag in ((MAIN, ""), (FEATURE, "v1.0.1"), (MAIN, "v1.0.0"), (MAIN, "v1.0.1\n")):
                 with self.assertRaises(ValueError):
-                    plan(ref, "all", "android", "continue", "alpha", tag)
+                    plan(ref, "all", "android", "continue", "rc", tag)
             data, _ = plan(MAIN, "all", "publish", "patch", "stable", "v1.0.1")
             self.assertEqual(data["tag"], "v1.0.1")
             git("checkout", "-q", "--detach", data["source"])

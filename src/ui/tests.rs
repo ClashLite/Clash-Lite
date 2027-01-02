@@ -1529,6 +1529,7 @@ fn navigate_demo_pages(mut app: nsh_testing::Headless, dir: &std::path::Path, ta
             assert!(!app.shows("指定网站节点"));
             let profile = dir.join("targets.yaml");
             std::fs::write(&profile,"proxy-groups: [{name: 测试组, type: select, proxies: [DIRECT]}]\nrules: ['MATCH,测试组']\n").unwrap();
+            session::VISIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
             session::note_groups(clashlite::proxy::read_profile(&profile, true));
             app.press("id:add-route").unwrap();
             let r = &tr.rules;

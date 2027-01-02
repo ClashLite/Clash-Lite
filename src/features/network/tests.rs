@@ -849,46 +849,6 @@ fn external_override_is_preserved_and_not_overwritten_on_retry_or_release() {
 }
 
 #[test]
-fn interface_removed_blocks_resume_and_restoring_reconciles() {
-    with_env(|_| {
-        edit(|d| {
-            d["tun"]["interface"] = json!("sim-eth0");
-            d["tun"]["auto_detect_interface"] = json!(false);
-        });
-        save_preview();
-        apply_ok();
-        let r = ok(
-            "simulate",
-            json!({"kind": "interface_removed", "interface": "sim-eth0"}),
-        );
-        assert_eq!(r.data["degraded"], json!("sim-eth0"));
-        let s = snap();
-        assert_eq!(s["host"]["degraded"], json!("sim-eth0"));
-        assert!(
-            !s["platform"]["known_interfaces"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("sim-eth0"))
-        );
-        let blocked = send_on("simulate", json!({"kind": "resume"}));
-        assert!(!blocked.ok);
-        assert_eq!(blocked.diagnostics[0].code, "host.interface_unavailable");
-        assert_eq!(blocked.data["interface"], json!("sim-eth0"));
-        let r = ok(
-            "simulate",
-            json!({"kind": "interface_restored", "interface": "sim-eth0"}),
-        );
-        assert_eq!(r.data["reconciled"], json!(true));
-        assert_eq!(r.data["already"], json!(2));
-        assert_eq!(snap()["host"]["degraded"], Value::Null);
-        let resume = ok("simulate", json!({"kind": "resume"}));
-        assert_eq!(resume.data["already"], json!(2));
-        ok("release", json!({}));
-        assert!(host()["resources"].as_object().unwrap().is_empty());
-    });
-}
-
-#[test]
 fn corrupt_state_is_backed_up_and_reset_with_a_visible_notice() {
     with_env(|td| {
         edit(|d| {
@@ -1708,7 +1668,7 @@ fn changing_the_draft_after_authorization_invalidates_it_before_any_write() {
 }
 
 #[test]
-fn planned_tree_pins_the_three_tun_keys_and_bool_false_ipv6_for_the_compat_gate() {
+fn planned_tree_omits_unsupported_tun_keys_and_keeps_bool_ipv6() {
     with_env(|_| {
         raw("context", candidate("fixture-profile", 2), 0, None, false);
         edit(|d| {
@@ -1726,8 +1686,9 @@ fn planned_tree_pins_the_three_tun_keys_and_bool_false_ipv6_for_the_compat_gate(
             tree["tun"]["route-exclude-address"],
             json!(["10.10.0.0/16", "2001:db8:10::/48"])
         );
-        assert_eq!(tree["tun"]["ipv6-route"], json!(true));
-        assert_eq!(tree["tun"]["interface"], json!("sim-eth0"));
+        assert!(tree["tun"].get("ipv6-route").is_none());
+        assert!(tree["tun"].get("interface").is_none());
+        assert!(tree["tun"].get("stack").is_none());
         assert_eq!(tree["tun"]["auto-detect-interface"], json!(false));
         assert_eq!(tree["ipv6"], json!(true));
         assert_eq!(r.data["plan_digest"], s["preview"]["plan_digest"]);
@@ -1744,12 +1705,12 @@ fn planned_tree_pins_the_three_tun_keys_and_bool_false_ipv6_for_the_compat_gate(
         let r = ok("plan", json!({}));
         let tree = &r.data["candidate"]["tree"];
         assert_eq!(tree["ipv6"], json!(false));
-        assert_eq!(tree["tun"]["ipv6-route"], json!(false));
+        assert!(tree["tun"].get("ipv6-route").is_none());
         assert_eq!(
             tree["tun"]["route-exclude-address"],
             json!(["10.10.0.0/16", "2001:db8:10::/48"])
         );
-        assert_eq!(tree["tun"]["interface"], json!("sim-eth0"));
+        assert!(tree["tun"].get("interface").is_none());
         assert_eq!(r.data["plan_digest"], s["preview"]["plan_digest"]);
         assert_eq!(model::digest(tree), s["preview"]["plan_digest"]);
     });

@@ -78,6 +78,7 @@
     "macos_helper_timeout": "The system proxy helper timed out. Try again.",
     "macos_helper_denied": "The system proxy helper rejected the permission check. Authorize again.",
     "macos_policy": "The system proxy change was rejected by a security policy.",
+    "macos_exceptions": "The system proxy exception list exceeds the macOS limit (at most 128 entries, 253 bytes each). Remove some exceptions in System Settings first.",
     "macos_helper_apply": "macOS did not apply the system proxy. Check network settings permissions."
   },
   "backup": {
@@ -253,6 +254,7 @@
     "changed": "Another program changed the system proxy. Its settings were kept.",
     "retry": "Failed to restore the system proxy. Try again or check the system proxy settings.",
     "port_unknown": "Unable to confirm the original proxy port. The current settings were kept.",
+    "recovery_port_busy": "The previous proxy port is still in use, so the system proxy has not been restored. Close the program using that port and restart Clash Lite.",
     "vpn_active": "A VPN client is running. Automatic proxy and TUN startup was skipped. You can enable them manually.",
     "existing": "A system proxy or PAC is already set. The original settings were kept.",
     "address_taken": "This proxy address is already set. Check the system proxy first.",

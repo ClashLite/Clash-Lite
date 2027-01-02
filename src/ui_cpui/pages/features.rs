@@ -3573,24 +3573,22 @@ fn seed_network(st: &mut NetworkState, draft: &Value) {
             (get_str(row, "pattern"), servers)
         })
         .collect();
-    st.stack_idx = match get_str(&tun, "stack").as_str() {
-        "system" => 0,
-        "gvisor" => 1,
-        _ => 2,
-    };
-    st.auto_route = get_bool(&tun, "auto_route");
-    st.auto_detect = get_bool(&tun, "auto_detect_interface");
     st.strict_route = get_bool(&tun, "strict_route");
     st.mtu = match &tun["mtu"] {
         Value::String(value) => value.clone(),
         Value::Null => String::new(),
         value => value.to_string(),
     };
-    st.interface_text = get_str(&tun, "interface");
-    st.ipv6_route = get_bool(&tun, "ipv6_route");
-    st.device = get_str(&tun, "device");
-    st.hijack = lines(&tun, "dns_hijack");
     st.exclude = lines(&tun, "route_exclude_address");
+    // The runtime always uses these values. Do not let a draft loaded from an
+    // older build keep presenting controls that cannot take effect.
+    st.stack_idx = 2;
+    st.auto_route = true;
+    st.auto_detect = true;
+    st.interface_text = "auto".into();
+    st.ipv6_route = false;
+    st.device = "ClashLite".into();
+    st.hijack = "any:53".into();
     st.seed_values = std::sync::Arc::new(network_settings(st));
     st.seeded = true;
 }
@@ -3760,6 +3758,7 @@ mod network {
         });
     }
 
+    #[allow(dead_code)]
     fn interface_picker(ui: &mut Ui<'_>, pal: &Palette, st: &mut NetworkState, ifaces: &[String]) {
         let auto_label = net("interface_auto").to_owned();
         let current = st.interface_text.trim().to_owned();
@@ -4429,81 +4428,16 @@ mod network {
                     });
                 }
                 if st.page == 1 {
-                    // ---- TUN card (compact: stack, device+MTU pair, one interface
-                    // picker, compact route checks, hijack + excluded routes) ----
+                    // ---- TUN card: only settings the runtime actually honors ----
                     ui.column().w(Sizing::FILL).gap(10.).children(|ui| {
-                        let stacks = [net("stack_system"), net("stack_gvisor"), net("stack_mixed")];
-                        c::b4_row(ui, pal, net("tun_stack"), None, |ui| {
-                            c::segmented_bar(ui, pal, net("tun_stack"), &mut st.stack_idx, &stacks);
+                        compact_toggle(ui, pal, net("tun_strict_route"), &mut st.strict_route);
+                        c::divider(ui, pal);
+                        ui.container(Style::column().fill().gap(4.)).children(|ui| {
+                            ui.text(net("tun_mtu").to_owned())
+                                .text_size(tokens::TEXT_BODY)
+                                .text_color(pal.ink);
+                            c::field(ui, pal, &mut st.mtu, "1500", false);
                         });
-                        c::divider(ui, pal);
-                        // Device name + MTU share one row.
-                        ui.row()
-                            .w(Sizing::FILL)
-                            .gap(16.0)
-                            .items_center()
-                            .children(|ui| {
-                                ui.container(Style::column().fill().gap(4.0))
-                                    .children(|ui| {
-                                        ui.text(net("tun_device").to_owned())
-                                            .text_size(tokens::TEXT_BODY)
-                                            .text_color(pal.ink);
-                                        c::field(
-                                            ui,
-                                            pal,
-                                            &mut st.device,
-                                            net("tun_scalar_hint"),
-                                            false,
-                                        );
-                                    });
-                                ui.container(Style::column().fill().gap(4.0))
-                                    .children(|ui| {
-                                        ui.text(net("tun_mtu").to_owned())
-                                            .text_size(tokens::TEXT_BODY)
-                                            .text_color(pal.ink);
-                                        c::field(ui, pal, &mut st.mtu, "1500", false);
-                                    });
-                            });
-                        c::divider(ui, pal);
-                        let ifaces: Vec<String> = snap
-                            .get("platform")
-                            .and_then(|p| p.get("known_interfaces"))
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        interface_picker(ui, pal, &mut st, &ifaces);
-                        c::divider(ui, pal);
-                        // Route checks stay compact on one wrapping row; automatic
-                        // detection is expressed by the picker above (`auto`).
-                        ui.row()
-                            .gap(12.0)
-                            .flex_wrap()
-                            .items_center()
-                            .children(|ui| {
-                                compact_toggle(ui, pal, net("tun_auto_route"), &mut st.auto_route);
-                                compact_toggle(
-                                    ui,
-                                    pal,
-                                    net("tun_strict_route"),
-                                    &mut st.strict_route,
-                                );
-                                compact_toggle(ui, pal, net("tun_ipv6_route"), &mut st.ipv6_route);
-                            });
-                        c::divider(ui, pal);
-                        ui.row()
-                            .w(Sizing::FILL)
-                            .justify_between()
-                            .items_center()
-                            .children(|ui| {
-                                field_label(ui, pal, net("tun_dns_hijack"));
-                                hint(ui, pal, net("list_hint"));
-                            });
-                        c::multiline_field(ui, pal, &mut st.hijack, net("list_hint"), 2, false);
                         c::divider(ui, pal);
                         ui.row()
                             .w(Sizing::FILL)
@@ -8548,22 +8482,27 @@ mod tests {
     }
 
     #[test]
-    fn network_interface_edit_preserves_inherited_dns_and_ipv6() {
+    fn network_seed_pins_tun_fields_the_runtime_controls() {
         let mut draft = recommended_settings();
+        draft["tun"]["stack"] = json!("system");
+        draft["tun"]["auto_route"] = json!(false);
+        draft["tun"]["auto_detect_interface"] = json!(false);
+        draft["tun"]["interface"] = json!("utun1");
+        draft["tun"]["ipv6_route"] = json!(true);
+        draft["tun"]["dns_hijack"] = json!(["1.1.1.1"]);
+        draft["tun"]["device"] = json!("Other");
         draft["ipv6"] = Value::Null;
         let mut st = NetworkState::default();
         seed_network(&mut st, &draft);
-        st.interface_text = "utun1".into();
-        st.auto_detect = false;
-        let mut patch = Vec::new();
-        crate::ui_shared::network::diff_leaves(
-            &st.seed_values,
-            &network_settings(&st),
-            &mut Vec::new(),
-            &mut patch,
-        );
-        assert_eq!(patch.len(), 2);
-        assert!(patch.iter().all(|p| p["path"][0] == "tun"));
+        let settings = network_settings(&st);
+        assert_eq!(settings["tun"]["stack"], "mixed");
+        assert_eq!(settings["tun"]["auto_route"], true);
+        assert_eq!(settings["tun"]["auto_detect_interface"], true);
+        assert_eq!(settings["tun"]["interface"], "auto");
+        assert_eq!(settings["tun"]["ipv6_route"], false);
+        assert_eq!(settings["tun"]["dns_hijack"], json!(["any:53"]));
+        assert_eq!(settings["tun"]["device"], "ClashLite");
+        assert_eq!(settings["ipv6"], true);
     }
 
     #[test]
@@ -8571,11 +8510,11 @@ mod tests {
         let mut h = network_dialog(860);
         assert!(h.find(Role::Label, net("tun_mtu")).is_some());
         assert!(h.find(Role::Label, net("tun_route_exclude")).is_some());
+        assert!(h.find(Role::Label, net("tun_strict_route")).is_some());
+        assert!(h.find(Role::Label, net("tun_stack")).is_none());
+        assert!(h.find(Role::Label, net("tun_dns_hijack")).is_none());
+        assert!(h.find(Role::Button, net("interface_label")).is_none());
         assert!(h.find(Role::Label, net("dns_nameserver")).is_none());
-        h.click(Role::Button, net("interface_label"));
-        h.frame();
-        h.click(Role::Button, "utun1");
-        h.frame();
         h.click(Role::Button, net("tab_dns"));
         h.frame();
         assert!(h.find(Role::Label, net("dns_nameserver")).is_some());
@@ -8583,30 +8522,15 @@ mod tests {
         assert!(h.find(Role::Button, net("provenance_open")).is_some());
         h.click(Role::Button, net("tab_tun"));
         h.frame();
-        let settings = with_state(|s| network_settings(&s.network));
-        assert_eq!(settings["tun"]["interface"], "utun1");
-        assert_eq!(settings["tun"]["auto_detect_interface"], false);
+        assert!(h.find(Role::Label, net("tun_mtu")).is_some());
     }
 
     #[test]
-    fn network_interface_picker_esc_closes_menu_before_dialog() {
+    fn network_retired_interface_picker_stays_absent() {
         for width in [860, 390] {
             let mut h = network_dialog(width);
-            let trigger = h.find(Role::Button, net("interface_label")).unwrap().rect();
-            let margin = ((width as f32 - tokens::NETWORK_DIALOG_WIDTH) / 2.).max(16.);
-            assert!(trigger.x >= margin && trigger.x + trigger.w <= width as f32 - margin);
-            let before = h.find(Role::Label, net("tun_dns_hijack")).unwrap().rect();
-            h.click(Role::Button, net("interface_label"));
-            h.frame();
-            assert!(interface_picker_open());
-            assert_eq!(
-                before,
-                h.find(Role::Label, net("tun_dns_hijack")).unwrap().rect()
-            );
-            h.key(cpui::Key::Escape);
-            h.frame();
+            assert!(h.find(Role::Button, net("interface_label")).is_none());
             assert!(!interface_picker_open());
-            assert!(h.app.drafts.dialog_open("feature-network"));
             h.key(cpui::Key::Escape);
             h.frame();
             assert!(!h.app.drafts.dialog_open("feature-network"));
@@ -8689,11 +8613,10 @@ mod tests {
         let mut st = NetworkState::default();
         seed_network(&mut st, &recommended_settings());
         st.mtu = "1400".into();
-        st.stack_idx = 0;
         st.exclude = "192.168.0.0/16\n".into();
         let v = network_settings(&st);
         assert_eq!(v["tun"]["mtu"], json!(1400));
-        assert_eq!(v["tun"]["stack"], json!("system"));
+        assert_eq!(v["tun"]["stack"], json!("mixed"));
         assert_eq!(v["tun"]["route_exclude_address"], json!(["192.168.0.0/16"]));
         assert_eq!(v["dns"]["nameserver"], json!(["system"]));
     }

@@ -108,7 +108,7 @@ cargo dev
 - `python3 scripts/changelog.py audit` 列出自上次归档版本以来的代码/资源提交并对照 `## Unreleased` 条目数，方便逐条核对是否遗漏。
 - `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化逐条写进待发布区。
 - 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
-- Alpha、Beta、RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。早期 Alpha 快照保留原文。
+- RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。历史 Alpha、Beta 快照保留原文。
 
 ### 组合检查
 
@@ -136,10 +136,10 @@ cargo dev
 
 ### 手动发布
 
-在 Actions → [Release](.github/workflows/release.yml) → Run workflow 选择分支。推送分支或标签不会发版。默认 `preview` 使用 `continue` 延续当前预发布周期，默认渠道为 Alpha。当前周期已进入 Beta 或 RC 时应选择对应渠道。没有预发布周期时，明确选择 `patch`、`minor` 或 `major`。仅试打桌面包可选 `build` 和目标平台，此时勾选 `include_android` 可额外构建当前源码版本的 ARM64 Dev 包。预演和试打均不回写仓库。单独验证请使用[各平台入口](#单包验证)。
+在 Actions → [Release](.github/workflows/release.yml) → Run workflow 选择分支。推送分支或标签不会发版。默认 `preview` 使用 `continue` 延续当前预发布周期，默认渠道为 RC；只支持 RC 预发布和正式版。没有预发布周期时，明确选择 `patch`、`minor` 或 `major`。仅试打桌面包可选 `build` 和目标平台，此时勾选 `include_android` 可额外构建当前源码版本的 ARM64 Dev 包。预演和试打均不回写仓库。单独验证请使用[各平台入口](#单包验证)。
 
-1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `alpha`、`beta`、`rc` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
-2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-alpha.3 → 0.5.0-alpha.4 → 0.5.0-beta.1 → 0.5.0-rc.1 → 0.5.0`。同一版本不能退回更早的发布渠道（如从 RC 回到 Beta，或从 Beta 回到 Alpha）。RC 表示代码冻结的候选发布，仅接收阻断性回归修复并用于验证四端安装包、升级与系统接管流程。构建和预演可用其他分支。包含正式签名的发布仅限 main。仅正式版设为 Latest。
+1. 从全仓库有效的 `v` 标签和当前 Cargo 版本中取最高版本。选择 `patch`、`minor`、`major` 提升对应数字并清零低位，配合 `rc` 从 1 开始，或直接发 `stable`。正式版之后请选择明确的递增类型。
+2. 已有预发布时用 `continue` 延续版本。例如 `0.5.0-rc.3 → 0.5.0-rc.4 → 0.5.0`。同一版本不能退回更早的发布渠道。RC 表示代码冻结的候选发布，仅接收阻断性回归修复并用于验证四端安装包、升级与系统接管流程。构建和预演可用其他分支。包含正式签名的发布仅限 main。仅正式版设为 Latest。
 3. `draft` 和 `publish` 均需 `all`。六个桌面目标与 Android ARM64使用同一提交和版本，不受 `include_android` 影响。按[发布矩阵](scripts/release_matrix.py)收齐 16 个桌面文件和 1 个正式 APK，复验签名、版本码、产物与校验和。任一目标失败均停止。工作流将 Cargo 版本和日志归档一并提交到来源分支，原子推送分支和标签，再上传草稿。回读草稿中的 17 个包和一份 `SHA256SUMS.txt`，逐项核对名称、大小和 SHA-256。仅 `publish` 公开发布。发布写入串行，构建期间分支前移会终止新发布。
 4. 草稿会占用版本号。打标签后上传失败或要公开草稿时，从原分支手动选择 `publish`、`all`，在 `resume` 填完整标签。仅允许续发最新且尚未公开的版本。重新构建原标签提交，忽略递增类型和渠道，不会再次递增。完成后再开始下一版。
 5. 管理员应为 `android-release` 和 `desktop-release` 设置受信任的审核人及分支限制，先审核待发提交与脚本。前者按[正式候选与签名隔离](docs/ANDROID.md#正式候选与签名隔离)签署 APK，后者仅在所有产物验证通过后写入标签和发布页。分支与标签保护规则需允许发布身份写入。工作流不会强推或绕过保护。

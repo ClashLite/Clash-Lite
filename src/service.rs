@@ -3173,7 +3173,10 @@ fn serve_with_geo(
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
-                        if let Err(e) = crate::network::macos::preflight_enable() {
+                        if let Err(e) = crate::network::macos::preflight_enable(
+                            core.as_ref().and_then(|c| c.http_port).unwrap_or(1),
+                            &session.bypass,
+                        ) {
                             view.network_error = Some(e.into());
                             publish(&view, pending.is_some(), &updater);
                             continue;

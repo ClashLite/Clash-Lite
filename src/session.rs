@@ -689,6 +689,10 @@ pub fn note_status(mut status: Status) {
             state.rules = Arc::default();
             state.route_targets = Arc::default();
             bump(&CH_RULES);
+            // The parsed-rule cache is keyed by content and path; a profile or
+            // subscription switch must also drop the old allocation even when
+            // the rules page stays hidden and never asks for a refresh.
+            crate::service::invalidate_rules_cache();
         }
     }
     if state.status.phase != status.phase || status.network != state.status.network {
@@ -851,6 +855,13 @@ static MOBILE_SUSPENDED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn mobile_suspended() -> bool {
     cfg!(any(target_os = "android", test)) && MOBILE_SUSPENDED.load(Ordering::Acquire)
+}
+
+/// Rules are only meaningful while a UI is on screen. A reply can arrive after
+/// the last window hid (or the Android client detached), so both the parser's
+/// fast path and the apply step use this same gate as the visibility setters.
+pub(crate) fn rules_surface_visible() -> bool {
+    VISIBLE.load(Ordering::Acquire) && !mobile_suspended()
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -1036,7 +1047,7 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             nodes,
             ..
         }) => {
-            if mobile_suspended() {
+            if !rules_surface_visible() {
                 return;
             }
             let rules = Arc::new(RuleList::from_shared(items));
@@ -1053,7 +1064,9 @@ pub fn note_groups(reply: crate::proxy::Reply) {
             targets.sort_by_key(|(_, group)| !group);
 
             let mut state = state().lock().unwrap();
-            if mobile_suspended() {
+            // Hide clears the rules and bumps the lock-protected state before a
+            // queued reply can install them; re-check under the same lock.
+            if !rules_surface_visible() {
                 return;
             }
             let error_changed = state.error.take().is_some();
@@ -1892,6 +1905,7 @@ pub(crate) static RULES_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 fn note_groups_skips_rules_channel_bump_when_unchanged() {
     let _guard = RULES_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    VISIBLE.store(true, Ordering::Release);
     let sample_rule = crate::routing::Rule {
         scope: String::new(),
         index: 1,
@@ -1959,6 +1973,35 @@ fn note_groups_skips_rules_channel_bump_when_unchanged() {
             .unwrap_or_else(|e| e.into_inner());
         release_ui_caches();
     }
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[test]
+fn hidden_window_drops_late_rules_reply() {
+    let _guard = RULES_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let make_snapshot = |line: &str| {
+        Ok(Snapshot {
+            providers: None,
+            rules: Some(Arc::new(vec![crate::routing::Rule {
+                scope: String::new(),
+                index: 1,
+                line: line.into(),
+                category: 0,
+            }])),
+            ..Default::default()
+        })
+    };
+
+    set_remote_visibility(true, None);
+    note_groups(make_snapshot("DOMAIN,first.example,DIRECT"));
+    assert!(routing_view().rules.loaded);
+
+    set_remote_visibility(false, None);
+    assert!(rules().items.is_empty());
+    // A ReadRules reply that outlived the hide must not repopulate state.
+    note_groups(make_snapshot("DOMAIN,late.example,DIRECT"));
+    assert!(rules().items.is_empty());
+    assert!(!routing_view().rules.loaded);
 }
 
 #[test]

@@ -805,7 +805,10 @@ impl<'a> Session<'a> {
                         )
                         .is_ok() =>
                 {
-                    None
+                    // The settings are still ours but something is listening on
+                    // the old port. It may be this app's orphaned core. Do not
+                    // drop the only snapshot that can restore the system proxy.
+                    return Err(crate::i18n::t().network.recovery_port_busy);
                 }
                 Err(_) => return Err(crate::i18n::t().network.port_unknown),
             }
@@ -2478,7 +2481,6 @@ mod tests {
         let ours = Settings::local(port);
         let old = Settings::local(8888);
         for current in [
-            ours.clone(),
             old.clone(),
             Settings::local(9999),
             Settings {
@@ -2499,6 +2501,26 @@ mod tests {
             assert_eq!(b.read().unwrap(), current);
             assert!(!cold.pending());
         }
+        // The settings are still ours and a listener answers on our old port.
+        // That may be the old core; keep the backup instead of forgetting how
+        // to restore the system proxy.
+        let dir = tempfile::tempdir().unwrap();
+        let b = Fake(RefCell::new(old.clone()), Default::default(), true);
+        Session::new(dir.path()).enable_proxy(&b, port).unwrap();
+        b.write(&ours).unwrap();
+        let backup_path = Session::new(dir.path()).path();
+        let saved = std::fs::read(&backup_path).unwrap();
+        let mut cold = Session::new(dir.path());
+        assert_eq!(
+            cold.recover_orphan(&b),
+            Err(crate::i18n::t().network.recovery_port_busy)
+        );
+        assert!(cold.pending());
+        assert_eq!(std::fs::read(&backup_path).unwrap(), saved);
+        drop(listener);
+        cold.recover_orphan(&b).unwrap();
+        assert_eq!(b.read().unwrap(), old);
+        assert!(!cold.pending());
     }
     #[test]
     fn redundant_loopback_entry_does_not_strand_proxy() {

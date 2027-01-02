@@ -138,10 +138,10 @@ pub fn plan_candidate(
     tun_out.remove("enable");
     tun_out.remove("listeners");
     tun_out.remove("listener");
-    tun_out.insert(
-        "stack".into(),
-        Value::String(str_value(tun.get("stack"), "mixed")),
-    );
+    // These keys are not part of Concord's TUN config or have no effect.
+    tun_out.remove("stack");
+    tun_out.remove("ipv6-route");
+    tun_out.remove("interface");
     tun_out.insert(
         "auto-route".into(),
         Value::Bool(bool_value(tun.get("auto_route"), true)),
@@ -161,21 +161,9 @@ pub fn plan_candidate(
     );
     tun_out.insert("mtu".into(), tun.get("mtu").cloned().unwrap_or(json!(1500)));
     tun_out.insert(
-        "ipv6-route".into(),
-        Value::Bool(bool_value(tun.get("ipv6_route"), false)),
-    );
-    tun_out.insert(
         "device".into(),
         Value::String(str_value(tun.get("device"), "ClashLite")),
     );
-    match tun.get("interface").and_then(Value::as_str) {
-        Some(name) if name != "auto" && !name.is_empty() => {
-            tun_out.insert("interface".into(), Value::String(name.to_owned()));
-        }
-        _ => {
-            tun_out.remove("interface");
-        }
-    }
     tree.insert("tun".into(), Value::Object(tun_out));
     // The IPv6 switch is top-level. Clearing it is a real user choice; a
     // candidate that inherited IPv6 gets the resolved concrete bool.

@@ -3,11 +3,11 @@
 //! intents only; every edit and transition goes through the backend state machine.
 
 use crate::ui::components::{
-    CHECK, CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE, accent, action, card,
-    chevron, compact, control, danger_action, danger_color, divider, edge, hover_fill,
-    icon_tooltip, ink, mint, modal_close, muted, primary_action, section_header, selected_fill,
-    setting_row, setting_toggle, sliding_segmented, status_badge, surface, surface_alt, symbol,
-    toggle_track, warn_color, weight_semibold,
+    CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE, accent, action, card,
+    compact, control, danger_action, danger_color, divider, edge, hover_fill, ink, mint,
+    modal_close, muted, primary_action, section_header, setting_row, setting_toggle,
+    sliding_segmented, status_badge, surface, surface_alt, toggle_track, warn_color,
+    weight_semibold,
 };
 use crate::ui_shared::tokens::{NETWORK_DIALOG_HEIGHT, NETWORK_DIALOG_WIDTH};
 use clashlite::features::common::{FeatureCommand, RequestEnvelope};
@@ -112,9 +112,26 @@ pub(crate) fn handle_escape() -> bool {
     false
 }
 
+/// TUN fields whose runtime values are fixed by the engine. Older settings
+/// may still carry the retired advanced controls; pin them on edit so a draft
+/// never claims to have applied a stack, route or interface the core ignores.
+fn pin_effective_tun(draft: &mut Value) {
+    let Some(tun) = draft.get_mut("tun").and_then(Value::as_object_mut) else {
+        return;
+    };
+    tun.insert("stack".into(), json!("mixed"));
+    tun.insert("auto_route".into(), json!(true));
+    tun.insert("auto_detect_interface".into(), json!(true));
+    tun.insert("dns_hijack".into(), json!(["any:53"]));
+    tun.insert("interface".into(), json!("auto"));
+    tun.insert("ipv6_route".into(), json!(false));
+    tun.insert("device".into(), json!("ClashLite"));
+}
+
 /// Display label for a raw interface value: localized for automatic
 /// detection, the exact name for known/current values, and the entered
 /// value labelled as such for a hand-typed name.
+#[cfg(test)]
 fn iface_display(raw: &str, known: &[String], current: &str) -> String {
     if raw.is_empty() || raw == "auto" {
         loc("interface_auto").to_owned()
@@ -141,6 +158,8 @@ impl Ctx {
         }
     }
     fn edit(&self, draft: Value) {
+        let mut draft = draft;
+        pin_effective_tun(&mut draft);
         let mut patch = Vec::new();
         diff_leaves(&self.base.borrow(), &draft, &mut Vec::new(), &mut patch);
         if !patch.is_empty() {
@@ -1263,41 +1282,17 @@ fn compact_toggle(label: &'static str, active: bool, press: impl Fn() + 'static)
         .into_element()
 }
 
-fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value, open_sig: Signal<bool>) -> AnyElement {
-    let current_stack = draft["tun"]["stack"].as_str().unwrap_or("");
-    let stack_bar = sliding_segmented(
-        "network-tun-stack",
-        ["system", "gvisor", "mixed"]
-            .into_iter()
-            .map(|stack| {
-                let c2 = ctx.clone();
-                let d2 = draft.clone();
-                let label = match stack {
-                    "system" => loc("stack_system"),
-                    "gvisor" => loc("stack_gvisor"),
-                    _ => loc("stack_mixed"),
-                };
-                SegmentSpec::new(label, current_stack == stack, true, move || {
-                    let mut d = d2.clone();
-                    d["tun"]["stack"] = json!(stack);
-                    c2.edit(d);
-                })
-            })
-            .collect(),
-    );
-
-    // Device name and MTU share one row: the name takes the wider share,
-    // MTU keeps a fixed compact width.
-    let device_ctx = ctx.clone();
-    let device_draft = draft.clone();
-    let device_field = text_field(
-        scalar_text(&draft["tun"]["device"]),
-        loc("tun_scalar_hint"),
-        false,
-        move |text| {
-            let mut d = device_draft.clone();
-            d["tun"]["device"] = Value::String(text);
-            device_ctx.edit(d);
+fn tun_section(ctx: &Ctx, draft: &Value) -> AnyElement {
+    let strict_ctx = ctx.clone();
+    let strict_draft = draft.clone();
+    let strict_route = compact_toggle(
+        loc("tun_strict_route"),
+        draft["tun"]["strict_route"].as_bool().unwrap_or(false),
+        move || {
+            let mut d = strict_draft.clone();
+            let next = !d["tun"]["strict_route"].as_bool().unwrap_or(false);
+            d["tun"]["strict_route"] = json!(next);
+            strict_ctx.edit(d);
         },
     );
     let mtu_ctx = ctx.clone();
@@ -1316,254 +1311,19 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value, open_sig: Signal<bool>) -
             mtu_ctx.edit(d);
         },
     );
-    let pair_row = view()
-        .flex_row()
-        .gap_3()
-        .w_full()
-        .min_w(px(0.))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(4.))
-                .child(
-                    text(loc("tun_device"))
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(ink()),
-                )
-                .child(device_field),
-        )
-        .child(
-            view()
-                .w(px(132.))
-                .flex_shrink(0.)
-                .gap(px(4.))
-                .child(
-                    text(loc("tun_mtu"))
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(ink()),
-                )
-                .child(mtu_field),
-        );
-
-    // One picker replaces the old auto-detect toggle, free-text interface
-    // input and known-interface strip. Choosing "auto" enables detection;
-    // any other choice (known, current or hand-typed) disables it.
-    let known: Vec<String> = snap["platform"]["known_interfaces"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .map(scalar_text)
-                .filter(|n| !n.trim().is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let current_raw = draft["tun"]["interface"].as_str().unwrap_or("").to_owned();
-    let current_effective = if current_raw.is_empty() {
-        "auto".to_owned()
-    } else {
-        current_raw.clone()
-    };
-    let trigger_label = iface_display(&current_raw, &known, &current_raw);
-    let trigger_tip = trigger_label.clone();
-    let query_sig = signal(String::new());
-    let search_ref = element_ref();
-    let hover = hover_fill();
-    let trigger = button()
-        .test_id("network-interface-trigger")
-        .accessibility_label(trigger_label.clone())
-        .tooltip(icon_tooltip(trigger_tip))
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .w(px(240.))
-        .max_w_full()
-        .h(px(34.))
-        .px_3()
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(edge())
-        .bg(control())
-        .cursor_pointer()
-        .transition()
-        .duration(120.)
-        .hover(move |s| s.bg(hover))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .child(text(trigger_label).number_of_lines(1).text_color(ink())),
-        )
-        .child(chevron(true));
-
-    let menu_ctx = ctx.clone();
-    let menu_draft = draft.clone();
-    let menu_known = known.clone();
-    let menu_current = current_raw.clone();
-    let menu_effective = current_effective.clone();
-    let enter_ctx = ctx.clone();
-    let enter_draft = draft.clone();
-    let enter_known = known;
-    let enter_current = current_raw;
-    let menu_list = dynamic(move || {
-        let query = query_sig.get();
-        let options = crate::ui_shared::network::interface_options(
-            &menu_known,
-            &query,
-            &menu_current,
-            loc("interface_auto"),
-        );
-        let mut list = view().flex_col().gap_1();
-        for option in options {
-            let is_current = option == menu_effective;
-            let label = iface_display(&option, &menu_known, &menu_current);
-            let c2 = menu_ctx.clone();
-            let d2 = menu_draft.clone();
-            let picked = option.clone();
-            let item_hover = hover_fill();
-            list = list.child(
-                button()
-                    .accessibility_label(label.clone())
-                    .tooltip(icon_tooltip(option.clone()))
-                    .w_full()
-                    .h(px(32.))
-                    .px_2()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(CONTROL_RADIUS))
-                    .cursor_pointer()
-                    .when(is_current, |b| b.bg(selected_fill()))
-                    .hover(move |s| s.bg(item_hover))
-                    .on_press(move || {
-                        let mut d = d2.clone();
-                        d["tun"]["interface"] = Value::String(picked.clone());
-                        d["tun"]["auto_detect_interface"] = json!(picked == "auto");
-                        c2.edit(d);
-                        open_sig.set(false);
-                        query_sig.set(String::new());
-                    })
-                    .child(view().flex_1().min_w(px(0.)).overflow_hidden().child(
-                        text(label).number_of_lines(1).text_color(if is_current {
-                            accent()
-                        } else {
-                            ink()
-                        }),
-                    ))
-                    .when(is_current, |b| b.child(symbol(CHECK, 14., accent()))),
-            );
-        }
-        list.into_element()
-    });
-    let search = nsh_base::input()
-        .test_id("network-interface-search")
-        .element_ref(&search_ref)
-        .value(move || query_sig.get())
-        .on_change(move |v: &str| query_sig.set(v.to_owned()))
-        .on_key_press(move |k: &str| {
-            if k != "Enter" {
-                return;
-            }
-            let typed = query_sig.get_untracked();
-            let first = crate::ui_shared::network::interface_options(
-                &enter_known,
-                &typed,
-                &enter_current,
-                loc("interface_auto"),
-            )
-            .into_iter()
-            .next();
-            if let Some(picked) = first {
-                let mut d = enter_draft.clone();
-                d["tun"]["interface"] = Value::String(picked.clone());
-                d["tun"]["auto_detect_interface"] = json!(picked == "auto");
-                enter_ctx.edit(d);
-                open_sig.set(false);
-                query_sig.set(String::new());
-            }
-        })
-        .placeholder(loc("interface_search"))
-        .w_full()
-        .min_w(px(0.))
-        .h(px(32.))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(accent())
-        .bg(control())
-        .px_2();
-
-    let popover = nsh_base::popover()
-        .open(move || Some(open_sig.get()))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(open, _) = *event {
-                open_sig.set(open);
-                if open {
-                    query_sig.set(String::new());
-                }
-            }
-        })
-        .on_open(move || {
-            search_ref.focus();
-        })
-        .placement(nsh_core::overlay::Placement::Bottom)
-        .align(nsh_core::overlay::Align::End)
-        .offset(px(4.))
-        .margin(px(8.))
-        .close_on_escape(true)
-        .close_on_press_outside(true)
-        .popup_style(|s| crate::ui::components::menu_popup_style(s, 250., CONTROL_RADIUS, 8., true))
-        .popup_starting_style(|s| crate::ui::components::menu_starting_style(s, true))
-        .popup_ending_style(|s| crate::ui::components::menu_ending_style(s, true))
-        .trigger(trigger)
-        .child(
-            view()
-                .w(px(258.))
-                .gap_2()
-                .child(search)
-                .child(
-                    scroll()
-                        .max_h(px(176.))
-                        .scrollbar(true)
-                        .w_full()
-                        .child(menu_list),
-                )
-                .child(
-                    text(loc("interfaces_hint"))
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(muted()),
-                ),
-        );
-    let picker = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(text(loc("interface_label")).text_color(ink()))
-        .child(popover);
-
-    let mut routing = view().flex_row().flex_wrap().items_center().gap_2();
-    for (label, key) in [
-        ("tun_auto_route", "auto_route"),
-        ("tun_strict_route", "strict_route"),
-        ("tun_ipv6_route", "ipv6_route"),
-    ] {
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        routing = routing.child(compact_toggle(
-            loc(label),
-            draft["tun"][key].as_bool().unwrap_or(false),
-            move || {
-                let mut d = d2.clone();
-                let next = !d["tun"][key].as_bool().unwrap_or(false);
-                d["tun"][key] = json!(next);
-                c2.edit(d);
-            },
-        ));
-    }
-
-    let mut body = view()
+    let exclude_ctx = ctx.clone();
+    let exclude_draft = draft.clone();
+    let exclude_field = text_field(
+        join_lines(&draft["tun"]["route_exclude_address"]),
+        loc("list_hint"),
+        true,
+        move |text| {
+            let mut d = exclude_draft.clone();
+            d["tun"]["route_exclude_address"] = json!(parse_lines(&text));
+            exclude_ctx.edit(d);
+        },
+    );
+    view()
         .flex_col()
         .gap_3()
         .w_full()
@@ -1573,27 +1333,20 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value, open_sig: Signal<bool>) -
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .flex_wrap()
-                .gap_2()
-                .child(text(loc("tun_stack")).text_color(ink()))
-                .child(stack_bar),
+                .gap_3()
+                .child(text(loc("tun_strict_route")).text_color(ink()))
+                .child(strict_route),
         )
-        .child(pair_row)
-        .child(picker)
-        .child(routing);
-    for (label, key) in [
-        ("tun_dns_hijack", "dns_hijack"),
-        ("tun_route_exclude", "route_exclude_address"),
-    ] {
-        let initial = join_lines(&draft["tun"][key]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            d["tun"][key] = json!(parse_lines(&text));
-            c2.edit(d);
-        });
-        body = body.child(
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(text(loc("tun_mtu")).text_color(ink()))
+                .child(view().w(px(132.)).flex_shrink(0.).child(mtu_field)),
+        )
+        .child(
             view()
                 .gap_2()
                 .child(
@@ -1601,22 +1354,21 @@ fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value, open_sig: Signal<bool>) -
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .child(text(loc(label)).text_color(ink()))
+                        .child(text(loc("tun_route_exclude")).text_color(ink()))
                         .child(
                             text(loc("list_hint"))
                                 .text_size(px(TEXT_CAPTION))
                                 .text_color(muted()),
                         ),
                 )
-                .child(field),
-        );
-    }
-    body.child(
-        text(loc("tun_hint"))
-            .text_size(px(TEXT_CAPTION))
-            .text_color(muted()),
-    )
-    .into_element()
+                .child(exclude_field),
+        )
+        .child(
+            text(loc("tun_hint"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        )
+        .into_element()
 }
 
 fn diff_entries(label: &'static str, entries: Option<&Value>) -> Option<AnyElement> {
@@ -2087,7 +1839,7 @@ fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyEle
                 .child(fallback_filter_section(&page_ctx, page_draft))
                 .child(policy_section(&page_ctx, &page_snap, page_draft))
                 .into_element(),
-            NetTab::Tun => tun_section(&page_ctx, &page_snap, page_draft, open_sig),
+            NetTab::Tun => tun_section(&page_ctx, page_draft),
         }
     });
     let extra = dynamic(move || {
@@ -2281,17 +2033,8 @@ fn network_window_geometry() {
         };
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for(loc("tab_tun")).unwrap();
-        app.press("id:network-interface-trigger").unwrap();
-        app.wait_for("id:network-interface-search").unwrap();
-        app.type_text("id:network-interface-search", "utun63")
-            .unwrap();
-        app.wait_for("utun63").unwrap();
-        app.press_key("Escape").unwrap();
-        app.wait_for_gone(
-            "id:network-interface-search",
-            std::time::Duration::from_secs(2),
-        )
-        .unwrap();
+        app.wait_for(loc("tun_mtu")).unwrap();
+        assert!(app.wait_for("id:network-interface-trigger").is_err());
         let panel = app.screen().layout("id:network-panel").unwrap().unwrap();
         assert_eq!(
             panel.bounds.size.width.0,
@@ -2301,6 +2044,6 @@ fn network_window_geometry() {
         app.press(loc("tab_dns")).unwrap();
         app.wait_for(loc("dns_nameserver")).unwrap();
         app.press(loc("tab_tun")).unwrap();
-        app.wait_for("id:network-interface-trigger").unwrap();
+        app.wait_for(loc("tun_mtu")).unwrap();
     }
 }

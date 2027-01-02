@@ -626,8 +626,19 @@ pub(crate) fn system_dns_servers() -> Vec<String> {
 }
 #[cfg(target_os = "linux")]
 pub(crate) fn physical_dns_servers() -> Vec<String> {
-    // Concord's TUN does not rewrite resolv.conf on Linux.
+    // Concord's TUN does not rewrite resolv.conf on Linux. Ignore local
+    // resolver stubs and Tailscale's MagicDNS; hijacking those as upstreams
+    // can feed our own queries back into the TUN and make the DNS snapshot
+    // oscillate on every tunnel change.
     resolv_conf_dns_servers()
+        .into_iter()
+        .filter(|server| {
+            !matches!(
+                server.as_str(),
+                "127.0.0.53" | "127.0.0.54" | "100.100.100.100" | "fd7a:115c:a1e0::53"
+            )
+        })
+        .collect()
 }
 #[cfg(any(windows, target_os = "android"))]
 pub(crate) fn system_dns_servers() -> Vec<String> {
@@ -778,9 +789,6 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
         v["sniffer"] = default_sniffer();
     }
     v["tun"]["enable"] = false.into();
-    if v["tun"].get("stack").is_none() {
-        v["tun"]["stack"] = "mixed".into();
-    }
     v["tun"]["auto-route"] = true.into();
     v["tun"]["auto-detect-interface"] = true.into();
     if v["tun"].get("strict-route").is_none() {
@@ -2071,7 +2079,7 @@ mod tests {
         assert_eq!(v["sniffer"]["override-destination"], true);
         assert!(v["dns"].get("listen").is_none());
         assert_eq!(v["tun"]["enable"], false);
-        assert_eq!(v["tun"]["stack"], "mixed");
+        assert!(v["tun"].get("stack").is_none());
         assert_eq!(v["tun"]["strict-route"], true);
         assert_eq!(
             v["tun"]["dns-hijack"],

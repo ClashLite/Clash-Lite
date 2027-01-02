@@ -100,7 +100,7 @@
   "fb_ipcidr": "IP 网段",
   "fb_domain": "域名",
   "tun_title": "TUN 设置",
-  "tun_hint": "TUN 与监听设置仅保存在本地。已保存的值不会启用宿主接管。",
+  "tun_hint": "运行时固定使用 mixed 协议栈、自动路由、自动检测网卡并劫持 DNS，这里仅可调整严格路由、MTU 和排除路由。TUN 与监听设置仅保存在本地，不会启用宿主接管；引擎不支持的选项不再显示。",
   "tun_stack": "协议栈",
   "tun_auto_route": "自动路由",
   "tun_auto_detect": "自动探测网卡",

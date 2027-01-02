@@ -32,7 +32,20 @@ fn rule_server_accepts_delayed_fragmented_headers() {
     let server = free().unwrap();
     server.set_nonblocking(true).unwrap();
     let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
-    let (stream, _) = server.accept().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let (stream, _) = loop {
+        match server.accept() {
+            Ok(accepted) => break accepted,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "loopback connect never arrived"
+                );
+                sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    };
     let sender = std::thread::spawn(move || {
         for part in ["GE", "T /local HTTP/1.1\r\n", "Host: localhost\r\n", "\r\n"] {
             sleep(Duration::from_millis(10));
