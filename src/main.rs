@@ -112,6 +112,8 @@ pub(crate) fn relaunch_with_backend(
     backend: clashlite::preferences::UiBackend,
     page: clashlite::preferences::Page,
 ) {
+    #[cfg(not(target_os = "macos"))]
+    let _ = page;
     use clashlite::preferences::UiBackend;
     if backend == UiBackend::Cpui {
         let _ = std::fs::write(cpui_pending_path(&dir), b"1");
@@ -396,7 +398,7 @@ fn main() {
             }
             let page = opts
                 .page
-                .or_else(|| clashlite::desktop_agent::initial_page())
+                .or_else(clashlite::desktop_agent::initial_page)
                 .or_else(|| saved_prefs.as_ref().map(|prefs| prefs.page))
                 .unwrap_or_default();
             session::install_helper(dir.clone(), local_once && !reloading, visible, page);
@@ -438,6 +440,7 @@ fn main() {
                 nsh_platform::set_ui_sets(vec![ui::widget_registry()]);
                 #[cfg(target_os = "linux")]
                 platform::hint_ui_text();
+                #[cfg_attr(not(windows), allow(unused_mut))]
                 let mut options = nsh_platform::AppOptions {
                     login_item: true,
                     title: "Clash Lite".to_owned(),

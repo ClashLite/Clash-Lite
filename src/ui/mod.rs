@@ -263,7 +263,9 @@ use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttribut
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 use nsh_core::element::desktop::set_tray;
 #[cfg(not(target_os = "android"))]
-use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, tray, window};
+use nsh_core::element::desktop::{self, set_quit_mode, window};
+#[cfg(target_os = "macos")]
+use nsh_core::element::desktop::{MenuItem, tray};
 use nsh_core::prelude::*;
 /// Window geometry lives in `ui_shared::tokens` (single source of truth).
 #[cfg(target_os = "macos")]

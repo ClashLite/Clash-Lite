@@ -692,7 +692,7 @@ pub fn note_status(mut status: Status) {
             // The parsed-rule cache is keyed by content and path; a profile or
             // subscription switch must also drop the old allocation even when
             // the rules page stays hidden and never asks for a refresh.
-            crate::service::invalidate_rules_cache();
+            crate::service::queries::invalidate_rules_cache();
         }
     }
     if state.status.phase != status.phase || status.network != state.status.network {
@@ -2206,7 +2206,7 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
     }
     drop(state);
     if !visible {
-        crate::service::invalidate_rules_cache();
+        crate::service::queries::invalidate_rules_cache();
         crate::delay_cache::flush_and_unload();
         crate::platform::trim_memory();
     }

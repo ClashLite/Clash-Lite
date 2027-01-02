@@ -858,6 +858,7 @@ struct SearchEntry {
 fn search_entries() -> Vec<SearchEntry> {
     let st = &clashlite::i18n::t().settings;
     let t = clashlite::i18n::t();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut v = vec![
         SearchEntry {
             tab: 0,

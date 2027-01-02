@@ -96,18 +96,10 @@ mod imp {
     use crate::ui_shared::tray::{NativeTray, TrayEvent};
     use cpui::{AppControl, Window};
 
+    #[derive(Default)]
     pub struct TrayState {
         native: Option<NativeTray>,
         host: HostState,
-    }
-
-    impl Default for TrayState {
-        fn default() -> Self {
-            Self {
-                native: None,
-                host: HostState::default(),
-            }
-        }
     }
 
     impl TrayState {
