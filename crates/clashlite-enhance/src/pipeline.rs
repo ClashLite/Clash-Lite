@@ -11,7 +11,7 @@ use clashlite_common::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Item, ScopeKind, chain_digest};
+use crate::model::{Item, ScopeKind};
 
 /// Maximum cached compiled pipeline results kept in memory.
 pub const MAX_CACHE_ENTRIES: usize = 16;
@@ -88,13 +88,13 @@ impl PipelineCache {
 }
 
 /// Builds the ordered active pipeline for `profile_id`:
-/// all enabled global items first (preserving order), followed by enabled
-/// items scoped to `profile_id` (preserving order).
+/// all enabled, trusted global items first (preserving order), followed by
+/// enabled, trusted items scoped to `profile_id` (preserving order).
 pub(crate) fn ordered_pipeline(items: &[Item], profile_id: &str) -> Vec<Item> {
     let mut global = Vec::new();
     let mut scoped = Vec::new();
     for item in items {
-        if !item.enabled || !item.applies_to(profile_id) {
+        if !item.enabled || !item.is_trusted() || !item.applies_to(profile_id) {
             continue;
         }
         match item.scope {
@@ -106,18 +106,17 @@ pub(crate) fn ordered_pipeline(items: &[Item], profile_id: &str) -> Vec<Item> {
     global
 }
 
-/// Computes the deterministic [`PipelineKey`] for a source tree, node pool digest,
-/// active ordered enhance chain, and local network preferences digest.
-pub(crate) fn pipeline_key(
+/// Builds a deterministic [`PipelineKey`] from the four stage digests.
+pub fn pipeline_key(
     source_digest: impl Into<String>,
     nodes_digest: impl Into<String>,
-    chain: &[Item],
+    chain_digest: impl Into<String>,
     net_prefs_digest: impl Into<String>,
 ) -> PipelineKey {
     PipelineKey {
         source_digest: source_digest.into(),
         nodes_digest: nodes_digest.into(),
-        chain_digest: chain_digest(chain),
+        chain_digest: chain_digest.into(),
         net_prefs_digest: net_prefs_digest.into(),
     }
 }
@@ -125,7 +124,7 @@ pub(crate) fn pipeline_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Kind, item_digest};
+    use crate::model::{Kind, chain_digest, item_digest};
     use serde_json::json;
 
     fn make_item(id: &str, scope: ScopeKind, target: Option<&str>, enabled: bool) -> Item {
@@ -146,6 +145,7 @@ mod tests {
             source_digest: None,
         };
         item.digest = item_digest(&item);
+        item.trusted_digest = Some(item.digest.clone());
         item
     }
 
@@ -168,7 +168,8 @@ mod tests {
     fn cache_hits_on_identical_key_and_evicts_oldest_at_limit() {
         let mut cache = PipelineCache::default();
         let chain = vec![make_item("g1", ScopeKind::Global, None, true)];
-        let key = pipeline_key("src1", "pool1", &chain, "net1");
+        let cd = chain_digest(&chain);
+        let key = pipeline_key("src1", "pool1", &cd, "net1");
         assert!(cache.get(&key).is_none());
 
         let out = PipelineOutput {
@@ -189,11 +190,11 @@ mod tests {
         assert_eq!(hit.draft.digest, "d1");
 
         // Changing any input digest misses cache.
-        let key_changed = pipeline_key("src1", "pool2", &chain, "net1");
+        let key_changed = pipeline_key("src1", "pool2", &cd, "net1");
         assert!(cache.get(&key_changed).is_none());
 
         for i in 0..(MAX_CACHE_ENTRIES + 5) {
-            let k = pipeline_key(format!("s{i}"), "p", &chain, "n");
+            let k = pipeline_key(format!("s{i}"), "p", &cd, "n");
             cache.insert(&k, out.clone());
         }
         assert_eq!(cache.len(), MAX_CACHE_ENTRIES);

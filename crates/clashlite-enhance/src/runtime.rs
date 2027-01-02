@@ -582,21 +582,7 @@ pub fn init(dir: &Path) {
 fn chain_for(state: &StoredState, profile_id: &str) -> Vec<Item> {
     // The task contract fixes the phase boundary: every applicable global item
     // runs first in user order, then only this profile's items in user order.
-    let mut globals = Vec::new();
-    let mut local = Vec::new();
-    for item in state
-        .items
-        .iter()
-        .filter(|item| item.enabled && item.is_trusted() && item.applies_to(profile_id))
-    {
-        if item.scope == ScopeKind::Global {
-            globals.push(item.clone());
-        } else {
-            local.push(item.clone());
-        }
-    }
-    globals.extend(local);
-    globals
+    crate::pipeline::ordered_pipeline(&state.items, profile_id)
 }
 
 fn chain_view(chain: &[Item]) -> Vec<Value> {
