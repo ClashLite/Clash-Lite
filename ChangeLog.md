@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### [全平台]:
+
+1. **订阅元数据回退与自动通道切换**：远程订阅新增 `profile-update-interval`、`profile-web-page-url`、`support-url` 与 `moved-permanently-to`（仅校验 `https://`）解析，并支持文件前 10 行 `#key: value` 注释回退；「自动」下载通道在直连失败且本机代理可用时自动回退代理重试；桌面端卡片菜单同步接入服务商链接与一键迁移地址（全平台）。
+
 ### [桌面端]:
 
 1. **切回官方 NSH 并移除本地补丁**：桌面端 NSH 依赖由组织镜像切回官方 `longbridge/nsh` 仓库，移除 `vendor/nsh-platform-windows` 与镜像同步工作流，Windows 截图与启动基准脚本改为在隔离副本按需暂存上游源码。

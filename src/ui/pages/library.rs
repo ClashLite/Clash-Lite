@@ -648,10 +648,17 @@ pub(in crate::ui) fn files(
             t().studio.enhance
         };
         let ctx_local = p.local.clone();
+        let ctx_provider = p.provider.clone();
+        let ctx_interval = p.interval;
+        let ctx_via = p.via;
+        let ctx_ua = p.user_agent.clone();
+        let ctx_timeout = p.timeout_secs;
         let build_card_menu_items = {
             let enhance_source = enhance_source.clone();
             let source_name = source_name.clone();
             let ctx_local = ctx_local.clone();
+            let ctx_provider = ctx_provider.clone();
+            let ctx_ua = ctx_ua.clone();
             let active = p.active;
             move || -> Vec<AnyElement> {
                 let mut items = Vec::new();
@@ -671,9 +678,45 @@ pub(in crate::ui) fn files(
                     })
                     .into_element(),
                 );
+                if let Some(moved_url) = ctx_provider.moved_to.clone() {
+                    let moved_name = source_name.clone();
+                    let moved_ua = ctx_ua.clone();
+                    items.push(
+                        menu_item(f.apply_moved_url, ready, move || {
+                            e.begin_card_op(PendingCardOp::Update, id);
+                            submit(Operation::Edit {
+                                id,
+                                name: moved_name.clone(),
+                                interval: ctx_interval,
+                                via: ctx_via,
+                                user_agent: moved_ua.clone(),
+                                timeout_secs: ctx_timeout,
+                                transform: None,
+                                source: Some(Source::Remote(moved_url.clone())),
+                            });
+                        })
+                        .into_element(),
+                    );
+                }
                 items.push(
                     menu_item(f.manage_subscription, ready, move || e.manage(id)).into_element(),
                 );
+                if let Some(url) = ctx_provider.web_page_url.clone() {
+                    items.push(
+                        menu_item(f.provider_homepage, true, move || {
+                            clashlite::commands::open_url(&url);
+                        })
+                        .into_element(),
+                    );
+                }
+                if let Some(url) = ctx_provider.support_url.clone() {
+                    items.push(
+                        menu_item(f.provider_support, true, move || {
+                            clashlite::commands::open_url(&url);
+                        })
+                        .into_element(),
+                    );
+                }
                 let check_name = source_name.clone();
                 items.push(
                     menu_item(f.check_title, true, move || {
@@ -1553,6 +1596,7 @@ fn manage_reloads_profile_options_and_escape_dismisses_qr_first() {
             remote: true,
             nodes: None,
             usage: None,
+            provider: Default::default(),
             routes: Default::default(),
             interval: None,
             via: FetchVia::Auto,
@@ -1691,6 +1735,7 @@ fn removal_hint_names_the_consequence_and_the_last_card_rule() {
         remote: true,
         nodes: None,
         usage: None,
+        provider: Default::default(),
         routes: Default::default(),
         interval: None,
         via: FetchVia::Auto,

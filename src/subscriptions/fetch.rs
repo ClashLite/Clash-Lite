@@ -52,10 +52,52 @@ impl Usage {
     }
 }
 
+/// Optional HTTPS metadata links advertised by a subscription provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderLinks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_page_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+}
+impl ProviderLinks {
+    pub fn is_empty(&self) -> bool {
+        self.web_page_url.is_none() && self.support_url.is_none() && self.moved_to.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Meta {
+    pub(super) usage: Option<Usage>,
+    pub(super) title: Option<String>,
+    /// Suggested refresh interval in minutes, converted from `profile-update-interval` (hours).
+    pub(super) update_interval_mins: Option<u32>,
+    pub(super) provider: ProviderLinks,
+}
+impl Meta {
+    /// Keep HTTP header values when present and fill missing fields from file comments.
+    pub(super) fn merge_fallback(self, fallback: Self) -> Self {
+        Self {
+            usage: self.usage.or(fallback.usage),
+            title: self.title.or(fallback.title),
+            update_interval_mins: self.update_interval_mins.or(fallback.update_interval_mins),
+            provider: ProviderLinks {
+                web_page_url: self.provider.web_page_url.or(fallback.provider.web_page_url),
+                support_url: self.provider.support_url.or(fallback.provider.support_url),
+                moved_to: self.provider.moved_to.or(fallback.provider.moved_to),
+            },
+        }
+    }
+}
+
 pub(super) struct Fetched {
     pub(super) body: String,
     pub(super) usage: Option<Usage>,
     pub(super) title: Option<String>,
+    pub(super) update_interval_mins: Option<u32>,
+    pub(super) provider: ProviderLinks,
 }
 
 pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
@@ -212,36 +254,112 @@ pub(crate) fn content_disposition_title(header: &str) -> Option<String> {
     clean_title(strip_profile_ext(base.trim()))
 }
 
+fn parse_update_interval_hours(raw: &str) -> Option<u32> {
+    let hours = raw.trim().parse::<u32>().ok()?;
+    let mins = hours.checked_mul(60)?;
+    (1..=10080).contains(&mins).then_some(mins)
+}
+
+pub(crate) fn sanitize_https_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+fn apply_meta_field(
+    meta: &mut Meta,
+    profile: &mut Option<String>,
+    disposition: &mut Option<String>,
+    name: &str,
+    value: &str,
+) {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "subscription-userinfo" => {
+            if let Some(u) = Usage::parse(value) {
+                meta.usage = Some(u);
+            }
+        }
+        "profile-title" => {
+            if let Some(t) = profile_title(value) {
+                *profile = Some(t);
+            }
+        }
+        "content-disposition" => {
+            if let Some(t) = content_disposition_title(value) {
+                *disposition = Some(t);
+            }
+        }
+        "profile-update-interval" => {
+            if let Some(mins) = parse_update_interval_hours(value) {
+                meta.update_interval_mins = Some(mins);
+            }
+        }
+        "profile-web-page-url" => {
+            if let Some(url) = sanitize_https_url(value) {
+                meta.provider.web_page_url = Some(url);
+            }
+        }
+        "support-url" => {
+            if let Some(url) = sanitize_https_url(value) {
+                meta.provider.support_url = Some(url);
+            }
+        }
+        "moved-permanently-to" => {
+            if let Some(url) = sanitize_https_url(value) {
+                meta.provider.moved_to = Some(url);
+            }
+        }
+        _ => {}
+    }
+}
+
 // Keep only the final response's headers, after any redirects.
-pub(super) fn response_headers(dump: &str) -> (Option<Usage>, Option<String>) {
+pub(super) fn response_headers(dump: &str) -> Meta {
     let last = dump
         .split("\r\n\r\n")
         .filter(|block| block.trim_start().starts_with("HTTP/"))
         .last()
         .unwrap_or_default();
-    let mut usage = None;
+    let mut meta = Meta::default();
     let mut profile = None;
     let mut disposition = None;
     for line in last.lines().skip(1) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        match name.trim().to_ascii_lowercase().as_str() {
-            "subscription-userinfo" => usage = Usage::parse(value),
-            "profile-title" => {
-                if let Some(t) = profile_title(value) {
-                    profile = Some(t);
-                }
-            }
-            "content-disposition" => {
-                if let Some(t) = content_disposition_title(value) {
-                    disposition = Some(t);
-                }
-            }
-            _ => {}
-        }
+        apply_meta_field(&mut meta, &mut profile, &mut disposition, name, value);
     }
-    (usage, profile.or(disposition))
+    meta.title = profile.or(disposition);
+    meta
+}
+
+/// Parse `#key: value` metadata comments in the first 10 lines of a profile.
+/// Static hosts (e.g. GitHub Raw / Gist) cannot set custom HTTP response headers.
+pub(super) fn comment_meta(body: &str) -> Meta {
+    let mut meta = Meta::default();
+    let mut profile = None;
+    let mut disposition = None;
+    for line in body.trim_start_matches('\u{feff}').lines().take(10) {
+        let Some(rest) = line.trim_start().strip_prefix('#') else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once(':') else {
+            continue;
+        };
+        apply_meta_field(&mut meta, &mut profile, &mut disposition, name, value);
+    }
+    meta.title = profile.or(disposition);
+    meta
 }
 
 pub(crate) fn looks_like_html(body: &str) -> bool {
@@ -307,6 +425,47 @@ pub fn sanitize_timeout(secs: Option<u32>) -> Result<Option<u32>> {
     }
 }
 
+fn download_with<F, S>(
+    via: FetchVia,
+    port: Option<u16>,
+    mut attempt: F,
+    mut sleep_retry: S,
+) -> Result<Fetched>
+where
+    F: FnMut(FetchVia, &mut bool) -> Result<Fetched>,
+    S: FnMut(),
+{
+    let mut retry = false;
+    let first_via = match via {
+        FetchVia::Auto if port.is_some() => FetchVia::Direct,
+        other => other,
+    };
+    match attempt(first_via, &mut retry) {
+        Ok(fetched) => Ok(fetched),
+        Err(first_err) if via == FetchVia::Auto && port.is_some() => {
+            // Auto channel: direct failed while a local proxy is active; try proxy once.
+            let mut proxy_retry = false;
+            match attempt(FetchVia::Proxy, &mut proxy_retry) {
+                Ok(fetched) => Ok(fetched),
+                Err(_) if proxy_retry => {
+                    sleep_retry();
+                    attempt(FetchVia::Proxy, &mut proxy_retry)
+                }
+                Err(_) if retry => {
+                    sleep_retry();
+                    attempt(FetchVia::Direct, &mut retry)
+                }
+                Err(_) => Err(first_err),
+            }
+        }
+        Err(_) if retry => {
+            sleep_retry();
+            attempt(first_via, &mut retry)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 // A retry gets fresh pipes and files. Never append to a partial subscription.
 pub(super) fn download(
     url: &str,
@@ -315,14 +474,12 @@ pub(super) fn download(
     user_agent: Option<&str>,
     timeout_secs: Option<u32>,
 ) -> Result<Fetched> {
-    let mut retry = false;
-    match download_once(url, via, port, user_agent, timeout_secs, &mut retry) {
-        Err(_) if retry => {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            download_once(url, via, port, user_agent, timeout_secs, &mut retry)
-        }
-        result => result,
-    }
+    download_with(
+        via,
+        port,
+        |channel, retry| download_once(url, channel, port, user_agent, timeout_secs, retry),
+        || std::thread::sleep(std::time::Duration::from_secs(2)),
+    )
 }
 
 #[cfg(any(not(target_os = "android"), test))]
@@ -442,8 +599,14 @@ fn download_once(
             *retry = transient;
             return Err(message);
         }
-        let (usage, title) = response_headers(&dump);
-        Ok(Fetched { body, usage, title })
+        let meta = response_headers(&dump).merge_fallback(comment_meta(&body));
+        Ok(Fetched {
+            body,
+            usage: meta.usage,
+            title: meta.title,
+            update_interval_mins: meta.update_interval_mins,
+            provider: meta.provider,
+        })
     }
 }
 
@@ -488,8 +651,14 @@ fn download_once_android(
     let mut dump = String::new();
     let _ = fs::File::open(headers_file.path())
         .and_then(|f| f.take(256 * 1024).read_to_string(&mut dump));
-    let (usage, title) = response_headers(&dump);
-    Ok(Fetched { body, usage, title })
+    let meta = response_headers(&dump).merge_fallback(comment_meta(&body));
+    Ok(Fetched {
+        body,
+        usage: meta.usage,
+        title: meta.title,
+        update_interval_mins: meta.update_interval_mins,
+        provider: meta.provider,
+    })
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -546,4 +715,115 @@ fn default_user_agent_is_valid_and_compatible() {
         sanitize_user_agent(Some(DEFAULT_USER_AGENT.to_owned())).unwrap(),
         Some(DEFAULT_USER_AGENT.to_owned())
     );
+}
+
+#[test]
+fn provider_metadata_parses_headers_comments_and_rejects_unsafe_urls() {
+    let dump = "HTTP/2 200\r\n\
+        profile-update-interval: 12\r\n\
+        profile-web-page-url: https://panel.example.com/home\r\n\
+        support-url: http://insecure.example.com/help\r\n\
+        moved-permanently-to: https://new.example.com/sub?token=abc\r\n\r\n";
+    let body = "\u{feff}#profile-title: base64:5py65Zy6IEE=\n\
+        #subscription-userinfo: upload=10; download=20; total=100; expire=1798761600\n\
+        #profile-update-interval: 24\n\
+        #support-url: https://support.example.com/ticket\n\
+        #moved-permanently-to: javascript:alert(1)\n\
+        proxies: []\n";
+    let meta = response_headers(dump).merge_fallback(comment_meta(body));
+    assert_eq!(meta.title.as_deref(), Some("机场 A"));
+    assert_eq!(meta.usage.unwrap().used(), 30);
+    // HTTP header takes precedence over comment fallback.
+    assert_eq!(meta.update_interval_mins, Some(720));
+    assert_eq!(
+        meta.provider.web_page_url.as_deref(),
+        Some("https://panel.example.com/home")
+    );
+    // Insecure http:// header was rejected, so https:// comment fills in.
+    assert_eq!(
+        meta.provider.support_url.as_deref(),
+        Some("https://support.example.com/ticket")
+    );
+    assert_eq!(
+        meta.provider.moved_to.as_deref(),
+        Some("https://new.example.com/sub?token=abc")
+    );
+
+    // Out-of-range intervals, embedded credentials, and comments past line 10 are ignored.
+    assert_eq!(parse_update_interval_hours("0"), None);
+    assert_eq!(parse_update_interval_hours("169"), None);
+    assert_eq!(parse_update_interval_hours("168"), Some(10080));
+    assert_eq!(sanitize_https_url("https://user:pass@example.com/"), None);
+    let late = format!("{}#profile-title: Late\n", "\n".repeat(10));
+    assert_eq!(comment_meta(&late).title, None);
+}
+
+#[test]
+fn auto_channel_falls_back_to_proxy_only_when_auto_and_port_available() {
+    let ok = || {
+        Ok(Fetched {
+            body: "proxies: []\n".into(),
+            usage: None,
+            title: None,
+            update_interval_mins: None,
+            provider: ProviderLinks::default(),
+        })
+    };
+
+    // Auto + active proxy: Direct fails -> immediately falls back to Proxy without sleeping.
+    let mut calls = Vec::new();
+    let mut sleeps = 0;
+    let res = download_with(
+        FetchVia::Auto,
+        Some(7890),
+        |via, retry| {
+            calls.push(via);
+            if via == FetchVia::Direct {
+                *retry = true;
+                Err("network")
+            } else {
+                ok()
+            }
+        },
+        || sleeps += 1,
+    );
+    assert!(res.is_ok());
+    assert_eq!(calls, vec![FetchVia::Direct, FetchVia::Proxy]);
+    assert_eq!(sleeps, 0);
+
+    // Explicit Direct never silently switches to Proxy even when a port is present.
+    calls.clear();
+    let res = download_with(
+        FetchVia::Direct,
+        Some(7890),
+        |via, retry| {
+            calls.push(via);
+            *retry = false;
+            Err("network")
+        },
+        || sleeps += 1,
+    );
+    assert!(res.is_err());
+    assert_eq!(calls, vec![FetchVia::Direct]);
+
+    // Auto without local proxy retries once on transient failure.
+    calls.clear();
+    sleeps = 0;
+    let res = download_with(
+        FetchVia::Auto,
+        None,
+        |via, retry| {
+            calls.push(via);
+            if calls.len() == 1 {
+                *retry = true;
+                Err("network")
+            } else {
+                ok()
+            }
+        },
+        || sleeps += 1,
+    );
+    assert!(res.is_ok());
+    assert_eq!(calls, vec![FetchVia::Auto, FetchVia::Auto]);
+    assert_eq!(sleeps, 1);
 }

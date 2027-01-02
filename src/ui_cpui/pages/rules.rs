@@ -1255,6 +1255,7 @@ mod tests {
             updated: 0,
             nodes: None,
             usage: None,
+            provider: Default::default(),
         }];
         let mut h = Harness::new(CpuiApp::for_test_with_status(std::sync::Arc::new(status)));
         h.app.page = clashlite::preferences::Page::Rules;

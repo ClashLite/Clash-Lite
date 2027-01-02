@@ -979,6 +979,24 @@ fn card_menu_items(
     {
         submit(Operation::Update(card.id));
     }
+    if let Some(moved_url) = card.provider.moved_to.as_ref()
+        && ui
+            .menu_item(f.apply_moved_url)
+            .icon(IconName::Refresh)
+            .disabled(!ready)
+            .clicked()
+    {
+        submit(Operation::Edit {
+            id: card.id,
+            name: card.name.clone(),
+            interval: card.interval,
+            via: card.via,
+            user_agent: card.user_agent.clone(),
+            timeout_secs: card.timeout_secs,
+            transform: None,
+            source: Some(Source::Remote(moved_url.clone())),
+        });
+    }
     if ui
         .menu_item(f.manage_subscription)
         .icon(IconName::Settings)
@@ -988,6 +1006,22 @@ fn card_menu_items(
         app.drafts.selected_subscription = Some(card.id);
         open_manage(card);
         app.drafts.open_dialog("library-manage");
+    }
+    if let Some(url) = card.provider.web_page_url.as_ref()
+        && ui
+            .menu_item(f.provider_homepage)
+            .icon(IconName::Globe)
+            .clicked()
+    {
+        clashlite::commands::open_url(url);
+    }
+    if let Some(url) = card.provider.support_url.as_ref()
+        && ui
+            .menu_item(f.provider_support)
+            .icon(IconName::ExternalLink)
+            .clicked()
+    {
+        clashlite::commands::open_url(url);
     }
     if ui
         .menu_item(f.check_title)
@@ -3185,6 +3219,7 @@ mod tests {
                 total: 1000,
                 expire: None,
             }),
+            provider: Default::default(),
         }
     }
 

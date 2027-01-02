@@ -27,7 +27,7 @@ mod storage;
 #[cfg(any(unix, all(test, windows)))]
 pub mod vault;
 
-pub use fetch::{DEFAULT_USER_AGENT, FetchVia, Usage};
+pub use fetch::{DEFAULT_USER_AGENT, FetchVia, ProviderLinks, Usage};
 pub use quota::Quota;
 pub use storage::{HISTORY_KEPT, RemovedCard, Version, file_hash, read_snapshot, user_name};
 
@@ -271,6 +271,8 @@ struct Profile {
     nodes: Option<usize>,
     #[serde(default)]
     usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "ProviderLinks::is_empty")]
+    provider: ProviderLinks,
 }
 /// One profile in a backup. `link` is present only when the user asked for it.
 #[derive(Serialize, Deserialize)]
@@ -321,6 +323,8 @@ pub struct Card {
     pub nodes: Option<usize>,
     #[serde(default)]
     pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "ProviderLinks::is_empty")]
+    pub provider: ProviderLinks,
 }
 fn locked(url: &str) -> bool {
     url.starts_with("dpapi:") || url.starts_with("vault:")
@@ -520,6 +524,8 @@ impl Source {
                 body: read_snapshot(p)?,
                 usage: None,
                 title: None,
+                update_interval_mins: None,
+                provider: ProviderLinks::default(),
             },
             Self::Remote(url) if locked(url) => {
                 return Err(t().subscription.locked);
@@ -730,6 +736,7 @@ impl Catalog {
                 updated: 0,
                 nodes: None,
                 usage: None,
+                provider: ProviderLinks::default(),
             });
             self.active = Some(1);
         }
@@ -829,6 +836,7 @@ impl Catalog {
                 updated: p.updated,
                 nodes: p.nodes,
                 usage: p.usage,
+                provider: p.provider.clone(),
             })
             .collect()
     }
@@ -969,6 +977,7 @@ impl Catalog {
             updated: now(),
             nodes: Some(nodes),
             usage: None,
+            provider: ProviderLinks::default(),
         };
         if let Some(i) = existing {
             self.items[i] = profile;
@@ -1433,16 +1442,44 @@ impl Catalog {
         if !same_source && self.items.iter().any(|p| p.source.same_endpoint(&source)) {
             return Err(t().subscription.duplicate.into());
         }
-        let (original, raw, usage, title) = match &draft {
-            Some((before, text)) => (before.as_deref(), text.clone(), None, None),
+        let (original, raw, usage, title, suggested_interval, mut provider) = match &draft {
+            Some((before, text)) => (
+                before.as_deref(),
+                text.clone(),
+                None,
+                None,
+                None,
+                ProviderLinks::default(),
+            ),
             None => {
                 // Keep per-profile `fetch_ua` separate so newly imported cards stay `None`
                 // and continue inheriting changes to the global default User-Agent.
                 let effective_ua = fetch_ua.as_deref().or(self.default_user_agent.as_deref());
                 let fetched = source.load(fetch_via, port, effective_ua, fetch_timeout)?;
-                (None, fetched.body, fetched.usage, fetched.title)
+                (
+                    None,
+                    fetched.body,
+                    fetched.usage,
+                    fetched.title,
+                    fetched.update_interval_mins,
+                    fetched.provider,
+                )
             }
         };
+        if let Source::Remote(current_url) = &source {
+            if provider
+                .moved_to
+                .as_deref()
+                .is_some_and(|next| next == input::endpoint(current_url))
+            {
+                provider.moved_to = None;
+            }
+        } else {
+            provider = ProviderLinks::default();
+        }
+        let suggested_interval = matches!(source, Source::Remote(_))
+            .then_some(suggested_interval)
+            .flatten();
         // The provider's title names a new import, or replaces the default host fallback
         // on refresh. Any user-chosen name is kept.
         let upgrade_fallback = id
@@ -1506,6 +1543,10 @@ impl Catalog {
                 old.updated = now();
                 old.nodes = Some(nodes);
                 old.usage = usage;
+                old.provider = provider;
+                if old.interval.is_none() {
+                    old.interval = suggested_interval;
+                }
                 if let Some(name) = name {
                     old.name = name
                 }
@@ -1538,7 +1579,8 @@ impl Catalog {
                 .items
                 .iter()
                 .find(|p| Some(p.id) == id)
-                .and_then(|p| p.interval),
+                .and_then(|p| p.interval)
+                .or(suggested_interval),
             via: self
                 .items
                 .iter()
@@ -1564,6 +1606,7 @@ impl Catalog {
             updated: now(),
             nodes: Some(nodes),
             usage,
+            provider,
         };
         if let Some(id) = id {
             let i = self.index(id)?;
@@ -1798,7 +1841,8 @@ mod tests {
             HTTP/2 200\r\nSet-Cookie: session=private\r\n\
             Subscription-Userinfo: upload=1024; download=2.5e3; total=1073741824; expire=0\r\n\
             profile-title: base64:5py65Zy6IEE=\r\n\r\n";
-        let (usage, title) = response_headers(dump);
+        let meta = response_headers(dump);
+        let (usage, title) = (meta.usage, meta.title);
         assert_eq!(
             usage,
             Some(Usage {
@@ -1849,11 +1893,11 @@ mod tests {
         assert!(content_disposition_title("attachment; filename=\"bad\u{7}\"").is_none());
         let cd_only =
             "HTTP/2 200\r\ncontent-disposition: attachment;filename*=UTF-8''HENET\r\n\r\n";
-        assert_eq!(response_headers(cd_only).1.as_deref(), Some("HENET"));
+        assert_eq!(response_headers(cd_only).title.as_deref(), Some("HENET"));
         let both = "HTTP/2 200\r\ncontent-disposition: attachment;filename*=UTF-8''HENET\r\nprofile-title: Priority\r\n\r\n";
-        assert_eq!(response_headers(both).1.as_deref(), Some("Priority"));
+        assert_eq!(response_headers(both).title.as_deref(), Some("Priority"));
         let invalid_pt = "HTTP/2 200\r\nprofile-title: bad\u{7}\r\ncontent-disposition: attachment;filename*=UTF-8''HENET\r\n\r\n";
-        assert_eq!(response_headers(invalid_pt).1.as_deref(), Some("HENET"));
+        assert_eq!(response_headers(invalid_pt).title.as_deref(), Some("HENET"));
         assert!(looks_like_html("\u{feff}  <!DOCTYPE html><html>"));
         assert!(looks_like_html("<html lang=en>"));
         assert!(!looks_like_html("proxies: []\n# <html>"));
@@ -2749,6 +2793,7 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
             updated: 1,
             nodes: Some(1),
             usage: None,
+            provider: ProviderLinks::default(),
         };
         let cached = root.join("cached.yaml");
         fs::write(&cached, yaml).unwrap();
@@ -3075,6 +3120,7 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
                     updated: 1,
                     nodes: Some(1),
                     usage: None,
+                    provider: ProviderLinks::default(),
                 })
                 .collect(),
             active: Some(2),
@@ -3126,6 +3172,7 @@ rules: ['DOMAIN-SUFFIX,fixture.invalid,Asia', 'MATCH,Pick']
                         updated: 1,
                         nodes: Some(1),
                         usage: None,
+                        provider: ProviderLinks::default(),
                     }
                 })
                 .collect(),
@@ -3582,6 +3629,7 @@ rules: ["MATCH,DIRECT"]
             updated: 1,
             nodes: Some(1),
             usage: None,
+            provider: ProviderLinks::default(),
         }
     }
 

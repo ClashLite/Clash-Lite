@@ -455,6 +455,7 @@ impl Catalog {
                 updated: now(),
                 nodes,
                 usage: None,
+                provider: Default::default(),
             });
         }
         // An unverified profile must not become the enabled configuration by default.
@@ -527,6 +528,7 @@ mod tests {
                         updated: 1,
                         nodes: Some(1),
                         usage: None,
+                        provider: Default::default(),
                     }
                 })
                 .collect(),

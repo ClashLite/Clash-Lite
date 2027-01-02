@@ -4208,6 +4208,7 @@ mod tests {
             updated: 0,
             nodes: None,
             usage: None,
+            provider: Default::default(),
             routes: clashlite::routing::Routes {
                 custom: vec![],
                 rule_sets: vec![],
