@@ -17,9 +17,11 @@ pub mod failover;
 #[cfg(any(target_os = "android", test))]
 mod legacy;
 mod lifecycle;
+pub mod mcp;
 mod net;
 mod preview;
 pub(crate) mod queries;
+pub mod readonly_api;
 mod repair;
 mod revive;
 mod status;

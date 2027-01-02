@@ -2,6 +2,14 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+/// Read-only CLI subcommands that query the running agent without opening a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CliQuery {
+    Status,
+    Diagnose,
+    Groups,
+}
+
 /// Parsed launch options.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -14,6 +22,8 @@ pub struct Options {
     pub proxy_guard: bool,
     /// `--tun-helper`: run the privileged TUN helper service loop.
     pub tun_helper: bool,
+    /// Optional read-only inspection subcommand (`status` | `diagnose` | `groups`).
+    pub query: Option<CliQuery>,
     #[cfg(windows)]
     pub launch_proxy_guard: bool,
     #[cfg(windows)]
@@ -43,7 +53,11 @@ impl Options {
 
 pub fn usage() -> String {
     let mut text = String::from(
-        "Usage: clashlite [OPTIONS]\n\n\
+        "Usage: clashlite [COMMAND] [OPTIONS]\n\n\
+         Commands (read-only agent queries):\n  \
+         status                Print redacted service status\n  \
+         diagnose              Run redacted local proxy diagnostics\n  \
+         groups                List proxy groups and active selections\n\n\
          Options:\n  \
          -h, --help            Show this help message and exit\n  \
          --tray                Start minimized to the system tray\n  \
@@ -88,6 +102,9 @@ where
             "--local-once" => opts.local_once = true,
             "--proxy-guard" => opts.proxy_guard = true,
             "--tun-helper" => opts.tun_helper = true,
+            "status" if opts.query.is_none() => opts.query = Some(CliQuery::Status),
+            "diagnose" if opts.query.is_none() => opts.query = Some(CliQuery::Diagnose),
+            "groups" if opts.query.is_none() => opts.query = Some(CliQuery::Groups),
             #[cfg(windows)]
             "--launch-proxy-guard" => opts.launch_proxy_guard = true,
             #[cfg(windows)]
@@ -288,5 +305,38 @@ mod tests {
             parse(["clashlite", "--data-dir="]),
             Outcome::Error(_)
         ));
+    }
+
+    #[test]
+    fn parses_tun_helper_and_readonly_query_commands() {
+        assert_eq!(
+            parse(["clashlite", "--tun-helper"]),
+            Outcome::Run(Options {
+                tun_helper: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse(["clashlite", "status"]),
+            Outcome::Run(Options {
+                query: Some(CliQuery::Status),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse(["clashlite", "diagnose", "--data-dir=/tmp/d"]),
+            Outcome::Run(Options {
+                query: Some(CliQuery::Diagnose),
+                data_dir: Some(PathBuf::from("/tmp/d")),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse(["clashlite", "groups"]),
+            Outcome::Run(Options {
+                query: Some(CliQuery::Groups),
+                ..Default::default()
+            })
+        );
     }
 }
