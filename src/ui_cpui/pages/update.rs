@@ -25,69 +25,10 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
-fn package(state: &State) -> Option<&Package> {
-    match state {
-        State::Available(pkg) | State::Ready(pkg) | State::Downloading { package: pkg, .. } => {
-            Some(pkg)
-        }
-        _ => None,
-    }
-}
-
-fn route(retries: u8, port: Option<u16>, mirror: UpdateMirror) -> String {
-    let u = &clashlite::i18n::t().update;
-    let net = port.map_or_else(
-        || u.default_route.to_owned(),
-        |p| format!("Clash Lite · 127.0.0.1:{p}"),
-    );
-    let route = match mirror.host() {
-        Some(host) => format!("{host} · {net}"),
-        None => net,
-    };
-    if retries > 0 {
-        u.reconnected(route, retries)
-    } else {
-        route
-    }
-}
-
-pub(crate) fn update_label(state: &State) -> String {
-    use State::*;
-    let u = &clashlite::i18n::t().update_state;
-    match state {
-        Idle => u.idle.into(),
-        Checking => u.checking.into(),
-        Empty | Current => u.current.into(),
-        Missing(version) => u.missing(version),
-        Failed(err) => err.clone(),
-        Available(pkg) => u.available(&pkg.version),
-        Downloading {
-            received, package, ..
-        } => u.downloading(&package.version, received),
-        Verifying(_) => u.verifying.into(),
-        Ready(pkg) => u.ready(&pkg.version),
-    }
-}
-
-/// Hint + button label for handing a downloaded package to the OS installer.
-fn installer(pkg: &Package) -> Option<(&'static str, &'static str)> {
-    let u = &clashlite::i18n::t().update;
-    if !pkg.installer {
-        None
-    } else if cfg!(windows) {
-        Some((u.install_hint, u.install))
-    } else if cfg!(target_os = "macos") {
-        Some((u.dmg_hint, u.open_dmg))
-    } else if cfg!(target_os = "linux") {
-        Some(if pkg.appimage() {
-            (u.appimage_hint, u.launch)
-        } else {
-            (u.linux_hint, u.install)
-        })
-    } else {
-        None
-    }
-}
+pub(crate) use crate::ui_shared::update::update_label;
+use crate::ui_shared::update::{
+    NoteIcon, PLATFORM_SUFFIXES, installer, note_heading_kind, note_items, package, route,
+};
 
 fn install() {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -323,69 +264,22 @@ pub(crate) fn render_controls(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette)
     }
 }
 
-// Match only the module before `·`; a feature mentioning another module
-// must not change its icon. Glyphs are plain text so they render with the
-// CPUI system font stack on every platform.
-fn note_icon(module: &str) -> &'static str {
-    match module {
-        "代理组" | "代理" | "节点" | "Proxies" | "Proxy groups" => "◎", // l10n: data
-        "订阅" | "订阅扩展" | "自定义分组" => "⧉",                      // l10n: data
-        "Subscriptions" | "Subscription extensions" => "⧉",
-        "规则" | "分流" | "路由" | "Rules" => "➤", // l10n: data
-        "连接" | "网络" | "链式代理" | "Connections" | "Network" => "⑂", // l10n: data
-        "设置" | "Settings" => "⚙",                // l10n: data
-        "脚本" | "开发工具" | "Scripts" => "</>",  // l10n: data
-        "更新" | "下载" | "Update" | "Updates" => "↓", // l10n: data
-        "界面" | "侧栏" | "首页" | "托盘" | "UI" => "▦", // l10n: data
-        "通知" | "Notifications" => "◔",           // l10n: data
-        _ => "☰",
-    }
-}
-
 fn note_heading(heading: &str) -> (&'static str, &str) {
-    let (module, label) = heading.split_once('·').unwrap_or((heading, heading));
-    let icon = note_icon(module.trim());
-    (
-        icon,
-        if icon == "☰" || label.trim().is_empty() {
-            heading
-        } else {
-            label.trim()
-        },
-    )
+    let (kind, label) = note_heading_kind(heading);
+    let icon = match kind {
+        NoteIcon::Earth => "◎",
+        NoteIcon::Layers => "⧉",
+        NoteIcon::Route => "➤",
+        NoteIcon::GitBranch => "⑂",
+        NoteIcon::Sliders => "⚙",
+        NoteIcon::Code => "</>",
+        NoteIcon::Download => "↓",
+        NoteIcon::AppWindow => "▦",
+        NoteIcon::MessageCircle => "◔",
+        NoteIcon::AlignLeft => "☰",
+    };
+    (icon, label)
 }
-
-fn note_items(notes: &str) -> Vec<(Option<&str>, &str)> {
-    notes
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let plain = line.trim_start_matches(|c: char| c.is_ascii_digit());
-            let line = plain
-                .strip_prefix(". ")
-                .or_else(|| plain.strip_prefix("、"))
-                .unwrap_or(line);
-            let line = ["- ", "• ", "* "]
-                .iter()
-                .find_map(|p| line.strip_prefix(p))
-                .unwrap_or(line);
-            match line.split_once('：').or_else(|| line.split_once(": ")) {
-                Some((title, detail))
-                    if !title.trim().is_empty() && title.chars().count() <= 24 =>
-                {
-                    (Some(title.trim()), detail.trim())
-                }
-                _ => (None, line),
-            }
-        })
-        .collect()
-}
-
-const PLATFORM_SUFFIXES: [&str; 2] = [
-    "适用于 Windows、macOS 和 Linux。", // l10n: data
-    "Applies to Windows, macOS and Linux.",
-];
 
 fn release_notes(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, notes: &str) {
     let u = &clashlite::i18n::t().update;

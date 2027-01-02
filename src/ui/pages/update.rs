@@ -106,30 +106,10 @@ pub(super) fn update_controls() -> impl IntoElement {
     }
     update
 }
-fn package(state: &State) -> Option<&Package> {
-    match state {
-        State::Available(pkg) | State::Ready(pkg) | State::Downloading { package: pkg, .. } => {
-            Some(pkg)
-        }
-        _ => None,
-    }
-}
-fn route(retries: u8, port: Option<u16>, mirror: clashlite::preferences::UpdateMirror) -> String {
-    let u = &t().update;
-    let net = port.map_or_else(
-        || u.default_route.to_owned(),
-        |p| format!("Clash Lite · 127.0.0.1:{p}"),
-    );
-    let route = match mirror.host() {
-        Some(host) => format!("{host} · {net}"),
-        None => net,
-    };
-    if retries > 0 {
-        u.reconnected(route, retries)
-    } else {
-        route
-    }
-}
+use crate::ui_shared::update::{
+    NoteIcon, PLATFORM_SUFFIXES, installer, note_heading_kind, note_items, package, route,
+    update_label,
+};
 fn progress(received: u64, speed: Option<u64>, package: &Package) -> impl IntoElement {
     let percent = (received as f32 / package.size.max(1) as f32).clamp(0., 1.);
     let label = |value: String| {
@@ -176,25 +156,6 @@ fn progress(received: u64, speed: Option<u64>, package: &Package) -> impl IntoEl
                     )
                 }),
         )
-}
-/// The hint and button label for handing a downloaded package to the system installer.
-fn installer(pkg: &Package) -> Option<(&'static str, &'static str)> {
-    let u = &t().update;
-    if !pkg.installer {
-        None
-    } else if cfg!(windows) {
-        Some((u.install_hint, u.install))
-    } else if cfg!(target_os = "macos") {
-        Some((u.dmg_hint, u.open_dmg))
-    } else if cfg!(target_os = "linux") {
-        Some(if pkg.appimage() {
-            (u.appimage_hint, u.launch)
-        } else {
-            (u.linux_hint, u.install)
-        })
-    } else {
-        None
-    }
 }
 fn install() {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -258,67 +219,22 @@ fn update_mirror(mirror: clashlite::preferences::UpdateMirror) -> impl IntoEleme
     )
 }
 const NOTES_MAX_HEIGHT: f32 = 296.;
-const PLATFORM_SUFFIXES: [&str; 2] = [
-    "适用于 Windows、macOS 和 Linux。", // l10n: data
-    "Applies to Windows, macOS and Linux.",
-];
-
-// Match only the module. A feature name mentioning another module must not change its icon.
-fn note_icon(module: &str) -> &'static str {
-    match module {
-        "代理组" | "代理" | "节点" | "Proxies" | "Proxy groups" => EARTH, // l10n: data
-        "订阅" | "订阅扩展" | "自定义分组" => LAYERS,                     // l10n: data
-        "Subscriptions" | "Subscription extensions" => LAYERS,
-        "规则" | "分流" | "路由" | "Rules" => ROUTE, // l10n: data
-        "连接" | "网络" | "链式代理" | "Connections" | "Network" => GIT_BRANCH, // l10n: data
-        "设置" | "Settings" => SLIDERS,              // l10n: data
-        "脚本" | "开发工具" | "Scripts" => CODE,     // l10n: data
-        "更新" | "下载" | "Update" | "Updates" => DOWNLOAD, // l10n: data
-        "界面" | "侧栏" | "首页" | "托盘" | "UI" => APP_WINDOW, // l10n: data
-        "通知" | "Notifications" => MESSAGE_CIRCLE,  // l10n: data
-        _ => ALIGN_LEFT,
-    }
-}
 
 fn note_heading(heading: &str) -> (&'static str, &str) {
-    let (module, label) = heading.split_once('·').unwrap_or((heading, heading));
-    let icon = note_icon(module.trim());
-    // Unknown modules are still useful context when the glyph cannot identify them.
-    (
-        icon,
-        if icon == ALIGN_LEFT || label.trim().is_empty() {
-            heading
-        } else {
-            label.trim()
-        },
-    )
-}
-
-fn note_items(notes: &str) -> Vec<(Option<&str>, &str)> {
-    notes
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let plain = line.trim_start_matches(|c: char| c.is_ascii_digit());
-            let line = plain
-                .strip_prefix(". ")
-                .or_else(|| plain.strip_prefix("、"))
-                .unwrap_or(line);
-            let line = ["- ", "• ", "* "]
-                .iter()
-                .find_map(|p| line.strip_prefix(p))
-                .unwrap_or(line);
-            match line.split_once('：').or_else(|| line.split_once(": ")) {
-                Some((title, detail))
-                    if !title.trim().is_empty() && title.chars().count() <= 24 =>
-                {
-                    (Some(title.trim()), detail.trim())
-                }
-                _ => (None, line),
-            }
-        })
-        .collect()
+    let (kind, label) = note_heading_kind(heading);
+    let icon = match kind {
+        NoteIcon::Earth => EARTH,
+        NoteIcon::Layers => LAYERS,
+        NoteIcon::Route => ROUTE,
+        NoteIcon::GitBranch => GIT_BRANCH,
+        NoteIcon::Sliders => SLIDERS,
+        NoteIcon::Code => CODE,
+        NoteIcon::Download => DOWNLOAD,
+        NoteIcon::AppWindow => APP_WINDOW,
+        NoteIcon::MessageCircle => MESSAGE_CIRCLE,
+        NoteIcon::AlignLeft => ALIGN_LEFT,
+    };
+    (icon, label)
 }
 
 fn release_notes(notes: &str, expanded: Signal<Option<usize>>) -> impl IntoElement {
@@ -691,21 +607,4 @@ fn release_notes_split_into_titled_items() {
             "quicker checks. Applies to Windows and Linux."
         )]
     );
-}
-fn update_label(state: &State) -> String {
-    use State::*;
-    let u = &t().update_state;
-    match state {
-        Idle => u.idle.into(),
-        Checking => u.checking.into(),
-        Empty | Current => u.current.into(),
-        Missing(version) => u.missing(version),
-        Failed(err) => err.clone(),
-        Available(pkg) => u.available(&pkg.version),
-        Downloading {
-            received, package, ..
-        } => u.downloading(&package.version, received),
-        Verifying(_) => u.verifying.into(),
-        Ready(pkg) => u.ready(&pkg.version),
-    }
 }

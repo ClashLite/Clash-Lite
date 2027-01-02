@@ -118,20 +118,7 @@ pub(super) fn network_tab(
     out.into_element()
 }
 
-/// Number of distinct bypass entries in typed text (parse failure still counts
-/// tokens so the counter stays useful while correcting a bad entry).
-fn bypass_entry_count(text: &str) -> usize {
-    if let Ok(list) = clashlite::network::parse_bypass(text) {
-        return list.len();
-    }
-    let mut seen: Vec<String> = Vec::new();
-    for host in text.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace()) {
-        if !host.is_empty() && !seen.iter().any(|h| h.eq_ignore_ascii_case(host)) {
-            seen.push(host.to_owned());
-        }
-    }
-    seen.len()
-}
+use crate::ui_shared::settings::{bypass_entry_count, dns_mode_of, policy_entry_count, server_count};
 
 /// Global default User-Agent applied to new imports and subscriptions without
 /// a per-card User-Agent override.
@@ -642,36 +629,6 @@ fn lan_hint(s: &clashlite::service::Status) -> String {
         _ => lan.pending.into(),
     };
     format!("{state}{}", lan.private_only)
-}
-
-/// Effective resolution mode: 0 follow profile, 1 encrypted, 2 custom.
-/// Custom wins when both legacy flags are on, matching `core::prepare`.
-fn dns_mode_of(custom: bool, secure: bool) -> u8 {
-    if custom {
-        2
-    } else if secure {
-        1
-    } else {
-        0
-    }
-}
-
-fn server_count(text: &str) -> usize {
-    if let Ok(list) = clashlite::dns::parse_servers(text) {
-        return list.len();
-    }
-    text.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace())
-        .filter(|s| !s.is_empty())
-        .count()
-}
-
-fn policy_entry_count(text: &str) -> usize {
-    if let Ok(list) = clashlite::dns::parse_policy(text) {
-        return list.len();
-    }
-    text.split([';', '\n'])
-        .filter(|e| !e.trim().is_empty())
-        .count()
 }
 
 impl Inputs {

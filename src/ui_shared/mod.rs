@@ -20,6 +20,9 @@ pub mod raster;
 #[cfg(feature = "ui-common")]
 #[allow(dead_code)]
 pub mod regions;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
+pub mod settings;
 /// Tokens are consumed by both frontends; a frontend not compiled into
 /// this binary leaves some tones unused.
 #[allow(dead_code)]
@@ -27,3 +30,6 @@ pub mod tokens;
 #[cfg(feature = "ui-common")]
 #[allow(dead_code)]
 pub mod tray;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
+pub mod update;
