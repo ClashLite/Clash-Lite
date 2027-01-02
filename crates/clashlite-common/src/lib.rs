@@ -497,6 +497,19 @@ mod tests {
     }
 
     #[test]
+    fn contains_lowered_matches_ascii_unicode_and_edges() {
+        assert!(contains_lowered("Example.COM", ""));
+        assert!(contains_lowered("Example.COM", "example"));
+        assert!(contains_lowered("Example.COM", ".com"));
+        assert!(!contains_lowered("Example.COM", "example.org"));
+        assert!(!contains_lowered("abc", "abcd"));
+        assert!(contains_lowered("香港节点 HK-01", "hk-01"));
+        assert!(contains_lowered("香港节点 HK-01", "节点"));
+        assert!(contains_lowered("İstanbul", "i"));
+        assert!(!contains_lowered("", "a"));
+    }
+
+    #[test]
     fn inflate_raw_empty_payload() {
         let packed = deflate(b"");
         assert_eq!(inflate_raw(&packed, 0).unwrap(), Vec::<u8>::new());

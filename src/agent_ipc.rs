@@ -629,6 +629,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn channel_condvar_wakes_immediately_on_notify() {
+        let seq = crate::session::channel_event_seq();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            crate::session::notify_channel_change();
+        });
+        let started = std::time::Instant::now();
+        crate::session::wait_channel_change(seq, Duration::from_secs(2));
+        let elapsed = started.elapsed();
+        handle.join().unwrap();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "condvar should wake promptly on notify, took {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn wire_shapes_roundtrip_client_and_server_envelopes() {
         let show = serde_json::to_string(&WireOut::<()>::Show {
             page: Some(Page::Proxy),
