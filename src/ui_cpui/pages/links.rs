@@ -25,6 +25,51 @@ struct LinksState {
     detail_for: Option<String>,
     chain_expanded: bool,
     copied_key: Option<String>,
+    app_icons: std::collections::HashMap<String, Option<cpui::Bitmap>>,
+    pending_icons: std::collections::HashSet<String>,
+    icon_rx: Option<std::sync::mpsc::Receiver<(String, Option<(u32, u32, Vec<u8>)>)>>,
+    icon_tx: Option<std::sync::mpsc::Sender<(String, Option<(u32, u32, Vec<u8>)>)>>,
+}
+
+fn poll_app_icons() {
+    with_state(|s| {
+        if let Some(rx) = &s.icon_rx {
+            while let Ok((key, rgba)) = rx.try_recv() {
+                s.pending_icons.remove(&key);
+                let bmp = rgba.and_then(|(w, h, bytes)| cpui::Bitmap::from_rgba(w, h, bytes));
+                if s.app_icons.len() >= 96 {
+                    s.app_icons.clear();
+                }
+                s.app_icons.insert(key, bmp);
+            }
+        }
+    });
+}
+
+fn get_app_icon(path: &str, waker: Option<cpui::Waker>) -> Option<cpui::Bitmap> {
+    let bundle = crate::ui_shared::app_icons::outermost_app_bundle(path)?.to_owned();
+    with_state(|s| {
+        if let Some(cached) = s.app_icons.get(&bundle) {
+            return cached.clone();
+        }
+        if !s.pending_icons.insert(bundle.clone()) {
+            return None;
+        }
+        if s.icon_tx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.icon_tx = Some(tx);
+            s.icon_rx = Some(rx);
+        }
+        let tx = s.icon_tx.clone()?;
+        std::thread::spawn(move || {
+            let rgba = crate::ui_shared::app_icons::load_app_icon_rgba(&bundle, 48);
+            let _ = tx.send((bundle, rgba));
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+        None
+    })
 }
 
 thread_local! {
@@ -733,33 +778,47 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     container.children(|ui| {
                         ui.container(Style::row().fill().min_w(0.0).gap(10.0).items_center())
                             .children(|ui| {
-                                // Monogram badge matching NSH connection mark footprint.
-                                let badge_src = if !flow.process.is_empty() {
-                                    flow.process.as_str()
+                                let native_bmp = if cfg!(target_os = "macos")
+                                    && !flow.path.is_empty()
+                                {
+                                    poll_app_icons();
+                                    get_app_icon(&flow.path, app.waker.clone())
                                 } else {
-                                    host.as_str()
+                                    None
                                 };
-                                let glyph: String = badge_src
-                                    .chars()
-                                    .find(|ch| ch.is_alphanumeric())
-                                    .map(|ch| ch.to_ascii_uppercase().to_string())
-                                    .unwrap_or_else(|| "·".to_owned());
-                                ui.container(
-                                    Style::row()
-                                        .w(28.0)
-                                        .h(28.0)
-                                        .rounded(tokens::CHIP_RADIUS)
-                                        .bg(pal.surface_alt)
-                                        .border(1.0, pal.edge)
-                                        .items_center()
-                                        .justify_center(),
-                                )
-                                .children(|ui| {
-                                    ui.text(glyph)
-                                        .text_size(tokens::TEXT_CAPTION)
-                                        .font_semibold()
-                                        .text_color(pal.muted);
-                                });
+                                if let Some(bmp) = native_bmp {
+                                    ui.image(&bmp)
+                                        .size(26.0, 26.0)
+                                        .alt(host.clone());
+                                } else {
+                                    // Monogram badge fallback when no `.app` bundle icon is available.
+                                    let badge_src = if !flow.process.is_empty() {
+                                        flow.process.as_str()
+                                    } else {
+                                        host.as_str()
+                                    };
+                                    let glyph: String = badge_src
+                                        .chars()
+                                        .find(|ch| ch.is_alphanumeric())
+                                        .map(|ch| ch.to_ascii_uppercase().to_string())
+                                        .unwrap_or_else(|| "·".to_owned());
+                                    ui.container(
+                                        Style::row()
+                                            .w(26.0)
+                                            .h(26.0)
+                                            .rounded(tokens::CHIP_RADIUS)
+                                            .bg(pal.surface_alt)
+                                            .border(1.0, pal.edge)
+                                            .items_center()
+                                            .justify_center(),
+                                    )
+                                    .children(|ui| {
+                                        ui.text(glyph)
+                                            .text_size(tokens::TEXT_CAPTION)
+                                            .font_semibold()
+                                            .text_color(pal.muted);
+                                    });
+                                }
                                 ui.column().fill().min_w(0.0).gap(1.0).children(|ui| {
                                     ui.text(host.clone())
                                         .text_size(tokens::TEXT_BODY)

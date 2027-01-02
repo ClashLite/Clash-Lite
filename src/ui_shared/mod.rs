@@ -5,6 +5,8 @@
 
 /// Stable ids are the cross-frontend test contract; not every id is
 /// referenced by production code yet.
+#[cfg(feature = "ui-common")]
+pub mod app_icons;
 #[allow(dead_code)]
 pub mod ids;
 /// Motion tokens shared by both frontends (NSH keeps its own native

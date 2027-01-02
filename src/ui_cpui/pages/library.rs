@@ -69,6 +69,8 @@ struct LibState {
     merge_open: bool,
     merge_name: String,
     merge_ids: Vec<u64>,
+    // Card `...` compact anchored menu.
+    open_menu_card: Option<u64>,
     // Channel receiver for in-flight history/check reads (kept across frames).
     pending: Option<Pending>,
 }
@@ -1307,11 +1309,215 @@ fn render_card(
                             None => ui.button("•••").ghost().small().response(),
                         };
                         c::pointer_cursor(ui, &more_resp, true);
-                        ui.dropdown_menu(&more_resp)
-                            .align(cpui::Align::End)
-                            .children(|ui| {
-                                card_menu_items(ui, app, card, ready, idx, total_cards);
+                        if more_resp.clicked() {
+                            with_state(|s| {
+                                s.open_menu_card = if s.open_menu_card == Some(card.id) {
+                                    None
+                                } else {
+                                    Some(card.id)
+                                };
                             });
+                        }
+                        if with_state(|s| s.open_menu_card == Some(card.id)) {
+                            if ui.take_key(cpui::Key::Escape) {
+                                with_state(|s| s.open_menu_card = None);
+                            } else {
+                                let close = |s: &mut LibState| s.open_menu_card = None;
+                                c::compact_menu(ui, pal, &more_resp, 188.0, |ui| {
+                                    if !card.active
+                                        && c::compact_menu_item(
+                                            ui,
+                                            &mut app.assets,
+                                            pal,
+                                            "power",
+                                            include_str!("../../../assets/ui/power.svg"),
+                                            clashlite::i18n::t().common.switch,
+                                            ready,
+                                            false,
+                                        )
+                                    {
+                                        with_state(close);
+                                        submit(Operation::Select(card.id));
+                                    }
+                                    if c::compact_menu_item(
+                                        ui,
+                                        &mut app.assets,
+                                        pal,
+                                        "refresh",
+                                        include_str!("../../../assets/ui/refresh.svg"),
+                                        clashlite::i18n::t().common.update,
+                                        ready,
+                                        false,
+                                    ) {
+                                        with_state(close);
+                                        submit(Operation::Update(card.id));
+                                    }
+                                    if c::compact_menu_item(
+                                        ui,
+                                        &mut app.assets,
+                                        pal,
+                                        "settings",
+                                        include_str!("../../../assets/ui/settings.svg"),
+                                        f.manage_subscription,
+                                        ready,
+                                        false,
+                                    ) {
+                                        with_state(close);
+                                        app.drafts.selected_subscription = Some(card.id);
+                                        open_manage(card);
+                                        app.drafts.open_dialog("library-manage");
+                                    }
+                                    if c::compact_menu_item(
+                                        ui,
+                                        &mut app.assets,
+                                        pal,
+                                        "shield-check",
+                                        include_str!("../../../assets/ui/shield-check.svg"),
+                                        f.check_title,
+                                        true,
+                                        false,
+                                    ) {
+                                        with_state(close);
+                                        start_check(card.id, card.name.clone(), None);
+                                    }
+                                    if c::compact_menu_item(
+                                        ui,
+                                        &mut app.assets,
+                                        pal,
+                                        "history",
+                                        include_str!("../../../assets/ui/clock.svg"),
+                                        f.history_title,
+                                        true,
+                                        false,
+                                    ) {
+                                        with_state(close);
+                                        start_history(card.id, card.name.clone());
+                                    }
+                                    c::compact_menu_separator(ui, pal);
+                                    if card.local.is_some()
+                                        && c::compact_menu_item(
+                                            ui,
+                                            &mut app.assets,
+                                            pal,
+                                            "edit",
+                                            include_str!("../../../assets/ui/pencil.svg"),
+                                            f.edit_file,
+                                            ready,
+                                            false,
+                                        )
+                                    {
+                                        with_state(close);
+                                        open_editor(card);
+                                        app.drafts.open_dialog("library-editor");
+                                    }
+                                    let applied = card
+                                        .draft
+                                        .as_ref()
+                                        .is_some_and(|(key, _)| key.starts_with("enhanced:"));
+                                    let enhance_label = if applied {
+                                        clashlite::features::enhance::i18n::tr(
+                                            "enhance.ui.open_applied",
+                                        )
+                                    } else {
+                                        clashlite::i18n::t().studio.enhance
+                                    };
+                                    if c::compact_menu_item(
+                                        ui,
+                                        &mut app.assets,
+                                        pal,
+                                        "sliders-horizontal",
+                                        include_str!("../../../assets/ui/sliders-horizontal.svg"),
+                                        enhance_label,
+                                        true,
+                                        false,
+                                    ) {
+                                        with_state(close);
+                                        super::features::open(app, 0);
+                                    }
+                                    if c::compact_menu_item(
+                                        ui,
+                                        &mut app.assets,
+                                        pal,
+                                        "copy",
+                                        include_str!("../../../assets/ui/copy.svg"),
+                                        clashlite::i18n::t().studio.copy_custom,
+                                        ready,
+                                        false,
+                                    ) {
+                                        with_state(close);
+                                        super::features::open(app, 2);
+                                    }
+                                    if total_cards > 1 && (idx > 0 || idx + 1 < total_cards) {
+                                        c::compact_menu_separator(ui, pal);
+                                        if idx > 0
+                                            && c::compact_menu_item(
+                                                ui,
+                                                &mut app.assets,
+                                                pal,
+                                                "pin",
+                                                include_str!("../../../assets/ui/pin.svg"),
+                                                f.pin_top,
+                                                ready,
+                                                false,
+                                            )
+                                        {
+                                            with_state(close);
+                                            submit(Operation::Reorder { id: card.id, to: 0 });
+                                        }
+                                        if idx > 0
+                                            && c::compact_menu_item(
+                                                ui,
+                                                &mut app.assets,
+                                                pal,
+                                                "arrow-up",
+                                                include_str!("../../../assets/ui/arrow-up.svg"),
+                                                f.move_up,
+                                                ready,
+                                                false,
+                                            )
+                                        {
+                                            with_state(close);
+                                            submit(Operation::Reorder {
+                                                id: card.id,
+                                                to: idx - 1,
+                                            });
+                                        }
+                                        if idx + 1 < total_cards
+                                            && c::compact_menu_item(
+                                                ui,
+                                                &mut app.assets,
+                                                pal,
+                                                "arrow-down",
+                                                include_str!("../../../assets/ui/arrow-down-line.svg"),
+                                                f.move_down,
+                                                ready,
+                                                false,
+                                            )
+                                        {
+                                            with_state(close);
+                                            submit(Operation::Reorder {
+                                                id: card.id,
+                                                to: idx + 1,
+                                            });
+                                        }
+                                    }
+                                    c::compact_menu_separator(ui, pal);
+                                    if c::compact_menu_item(
+                                        ui,
+                                        &mut app.assets,
+                                        pal,
+                                        "trash",
+                                        include_str!("../../../assets/ui/window-close.svg"),
+                                        clashlite::i18n::t().common.remove,
+                                        ready,
+                                        true,
+                                    ) {
+                                        with_state(close);
+                                        with_state(|s| s.confirm_remove = Some(card.id));
+                                    }
+                                });
+                            }
+                        }
                     });
                 });
             if !meta_parts.is_empty() {

@@ -1456,6 +1456,92 @@ pub fn svg_icon(
     }
 }
 
+/// Compact anchored popup menu matching NSH's menu panel width and spacing
+/// (unlike `cpui::Ui::dropdown_menu`, which has no public width cap).
+pub fn compact_menu(
+    ui: &mut Ui<'_>,
+    pal: &Palette,
+    anchor: &cpui::Response,
+    width: f32,
+    content: impl FnOnce(&mut Ui<'_>),
+) {
+    let place = Place::Anchored {
+        anchor: anchor.rect(),
+        side: cpui::Side::Bottom,
+        align: cpui::Align::End,
+    };
+    ui.overlay_for(anchor, place)
+        .w(width)
+        .p(4.0)
+        .gap(1.0)
+        .rounded(tokens::SUBCARD_RADIUS)
+        .bg(pal.surface)
+        .border(1.0, pal.edge)
+        .children(content);
+}
+
+/// One row inside [`compact_menu`]: 28px tall, subtle hover fill, optional
+/// 14px SVG icon and danger tint for destructive actions.
+#[allow(clippy::too_many_arguments)]
+pub fn compact_menu_item(
+    ui: &mut Ui<'_>,
+    cache: &mut IconCache,
+    pal: &Palette,
+    key: &str,
+    svg: &str,
+    label: &str,
+    enabled: bool,
+    danger: bool,
+) -> bool {
+    let color = if !enabled {
+        pal.muted
+    } else if danger {
+        pal.danger
+    } else {
+        pal.ink
+    };
+    let icon_color = if !enabled {
+        pal.muted
+    } else if danger {
+        pal.danger
+    } else {
+        pal.muted
+    };
+    let bitmap = cache.bitmap(key, svg, 28, Some(icon_color));
+    let mut clicked = false;
+    let row = ui.container(
+        Style::row()
+            .w(Sizing::FILL)
+            .h(28.0)
+            .px(8.0)
+            .gap(8.0)
+            .items_center()
+            .rounded(tokens::CHIP_RADIUS),
+    );
+    let row = if enabled {
+        hover_fill_look(row, pal)
+    } else {
+        row.opacity(tokens::DISABLED_OPACITY)
+    };
+    row.children(|ui| {
+        if let Some(bitmap) = &bitmap {
+            ui.image(bitmap).size(14.0, 14.0).alt(label.to_owned());
+        }
+        ui.text(label.to_owned())
+            .text_size(tokens::TEXT_SMALL)
+            .text_color(color)
+            .truncate();
+        clicked = overlay_click(ui, label, enabled);
+    });
+    clicked
+}
+
+/// Hairline separator between sections inside [`compact_menu`].
+pub fn compact_menu_separator(ui: &mut Ui<'_>, pal: &Palette) {
+    ui.container(Style::column().w(Sizing::FILL).h(1.0).my(3.0).bg(pal.edge))
+        .children(|_| {});
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
