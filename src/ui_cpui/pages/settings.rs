@@ -296,7 +296,7 @@ pub(super) fn setting_row(
             .justify_between(),
     )
     .children(|ui| {
-        ui.column().fill().gap(2.0).children(|ui| {
+        ui.column().fill().min_w(0.0).gap(2.0).children(|ui| {
             c::row_label(ui, pal, label);
             if let Some(sub) = subtitle.filter(|s| !s.is_empty()) {
                 ui.text(sub.to_owned())
@@ -338,7 +338,7 @@ pub(super) fn setting_toggle(
     }
     let mut changed = false;
     container.children(|ui| {
-        ui.column().fill().gap(2.0).children(|ui| {
+        ui.column().fill().min_w(0.0).gap(2.0).children(|ui| {
             c::row_label(ui, pal, label);
             if let Some(sub) = detail.filter(|s| !s.is_empty()) {
                 ui.text(sub.to_owned())
@@ -659,15 +659,16 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         .children(|ui| {
             ui.row()
                 .w(Sizing::FILL)
-                .h(c::PAGE_HEADER_H)
+                .min_h(c::PAGE_HEADER_H)
                 .gap(12.0)
                 .items_center()
+                .flex_wrap()
                 .children(|ui| {
                     c::page_title(ui, pal, strings.pages.settings);
                     let searching =
                         flag(app, "settings:search_open") || !app.drafts.settings_search.is_empty();
                     if !searching {
-                        ui.container(Style::row().fill().justify_center())
+                        ui.container(Style::row().fill().min_w(0.0).justify_center())
                             .children(|ui| {
                                 c::segmented_bar(
                                     ui,

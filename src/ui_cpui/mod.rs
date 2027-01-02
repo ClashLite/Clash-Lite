@@ -292,7 +292,8 @@ impl App for CpuiApp {
         }
         toast::prune(&mut self.toasts, Instant::now());
         let current = ui.theme();
-        let palette = theme::Palette::from_theme(&current, self.status.prefs.accent);
+        let palette =
+            theme::Palette::from_prefs(&current, self.status.prefs.dark, self.status.prefs.accent);
         shell::render(ui, self, &palette);
         if !self.first_frame_done {
             self.first_frame_done = true;

@@ -115,16 +115,11 @@ impl Palette {
         }
     }
 
-    /// Palette for the theme the framework currently shows.
-    pub fn from_theme(theme: &Theme, custom: Option<u32>) -> Self {
-        let mut palette = Self::new(theme.is_dark(), custom);
-        // The framework theme already carries the accent; keep palette and
-        // theme in lockstep for custom accents.
-        palette.accent = theme.accent;
-        palette.primary_fill = theme.accent;
-        palette.accent_hover = theme.accent_hover;
-        palette.accent_active = theme.accent_active;
-        palette
+    /// Palette for the theme the framework currently shows, respecting live
+    /// preference changes for appearance (`dark_pref`) and custom accent.
+    pub fn from_prefs(theme: &Theme, dark_pref: Option<bool>, custom: Option<u32>) -> Self {
+        let dark = dark_pref.unwrap_or_else(|| theme.is_dark());
+        Self::new(dark, custom)
     }
 
     /// Live theme: motion enabled at `MOTION_TAP_SECS` (0.12s, matching

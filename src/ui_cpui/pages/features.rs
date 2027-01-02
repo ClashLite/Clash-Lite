@@ -4022,24 +4022,41 @@ mod network {
             .unwrap_or_default();
         let page_cell = std::cell::Cell::new(st.page.min(1));
         let mut close_clicked = false;
+        let nav_labels = [
+            strings.studio.enhance_global,
+            strings.studio.network,
+            strings.studio.nodes,
+            strings.studio.migration,
+        ];
         c::overlay_panel_sized(
             ui,
             pal,
-            tokens::NETWORK_DIALOG_WIDTH,
-            tokens::NETWORK_DIALOG_HEIGHT,
+            860.0,
+            (ui.window_size().1 * 0.88).max(tokens::NETWORK_DIALOG_HEIGHT),
             |ui| {
-                ui.column().gap(8.0).children(|ui| {
+                ui.column().gap(10.0).children(|ui| {
                     ui.row()
                         .w(Sizing::FILL)
+                        .gap(12.0)
                         .items_center()
                         .justify_between()
                         .children(|ui| {
-                            c::card_title(ui, pal, strings.studio.network);
-                            ui.spacer();
+                            let mut current_tab = 1usize;
+                            if c::segmented_bar(
+                                ui,
+                                pal,
+                                strings.settings.tab_advanced,
+                                &mut current_tab,
+                                &nav_labels,
+                            ) && current_tab != 1
+                            {
+                                with_state(|s| s.tab = current_tab);
+                            }
                             if c::close_button(ui, pal, strings.common.close) {
                                 close_clicked = true;
                             }
                         });
+                    c::divider(ui, pal);
                     ui.row().gap(20.0).children(|ui| {
                         if dialog_tab(ui, pal, net("tab_dns"), page_cell.get() == 0) {
                             page_cell.set(0);
