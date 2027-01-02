@@ -311,7 +311,7 @@ private fun ImportDialog(client: ServiceClient, initial: String, close: () -> Un
 internal sealed interface ProfileDestination
 
 private enum class ProfileTask : ProfileDestination {
-    Actions, Interval, Rename, Enhance, NodeCopy, History, Copy, Remove
+    Actions, Interval, Rename, Enhance, History, Copy, Remove
 }
 
 @Composable
@@ -321,7 +321,7 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, onRemove: () 
     var reveal by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     if (row.revision != client.state.results && page !is ProfilePanel &&
-        page != ProfileTask.Enhance && page != ProfileTask.NodeCopy) {
+        page != ProfileTask.Enhance) {
         return ExpiredEditor(client, close, R.string.profile_stale)
     }
     StartedEffect(row.id) {
@@ -349,7 +349,6 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, onRemove: () 
     when (val destination = page) {
         is ProfilePanel -> ProfileEditor(client, row.id, row.name, destination, cancel, close)
         ProfileTask.Enhance -> EnhanceSheet(client, row.id, row.name, close)
-        ProfileTask.NodeCopy -> NodeEditor(client, DraftSource(row.id, row.name), close)
         ProfileTask.History -> ProfileHistory(client, row.id, row.name, row.revision, close)
         ProfileTask.Copy -> CopyProfile(client, row.id, row.name, null, row.revision, cancel, close)
         ProfileTask.Interval -> EditInterval(client, row.id, row.interval, row.revision, cancel, close)
@@ -402,7 +401,6 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, onRemove: () 
             }
             if (!row.remote && !row.enhanced) SheetAction(R.drawable.ic_pencil, tr(R.string.document_title),
                 drillIn = true) { show(ProfilePanel.Document) }
-            SheetAction(R.drawable.ic_server_stack_01, tr(R.string.editor_from_profile), drillIn = true) { show(ProfileTask.NodeCopy) }
             SheetAction(R.drawable.ic_shield, tr(R.string.config_check), drillIn = true) {
                 show(ProfilePanel.Check)
             }

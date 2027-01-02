@@ -310,11 +310,6 @@ pub enum Message {
     CheckProfile(crate::features::compat::check::LocalRequest),
     #[serde(skip)]
     PrecheckExtensions(crate::features::enhance::review::Request),
-    #[serde(skip)]
-    NodeEditor(
-        crate::features::common::FeatureCommand,
-        async_channel::Sender<crate::features::common::FeatureReply>,
-    ),
 
     #[serde(skip)]
     Prepared(crate::subscriptions::Prepared),

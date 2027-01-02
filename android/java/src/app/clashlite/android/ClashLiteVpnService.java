@@ -170,8 +170,8 @@ public final class ClashLiteVpnService extends VpnService {
                 return;
             }
             Concord core = Concord.current();
-            if (core == null && !Tun2SocksBridge.isAvailable()) {
-                NativeBridge.notifyVpnStarted(generation, false, "hev-socks5-tunnel unavailable");
+            if (core == null) {
+                NativeBridge.notifyVpnStarted(generation, false, "embedded core unavailable");
                 stopSelf();
                 return;
             }
@@ -202,18 +202,7 @@ public final class ClashLiteVpnService extends VpnService {
                 return;
             }
             boolean ipv6 = VpnAddresses.configure(requestIpv6, builder::addAddress, builder::addRoute);
-            if (core != null) {
-                builder.addDnsServer("172.19.0.2");
-            } else {
-                builder.addDnsServer("8.8.8.8");
-                builder.addDnsServer("1.1.1.1");
-            }
-
-            // A proxy hint can bypass per-app routing in HTTP clients.
-            if (core == null && !scope.enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
-            }
-
+            builder.addDnsServer("172.19.0.2");
 
             ParcelFileDescriptor oldIface = vpnInterface;
             // Only keep the CPU awake while swapping the tunnel. A lost callback
@@ -227,7 +216,6 @@ public final class ClashLiteVpnService extends VpnService {
                 return;
             }
             running = false;
-            if (oldIface != null && tunnelCore == null && core != null) Tun2SocksBridge.stopAsync();
             tunnelCore = core;
             activeGeneration = generation;
             vpnInterface = newIface;
@@ -254,11 +242,7 @@ public final class ClashLiteVpnService extends VpnService {
                 stopVpn("tunnel failed");
                 stopSelf();
             });
-            if (core != null) {
-                core.attach(this, newIface, mtu, ipv6, started, failed);
-            } else {
-                Tun2SocksBridge.startAsync(writeTun2SocksConfig(port, mtu, ipv6), newIface, started, failed);
-            }
+            core.attach(this, newIface, mtu, ipv6, started, failed);
         } catch (Throwable t) {
             stopVpn("start exception");
             NativeBridge.notifyVpnStarted(generation, false, "start exception");
@@ -280,27 +264,6 @@ public final class ClashLiteVpnService extends VpnService {
                 return false;
             }
         });
-    }
-
-    private String writeTun2SocksConfig(int port, int mtu, boolean ipv6) throws Exception {
-        String yaml = "tunnel:\n"
-                + "  mtu: " + mtu + "\n"
-                + "  ipv4: " + VpnAddresses.V4 + "\n"
-                + (ipv6 ? "  ipv6: '" + VpnAddresses.V6 + "'\n" : "")
-                + "socks5:\n"
-                + "  port: " + port + "\n"
-                + "  address: 127.0.0.1\n"
-                + "  udp: 'udp'\n"
-                + "misc:\n"
-                + "  task-stack-size: 81920\n"
-                + "  connect-timeout: 5000\n"
-                + "  read-write-timeout: 60000\n"
-                + "  log-level: warn\n";
-        File file = new File(getFilesDir(), "tproxy.yml");
-        try (FileOutputStream out = new FileOutputStream(file, false)) {
-            out.write(yaml.getBytes(StandardCharsets.UTF_8));
-        }
-        return file.getAbsolutePath();
     }
 
     private void cancelPendingStop() {
@@ -336,9 +299,7 @@ public final class ClashLiteVpnService extends VpnService {
         // a live interface may tear down the process-wide hev instance.
         if (iface != null) {
             running = false;
-            if (tunnelCore == null) {
-                Tun2SocksBridge.stopAsync();
-            } else if (!engineExiting) {
+            if (tunnelCore != null && !engineExiting) {
                 // Dropping a failed engine already shuts down its native tunnel.
                 // Normal detach would restart its mixed-port listener.
                 tunnelCore.detach(iface);

@@ -6,11 +6,9 @@ use nsh_core::prelude::*;
 pub(super) mod enhance;
 mod migration;
 mod network;
-pub(super) mod nodes;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
-    Nodes,
     Enhance,
     Network,
     Migration,
@@ -77,13 +75,11 @@ pub(super) fn section(
                 .into_element();
         }
         let heading = match tab {
-            Tab::Nodes => t().studio.nodes,
             Tab::Enhance => t().studio.enhance_global,
             Tab::Network => t().studio.network,
             Tab::Migration => t().studio.migration,
         };
         let body = match tab {
-            Tab::Nodes => nodes::panel(),
             Tab::Enhance => view().into_element(),
             Tab::Network => view().into_element(),
             Tab::Migration => migration::panel(move |reason| inputs.notify_warn(reason)),

@@ -492,18 +492,22 @@ impl Client {
         if st != 207 && st != 200 {
             return Err(Self::map_status(st).unwrap_or_else(|| "webdav_status".into()));
         }
-        let xml = String::from_utf8_lossy(&body).to_string();
-        let lower = xml.to_ascii_lowercase();
+        let xml = String::from_utf8_lossy(&body);
+        let doc = roxmltree::Document::parse(&xml).map_err(|_| "webdav_status".to_string())?;
         let mut out: Vec<WebDavVersion> = Vec::new();
-        let mut idx = 0usize;
-        while let Some(pos) = lower[idx..].find("href>") {
-            let start = idx + pos + 5;
-            let Some(end_rel) = xml[start..].find('<') else {
-                break;
+        for response in doc
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("response"))
+        {
+            let Some(href_raw) = response
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("href"))
+                .and_then(|n| n.text())
+                .map(str::trim)
+            else {
+                continue;
             };
-            let end = start + end_rel;
-            let href_raw = xml[start..end].trim().to_string();
-            let decoded = percent_encoding::percent_decode_str(&href_raw)
+            let decoded = percent_encoding::percent_decode_str(href_raw)
                 .decode_utf8_lossy()
                 .to_string();
             let name = decoded
@@ -515,13 +519,15 @@ impl Client {
             if let Some((at, hash)) = parse_backup_name(&name)
                 && !out.iter().any(|v| v.name == name)
             {
-                let mut bytes = 0u64;
-                if let Some(npos) = lower[end..].find("getcontentlength>") {
-                    let ns = end + npos + "getcontentlength>".len();
-                    if let Some(ne) = xml[ns..].find('<') {
-                        bytes = xml[ns..ns + ne].trim().parse().unwrap_or(0);
-                    }
-                }
+                let bytes = response
+                    .descendants()
+                    .find(|n| {
+                        n.is_element()
+                            && n.tag_name().name().eq_ignore_ascii_case("getcontentlength")
+                    })
+                    .and_then(|n| n.text())
+                    .and_then(|t| t.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
                 out.push(WebDavVersion {
                     name,
                     sha256: hash,
@@ -529,7 +535,6 @@ impl Client {
                     at,
                 });
             }
-            idx = end;
         }
         out.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| b.name.cmp(&a.name)));
         Ok(out)

@@ -2948,7 +2948,7 @@ fn backup_section(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: f32,
                 });
             }
             if c::b4_nav(ui, pal, strings.studio.migration, None) {
-                super::features::open(app, 3);
+                super::features::open(app, 2);
             }
         },
     );

@@ -1471,10 +1471,7 @@ fn serve_with_geo(
                 }
                 other => (other, None),
             };
-            let needs_worker = matches!(
-                &msg,
-                Message::Feature(_) | Message::PrecheckExtensions(_) | Message::NodeEditor(..)
-            );
+            let needs_worker = matches!(&msg, Message::Feature(_) | Message::PrecheckExtensions(_));
             #[cfg(test)]
             if needs_worker {
                 feature_init.call_once(|| {
@@ -1822,23 +1819,6 @@ fn serve_with_geo(
                 | Message::ReadVersion { .. }
                 | Message::RenderConfig(_)
                 | Message::ReadRules => {}
-                Message::Feature(command)
-                    if command.module == "nodes" && command.action == "load_native" =>
-                {
-                    let reply = crate::features::nodes::load_native(command, &files);
-                    view.notice = Some(
-                        if reply.ok {
-                            t().studio.custom_created
-                        } else {
-                            t().studio.custom_failed
-                        }
-                        .into(),
-                    );
-                    crate::features::common::remember_reply(reply);
-                    publish(&view, pending.is_some(), &updater);
-                    view.notice = None;
-                    continue;
-                }
                 Message::Feature(mut command)
                     if command.module == "network" && command.action == "load_native" =>
                 {
@@ -1919,19 +1899,12 @@ fn serve_with_geo(
                     precheck(None);
                     continue;
                 }
-                Message::NodeEditor(command, reply) => {
-                    let task =
-                        crate::features::nodes::Task::prepare(command, reply, &files.profiles);
-                    queue_feature(crate::features::Work::Nodes(Box::new(task)));
-                    continue;
-                }
                 Message::PrecheckExtensions(request) => {
                     precheck(Some(request));
                     continue;
                 }
                 Message::Feature(ref command)
-                    if matches!(command.module.as_str(), "nodes" | "enhance")
-                        && command.action == "activate" =>
+                    if command.module == "enhance" && command.action == "activate" =>
                 {
                     if pending.is_some() {
                         continue;
@@ -1940,35 +1913,9 @@ fn serve_with_geo(
                         (files.profiles.clone(), files.exe.clone(), dir.clone());
                     let request = command.clone();
                     spawn_catalog(&mut pending, move || {
-                        let draft = if request.module == "nodes" {
-                            crate::features::nodes::publication(&request)
-                        } else if request.module == "enhance" {
-                            crate::features::enhance::runtime::publication(&request)
-                        } else {
-                            None
-                        }
-                        .ok_or(t().studio.stale)?;
-                        let node_target = if request.module == "nodes" {
-                            Some((
-                                request.envelope.profile_id.clone().unwrap_or_default(),
-                                draft.digest.clone(),
-                            ))
-                        } else {
-                            None
-                        };
-                        let outcome = catalog.publish_draft(draft, &folder, &exe);
-                        if let Some((profile_id, digest)) = node_target {
-                            let recorded = match &outcome {
-                                Ok(_) => Ok(()),
-                                Err(error) => Err(error.to_string()),
-                            };
-                            crate::features::nodes::record_publication(
-                                &profile_id,
-                                &digest,
-                                recorded,
-                            );
-                        }
-                        Ok(outcome?)
+                        let draft = crate::features::enhance::runtime::publication(&request)
+                            .ok_or(t().studio.stale)?;
+                        Ok(catalog.publish_draft(draft, &folder, &exe)?)
                     });
                     view.library.automatic = false;
                     view.library.result = None;

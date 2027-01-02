@@ -32,13 +32,12 @@ internal enum class NodeCommand(val icon: Int, val title: Int) {
     Filters(R.drawable.ic_sliders_horizontal, R.string.node_group_menu),
     Chains(R.drawable.ic_link_01, R.string.overlay_nodes),
     Single(R.drawable.ic_list, R.string.mobile_single),
-    Grid(R.drawable.ic_grid, R.string.mobile_grid),
-    Editor(R.drawable.ic_pencil, R.string.editor_title)
+    Grid(R.drawable.ic_grid, R.string.mobile_grid)
 }
 
 internal fun nodeCommands(hasGroups: Boolean, columns: Boolean): List<NodeCommand> =
     if (hasGroups) listOf(NodeCommand.Filters, NodeCommand.Chains, if (columns) NodeCommand.Single else NodeCommand.Grid)
-    else listOf(NodeCommand.Editor)
+    else emptyList()
 
 @Composable
 internal fun NodeOverflow(
@@ -49,12 +48,7 @@ internal fun NodeOverflow(
     var open by remember(state.id, state.mode, hasGroups) { mutableStateOf(false) }
     val commands = remember(hasGroups, columns) { nodeCommands(hasGroups, columns) }
     ProviderAccess(client) { sources ->
-        if (!hasGroups && sources == null) {
-            IconTool(R.drawable.ic_pencil, tr(R.string.editor_title), enabled = !state.busy) {
-                run(NodeCommand.Editor)
-            }
-            return@ProviderAccess
-        }
+        if (commands.isEmpty() && sources == null) return@ProviderAccess
         Box {
             IconTool(R.drawable.ic_more, tr(R.string.node_more_actions)) { open = true }
             if (filtering || sources?.problem == true) {
@@ -63,7 +57,7 @@ internal fun NodeOverflow(
             }
             LiteActionMenu(open, { open = false }) {
                 val items = commands.mapIndexed { i, command ->
-                    val enabled = !state.busy || (command != NodeCommand.Chains && command != NodeCommand.Editor)
+                    val enabled = !state.busy || command != NodeCommand.Chains
                     ActionItem(command.icon, tr(command.title), enabled,
                         dividerAfter = sources != null && i == commands.lastIndex) { run(command) }
                 }
@@ -122,7 +116,7 @@ internal fun NodeFeedback(client: ServiceClient, change: NodeChange?, page: Memb
 @Composable
 internal fun NodeFilters(
     client: ServiceClient, page: Members, filter: GroupFilter, update: (GroupFilter) -> Unit,
-    restore: () -> Unit, manage: () -> Unit, editor: () -> Unit, close: () -> Unit
+    restore: () -> Unit, manage: () -> Unit, close: () -> Unit
 ) {
     val context = LocalContext.current
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
@@ -173,8 +167,6 @@ internal fun NodeFilters(
         SettingDivider()
         SheetAction(R.drawable.ic_layers, tr(if (page.editable) R.string.overlay_edit else R.string.overlay_groups),
             drillIn = true) { close(); manage() }
-        SettingDivider()
-        SheetAction(R.drawable.ic_pencil, tr(R.string.editor_title), drillIn = true) { close(); editor() }
         SettingDivider()
         SheetAction(if (filter.collapsed) R.drawable.ic_arrow_down_01 else R.drawable.ic_arrow_up_01,
             tr(if (filter.collapsed) R.string.node_expand else R.string.node_collapse)) {

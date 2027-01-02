@@ -301,12 +301,7 @@ pub(in crate::ui) fn files(
         .popup_ending_style(|s| menu_ending_style(s, true))
         .child(menu_item(f.local_file, ready, move || pick(i, None)))
         .child(menu_item(f.qr_import, ready, move || pick_qr(i)))
-        .child(menu_item(f.qr_clipboard, ready, move || paste_qr(i)))
-        .child(menu_separator())
-        .child(menu_item(t().studio.nodes, true, move || {
-            crate::ui::features::nodes::open(None);
-            selected.set(Some(crate::ui::features::Tab::Nodes))
-        }));
+        .child(menu_item(f.qr_clipboard, ready, move || paste_qr(i)));
     let split_add = view()
         .h(px(TAP_H))
         .rounded(px(CONTROL_RADIUS))
@@ -743,14 +738,6 @@ pub(in crate::ui) fn files(
                     menu_item(enhance_label, true, move || {
                         crate::ui::features::enhance::open(enhance_source_item.clone());
                         selected.set(Some(crate::ui::features::Tab::Enhance))
-                    })
-                    .into_element(),
-                );
-                let copy_name = source_name.clone();
-                items.push(
-                    menu_item(t().studio.copy_custom, ready, move || {
-                        crate::ui::features::nodes::open(Some((id, copy_name.clone())));
-                        selected.set(Some(crate::ui::features::Tab::Nodes))
                     })
                     .into_element(),
                 );

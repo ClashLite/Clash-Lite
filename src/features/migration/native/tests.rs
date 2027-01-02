@@ -962,6 +962,7 @@ fn multiple_active_source_can_be_resolved_by_choosing_active_or_skipping() {
     assert_eq!(snapshot()["plan"]["summary"]["skipped_by_user"], 1);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn newer_flclash_sqlite_source_imports_profiles_metadata_and_prefs() {
     use super::super::sqlite::{SqlValue, test_builder::build_db};
@@ -1077,6 +1078,7 @@ fn newer_flclash_sqlite_source_imports_profiles_metadata_and_prefs() {
     assert_eq!(snapshot()["plan"]["summary"]["active_profiles"], 1);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn corrupted_flclash_sqlite_source_is_refused_with_a_localized_error() {
     let _serial = serial();

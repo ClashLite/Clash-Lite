@@ -122,7 +122,6 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
     var options by remember(currentGroup, ready) { mutableStateOf(false) }
     var selectedName by remember(currentGroup, ready) { mutableStateOf<String?>(null) }
     var pending by remember(state.id, state.mode, ready) { mutableStateOf<NodeChange?>(null) }
-    var editor by remember { mutableStateOf(false) }
     var overlays by remember(state.id) { mutableStateOf<OverlayStart?>(null) }
     val scroll = rememberLazyStaggeredGridState()
     val active = data
@@ -144,7 +143,6 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
         }
         data = next
     }
-    if (editor) NodeEditor(client) { editor = false }
     NodeFeedback(client, pending, active) { pending = null }
     overlays?.let { OverlaySheet(client, it) { overlays = null } }
     val hasGroups = browse && active != null && active.groups.isNotEmpty()
@@ -168,7 +166,6 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                         columns = command == NodeCommand.Grid
                         appearance.edit { putBoolean("nodeColumns", columns) }
                     }
-                    NodeCommand.Editor -> editor = true
                 }
             }
         }
@@ -212,8 +209,7 @@ internal fun Nodes(client: ServiceClient, bottom: Dp, go: (Page) -> Unit) {
                     }
                 }
                 if (options) NodeFilters(client, active, filter, { byGroup[active.group] = it }, ::restore,
-                    { overlays = OverlayStart(OverlaySection.Group, editGroup = active.group.takeIf { active.editable }) },
-                    { editor = true }
+                    { overlays = OverlayStart(OverlaySection.Group, editGroup = active.group.takeIf { active.editable }) }
                 ) { options = false }
                 val target = selectedName?.let { name -> active.rows.find { it.name == name } }
                 if (target != null) NodeActions(client, active, target, { selectedName = null }, { select(target) },

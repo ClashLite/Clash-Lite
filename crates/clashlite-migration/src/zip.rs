@@ -1,10 +1,14 @@
-//! Minimal bounded ZIP container reader (stored + raw deflate via `clashlite-common`)
-//! for migration archives. Implements only what a config export archive needs and
-//! rejects everything else.
+//! Bounded ZIP container reader backed by the `zip` crate (`deflate-flate2`)
+//! for migration archives. Enforces strict entry count, size, ratio, path
+//! traversal, depth, and encryption limits.
 use crate::model::{
     MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_ENTRY, MAX_ARCHIVE_RATIO, MAX_ARCHIVE_TOTAL, MAX_SOURCE_DEPTH,
     safe_name_depth, safe_relative_name,
 };
+use std::collections::BTreeSet;
+use std::io::{Cursor, Read};
+use zip::CompressionMethod;
+use zip::result::ZipError as RawZipError;
 
 #[derive(Debug, Clone)]
 pub struct ZipEntry {
@@ -45,100 +49,70 @@ impl ZipError {
     }
 }
 
-fn u16le(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))
-}
-fn u32le(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes([
-        *b.get(at)?,
-        *b.get(at + 1)?,
-        *b.get(at + 2)?,
-        *b.get(at + 3)?,
-    ]))
+fn map_raw_error(err: RawZipError) -> ZipError {
+    match err {
+        RawZipError::UnsupportedArchive(msg) => {
+            if msg.contains("Password") || msg.contains("encrypt") || msg.contains("Encrypt") {
+                ZipError::Encrypted
+            } else if msg.contains("Compression") || msg.contains("compression") {
+                ZipError::UnsupportedMethod
+            } else {
+                ZipError::Unsupported
+            }
+        }
+        _ => ZipError::Corrupt,
+    }
 }
 
-pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
+fn eocd_entry_count(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < 22 {
-        return Err(ZipError::Corrupt);
+        return None;
     }
-    let search_start = bytes.len().saturating_sub(22 + 65535);
-    let mut eocd = None;
+    let start = bytes.len().saturating_sub(22 + 65535);
     let mut i = bytes.len() - 22;
     loop {
         if bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
-            eocd = Some(i);
-            break;
+            let count = u16::from_le_bytes([bytes[i + 10], bytes[i + 11]]) as usize;
+            return (count != 0xffff).then_some(count);
         }
-        if i == search_start {
-            break;
+        if i == start {
+            return None;
         }
         i -= 1;
     }
-    let eocd = eocd.ok_or(ZipError::Corrupt)?;
-    let entries_count = u16le(bytes, eocd + 10).ok_or(ZipError::Corrupt)? as usize;
-    let cd_size = u32le(bytes, eocd + 12).ok_or(ZipError::Corrupt)? as usize;
-    let cd_offset = u32le(bytes, eocd + 16).ok_or(ZipError::Corrupt)? as usize;
-    if entries_count == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
-        return Err(ZipError::Unsupported);
+}
+
+pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(map_raw_error)?;
+    if let Some(declared) = eocd_entry_count(bytes) {
+        if declared > MAX_ARCHIVE_ENTRIES {
+            return Err(ZipError::TooMany);
+        }
+        // `zip` deduplicates exact duplicate entry names inside its map; reject them explicitly.
+        if declared > archive.len() {
+            return Err(ZipError::Duplicate);
+        }
     }
-    if entries_count > MAX_ARCHIVE_ENTRIES {
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(ZipError::TooMany);
     }
-    let cd_end = cd_offset.checked_add(cd_size).ok_or(ZipError::Corrupt)?;
-    if cd_end > bytes.len() {
-        return Err(ZipError::Corrupt);
-    }
 
-    struct Central {
-        name: String,
-        method: u16,
-        flags: u16,
-        crc: u32,
-        comp: u64,
-        uncomp: u64,
-        offset: usize,
-    }
-    let mut centrals: Vec<Central> = Vec::new();
-    let mut pos = cd_offset;
+    let mut seen = BTreeSet::new();
     let mut total_uncomp: u64 = 0;
-    let mut seen = std::collections::BTreeSet::new();
-    for _ in 0..entries_count {
-        if pos + 46 > cd_end || bytes[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
-            return Err(ZipError::Corrupt);
-        }
-        let flags = u16le(bytes, pos + 8).ok_or(ZipError::Corrupt)?;
-        let method = u16le(bytes, pos + 10).ok_or(ZipError::Corrupt)?;
-        let crc = u32le(bytes, pos + 16).ok_or(ZipError::Corrupt)?;
-        let comp = u32le(bytes, pos + 20).ok_or(ZipError::Corrupt)? as u64;
-        let uncomp = u32le(bytes, pos + 24).ok_or(ZipError::Corrupt)? as u64;
-        let name_len = u16le(bytes, pos + 28).ok_or(ZipError::Corrupt)? as usize;
-        let extra_len = u16le(bytes, pos + 30).ok_or(ZipError::Corrupt)? as usize;
-        let comment_len = u16le(bytes, pos + 32).ok_or(ZipError::Corrupt)? as usize;
-        let offset = u32le(bytes, pos + 42).ok_or(ZipError::Corrupt)? as usize;
-        let name_start = pos + 46;
-        let name_end = name_start.checked_add(name_len).ok_or(ZipError::Corrupt)?;
-        if name_end > cd_end {
-            return Err(ZipError::Corrupt);
-        }
-        let name = std::str::from_utf8(&bytes[name_start..name_end])
-            .map_err(|_| ZipError::Corrupt)?
-            .to_string();
-        pos = name_end
-            .checked_add(extra_len)
-            .and_then(|v| v.checked_add(comment_len))
-            .ok_or(ZipError::Corrupt)?;
-        if pos > cd_end {
-            return Err(ZipError::Corrupt);
-        }
-        if comp == 0xffff_ffff || uncomp == 0xffff_ffff {
-            return Err(ZipError::Unsupported);
-        }
-        if flags & 0x1 != 0 {
+    let mut out = Vec::with_capacity(archive.len());
+
+    for i in 0..archive.len() {
+        let entry = match archive.by_index(i) {
+            Ok(e) => e,
+            Err(err) => return Err(map_raw_error(err)),
+        };
+        if entry.encrypted() {
             return Err(ZipError::Encrypted);
         }
-        if name.ends_with('/') {
+        let name = entry.name().map_err(map_raw_error)?.into_owned();
+        if entry.is_dir() || name.ends_with('/') {
             continue;
-        } // directory entry
+        }
         if !safe_relative_name(&name) {
             return Err(ZipError::Traversal);
         }
@@ -148,80 +122,51 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, ZipError> {
         if !seen.insert(name.to_ascii_lowercase()) {
             return Err(ZipError::Duplicate);
         }
-        if uncomp > MAX_ARCHIVE_ENTRY {
+        let expected_method: u16 = match entry.compression() {
+            CompressionMethod::Stored => 0,
+            CompressionMethod::Deflated => 8,
+            _ => return Err(ZipError::UnsupportedMethod),
+        };
+        let lfh = entry.header_start() as usize;
+        let local_method = bytes
+            .get(lfh + 8..lfh + 10)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]));
+        if local_method != Some(expected_method) {
+            return Err(ZipError::Corrupt);
+        }
+
+        let declared_uncomp = entry.size();
+        let comp = entry.compressed_size();
+        if declared_uncomp > MAX_ARCHIVE_ENTRY {
             return Err(ZipError::EntryTooLarge);
         }
-        total_uncomp = total_uncomp.checked_add(uncomp).ok_or(ZipError::TooLarge)?;
+        total_uncomp = total_uncomp
+            .checked_add(declared_uncomp)
+            .ok_or(ZipError::TooLarge)?;
         if total_uncomp > MAX_ARCHIVE_TOTAL {
             return Err(ZipError::TooLarge);
         }
-        if uncomp > 1024 {
+        if declared_uncomp > 1024 {
             if comp == 0 {
                 return Err(ZipError::Ratio);
             }
-            if uncomp / comp.max(1) > MAX_ARCHIVE_RATIO {
+            if declared_uncomp / comp.max(1) > MAX_ARCHIVE_RATIO {
                 return Err(ZipError::Ratio);
             }
         }
-        if method != 0 && method != 8 {
-            return Err(ZipError::UnsupportedMethod);
-        }
-        centrals.push(Central {
-            name,
-            method,
-            flags,
-            crc,
-            comp,
-            uncomp,
-            offset,
-        });
-    }
 
-    let mut out = Vec::with_capacity(centrals.len());
-    for c in centrals {
-        if c.offset + 30 > bytes.len() || bytes[c.offset..c.offset + 4] != [0x50, 0x4b, 0x03, 0x04]
-        {
+        let mut data = Vec::with_capacity(declared_uncomp.min(64 * 1024) as usize);
+        let mut limited = entry.take(MAX_ARCHIVE_ENTRY + 1);
+        limited
+            .read_to_end(&mut data)
+            .map_err(|_| ZipError::Corrupt)?;
+        if data.len() as u64 > MAX_ARCHIVE_ENTRY {
+            return Err(ZipError::EntryTooLarge);
+        }
+        if data.len() as u64 != declared_uncomp {
             return Err(ZipError::Corrupt);
         }
-        let l_flags = u16le(bytes, c.offset + 6).ok_or(ZipError::Corrupt)?;
-        if l_flags & 0x1 != 0 {
-            return Err(ZipError::Encrypted);
-        }
-        let l_method = u16le(bytes, c.offset + 8).ok_or(ZipError::Corrupt)?;
-        if l_method != c.method {
-            return Err(ZipError::Corrupt);
-        }
-        let name_len = u16le(bytes, c.offset + 26).ok_or(ZipError::Corrupt)? as usize;
-        let extra_len = u16le(bytes, c.offset + 28).ok_or(ZipError::Corrupt)? as usize;
-        let data_start = c
-            .offset
-            .checked_add(30)
-            .and_then(|v| v.checked_add(name_len))
-            .and_then(|v| v.checked_add(extra_len))
-            .ok_or(ZipError::Corrupt)?;
-        let data_end = data_start
-            .checked_add(c.comp as usize)
-            .ok_or(ZipError::Corrupt)?;
-        if data_end > bytes.len() {
-            return Err(ZipError::Corrupt);
-        }
-        let raw = &bytes[data_start..data_end];
-        let data = if c.method == 0 {
-            if raw.len() as u64 != c.uncomp {
-                return Err(ZipError::Corrupt);
-            }
-            raw.to_vec()
-        } else {
-            inflate(raw, c.uncomp as usize)?
-        };
-        if data.len() as u64 != c.uncomp {
-            return Err(ZipError::Corrupt);
-        }
-        if crc32(&data) != c.crc {
-            return Err(ZipError::Corrupt);
-        }
-        let _ = c.flags;
-        out.push(ZipEntry { name: c.name, data });
+        out.push(ZipEntry { name, data });
     }
     Ok(out)
 }
@@ -246,26 +191,24 @@ mod tests {
         let crc = crc32(data);
         let name_bytes = name.as_bytes();
         let mut out = Vec::new();
-        // Local file header
         out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-        out.extend_from_slice(&20u16.to_le_bytes()); // version
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&local_method.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // time
-        out.extend_from_slice(&0u16.to_le_bytes()); // date
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(name_bytes);
         out.extend_from_slice(data);
         let cd_offset = out.len() as u32;
-        // Central directory header
         out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-        out.extend_from_slice(&20u16.to_le_bytes()); // ver made
-        out.extend_from_slice(&20u16.to_le_bytes()); // ver needed
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&central_method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
@@ -273,15 +216,14 @@ mod tests {
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra
-        out.extend_from_slice(&0u16.to_le_bytes()); // comment
-        out.extend_from_slice(&0u16.to_le_bytes()); // disk
-        out.extend_from_slice(&0u16.to_le_bytes()); // internal attr
-        out.extend_from_slice(&0u32.to_le_bytes()); // external attr
-        out.extend_from_slice(&0u32.to_le_bytes()); // local offset
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(name_bytes);
         let cd_size = out.len() as u32 - cd_offset;
-        // EOCD
         out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());

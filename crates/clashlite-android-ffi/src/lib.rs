@@ -360,7 +360,6 @@ pub extern "system" fn Java_app_clashlite_android_NativeBridge_nativeUiState(
         api::links::release();
         api::archives::release();
         api::config_check::release();
-        api::node_editor::release();
         api::enhance::release();
         api::document::release();
         api::scope::release();

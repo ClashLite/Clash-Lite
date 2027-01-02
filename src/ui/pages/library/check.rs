@@ -201,7 +201,7 @@ impl Check {
     pub(in crate::ui) fn modal(
         self,
         inputs: Inputs,
-        selected: Signal<Option<crate::ui::features::Tab>>,
+        _selected: Signal<Option<crate::ui::features::Tab>>,
     ) -> Option<AnyElement> {
         let target = self.target.get()?;
         if target.draft.is_some() {
@@ -209,28 +209,13 @@ impl Check {
         }
         let f = &t().files;
         let mut footer = vec![action(t().common.close, true, move || self.close()).into_element()];
-        if let Some(outcome) = self.result.get_untracked() {
-            let usable = clashlite::features::compat::check::usable(&outcome);
+        if self.result.get_untracked().is_some() {
             footer.push(
                 action(f.check_copy, true, move || {
                     self.copy(move |level, message| inputs.notify_typed(level, message))
                 })
                 .into_element(),
             );
-            // A problem worth fixing is fixed on a copy; the source itself stays as it is.
-            if let (Some(id), false) = (target.id, usable)
-                && !self.busy.get_untracked()
-            {
-                let name = target.name.clone();
-                footer.push(
-                    primary_action(f.check_copy_edit, true, move || {
-                        self.close();
-                        crate::ui::features::nodes::open(Some((id, name.clone())));
-                        selected.set(Some(crate::ui::features::Tab::Nodes));
-                    })
-                    .into_element(),
-                );
-            }
         }
         Some(
             modal_shell(

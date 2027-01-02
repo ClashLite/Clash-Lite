@@ -5,10 +5,8 @@ pub mod compat;
 pub mod enhance;
 pub mod migration;
 pub mod network;
-pub mod nodes;
 
 pub(crate) fn init(dir: &std::path::Path) {
-    nodes::init(dir);
     enhance::init(dir);
     network::init(dir);
     migration::init(dir);
@@ -20,7 +18,6 @@ pub(crate) enum Work {
     Command(common::FeatureCommand),
     Check(common::FeatureCommand, compat::check::LocalReply),
     Precheck(enhance::review::Batch),
-    Nodes(Box<nodes::Task>),
 }
 
 impl Work {
@@ -29,7 +26,6 @@ impl Work {
             Self::Command(command) => dispatch(command),
             Self::Check(command, reply) => reply.finish(&command.payload),
             Self::Precheck(batch) => batch.run(),
-            Self::Nodes(task) => task.run(),
         }
     }
 }
@@ -37,7 +33,6 @@ impl Work {
 /// Called on the single service thread. A module owns its validation and persists its snapshot before replying.
 pub(crate) fn dispatch(command: common::FeatureCommand) {
     let reply = match command.module.as_str() {
-        "nodes" => nodes::handle(command),
         "config_check" => compat::check::handle(command),
         "enhance" => enhance::handle(command),
         "network" => network::handle(command),
@@ -80,7 +75,6 @@ pub(crate) fn remote_snapshot(module: &str) -> Option<serde_json::Value> {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 pub(crate) fn remote_wire() -> serde_json::Value {
     let mut snapshots = serde_json::Map::new();
-    snapshots.insert("nodes".into(), nodes::snapshot());
     snapshots.insert("enhance".into(), enhance::snapshot());
     snapshots.insert("network".into(), network::snapshot());
     snapshots.insert("migration".into(), migration::snapshot());

@@ -129,7 +129,6 @@ android {
         ndk { abiFilters += runtimeAbi }
         minSdk = runtimeApi
         targetSdk = 36
-        testInstrumentationRunner = "app.clashlite.android.EditorCheck"
         versionCode = upgradeCode ?: 5
         versionName = clientVersion
     }

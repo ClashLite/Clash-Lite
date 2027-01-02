@@ -433,8 +433,6 @@ pub(super) fn glyph(id: Page) -> impl IntoElement {
     svg(cached_svg(glyph_markup(id))).w(px(18.)).h(px(18.))
 }
 
-const EMOJI_FONT: &str = "Clash Lite Emoji";
-
 // Windows maps this file directly. Other platforms only read it on first use.
 // macOS uses the native system font stack and does not need to register MiSans.
 #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -462,26 +460,41 @@ pub(super) fn register_misans() {
     });
 }
 
-/// Register the bundled MiSans and emoji fonts once.
+/// Register the bundled MiSans font once.
 /// The Windows CJK variable font is registered from disk via NSH asset files instead of `include_bytes!`.
 pub(super) fn register_bundled_fonts() {
-    use std::sync::Once;
-    static EMOJI: Once = Once::new();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     register_misans();
-    EMOJI.call_once(|| {
-        drop(register_font(
-            include_bytes!("../../assets/emoji/ClashLiteEmoji.ttf").to_vec(),
-        ));
-    });
 }
 
-/// Emoji get their own text run in the bundled font: Windows' emoji font has no flags,
-/// and DirectWrite uses only the first family of a list, so emoji can't share a run with words.
+fn flag_emoji_to_iso(value: &str) -> Option<[u8; 2]> {
+    let mut chars = value.chars();
+    let a = chars.next()?;
+    let b = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let to_ascii = |c: char| -> Option<u8> {
+        let code = c as u32;
+        (0x1F1E6..=0x1F1FF)
+            .contains(&code)
+            .then_some(b'A' + (code - 0x1F1E6) as u8)
+    };
+    Some([to_ascii(a)?, to_ascii(b)?])
+}
+
+/// Renders a regional indicator flag emoji via the bundled offline SVG flag
+/// pipeline so we don't duplicate flag glyphs in a separate emoji font.
 pub(super) fn emoji(value: impl Into<String>, size: f32) -> impl IntoElement {
-    text(value.into())
-        .font_family(EMOJI_FONT)
-        .text_size(px(size))
+    let s = value.into();
+    if let Some(code) = flag_emoji_to_iso(&s)
+        && let Ok(iso) = std::str::from_utf8(&code)
+    {
+        let h = (size * 0.78).max(10.).round();
+        let w = (h * 4. / 3.).round();
+        return super::flags::flag_badge_sized(iso, w, h, 2.).into_element();
+    }
+    text(s).text_size(px(size)).into_element()
 }
 
 pub(super) fn divider() -> View {

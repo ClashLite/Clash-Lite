@@ -29,9 +29,36 @@ impl Preset {
     }
 
     fn builtin(self) -> &'static str {
+        const MAINLAND: &str = include_str!("../assets/smart/mainland.yaml");
+        const LOCAL_PREFIX_LINES: usize = 15;
         match self {
-            Self::Mainland => include_str!("../assets/smart/mainland.yaml"),
-            Self::Overseas => include_str!("../assets/smart/overseas.yaml"),
+            Self::Mainland => MAINLAND,
+            Self::Overseas => {
+                static OVERSEAS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                OVERSEAS.get_or_init(|| {
+                    let mut out = String::with_capacity(MAINLAND.len());
+                    for (idx, line) in MAINLAND.lines().enumerate() {
+                        if idx > 0 {
+                            out.push('\n');
+                        }
+                        if idx < LOCAL_PREFIX_LINES {
+                            out.push_str(line);
+                        } else if let Some(prefix) = line.strip_suffix(",DIRECT") {
+                            out.push_str(prefix);
+                            out.push_str(",PROXY");
+                        } else if let Some(prefix) = line.strip_suffix(",PROXY") {
+                            out.push_str(prefix);
+                            out.push_str(",DIRECT");
+                        } else {
+                            out.push_str(line);
+                        }
+                    }
+                    if MAINLAND.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out
+                })
+            }
         }
     }
 }

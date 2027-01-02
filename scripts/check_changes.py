@@ -41,7 +41,7 @@ SCRIPT_TEST_MAP = {
 MODULE_SUITES = ("ui", "features/network", "subscriptions", "network", "service")
 MEMBER_SUITES = frozenset({
     "clashlite-common", "clashlite-compat", "clashlite-enhance", "clashlite-js",
-    "clashlite-migration", "clashlite-nodes", "clashlite-regions", "clashlite-yaml",
+    "clashlite-migration", "clashlite-regions",
 })
 
 _UNSAFE_STATUSES = {"D", "R", "C", "T"}

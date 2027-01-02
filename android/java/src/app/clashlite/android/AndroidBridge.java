@@ -164,28 +164,16 @@ public final class AndroidBridge {
     }
 
     public static String takeShare(Context context) {
-        return ShareActivity.take();
+        return "";
     }
 
     public static void openDocument(Context context, long generation, String mimeType) {
-        Intent intent = new Intent(context, FilePickerActivity.class);
-        intent.setAction(FilePickerActivity.ACTION_OPEN);
-        intent.putExtra(FilePickerActivity.EXTRA_GENERATION, generation);
-        intent.putExtra(FilePickerActivity.EXTRA_MIME_TYPE, mimeType);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(intent);
+        NativeBridge.notifyFilePickerResult(generation, false, "");
     }
 
     public static void createDocument(
             Context context, long generation, String defaultName, String mimeType, String srcPath) {
-        Intent intent = new Intent(context, FilePickerActivity.class);
-        intent.setAction(FilePickerActivity.ACTION_CREATE);
-        intent.putExtra(FilePickerActivity.EXTRA_DEFAULT_NAME, defaultName);
-        intent.putExtra(FilePickerActivity.EXTRA_GENERATION, generation);
-        intent.putExtra(FilePickerActivity.EXTRA_MIME_TYPE, mimeType);
-        intent.putExtra(FilePickerActivity.EXTRA_SRC_PATH, srcPath);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(intent);
+        NativeBridge.notifyFilePickerResult(generation, false, "");
     }
 
     public static String legacySnapshot(Context context) throws Exception {
@@ -196,10 +184,9 @@ public final class AndroidBridge {
         return LegacyProfiles.history(context, id, index);
     }
 
-    /** Separate optional relay presence from the OS ability to map sockets to owners. */
+    /** Reports the OS ability to map sockets to owners (API 29+). */
     public static int tunnelCapabilities() {
-        return (Tun2SocksBridge.isAvailable() ? 1 : 0)
-                | (Build.VERSION.SDK_INT >= 29 ? 2 : 0);
+        return Build.VERSION.SDK_INT >= 29 ? 2 : 0;
     }
 
     public static long startEmbedded(String home, String profile, String address, String secret)
@@ -249,8 +236,51 @@ public final class AndroidBridge {
         android.content.ClipData clip = cm == null ? null : cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0
                 || !clip.getDescription().hasMimeType("image/*")) return "";
-        java.io.File file = FilePickerActivity.copyIncomingToCache(context, clip.getItemAt(0).getUri());
+        java.io.File file = copyIncomingToCache(context, clip.getItemAt(0).getUri());
         return file == null ? "" : file.getAbsolutePath();
+    }
+
+    private static java.io.File copyIncomingToCache(Context context, android.net.Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme())) return null;
+        java.io.File dir = new java.io.File(context.getCacheDir(), "picked");
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            return null;
+        }
+        String displayName = DocumentCache.sanitizeFileName(resolveDisplayName(context, uri));
+        java.io.File dest = new java.io.File(dir, System.currentTimeMillis() + "-" + displayName);
+        try {
+            if (!dest.createNewFile()) return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+        try (java.io.InputStream in = context.getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                dest.delete();
+                return null;
+            }
+            return DocumentCache.stage(in, dest, new boolean[1]);
+        } catch (Exception ignored) {
+            dest.delete();
+            return null;
+        }
+    }
+
+    private static String resolveDisplayName(Context context, android.net.Uri uri) {
+        try (android.database.Cursor cursor = context.getContentResolver().query(
+                uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to default filename.
+        }
+        return "document";
     }
 
     public static String readClipboardText(Context context) {

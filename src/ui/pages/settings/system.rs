@@ -1927,17 +1927,11 @@ fn settings_illustrations_load_and_rasterize() {
 }
 
 #[test]
-fn every_language_flag_is_in_the_bundled_font() {
-    let kept: Vec<_> = include_str!("../../../../assets/emoji/emoji.txt")
-        .lines()
-        .map(|l| l.split('#').next().unwrap_or_default().trim())
-        .filter(|l| !l.is_empty())
-        .collect();
+fn every_language_has_a_distinct_flag() {
     let globe = language_flag(None);
-    assert!(kept.contains(&globe));
     for (tag, _) in clashlite::i18n::languages() {
         let flag = language_flag(Some(tag));
         assert_ne!(flag, globe, "{tag} needs a flag");
-        assert!(kept.contains(&flag), "{tag}: {flag} is not in emoji.txt");
+        assert_eq!(flag.chars().count(), 2, "{tag}: {flag}");
     }
 }

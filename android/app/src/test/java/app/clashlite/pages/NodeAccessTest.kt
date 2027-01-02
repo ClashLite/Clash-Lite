@@ -80,7 +80,7 @@ class NodeAccessTest {
         for (columns in listOf(false, true)) {
             val layout = if (columns) NodeCommand.Single else NodeCommand.Grid
             assertEquals(listOf(NodeCommand.Filters, NodeCommand.Chains, layout), nodeCommands(true, columns))
-            assertEquals(listOf(NodeCommand.Editor), nodeCommands(false, columns))
+            assertEquals(emptyList<NodeCommand>(), nodeCommands(false, columns))
         }
     }
 

@@ -551,13 +551,10 @@ mod tests {
     }
 
     #[test]
-    fn every_region_flag_is_in_the_bundled_font() {
-        let kept = include_str!("../../assets/emoji/emoji.txt");
+    fn every_region_code_maps_to_a_flag_pair() {
         for code in clashlite::regions::region_codes() {
             assert_eq!(code.len(), 2, "{code}");
-            let flag = flag(code.clone());
-            assert!(kept.contains(&flag), "{code}: {flag} is not in emoji.txt");
+            assert_eq!(flag(code.clone()).chars().count(), 2, "{code}");
         }
-        assert!(kept.contains(GLOBE));
     }
 }

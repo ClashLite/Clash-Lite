@@ -1,11 +1,22 @@
 //! Shared node search, latency ordering and region ranking. No layout or paging policy.
 use super::{Group, Node, Snapshot};
-use clashlite_nodes::regexlite::Regex;
+use regex::RegexBuilder;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
+
+fn compile_filter(pattern: &str) -> Result<regex::Regex, ()> {
+    if pattern.trim().is_empty() || pattern.chars().count() > 256 {
+        return Err(());
+    }
+    RegexBuilder::new(pattern)
+        .nest_limit(16)
+        .size_limit(64 * 1024)
+        .build()
+        .map_err(|_| ())
+}
 
 /// Only the local candidates of an offline include-all group. All groups share
 /// one ordered list. Never copy the whole subscription into every group.
@@ -34,7 +45,7 @@ impl LocalGroup {
     ) -> impl Iterator<Item = &'a String> {
         // Compile just the requested group's bounded filters. If Concord needs
         // features the local matcher lacks, never show an unfiltered expansion.
-        let compile = |text: &str| (!text.is_empty()).then(|| Regex::compile(text)).transpose();
+        let compile = |text: &str| (!text.is_empty()).then(|| compile_filter(text)).transpose();
         let include = compile(&self.include);
         let exclude = compile(&self.exclude);
         self.names.iter().filter(move |name| {

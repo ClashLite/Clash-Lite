@@ -90,7 +90,6 @@ SERVICE = {
     "mobile_document": "mobile_document",
     "mobile_check": "mobile_check",
     "mobile_enhance": "mobile_enhance",
-    "mobile_nodes": "mobile_nodes",
     "mobile_library": "mobile_library",
     "mobile_options": "mobile_options",
 }

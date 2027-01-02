@@ -4,7 +4,10 @@
 
 ### [全平台]:
 
-1. **订阅元数据回退与自动通道切换**：远程订阅新增 `profile-update-interval`、`profile-web-page-url`、`support-url` 与 `moved-permanently-to`（仅校验 `https://`）解析，并支持文件前 10 行 `#key: value` 注释回退；「自动」下载通道在直连失败且本机代理可用时自动回退代理重试；桌面端卡片菜单同步接入服务商链接与一键迁移地址（全平台）。
+1. **JS 覆写切换 QuickJS**：`clashlite-js` 改用 `rquickjs`（QuickJS-NG），支持正则表达式、模板字符串、展开运算符、解构、可选链与 `try/catch` 等现代语法，继续禁用 `eval` 并保留内存、栈深与超时限制（全平台）。
+2. **订阅元数据回退与自动通道切换**：远程订阅新增 `profile-update-interval`、`profile-web-page-url`、`support-url` 与 `moved-permanently-to`（仅校验 `https://`）解析，并支持文件前 10 行 `#key: value` 注释回退；「自动」下载通道在直连失败且本机代理可用时自动回退代理重试；桌面端卡片菜单同步接入服务商链接与一键迁移地址（全平台）。
+3. **精简解析依赖与迁移存储**：移除自研 `clashlite-yaml` 改用 `serde_yaml`，迁移归档与 WebDAV 目录列表改用 `zip`、`roxmltree`，FlClash `database.sqlite` 迁移在 macOS 与 Linux 改用系统 `libsqlite3`（Windows 与 Android 不再支持直接导入 SQLite，请导出 YAML 后导入）。
+4. **清理冗余字体与静态资产**：删除仓库中未引用的字体与静态图片，NSH 国旗统一复用离线 SVG 管线并移除重复的 `ClashLiteEmoji.ttf`，合并 `assets/smart/` 重复规则模板，并清理 Android 废弃的旧版 Java 遗留类。
 
 ### [桌面端]:
 

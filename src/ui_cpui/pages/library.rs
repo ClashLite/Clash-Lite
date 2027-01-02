@@ -742,14 +742,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 None => app.notify(ToastLevel::Warn, f.qr_clipboard_empty),
                             }
                         }
-                        ui.menu_separator();
-                        if ui
-                            .menu_item(clashlite::i18n::t().studio.nodes)
-                            .icon(IconName::Layers)
-                            .clicked()
-                        {
-                            super::features::open(app, 2);
-                        }
                     });
             });
         // File dialog results (this frame).
@@ -1053,14 +1045,6 @@ fn card_menu_items(
         .clicked()
     {
         super::features::open(app, 0);
-    }
-    if ui
-        .menu_item(clashlite::i18n::t().studio.copy_custom)
-        .icon(IconName::Copy)
-        .disabled(!ready)
-        .clicked()
-    {
-        super::features::open(app, 2);
     }
     // Reorder section: only when it renders at least one item.
     need_sep = true;
@@ -1453,19 +1437,6 @@ fn render_card(
                                     ) {
                                         with_state(close);
                                         super::features::open(app, 0);
-                                    }
-                                    if c::compact_menu_item(
-                                        ui,
-                                        &mut app.assets,
-                                        pal,
-                                        "copy",
-                                        include_str!("../../../assets/ui/copy.svg"),
-                                        clashlite::i18n::t().studio.copy_custom,
-                                        ready,
-                                        false,
-                                    ) {
-                                        with_state(close);
-                                        super::features::open(app, 2);
                                     }
                                     if total_cards > 1 && (idx > 0 || idx + 1 < total_cards) {
                                         c::compact_menu_separator(ui, pal);
@@ -2978,10 +2949,10 @@ fn render_check_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         return;
     }
     let f = &clashlite::i18n::t().files;
-    let (running, outcome) = with_state(|s| (s.check_running, s.check_outcome.clone()));
+    let has_outcome = with_state(|s| s.check_outcome.is_some());
     let title = format!("{} · {}", f.check_title, name);
     // NSH check modal: 680px, title + hint, scrolling body, footer with
-    // Close / Copy / (unusable only) Copy-edit.
+    // Close / Copy.
     c::overlay_panel(ui, pal, 680.0, |ui| {
         c::card_title(ui, pal, &title);
         ui.text(f.check_hint.to_owned())
@@ -2992,18 +2963,11 @@ fn render_check_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             if c::action(ui, clashlite::i18n::t().common.close, true) {
                 close_check();
             }
-            if let Some(outcome) = &outcome {
+            if has_outcome {
                 let text = with_state(|s| s.check_text.clone());
                 if c::action(ui, f.check_copy, true) {
                     ui.copy_text(text);
                     app.notify(ToastLevel::Info, f.check_copied);
-                }
-                if !clashlite::features::compat::check::usable(outcome)
-                    && !running
-                    && c::primary_action(ui, f.check_copy_edit, true)
-                {
-                    close_check();
-                    super::features::open(app, 2);
                 }
             }
         });

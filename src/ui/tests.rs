@@ -929,13 +929,6 @@ fn library_card_menu_copy_edit_and_missing_file() {
     let tr = t();
     app.wait_for("id:library-card-menu-1").unwrap();
     app.press("id:library-card-menu-1").unwrap();
-    app.wait_for(tr.studio.copy_custom).unwrap();
-    app.press(tr.studio.copy_custom).unwrap();
-    app.wait_for("id:custom-create").unwrap();
-    app.wait_for(tr.studio.copy_custom).unwrap();
-    app.press(tr.studio.back).unwrap();
-    app.wait_for("id:library-card-menu-1").unwrap();
-    app.press("id:library-card-menu-1").unwrap();
     app.wait_for(tr.files.edit_file).unwrap();
     app.press(tr.files.edit_file).unwrap();
     app.wait_for(tr.files.editor.save).unwrap();
@@ -2751,10 +2744,10 @@ fn empty_library_shows_icon_toolbar_and_minimal_empty_state() {
     app.set_clipboard(None);
     app.press("id:library-paste").unwrap();
     assert!(!app.shows("id:library-clear"));
-    // Opening the + menu still exposes local file, QR and custom nodes.
+    // Opening the + menu exposes local file and QR import.
     app.press("id:library-new-menu").unwrap();
     app.wait_for(t().files.local_file).unwrap();
-    app.wait_for(t().studio.nodes).unwrap();
+    app.wait_for(t().files.qr_import).unwrap();
 }
 
 #[test]
