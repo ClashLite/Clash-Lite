@@ -347,81 +347,11 @@ mod enhance {
 
     pub(super) const CFG_OPS: [&str; 5] = ["replace", "merge", "delete", "prepend", "append"];
 
-    pub(super) fn parse_path_text(raw: &str) -> Result<Vec<Value>, String> {
-        let trimmed = raw.trim().trim_start_matches('/').trim();
-        if trimmed.is_empty() {
-            return Ok(Vec::new());
-        }
-        if trimmed.starts_with('[')
-            && let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed)
-            && arr.iter().all(|v| v.is_string() || v.as_u64().is_some())
-        {
-            return Ok(arr);
-        }
-        let mut segs = Vec::new();
-        let sep = if trimmed.contains('/') && !trimmed.contains('.') {
-            '/'
-        } else {
-            '.'
-        };
-        for part in trimmed.split(sep) {
-            let p = part.trim();
-            if p.is_empty() {
-                continue;
-            }
-            let mut rest = p;
-            while let Some(open) = rest.find('[') {
-                let head = &rest[..open];
-                if !head.is_empty() {
-                    segs.push(Value::String(head.to_owned()));
-                }
-                let after = &rest[open + 1..];
-                let Some(close) = after.find(']') else {
-                    return Err("Unclosed bracket in path".into());
-                };
-                let idx_str = after[..close].trim();
-                let idx: u64 = idx_str
-                    .parse()
-                    .map_err(|_| format!("Invalid array index: {idx_str}"))?;
-                segs.push(Value::Number(idx.into()));
-                rest = &after[close + 1..];
-            }
-            if !rest.is_empty() {
-                if rest.bytes().all(|b| b.is_ascii_digit())
-                    && let Ok(idx) = rest.parse::<u64>()
-                    && !trimmed.starts_with(rest)
-                {
-                    segs.push(Value::Number(idx.into()));
-                } else {
-                    segs.push(Value::String(rest.to_owned()));
-                }
-            }
-        }
-        Ok(segs)
-    }
+    pub(super) use crate::ui_shared::format::parse_path_text;
 
     pub(super) fn format_path_json(path: Option<&Value>) -> String {
-        let Some(arr) = path.and_then(Value::as_array) else {
-            return String::new();
-        };
-        let mut out = String::new();
-        for seg in arr {
-            match seg {
-                Value::String(k) => {
-                    if !out.is_empty() {
-                        out.push('.');
-                    }
-                    out.push_str(k);
-                }
-                Value::Number(n) => {
-                    out.push('[');
-                    out.push_str(&n.to_string());
-                    out.push(']');
-                }
-                _ => {}
-            }
-        }
-        out
+        path.map(crate::ui_shared::format::format_path_json)
+            .unwrap_or_default()
     }
 
     pub(super) fn cfg_coerce(text: &str) -> Value {

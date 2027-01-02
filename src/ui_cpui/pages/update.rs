@@ -16,14 +16,7 @@ use cpui::{Color, Gradient, Place, Rect, Sizing, Style, Ui};
 const LOGO: &str = include_str!("../../../icons/icon.svg");
 const UPDATE_WAVE: &str = include_str!("../../../assets/settings/about-scene-light.svg");
 
-pub fn bytes(n: u64) -> String {
-    match n {
-        0..=1023 => format!("{n} B"),
-        1024..=1048575 => format!("{:.1} KiB", n as f64 / 1024.),
-        1048576..=1073741823 => format!("{:.1} MiB", n as f64 / 1048576.),
-        _ => format!("{:.2} GiB", n as f64 / 1073741824.),
-    }
-}
+pub use crate::ui_shared::format::bytes;
 
 pub(crate) use crate::ui_shared::update::update_label;
 use crate::ui_shared::update::{

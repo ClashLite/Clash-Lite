@@ -1,31 +1,6 @@
 use super::*;
 
-fn sleeping_cat_svg(is_dark: bool) -> String {
-    let (pen, wire, cat, shade, line) = if is_dark {
-        ("#9bb0cb", "#738aa9", "#303f54", "#3c506b", "#393e46")
-    } else {
-        ("#6783a6", "#849cba", "#f7faff", "#dce6f3", "#e3e6eb")
-    };
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 244 106" fill="none" stroke="{pen}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-<ellipse cx="145" cy="87" rx="85" ry="4" fill="{shade}" stroke="none"/>
-<path d="M232 85H101M86 85H20" stroke="{line}" stroke-width="1.2"/>
-<path d="M136 77C139 35 173 26 197 43C213 54 217 78 198 82H135Z" fill="{cat}"/>
-<path d="M194 68C218 74 222 52 215 43C209 35 219 28 225 36C241 57 228 85 195 85H151Q140 84 143 76C146 68 174 69 194 68Z" fill="{shade}"/>
-<path d="M220 56l10-1m-14 9 10 4m-20 0 6 10" stroke="{wire}" stroke-width="3"/>
-<path d="M105 57Q102 42 108 28Q110 24 114 27L130 39Q142 36 153 39L169 27Q173 25 174 30Q179 44 176 56C194 78 166 85 142 85C112 85 90 77 105 57Z" fill="{cat}"/>
-<path d="M111 43l1-9 8 7m42 0 8-7 1 9" fill="{shade}" stroke="none"/>
-<path d="M119 61q4 5 9 0m23 0q4 5 9 0" stroke-width="2.6"/>
-<path d="M137 67h5l-2.5 2.4Z" fill="{pen}"/>
-<path d="M110 66l-12-2m12 6-10 2m69-6 12-2m-12 6 10 2" stroke-width="1.3"/>
-<path d="M126 85H97C89 85 91 75 100 75h15m41 10h-11c-11 0-9-10 1-10h9" fill="{cat}"/>
-<path d="M100 81l-1 3m6-3-1 3m41-3-1 3m6-3-1 3" stroke-width="1.25"/>
-<path d="M98 84H56C27 84 29 59 44 61C57 63 51 81 32 81H17" stroke="{wire}" stroke-width="2.5"/>
-<g transform="translate(20 76) rotate(-12)"><rect x="-12" y="0" width="13" height="9" rx="2" fill="{pen}" stroke="none"/><path d="M-13 2h-4m4 5h-4" stroke="{wire}"/></g>
-<path d="M81 45h6l-6 7h6m-17-23h8l-8 9h8" stroke="{wire}" stroke-width="1.6"/>
-</svg>"##
-    )
-}
+use crate::ui_shared::geo::sleeping_cat_svg;
 
 fn empty_subscription_jump_card(
     page: Signal<Page>,

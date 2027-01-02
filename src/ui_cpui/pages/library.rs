@@ -101,27 +101,8 @@ fn submit(op: Operation) {
     clashlite::session::send(Message::Subscription(op));
 }
 
-pub fn bytes(n: u64) -> String {
-    match n {
-        0..=1023 => format!("{n} B"),
-        1024..=1048575 => format!("{:.1} KiB", n as f64 / 1024.),
-        1048576..=1073741823 => format!("{:.1} MiB", n as f64 / 1048576.),
-        _ => format!("{:.2} GiB", n as f64 / 1073741824.),
-    }
-}
-
-fn age(time: u64) -> String {
-    let f = &clashlite::i18n::t().files;
-    if time == 0 {
-        return f.never_updated.into();
-    }
-    match clashlite::subscriptions::now().saturating_sub(time) {
-        0..60 => f.just_updated.into(),
-        v @ 60..3600 => f.minutes_ago(v / 60),
-        v @ 3600..86400 => f.hours_ago(v / 3600),
-        v => f.days_ago(v / 86400),
-    }
-}
+pub use crate::ui_shared::format::bytes;
+use crate::ui_shared::format::age;
 
 fn interval_parse(s: &str) -> Result<Option<u32>, &'static str> {
     if s.trim().is_empty() {

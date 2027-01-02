@@ -7,6 +7,12 @@
 /// referenced by production code yet.
 #[cfg(feature = "ui-common")]
 pub mod app_icons;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
+pub mod format;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
+pub mod geo;
 #[allow(dead_code)]
 pub mod ids;
 /// Motion tokens shared by both frontends (NSH keeps its own native

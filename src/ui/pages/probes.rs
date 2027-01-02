@@ -1253,29 +1253,7 @@ fn reachability_does_not_assert_playback() {
     assert_eq!(media_status(403), p.forbidden);
     assert_eq!(media_status(500), p.unverified);
 }
-fn open_diagnostics() -> bool {
-    let dir = session::data_dir();
-    let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&dir) else {
-        return false;
-    };
-    use std::io::Write;
-    let path = dir.join("webrtc-check.html");
-    if tmp
-        .write_all(include_bytes!("../../../assets/webrtc-check.html"))
-        .is_err()
-        || tmp.persist(&path).is_err()
-    {
-        return false;
-    }
-    let opener = if cfg!(windows) {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(opener).arg(path).spawn().is_ok()
-}
+use crate::ui_shared::format::open_diagnostics;
 #[test]
 fn route_args_match_verge_switch_semantics() {
     assert_eq!(

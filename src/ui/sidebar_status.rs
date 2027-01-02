@@ -194,30 +194,7 @@ pub(super) fn system_proxy_label(s: &clashlite::service::Status) -> (&'static st
 /// Formats a byte rate into `(value, unit)` compact enough for both the
 /// `66pt` collapsed rail and half of the `176pt` expanded sidebar without
 /// clipping, ellipsis, or mid-morph precision jumps.
-pub(super) fn compact_rate_parts(value: u64) -> (String, &'static str) {
-    const KIB: f64 = 1024.;
-    const MIB: f64 = 1024. * 1024.;
-    const GIB: f64 = 1024. * 1024. * 1024.;
-    if value < 1024 {
-        (value.to_string(), "B/s")
-    } else if value < 1024 * 1024 {
-        (format!("{:.0}", value as f64 / KIB), "KiB/s")
-    } else if value < 1024 * 1024 * 1024 {
-        let m = value as f64 / MIB;
-        if m >= 100. {
-            (format!("{m:.0}"), "MiB/s")
-        } else {
-            (format!("{m:.1}"), "MiB/s")
-        }
-    } else {
-        let g = value as f64 / GIB;
-        if g >= 10. {
-            (format!("{g:.0}"), "GiB/s")
-        } else {
-            (format!("{g:.1}"), "GiB/s")
-        }
-    }
-}
+pub(super) use crate::ui_shared::format::compact_rate_parts;
 
 fn compact_rate_text(value: u64) -> String {
     let (num, unit) = compact_rate_parts(value);

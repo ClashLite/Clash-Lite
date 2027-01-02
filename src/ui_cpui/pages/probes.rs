@@ -494,29 +494,7 @@ fn dark_action_btn(
     clicked
 }
 
-fn open_diagnostics() -> bool {
-    let dir = clashlite::session::data_dir();
-    let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&dir) else {
-        return false;
-    };
-    use std::io::Write;
-    let path = dir.join("webrtc-check.html");
-    if tmp
-        .write_all(include_bytes!("../../../assets/webrtc-check.html"))
-        .is_err()
-        || tmp.persist(&path).is_err()
-    {
-        return false;
-    }
-    let opener = if cfg!(windows) {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(opener).arg(path).spawn().is_ok()
-}
+use crate::ui_shared::format::open_diagnostics;
 
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     poll_probes();

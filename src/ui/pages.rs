@@ -100,14 +100,7 @@ pub(super) fn latency(ms: u64) -> AdaptiveColor {
         _ => danger_color(),
     }
 }
-pub(super) fn bytes(n: u64) -> String {
-    match n {
-        0..=1023 => format!("{n} B"),
-        1024..=1048575 => format!("{:.1} KiB", n as f64 / 1024.),
-        1048576..=1073741823 => format!("{:.1} MiB", n as f64 / 1048576.),
-        _ => format!("{:.2} GiB", n as f64 / 1073741824.),
-    }
-}
+pub(super) use crate::ui_shared::format::bytes;
 pub(in crate::ui) mod groups;
 use groups::options_bar;
 pub(super) use groups::{mode_bar_wide, node_columns, node_rows, proxies};

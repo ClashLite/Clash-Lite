@@ -1,7 +1,7 @@
 //! Redesigned Connection Detail modal matching the app's calm, hairline-light
 //! design language and the proxy-chains flight-path visual grammar.
 
-use super::{host_only, is_direct};
+use super::host_only;
 use crate::ui::components::{
     APP_WINDOW, ARROW_DOWN, ARROW_DOWN_LINE, ARROW_RIGHT, ARROW_UP_LINE, CLOCK, CONTROL_RADIUS,
     COPY, DISABLED_OPACITY, EARTH, LAPTOP, LAYERS, MOTION_TAP, PILL_RADIUS, PRESSED_OPACITY,
@@ -37,156 +37,10 @@ const CLOSE_ANIM_MS: u64 = 160;
 const MENU_IN_MS: f32 = 165.;
 const MENU_OUT_MS: f32 = 120.;
 
-/// Parsed representation of one node inside the visual proxy chain.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ChainNode {
-    Local,
-    Group(String),
-    Exit {
-        name: String,
-        region: Option<String>,
-    },
-    Direct,
-    Reject(String),
-    Collapsed {
-        count: usize,
-        hidden: Vec<String>,
-    },
-}
-
-/// Splits a formatted byte count (`bytes(n)`) into `(number, unit)` so the
-/// number and unit can carry distinct font weights and colors.
-pub(super) fn split_bytes(n: u64) -> (String, String) {
-    let formatted = super::super::bytes(n);
-    match formatted.split_once(' ') {
-        Some((num, unit)) => (num.to_owned(), unit.to_owned()),
-        None => (formatted, String::new()),
-    }
-}
-
-/// Shortens long filesystem paths in the middle while preserving the leading
-/// root/application segments and trailing directory/executable name.
-pub(super) fn middle_ellipsis(path: &str, max_chars: usize) -> String {
-    let total = path.chars().count();
-    if max_chars < 8 || total <= max_chars {
-        return path.to_owned();
-    }
-    let sep = if path.contains('\\') && !path.contains('/') {
-        '\\'
-    } else {
-        '/'
-    };
-    let parts: Vec<&str> = path.split(sep).collect();
-    if parts.len() >= 4 {
-        let sep_str = sep.to_string();
-        // Prefer keeping the first 2 non-empty segments and last 2 segments.
-        let lead_count = if parts[0].is_empty() { 3 } else { 2 }.min(parts.len() - 2);
-        let tail_count = 2.min(parts.len() - lead_count);
-        let head = parts[..lead_count].join(&sep_str);
-        let tail = parts[parts.len() - tail_count..].join(&sep_str);
-        let candidate = format!("{head}{sep}…{sep}{tail}");
-        if candidate.chars().count() <= max_chars {
-            return candidate;
-        }
-        // Try keeping just the leading root/app and executable name.
-        let tail1 = parts[parts.len() - 1];
-        let compact = format!("{head}{sep}…{sep}{tail1}");
-        if compact.chars().count() <= max_chars {
-            return compact;
-        }
-        let head1_count = if parts[0].is_empty() { 2 } else { 1 };
-        let head1 = parts[..head1_count].join(&sep_str);
-        let minimal = format!("{head1}{sep}…{sep}{tail1}");
-        if minimal.chars().count() <= max_chars {
-            return minimal;
-        }
-    }
-    let budget = max_chars.saturating_sub(1);
-    let head_len = budget / 2;
-    let tail_len = budget - head_len;
-    let head: String = path.chars().take(head_len).collect();
-    let tail: String = path
-        .chars()
-        .rev()
-        .take(tail_len)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{head}…{tail}")
-}
-
-/// Converts the core's `"Group → Node"` chain string into typed visual nodes,
-/// always prefixed by `Local` without inventing nonexistent hops.
-pub(super) fn parse_chain_hops(chain: &str) -> Vec<ChainNode> {
-    let trimmed = chain.trim();
-    if trimmed.is_empty() {
-        return vec![ChainNode::Local];
-    }
-    if is_direct(trimmed) {
-        return vec![ChainNode::Local, ChainNode::Direct];
-    }
-    let hops: Vec<&str> = trimmed
-        .split(" → ")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if hops.is_empty() {
-        return vec![ChainNode::Local];
-    }
-    let mut nodes = Vec::with_capacity(hops.len() + 1);
-    nodes.push(ChainNode::Local);
-    let last_idx = hops.len() - 1;
-    for (idx, hop) in hops.into_iter().enumerate() {
-        if idx == last_idx {
-            if hop.eq_ignore_ascii_case("DIRECT") {
-                nodes.push(ChainNode::Direct);
-            } else if hop.eq_ignore_ascii_case("REJECT") {
-                nodes.push(ChainNode::Reject(hop.to_owned()));
-            } else {
-                nodes.push(ChainNode::Exit {
-                    name: hop.to_owned(),
-                    region: clashlite::regions::region(hop),
-                });
-            }
-        } else {
-            nodes.push(ChainNode::Group(hop.to_owned()));
-        }
-    }
-    nodes
-}
-
-/// Collapses intermediate nodes when a horizontal chain would exceed 4 nodes
-/// (`Local`, first group, `+N`, exit), avoiding horizontal scrolling.
-pub(super) fn collapse_chain_nodes(nodes: &[ChainNode], expanded: bool) -> Vec<ChainNode> {
-    if expanded || nodes.len() <= 4 {
-        return nodes.to_vec();
-    }
-    let hidden: Vec<String> = nodes[2..nodes.len() - 1]
-        .iter()
-        .map(|n| match n {
-            ChainNode::Group(name) | ChainNode::Reject(name) | ChainNode::Exit { name, .. } => {
-                name.clone()
-            }
-            ChainNode::Local => t().links.local_device.to_owned(),
-            ChainNode::Direct => t().links.direct.to_owned(),
-            ChainNode::Collapsed { .. } => String::new(),
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
-    if hidden.is_empty() {
-        return nodes.to_vec();
-    }
-    vec![
-        nodes[0].clone(),
-        nodes[1].clone(),
-        ChainNode::Collapsed {
-            count: hidden.len(),
-            hidden,
-        },
-        nodes[nodes.len() - 1].clone(),
-    ]
-}
+pub(super) use crate::ui_shared::format::{
+    ChainNode, chain_node_label, collapse_chain_nodes, middle_ellipsis, parse_chain_hops,
+    split_bytes,
+};
 
 /// Total duration (ms) for the one-shot left-to-right proxy chain animation,
 /// compressed slightly for longer multi-hop paths so it stays in 450–650ms.
@@ -468,18 +322,6 @@ fn chain_node_icon(node: &ChainNode, size: f32) -> AnyElement {
             .font_weight(weight_semibold())
             .text_color(accent())
             .into_element(),
-    }
-}
-
-fn chain_node_label(node: &ChainNode) -> String {
-    let l = &t().links;
-    match node {
-        ChainNode::Local => l.local_device.to_owned(),
-        ChainNode::Direct => l.direct.to_owned(),
-        ChainNode::Group(name) | ChainNode::Reject(name) | ChainNode::Exit { name, .. } => {
-            name.clone()
-        }
-        ChainNode::Collapsed { .. } => String::new(),
     }
 }
 

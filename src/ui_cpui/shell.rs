@@ -417,30 +417,7 @@ fn system_proxy_label(status: &clashlite::service::Status) -> (&'static str, boo
     }
 }
 
-fn compact_rate_parts(value: u64) -> (String, &'static str) {
-    const KIB: f64 = 1024.;
-    const MIB: f64 = 1024. * 1024.;
-    const GIB: f64 = 1024. * 1024. * 1024.;
-    if value < 1024 {
-        (value.to_string(), "B/s")
-    } else if value < 1024 * 1024 {
-        (format!("{:.0}", value as f64 / KIB), "KiB/s")
-    } else if value < 1024 * 1024 * 1024 {
-        let m = value as f64 / MIB;
-        if m >= 100. {
-            (format!("{m:.0}"), "MiB/s")
-        } else {
-            (format!("{m:.1}"), "MiB/s")
-        }
-    } else {
-        let g = value as f64 / GIB;
-        if g >= 10. {
-            (format!("{g:.0}"), "GiB/s")
-        } else {
-            (format!("{g:.1}"), "GiB/s")
-        }
-    }
-}
+use crate::ui_shared::format::compact_rate_parts;
 
 #[cfg(not(target_os = "macos"))]
 fn window_buttons(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {

@@ -1,17 +1,6 @@
 use super::*;
 
-pub(in crate::ui) fn age(time: u64) -> String {
-    let f = &t().files;
-    if time == 0 {
-        return f.never_updated.into();
-    }
-    match clashlite::subscriptions::now().saturating_sub(time) {
-        0..60 => f.just_updated.into(),
-        v @ 60..3600 => f.minutes_ago(v / 60),
-        v @ 3600..86400 => f.hours_ago(v / 3600),
-        v => f.days_ago(v / 86400),
-    }
-}
+pub(in crate::ui) use crate::ui_shared::format::age;
 pub(in crate::ui) fn usage_line(u: &clashlite::subscriptions::Usage, now: u64) -> String {
     let f = &t().files;
     let mut parts = Vec::new();

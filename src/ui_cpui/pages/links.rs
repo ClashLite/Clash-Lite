@@ -90,14 +90,11 @@ fn with_state<R>(f: impl FnOnce(&mut LinksState) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-pub fn bytes(n: u64) -> String {
-    match n {
-        0..=1023 => format!("{n} B"),
-        1024..=1048575 => format!("{:.1} KiB", n as f64 / 1024.),
-        1048576..=1073741823 => format!("{:.1} MiB", n as f64 / 1048576.),
-        _ => format!("{:.2} GiB", n as f64 / 1073741824.),
-    }
-}
+pub use crate::ui_shared::format::bytes;
+use crate::ui_shared::format::{
+    ChainNode, chain_node_label, collapse_chain_nodes, middle_ellipsis, parse_chain_hops,
+    split_bytes,
+};
 
 fn rate(n: Option<u64>) -> String {
     match n {
@@ -172,46 +169,6 @@ fn display_host(host: &str) -> &str {
         return name;
     }
     host
-}
-
-fn middle_ellipsis(path: &str, max_chars: usize) -> String {
-    if path.chars().count() <= max_chars || max_chars < 8 {
-        return path.to_owned();
-    }
-    let sep = if path.contains('\\') && !path.contains('/') {
-        '\\'
-    } else {
-        '/'
-    };
-    let parts: Vec<&str> = path.split(sep).collect();
-    if parts.len() >= 4 {
-        let sep_str = sep.to_string();
-        let lead = if parts[0].is_empty() { 3 } else { 2 }.min(parts.len() - 2);
-        let tail = parts.len() - lead;
-        let candidate = format!(
-            "{}{}{}{}",
-            parts[..lead].join(&sep_str),
-            sep_str,
-            "…",
-            parts[parts.len() - tail.min(2)..].join(&sep_str)
-        );
-        if candidate.chars().count() <= max_chars {
-            return candidate;
-        }
-    }
-    let budget = max_chars.saturating_sub(1);
-    let head_len = budget / 2;
-    let tail_len = budget - head_len;
-    let head: String = path.chars().take(head_len).collect();
-    let tail: String = path
-        .chars()
-        .rev()
-        .take(tail_len)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{head}…{tail}")
 }
 
 fn split_rate(value: Option<u64>) -> (String, String) {
@@ -1032,109 +989,6 @@ fn detail_icon(
         None => {
             ui.text(alt.to_owned()).text_size(size).text_color(color);
         }
-    }
-}
-
-fn split_bytes(n: u64) -> (String, String) {
-    match bytes(n).split_once(' ') {
-        Some((num, unit)) => (num.to_owned(), unit.to_owned()),
-        None => (bytes(n), String::new()),
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ChainNode {
-    Local,
-    Group(String),
-    Exit {
-        name: String,
-        region: Option<String>,
-    },
-    Direct,
-    Reject(String),
-    Collapsed {
-        count: usize,
-        hidden: Vec<String>,
-    },
-}
-
-fn parse_chain_hops(chain: &str) -> Vec<ChainNode> {
-    let trimmed = chain.trim();
-    if trimmed.is_empty() {
-        return vec![ChainNode::Local];
-    }
-    if is_direct(trimmed) {
-        return vec![ChainNode::Local, ChainNode::Direct];
-    }
-    let hops: Vec<&str> = trimmed
-        .split(" → ")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if hops.is_empty() {
-        return vec![ChainNode::Local];
-    }
-    let mut nodes = Vec::with_capacity(hops.len() + 1);
-    nodes.push(ChainNode::Local);
-    let last_idx = hops.len() - 1;
-    for (idx, hop) in hops.into_iter().enumerate() {
-        if idx == last_idx {
-            if hop.eq_ignore_ascii_case("DIRECT") {
-                nodes.push(ChainNode::Direct);
-            } else if hop.eq_ignore_ascii_case("REJECT") {
-                nodes.push(ChainNode::Reject(hop.to_owned()));
-            } else {
-                nodes.push(ChainNode::Exit {
-                    name: hop.to_owned(),
-                    region: clashlite::regions::region(hop),
-                });
-            }
-        } else {
-            nodes.push(ChainNode::Group(hop.to_owned()));
-        }
-    }
-    nodes
-}
-
-fn collapse_chain_nodes(nodes: &[ChainNode], expanded: bool) -> Vec<ChainNode> {
-    if expanded || nodes.len() <= 4 {
-        return nodes.to_vec();
-    }
-    let hidden: Vec<String> = nodes[2..nodes.len() - 1]
-        .iter()
-        .map(|n| match n {
-            ChainNode::Group(name) | ChainNode::Reject(name) | ChainNode::Exit { name, .. } => {
-                name.clone()
-            }
-            ChainNode::Local => clashlite::i18n::t().links.local_device.to_owned(),
-            ChainNode::Direct => clashlite::i18n::t().links.direct.to_owned(),
-            ChainNode::Collapsed { .. } => String::new(),
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
-    if hidden.is_empty() {
-        return nodes.to_vec();
-    }
-    vec![
-        nodes[0].clone(),
-        nodes[1].clone(),
-        ChainNode::Collapsed {
-            count: hidden.len(),
-            hidden,
-        },
-        nodes[nodes.len() - 1].clone(),
-    ]
-}
-
-fn chain_node_label(node: &ChainNode) -> String {
-    let l = &clashlite::i18n::t().links;
-    match node {
-        ChainNode::Local => l.local_device.to_owned(),
-        ChainNode::Direct => l.direct.to_owned(),
-        ChainNode::Group(name) | ChainNode::Reject(name) | ChainNode::Exit { name, .. } => {
-            name.clone()
-        }
-        ChainNode::Collapsed { .. } => String::new(),
     }
 }
 
