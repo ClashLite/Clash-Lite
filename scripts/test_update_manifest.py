@@ -12,7 +12,10 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).parent))
+import changelog  # noqa: E402
+import publish  # noqa: E402
 import release_status  # noqa: E402
+import site_notes  # noqa: E402
 import update_manifest  # noqa: E402
 from release_matrix import filenames  # noqa: E402
 
@@ -71,7 +74,7 @@ class ManifestTests(unittest.TestCase):
                                digest="sha256:" + apk["sha256"], browser_download_url=apk["url"]))
         return dict(tag_name=tag, assets=assets, prerelease=False, draft=False)
 
-    def unified(self, tag, *, omit=None, wrong=None):
+    def unified(self, tag, *, omit=None, wrong=None, notes=None):
         folder = self.dir / tag
         folder.mkdir(exist_ok=True)
         lines = []
@@ -92,12 +95,80 @@ class ManifestTests(unittest.TestCase):
                            browser_download_url=f"{update_manifest.REPOSITORY}/releases/download/{tag}/{sums.name}"))
         manifest = self.dir / "update.json"
         argv = ["update_manifest.py", "--tag", tag, "--unified", "--dir", str(folder), "--output", str(manifest)]
+        if notes:
+            argv.extend(["--notes", str(notes)])
         if manifest.exists():
             argv.extend(["--merge", str(manifest)])
         with patch.object(sys, "argv", argv), patch("android_release.identity", return_value=11):
             update_manifest.main()
         return (dict(tag_name=tag, draft=False, prerelease="beta" in tag, assets=assets),
                 json.loads(manifest.read_text(encoding="utf8")))
+
+    def test_release_notes_match_github_and_every_website_package(self):
+        tag = "v1.2.3"
+        log = self.dir / "ChangeLog.md"
+        log.write_text("# 更新日志\n## Unreleased\n## v1.2.3 - 2027-01-02\n"
+                       "[Android]:1.回到稳定版\n[桌面端]:1.CPUI\n[Windows]:1.退出码\n"
+                       "[macOS、Linux]:1.托盘\n[macOS]:1.系统代理\n[Linux]:1.解析器\n[全平台]:1.DNS\n",
+                       encoding="utf-8")
+        sections = changelog.read_log(log)
+        notes = self.dir / "changes.md"
+        text = changelog.render_release(sections[tag])
+        notes.write_text(text, encoding="utf-8")
+        release, rows = self.unified(tag, notes=notes)
+        body = f"# 下载\n## 本版更新\n{text}\n\n## 安装与升级\n- Windows"
+        site = site_notes.update_notes({}, tag, notes, log)
+        expected = {
+            "android": "1. 回到稳定版\n2. DNS",
+            "windows": "1. CPUI\n2. 退出码\n3. DNS",
+            "macos": "1. CPUI\n2. 托盘\n3. 系统代理\n4. DNS",
+            "linux": "1. CPUI\n2. 托盘\n3. 解析器\n4. DNS",
+        }
+        self.assertEqual({r["platform"] for r in rows}, set(expected))
+        for r in rows:
+            self.assertEqual(r["notes"], expected[r["platform"]])
+        web = self.dir / "clashlite-web"
+        (web / "data").mkdir(parents=True)
+        (web / "data/notes.json").write_text(json.dumps(site), encoding="utf-8")
+        (web / "update.json").write_text(json.dumps(rows), encoding="utf-8")
+        (self.dir / "notes.md").write_text(body, encoding="utf-8")
+        publish.verify_notes_files(tag, "publish", self.dir)
+        (web / "data/notes.json").write_text("{}", encoding="utf-8")
+        publish.verify_notes_files(tag, "draft", self.dir)
+        with self.assertRaisesRegex(ValueError, "notes.json"):
+            publish.verify_notes_files(tag, "publish", self.dir)
+        for i, row in enumerate(rows):
+            damaged = rows.copy()
+            damaged[i] = dict(row, notes="1. 来自其他平台")
+            with self.subTest(url=row["url"]), self.assertRaisesRegex(ValueError, row["platform"]):
+                update_manifest.validate_release_notes(tag, sections, body, damaged, site)
+        for bad in ("", body.replace("## 本版更新", "## 本版更新\n桌面端泄漏"), body + "\n## 本版更新"):
+            with self.assertRaisesRegex(ValueError, "GitHub"):
+                update_manifest.validate_release_notes(tag, sections, bad, rows, site)
+        release["body"] = body
+        for live, code in ((site, 0), (None, 1), ({tag: "旧公告"}, 1)):
+            with self.subTest(live=live), patch("release_status.fetch_json", side_effect=[release, rows, live]), \
+                    patch("release_status.read_log", return_value=sections), patch("sys.stderr"):
+                self.assertEqual(release_status.main(["--unified", "--tag", tag, "--check-notes"]), code)
+
+    def test_preview_without_android_changes_does_not_reuse_stable_notes(self):
+        tag = "v1.2.4-beta.1"
+        sections = {tag: {"桌面端·菜单": (False, "更新")}}
+        notes = self.dir / "changes.md"
+        text = changelog.render_release(sections[tag])
+        notes.write_text(text, encoding="utf-8")
+        self.unified("v1.2.3")
+        _, rows = self.unified(tag, notes=notes)
+        body = f"## 本版更新\n{text}\n## 安装与升级"
+        old = {"v1.2.3": "历史未分组说明"}
+        update_manifest.validate_release_notes(tag, sections, body, rows, old)
+        with self.assertRaisesRegex(ValueError, "Preview"):
+            update_manifest.validate_release_notes(tag, sections, body, rows, {**old, tag: text})
+        current = next(r for r in rows if r["platform"] == "android" and r["version"] == tag[1:])
+        self.assertEqual(current["notes"], "")
+        current["notes"] = "1. CPUI"
+        with self.assertRaisesRegex(ValueError, "android"):
+            update_manifest.validate_release_notes(tag, sections, body, rows, old)
 
     def test_unified_release_keeps_legacy_and_advances_both_families(self):
         old = update_manifest.android_entry("v0.6.2", "arm64-v8a", 4096, "de" * 32)

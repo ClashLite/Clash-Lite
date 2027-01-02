@@ -38,7 +38,7 @@ def repository():
             git("config", "tag.gpgsign", "false")
             git("config", "core.hooksPath", "unused-hooks")
             git("remote", "add", "origin", "../remote.git")
-            LOG.write_text(BASE + "- **A**：one\n", encoding="utf-8")
+            LOG.write_text(BASE + "- **全平台·A**：one\n", encoding="utf-8")
             Path("Cargo.toml").write_text(
                 '[package]\nname = "clashlite"\nversion.workspace = true\n\n'
                 '[workspace]\nmembers = [\n    ".",\n    "crates/sample",\n]\n\n'
@@ -125,6 +125,60 @@ class PlatformNoteTests(unittest.TestCase):
         self.assertIn("**Android·测速**", changelog.render(changes))
         self.assertEqual(changelog.render_release({"旧条目": (False, "原样")}), "1. **旧条目**：原样")
         self.assertEqual(changelog.render_release({}), "")
+
+    def test_stable_rollup_rejects_unscoped_preview_before_archiving(self):
+        # v0.7.0 combined two legacy previews with otherwise correctly scoped entries.
+        with repository():
+            raw = (BASE + "[Android]:1.切回稳定版\n\n"
+                   f"## v1.1.0-alpha.2 - {DAY}\n\n1. **托盘·菜单**：桌面菜单\n\n"
+                   f"## v1.1.0-alpha.1 - {DAY}\n\n1. **界面·CPUI**：切换引擎\n")
+            LOG.write_text(raw, encoding="utf-8")
+            self.assertIn("界面·CPUI", changelog.read_log()["v1.1.0-alpha.1"])
+            for mode in ("preview", "draft", "publish"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "platform"):
+                    plan(MAIN, "all", mode, "minor", "stable")
+            with self.assertRaisesRegex(ValueError, "platform"):
+                changelog.archive("v1.1.0", DAY)
+            self.assertEqual(LOG.read_text(encoding="utf-8"), raw)
+            # A lower patch must never collect a higher preview's notes.
+            _, notes = plan(MAIN, "all", "publish", "patch", "stable")
+            self.assertEqual(notes, "### [Android]:\n\n1. 切回稳定版")
+
+    def test_rejects_replayed_stable_entries_but_keeps_revisions(self):
+        with repository():
+            history = f"\n## v1.0.0-fix - {DAY}\n\n### [Android]:\n1. **更新**：提示\n"
+            for scope in ("Android", "全平台", "Android、Linux"):
+                LOG.write_text(BASE + f"[{scope}]:\n1. **更新**：提示\n" + history, encoding="utf-8")
+                with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, "v1.0.0-fix"):
+                    plan(MAIN, "all", "publish", "patch", "stable")
+            LOG.write_text(BASE + "[桌面端]:\n1. **更新**：提示\n[Android]:\n1. **更新**：新提示\n"
+                           + history, encoding="utf-8")
+            self.assertIn("新提示", plan(MAIN, "all", "publish", "patch", "stable")[1])
+
+    def test_overlapping_groups_cannot_repeat_the_same_note(self):
+        items = {"桌面端·显示": (False, "修复"), "Windows·显示": (False, "修复")}
+        with self.assertRaisesRegex(ValueError, "windows"):
+            changelog.validate_notes(items)
+
+    def test_rendered_limits_apply_after_combining_visible_scopes(self):
+        # Form exact boundary lengths including numbering, punctuation and newlines.
+        def make(scope, count, limit, fill):
+            measure = len if scope == "Android" else lambda s: len(s.encode("utf-8"))
+            fixed = "\n".join(f"{i + 1}. N{i}：" for i in range(count))
+            repeat, tail = divmod(limit - measure(fixed), count * measure(fill))
+            return {f"{scope if i % 2 else '全平台'}·N{i}":
+                    (False, fill * repeat + ("x" * tail if i == 0 else "")) for i in range(count)}
+
+        for scope, maximum, fill, error in [("Android", 8000, "x", "8000"),
+                                             ("Linux", 16383, "界", "16384")]:
+            with self.subTest(scope=scope):
+                changelog.validate_notes(make(scope, 21, maximum, fill))
+                with self.assertRaisesRegex(ValueError, error):
+                    changelog.validate_notes(make(scope, 21, maximum + 1, fill))
+        one = {"Android·旧说明": (False, "x" * (512 - len("1. 旧说明：")))}
+        changelog.validate_notes(one)
+        with self.assertRaisesRegex(ValueError, "512"):
+            changelog.validate_notes({"Android·旧说明": (False, one["Android·旧说明"][1] + "x")})
 
 
 class ReleaseTests(unittest.TestCase):
@@ -230,19 +284,19 @@ class ReleaseTests(unittest.TestCase):
 
     def test_incremental_previews_and_stable_reset(self):
         with repository():
-            LOG.write_text(BASE + "- **A**：one\n- **B**：two\n- **C**：three\n", encoding="utf-8")
+            LOG.write_text(BASE + "[全平台]:\n- **A**：one\n- **B**：two\n- **C**：three\n", encoding="utf-8")
             changelog.archive("v1.1.0-alpha.1", DAY)
             history = LOG.read_text(encoding="utf-8")[len(BASE):]
-            LOG.write_text(BASE + "- **A**：revised\n- **撤销·B**：removed\n\n" + history, encoding="utf-8")
+            LOG.write_text(BASE + "[全平台]:\n- **A**：revised\n- **撤销·B**：removed\n\n" + history, encoding="utf-8")
             changelog.archive("v1.1.0-beta.1", DAY)
             with self.assertRaises(ValueError):
                 changelog.archive("v1.1.0-beta.2", DAY)
             changelog.archive("v1.1.0", DAY)
             log = changelog.read_log()
-            self.assertNotIn("C", log["v1.1.0-beta.1"])
-            self.assertEqual(log["v1.1.0"], {"A": (False, "revised"), "C": (False, "three")})
+            self.assertNotIn("全平台·C", log["v1.1.0-beta.1"])
+            self.assertEqual(log["v1.1.0"], {"全平台·A": (False, "revised"), "全平台·C": (False, "three")})
             self.assertEqual(changelog.changes(log, True), {})
-            self.assertIn("B", log["v1.1.0-alpha.1"])
+            self.assertIn("全平台·B", log["v1.1.0-alpha.1"])
 
     def test_bad_records(self):
         with repository():
@@ -380,6 +434,23 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     plan(ref, platform, mode, "continue", channel)
 
+    @patch("publish.verified_assets", return_value={})
+    @patch("publish.gh", return_value="[]")
+    def test_invalid_notes_do_not_reserve_a_version(self, gh, assets):
+        with repository():
+            git("push", "-q", "origin", "main")
+            original = git("rev-parse", "HEAD")
+            prepare("1.0.1")
+            changelog.archive("v1.0.1", DAY)
+            with patch("publish.verify_notes_files", side_effect=ValueError("stale notes")):
+                with self.assertRaisesRegex(ValueError, "stale notes"):
+                    publish.publish(MAIN, original, "v1.0.1", "publish", "")
+            assets.assert_called_once()
+            self.assertEqual(git("rev-parse", "HEAD"), original)
+            self.assertFalse(git("tag", "-l", "v1.0.1"))
+            self.assertEqual([call.args[:2] for call in gh.call_args_list], [("release", "list")])
+
+    @patch("publish.verify_notes_files", new=lambda tag, mode: None)
     @patch("publish.verify_draft", new=lambda tag, expected: None)
     @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
@@ -401,6 +472,7 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Branch changed"):
                 publish.publish(MAIN, original, "v1.0.2", "publish", "")
 
+    @patch("publish.verify_notes_files", new=lambda tag, mode: None)
     @patch("publish.verify_draft", new=lambda tag, expected: None)
     @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
@@ -436,6 +508,7 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish.publish(FEATURE, released, tag, "publish", tag)
 
+    @patch("publish.verify_notes_files", new=lambda tag, mode: None)
     @patch("publish.verify_draft", new=lambda tag, expected: None)
     @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")
@@ -492,6 +565,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(data["tag"], "v1.0.0-fix")
             self.assertEqual(data["previous"], "1.0.0")
 
+    @patch("publish.verify_notes_files", new=lambda tag, mode: None)
     @patch("publish.verify_draft", new=lambda tag, expected: None)
     @patch("publish.verified_assets", new=lambda tag, directory: {})
     @patch("publish.gh")

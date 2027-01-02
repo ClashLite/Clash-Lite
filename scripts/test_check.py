@@ -1522,7 +1522,8 @@ class WorkflowGuardTests(unittest.TestCase):
                      "android_release.py baseline", "--merge clashlite-web/update.json", "Check website sync token"):
             self.assertLess(final.index(gate), publish)
         self.assertLess(publish, final.index("git -C clashlite-web push"))
-        self.assertLess(final.index("--verify-live"), final.index("release_status.py --unified"))
+        notes_check = final.index('release_status.py --unified --tag "$TAG" --check-notes')
+        self.assertLess(final.index("--verify-live"), notes_check)
 
     def test_standalone_desktop_entries_use_one_native_job_by_default(self):
         import release_matrix

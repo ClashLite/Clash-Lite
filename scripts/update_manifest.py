@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from changelog import VERSION, heading_and_text, is_preview, platform_notes
+from changelog import VERSION, heading_and_text, is_preview, platform_notes, render_release, validate_notes
 from release_matrix import ANDROID_ABIS, FORMATS, TARGETS, filenames, suffix
 from verify_release import verify_checksums_file
 
@@ -329,6 +329,30 @@ def validate_unified(items, tag):
             raise ValueError(f"Unexpected or duplicate update entry for {tag}")
     if expected:
         raise ValueError(f"Missing {len(expected)} update entries for {tag}")
+
+
+def validate_release_notes(tag, sections, body, manifest, site=None):
+    """Compare all delivery paths to the archived entries, including each ABI and package format."""
+    validate_unified(manifest, tag)
+    if tag not in sections or not sections[tag]:
+        raise ValueError(f"Missing archived release notes for {tag}")
+    expected = validate_notes(sections[tag], sections, tag[1:])
+    rendered = render_release(sections[tag])
+    # These delimiters also keep download tables and installation instructions out of the app.
+    lines = (body or "").splitlines()
+    start, end = "## 本版更新", "## 安装与升级"
+    if (lines.count(start) != 1 or lines.count(end) != 1 or
+            "\n".join(lines[lines.index(start) + 1:lines.index(end)]).strip() != rendered):
+        raise ValueError(f"GitHub release notes differ from ChangeLog.md for {tag}")
+    for row in manifest:
+        if row["version"] == tag[1:] and row.get("notes") != expected[row["platform"]]:
+            raise ValueError(f"{row['platform']}: incorrect update.json notes for {row['url']}")
+    if site is not None:
+        if is_preview(tag[1:]):
+            if tag in site:
+                raise ValueError(f"Preview {tag} must not appear in stable data/notes.json")
+        elif site.get(tag) != extract_notes(rendered):
+            raise ValueError(f"Website data/notes.json differs from ChangeLog.md for {tag}")
 
 
 def verify_live_manifest(

@@ -405,7 +405,7 @@ jobs:
             git -C clashlite-web commit -m "chore(web): 同步 $TAG 四端更新清单和说明"
             git -C clashlite-web push origin HEAD:main
           fi
-      - name: Verify live website update.json
+      - name: Verify live website, release assets and platform notes
         if: inputs.mode == 'publish'
         run: |
           python3 scripts/update_manifest.py --unified \
@@ -414,4 +414,4 @@ jobs:
             --tag "$TAG" \
             --verify-timeout 300 \
             --verify-interval 10
-          python3 scripts/release_status.py --unified --tag "$TAG"
+          python3 scripts/release_status.py --unified --tag "$TAG" --check-notes

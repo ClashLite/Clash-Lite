@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from changelog import VERSION, archive, changes, is_preview, read_log, render_release, version_key
+from changelog import VERSION, archive, changes, is_preview, read_log, render_release, validate_notes, version_key
 from release_matrix import ANDROID_ABIS, matrix
 from verify_release import (
     check_workspace_versions,
@@ -78,6 +78,8 @@ def plan(ref, platform, mode, bump, channel, resume="", suffix=""):
         base = resume_latest
         version = resume_latest
         items = sections[resume]
+        if mode != "android":
+            validate_notes(items, sections, version)
     else:
         # Allow main to keep cutting stable patches while a newer rc preview
         # line already exists on another branch. A -fix release likewise
@@ -86,7 +88,7 @@ def plan(ref, platform, mode, bump, channel, resume="", suffix=""):
             stable_tags = [t for t in tags if not is_preview(t)]
             base = max([local, *stable_tags], key=version_key)
         version = next_version(base, bump, channel, suffix)
-        items = changes(sections, not is_preview(version))
+        items = changes(sections, not is_preview(version), version)
         if publishing and (not items or f"v{version}" in sections or version in tags):
             raise ValueError("Empty or duplicate release")
     if publishing and not is_preview(version) and ref != "refs/heads/main":

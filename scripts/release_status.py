@@ -5,11 +5,12 @@ import sys
 import time
 from urllib.error import HTTPError
 
-from changelog import is_preview
+from changelog import is_preview, read_log
 from release_matrix import FORMATS, TARGETS, filenames, suffix
 from update_manifest import (
-    validate_unified, ABIS, ANDROID_ABIS, HANDOFF_TAG, HANDOFF_URL, LIVE_MANIFEST_URL, PACKAGE_KIND,
+    ABIS, ANDROID_ABIS, HANDOFF_TAG, HANDOFF_URL, LIVE_MANIFEST_URL, PACKAGE_KIND,
     REPOSITORY, UPDATABLE, android_entry, android_url, fetch_json, is_main_arm64, validate_handoff, version_key,
+    validate_release_notes, validate_unified,
 )
 
 API = REPOSITORY.replace("https://github.com/", "https://api.github.com/repos/") + "/releases/"
@@ -123,13 +124,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="Check a specific published tag instead of the latest stable")
     parser.add_argument("--unified", action="store_true", help="Expect all desktop and Android assets")
+    parser.add_argument("--check-notes", action="store_true",
+                        help="Compare GitHub and website notes to the local four-platform release archive")
     args = parser.parse_args(argv)
+    if args.check_notes and not args.unified:
+        parser.error("--check-notes requires --unified")
     tag = args.tag
     if tag and not re.fullmatch(TAG, tag):
         parser.error("Expected a tag like v1.2.3")
     try:
         release = fetch_json(API + ("tags/" + tag if tag else "latest"))
-        print(check(release, fetch_json(LIVE_MANIFEST_URL), tag, handoff_fetcher=fetch_json, unified=args.unified))
+        manifest = fetch_json(LIVE_MANIFEST_URL)
+        result = check(release, manifest, tag, handoff_fetcher=fetch_json, unified=args.unified)
+        if args.check_notes:
+            site = fetch_json(LIVE_MANIFEST_URL.rsplit("/", 1)[0] + "/data/notes.json")
+            if not isinstance(site, dict):
+                raise ValueError("Invalid website data/notes.json")
+            validate_release_notes(release["tag_name"], read_log(), release.get("body"), manifest, site)
+            print("Verified Android, Windows, macOS and Linux release notes.")
+        print(result)
     except HTTPError as exc:
         headers = exc.headers or {}
         if exc.code == 429 or (exc.code == 403 and (

@@ -12,6 +12,10 @@ LOG = Path("ChangeLog.md")
 # Keep Unreleased entries compatible with in-app update dialog (title <= 24) and updater (line <= 512).
 MAX_TITLE_LEN = 24
 MAX_LINE_LEN = 512
+# Rust marks the note truncated at >= 16 KiB. The Android Binder response also
+# takes at most 8,000 Unicode scalar values, after the Rust formatting pass.
+NOTE_BYTE_LIMIT = 16 * 1024
+ANDROID_CHAR_LIMIT = 8000
 WARN_DESC_LEN = 180
 WARN_SEMICOLONS = 2
 RUNTIME_PREFIXES = ("src/", "assets/", "locales/", "icons/")
@@ -132,8 +136,7 @@ def previous_unreleased(base):
     return {m[2]: (bool(m[1]), m[3]) for _, line in normalize_entries(block) if (m := ENTRY.fullmatch(line))}
 
 
-def render_release(items):
-    """Keep archive/withdrawal keys intact. Group only rendered release notes."""
+def _blocks(items):
     blocks = {}
     for title, entry in items.items():
         scope, _, label = title.partition("·")
@@ -141,6 +144,12 @@ def render_release(items):
         if not scope:
             scope, label = "", title
         blocks.setdefault(scope, []).append((label, entry))
+    return blocks
+
+
+def render_release(items):
+    """Keep archive/withdrawal keys intact. Group only rendered release notes."""
+    blocks = _blocks(items)
     result = []
     if "" in blocks:
         result.append(render(dict(blocks.pop(""))))
@@ -169,6 +178,50 @@ def platform_notes(notes, platform):
                     item = str(number) + item[item.index("."):]
             lines.append(item)
     return "\n".join(lines).strip()
+
+
+def _visible_rows(blocks, platform):
+    return [row for scope, rows in blocks.items() if platform in scope_targets(scope) for row in rows]
+
+
+def validate_notes(items, sections=None, version=None):
+    """Check the final set, not only the entries edited in this checkout.
+
+    Project the structured rows independently of the Markdown parser. This
+    catches missing/extra entries, numbering drift and leaked headings.
+    """
+    check_scopes(items)
+    prior = max((t for t in sections or () if t != "Unreleased" and not is_preview(t[1:])
+                 and (not version or version_key(t[1:]) < version_key(version))),
+                key=lambda t: version_key(t[1:]), default=None)
+    previous = _blocks(sections[prior]) if prior else {}
+    blocks = _blocks(items)
+    rendered = render_release(items)
+    expected = {}
+    for platform in PLATFORMS.values():
+        seen = set()
+        published = set(_visible_rows(previous, platform))
+        rows = _visible_rows(blocks, platform)
+        for row in rows:
+            if row in published:
+                raise ValueError(f"{platform}: '{row[0]}' already published in {prior}")
+            if row in seen:
+                raise ValueError(f"{platform}: duplicate release note '{row[0]}'")
+            seen.add(row)
+        text = _render_rows(rows, compact=True)
+        if text != platform_notes(rendered, platform):
+            raise ValueError(f"{platform}: platform grouping or numbering differs after rendering")
+        # Generated rows use 'N. **title**：detail' or plain 'N. title'.
+        # Match note_text() in src/updater.rs before measuring payload limits.
+        plain = text.replace("**", "").replace("`", "")
+        if any(len(line) > MAX_LINE_LEN for line in plain.splitlines()):
+            raise ValueError(f"{platform}: release note exceeds {MAX_LINE_LEN} characters")
+        if len(plain.encode("utf-8")) >= NOTE_BYTE_LIMIT:
+            raise ValueError(f"{platform}: release notes reach {NOTE_BYTE_LIMIT} UTF-8 bytes")
+        if platform == "android" and len(plain) > ANDROID_CHAR_LIMIT:
+            raise ValueError(f"android: release notes exceed {ANDROID_CHAR_LIMIT} characters")
+        expected[platform] = text
+    return expected
 
 
 def is_preview(version):
@@ -232,18 +285,22 @@ def read_log(path=LOG):
     return {key: items for key, (_, items) in read_sections(path).items()}
 
 
-def changes(sections, stable):
-    if not stable:
-        return sections["Unreleased"]
-    # Only history present in this checkout counts, even when other branches own newer tags.
+def changes(sections, stable, version=None):
+    """Include only previews on the way to the requested stable version."""
     result = {}
-    for tag in sorted(set(sections) - {"Unreleased"}, key=lambda t: version_key(t[1:])):
-        if not is_preview(tag[1:]):
-            result.clear()
-        else:
-            result.update(sections[tag])
+    if stable:
+        for tag in sorted(set(sections) - {"Unreleased"}, key=lambda t: version_key(t[1:])):
+            if version and version_key(tag[1:]) >= version_key(version):
+                break
+            if not is_preview(tag[1:]):
+                result.clear()
+            else:
+                result.update(sections[tag])
     result.update(sections["Unreleased"])
-    return {title: entry for title, entry in result.items() if not entry[0]}
+    if stable:
+        result = {title: entry for title, entry in result.items() if not entry[0]}
+    validate_notes(result, sections, version)
+    return result
 
 
 def render(items):
@@ -264,7 +321,7 @@ def archive(tag, day, path=LOG):
     sections = read_log(path)
     version_key(tag.removeprefix("v"))
     date.fromisoformat(day)
-    items = changes(sections, not is_preview(tag.removeprefix("v")))
+    items = changes(sections, not is_preview(tag.removeprefix("v")), tag.removeprefix("v"))
     if not tag.startswith("v") or tag in sections or not items:
         raise ValueError(f"Invalid, duplicate or empty release: {tag}")
     original = path.read_text(encoding="utf-8")

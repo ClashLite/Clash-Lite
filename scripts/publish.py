@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 import subprocess
 
-from changelog import VERSION, is_preview, version_key
+from changelog import VERSION, is_preview, read_log, version_key
 from release import git
 from release_matrix import filenames
+from site_notes import load_notes
+from update_manifest import validate_release_notes
 from verify_release import sha256_file, verify_checksums_file, verify_release
 
 
@@ -26,6 +28,17 @@ def verified_assets(tag, directory):
     digests[sums.name] = sha256_file(sums)
     return {name: ((directory / name).stat().st_size, "sha256:" + digest)
             for name, digest in digests.items()}
+
+
+def verify_notes_files(tag, mode, root=Path(".")):
+    """Reject a stale template, bundle or merged website before committing a version or tag."""
+    sections = read_log(root / "ChangeLog.md")
+    body = (root / "notes.md").read_text(encoding="utf-8")
+    validate_release_notes(tag, sections, body, json.loads((root / "update.json").read_bytes()))
+    if mode == "publish":
+        web = root / "clashlite-web"
+        validate_release_notes(tag, sections, body, json.loads((web / "update.json").read_bytes()),
+                               load_notes(web / "data/notes.json"))
 
 
 def verify_draft(tag, expected):
@@ -72,6 +85,7 @@ def publish(ref, sha, tag, mode, resume):
             raise ValueError(f"Finish {previous} with resume before starting another release")
 
     assets = verified_assets(tag, Path("artifacts"))
+    verify_notes_files(tag, mode)
     if not resume:
         git("config", "user.name", "github-actions[bot]")
         git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")

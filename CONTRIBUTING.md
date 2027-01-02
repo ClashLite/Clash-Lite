@@ -108,7 +108,8 @@ cargo dev
 - `python3 scripts/changelog.py audit` 列出自上次归档版本以来的代码/资源提交并对照 `## Unreleased` 条目数，方便逐条核对是否遗漏。
 - `python3 scripts/changelog.py preview` 查看当前分支预发布增量。加 `--stable` 查看正式版汇总。合并时保留随功能合入的归档和待发布条目，解决版本文件冲突。只移植部分代码时将对应变化逐条写进待发布区。
 - 并行任务可把各自条目写到 `.changes/<任务名>.md`（格式同 Unreleased 一行一条），集成时运行 `python3 scripts/change_fragments.py aggregate` 聚合进 `ChangeLog.md`；该命令可重复运行，标题完全一致跳过、说明不同则冲突拒绝写入，`--consume` 成功后删除片段。发布只读 `ChangeLog.md`，发版前先聚合。审计会把未聚合片段计入 Unreleased 数量。
-- RC 只归档当前分支待发布条目。正式版从 main 中上一个正式版之后的归档和待发布条目汇总，按版本顺序保留每个标题最后一次描述。允许没有新条目时转正，禁止空发布。历史 Alpha、Beta 快照保留原文。
+- 预览版只归档当前分支的待发布条目。正式版合并上一个稳定版（含 `-fix`）之后、目标版本之前的预览条目和本次增量。按版本顺序保留每个「平台·标题」最后一次描述。允许没有新条目时转正，禁止空发布。历史 Alpha、Beta 快照保留原文。
+- 发布计划和归档都要校验合并后的正文。缺失平台、同端重复、原样重放上一稳定版的条目或超出客户端显示限制时停止发布。按各端实际可见范围精简文案，确认编号连续、单行不超过 512 字、总长小于 16 KiB（UTF-8），Android 最多 8,000 字。使用 `python3 scripts/changelog.py notes --tag vX.Y.Z` 核对已归档公告。
 
 ### 组合检查
 
@@ -154,7 +155,11 @@ python3 scripts/update_manifest.py --unified --tag vX.Y.Z --dir artifacts --note
 python3 scripts/site_notes.py --tag vX.Y.Z --notes changes.md --log ChangeLog.md --merge ../ClashLite-web/data/notes.json --output ../ClashLite-web/data/notes.json
 ```
 
-官网部署后运行 `python3 scripts/release_status.py --unified --tag vX.Y.Z`，按需用 `python3 scripts/update_manifest.py --unified --verify-live https://clashlite.github.io/ClashLite-web/update.json --expected ../ClashLite-web/update.json --tag vX.Y.Z` 逐项比对。历史桌面版和单包迁移版省略 `--unified`。`release_status.py` 只读公开数据，不下载包体。退出码 0 表示匹配，1 表示失败，2 表示限流。
+创建标签前，脚本将 GitHub「本版更新」与归档逐条核对，并检查每个包的 `update.json` 仅包含该端适用的条目。正式发布时也核对官网合并结果和稳定版 `data/notes.json`。预览版不写入稳定版公告。
+
+官网部署后，在包含该版归档的仓库根目录运行 `python3 scripts/release_status.py --unified --tag vX.Y.Z --check-notes`。脚本只读公开数据，不下载包体。退出码 0 表示匹配，1 表示失败，2 表示限流。仅核对附件和清单时省略 `--check-notes`，历史桌面版和单包迁移版再省略 `--unified`。按需用 `python3 scripts/update_manifest.py --unified --verify-live https://clashlite.github.io/ClashLite-web/update.json --expected ../ClashLite-web/update.json --tag vX.Y.Z` 比对完整清单。
+
+经授权更正已发公告时，只同步指定版本的归档、GitHub「本版更新」、各平台清单的 `notes` 和官网稳定版公告。保留原标签、安装说明、版本码、附件和校验信息。更正后执行上述回读检查。
 
 ### 并行任务
 
