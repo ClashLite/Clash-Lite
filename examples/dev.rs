@@ -34,13 +34,33 @@ fn install_signal_handlers() {
 fn install_signal_handlers() {}
 
 #[cfg(target_os = "macos")]
-fn stop_dev_agent() {
-    let dir = env::var_os("CLASH_LITE_DATA_DIR")
+fn dev_data_dir() -> Option<PathBuf> {
+    env::var_os("CLASH_LITE_DATA_DIR")
         .map(PathBuf::from)
-        .or_else(|| dirs::data_local_dir().map(|d| d.join(clashlite::DEV_DIR)));
-    if let Some(dir) = dir {
+        .or_else(|| dirs::data_local_dir().map(|d| d.join(clashlite::DEV_DIR)))
+}
+
+#[cfg(target_os = "macos")]
+fn stop_dev_agent() {
+    if let Some(dir) = dev_data_dir() {
         let _ = clashlite::mac_lite::request_agent_quit(&dir);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dev_data_dir() -> Option<PathBuf> {
+    env::var_os("CLASH_LITE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::data_local_dir().map(|d| d.join(clashlite::DEV_DIR)))
+}
+
+fn take_dev_relaunch() -> Option<String> {
+    let dir = dev_data_dir()?;
+    let marker = dir.join("dev-relaunch");
+    let backend = fs::read_to_string(&marker).ok()?;
+    let _ = fs::remove_file(&marker);
+    let trimmed = backend.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -175,6 +195,19 @@ fn main() -> io::Result<()> {
         if let Some(app) = &mut child
             && app.try_wait()?.is_some()
         {
+            if let Some(backend) = take_dev_relaunch() {
+                eprintln!("界面引擎切换为 {backend}，正在重启开发实例。");
+                let mut command = Command::new(&host);
+                command.args(["--dev-host", "--watch-pipe", "--reload", "--ui", &backend]);
+                if tray {
+                    command.arg("--tray");
+                }
+                if local_once {
+                    command.arg("--local-once");
+                }
+                child = Some(command.stdin(Stdio::piped()).spawn()?);
+                continue;
+            }
             stop_dev_agent();
             return Ok(());
         }
@@ -228,6 +261,19 @@ fn main() -> io::Result<()> {
         if let Some(app) = &mut child
             && app.try_wait()?.is_some()
         {
+            if let Some(backend) = take_dev_relaunch() {
+                eprintln!("界面引擎切换为 {backend}，正在重启开发实例。");
+                let mut command = Command::new(&host);
+                command.args(["--dev-host", "--watch-pipe", "--reload", "--ui", &backend]);
+                if tray {
+                    command.arg("--tray");
+                }
+                if local_once {
+                    command.arg("--local-once");
+                }
+                child = Some(command.stdin(Stdio::piped()).spawn()?);
+                continue;
+            }
             stop_dev_agent();
             return Ok(());
         }

@@ -120,6 +120,15 @@ pub(crate) fn relaunch_with_backend(
     } else {
         let _ = std::fs::remove_file(cpui_pending_path(&dir));
     }
+    // Under `cargo dev` (`--watch-pipe`), let the watcher relaunch the host
+    // with the new backend so it keeps the dev agent alive instead of killing
+    // it when this old host exits.
+    if std::env::args_os().any(|arg| arg == "--watch-pipe") {
+        let marker = dir.join("dev-relaunch");
+        let _ = std::fs::write(&marker, backend.id().as_bytes());
+        session::request_local_quit();
+        return;
+    }
     let exe = std::env::current_exe().ok();
     if let Some(exe) = exe {
         let mut command = std::process::Command::new(&exe);
