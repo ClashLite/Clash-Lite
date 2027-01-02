@@ -241,6 +241,7 @@ pub fn show_helper(page: Option<Page>, checks: bool) {
 pub fn connect(dir: &Path) -> Result<(), String> {
     let path = socket_path(dir);
     let mut spawned = false;
+    let mut backoff_ms = 10u64;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         match UnixStream::connect(&path) {
@@ -250,7 +251,8 @@ pub fn connect(dir: &Path) -> Result<(), String> {
                 spawn_agent(dir);
             }
             Err(_) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                backoff_ms = (backoff_ms * 2).min(50);
             }
             Err(error) => return Err(error.to_string()),
         }

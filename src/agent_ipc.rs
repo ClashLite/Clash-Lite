@@ -108,8 +108,10 @@ pub(crate) fn serve_reader(mut reader: BufReader<Box<dyn StreamIo>>, writer_stre
     crate::session::poke();
 
     let write_stream = Arc::clone(&writer);
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let write_closed = Arc::clone(&closed);
     crate::platform::spawn_compact("agent-ipc-write", 512 * 1024, move || {
-        send_channels(&write_stream);
+        send_channels(&write_stream, &write_closed);
         remove_connection(id);
     });
 
@@ -132,6 +134,8 @@ pub(crate) fn serve_reader(mut reader: BufReader<Box<dyn StreamIo>>, writer_stre
             line.shrink_to(16 * 1024);
         }
     }
+    closed.store(true, Ordering::Release);
+    crate::session::notify_channel_change();
     remove_connection(id);
 }
 
@@ -232,9 +236,13 @@ fn send_channel<T: serde::Serialize>(
     .is_ok()
 }
 
-fn send_channels(writer: &Writer) {
+fn send_channels(writer: &Writer, closed: &std::sync::atomic::AtomicBool) {
     let mut sent = crate::session::ChannelRevs::never_sent();
     loop {
+        if closed.load(Ordering::Acquire) {
+            return;
+        }
+        let event_seq = crate::session::channel_event_seq();
         let revs = crate::session::channel_revisions();
         let (visible, page) = crate::session::remote_visible_page();
         if revs.status != sent.status {
@@ -293,7 +301,7 @@ fn send_channels(writer: &Writer) {
             }
             sent.features = revs.features;
         }
-        std::thread::sleep(Duration::from_millis(25));
+        crate::session::wait_channel_change(event_seq, Duration::from_millis(250));
     }
 }
 

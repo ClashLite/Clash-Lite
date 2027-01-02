@@ -134,6 +134,7 @@ fn connect_authenticated(dir: &Path) -> std::io::Result<Box<dyn StreamIo>> {
         let endpoint = read_endpoint(dir)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no endpoint"))?;
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", endpoint.port))?;
+        let _ = stream.set_nodelay(true);
         stream.write_all(auth_line(&endpoint.token).as_bytes())?;
         stream.write_all(b"\n")?;
         stream.flush()?;
@@ -310,6 +311,7 @@ fn start_tcp_server(dir: &Path) {
     }
     crate::platform::spawn_compact("agent-ipc-accept", 256 * 1024, move || {
         for stream in listener.incoming().flatten() {
+            let _ = stream.set_nodelay(true);
             let token = endpoint.token.clone();
             crate::platform::spawn_compact("agent-ipc-read", 512 * 1024, move || {
                 serve_connection(Box::new(stream), Some(token));
@@ -359,6 +361,7 @@ pub fn show_helper(page: Option<Page>, checks: bool) {
 /// Connects this UI process to an agent, launching it on first use.
 pub fn connect(dir: &Path) -> Result<(), String> {
     let mut spawned = false;
+    let mut backoff_ms = 10u64;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         match connect_authenticated(dir) {
@@ -368,7 +371,8 @@ pub fn connect(dir: &Path) -> Result<(), String> {
                 spawn_agent(dir);
             }
             Err(_) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                backoff_ms = (backoff_ms * 2).min(50);
             }
             Err(error) => return Err(error.to_string()),
         }

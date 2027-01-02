@@ -210,8 +210,42 @@ pub(crate) fn channel_revisions() -> ChannelRevs {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+static CHANNEL_EVENT: OnceLock<(Mutex<u64>, std::sync::Condvar)> = OnceLock::new();
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+fn channel_event() -> &'static (Mutex<u64>, std::sync::Condvar) {
+    CHANNEL_EVENT.get_or_init(|| (Mutex::new(0), std::sync::Condvar::new()))
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) fn notify_channel_change() {
+    let (lock, cvar) = channel_event();
+    let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *seq = seq.wrapping_add(1);
+    cvar.notify_all();
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) fn channel_event_seq() -> u64 {
+    let (lock, _) = channel_event();
+    *lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) fn wait_channel_change(seen: u64, timeout: std::time::Duration) {
+    let (lock, cvar) = channel_event();
+    let seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *seq != seen {
+        return;
+    }
+    let _ = cvar.wait_timeout_while(seq, timeout, |cur| *cur == seen);
+}
+
 fn bump(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::AcqRel);
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    notify_channel_change();
     wake_frontend();
 }
 
@@ -2220,6 +2254,7 @@ pub(crate) fn set_remote_visibility(visible: bool, page: Option<crate::preferenc
             _ => {}
         }
     }
+    notify_channel_change();
 }
 
 pub fn status() -> Arc<Status> {
