@@ -13,8 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = ("Cargo.lock", "scripts/concord.lock", "scripts/geodata.lock",
-            "locales/zh-CN.json", "locales/en.json", "icons/icon-512.png",
-            "vendor/nsh-platform-windows/Cargo.toml")
+            "locales/zh-CN.json", "locales/en.json", "icons/icon-512.png")
 
 
 def probe(*args):

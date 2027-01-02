@@ -12,8 +12,22 @@ import screenshots
 class ScreenshotTests(unittest.TestCase):
     def test_prepare_keeps_preview_data_without_business_injection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tree = Path(tmp)
-            marker = screenshots.prepare(tree)
+            root = Path(tmp)
+            fake_nsh = root / "nsh"
+            win_crate = fake_nsh / "crates/nsh-platform-windows"
+            (win_crate / "src").mkdir(parents=True)
+            (win_crate / "Cargo.toml").write_text('[package]\nname = "nsh-platform-windows"\n',
+                                                  encoding="utf-8")
+            (win_crate / "src/app_window.rs").write_text(
+                "    crate::window::show(window.hwnd);\n"
+                "                    SHOW_TIMER => first_show(surface, window),\n"
+                "    let scale = crate::window::dpi(window.hwnd) as f32 / 96.0;\n"
+                "    window.pixels.set(pixels);\n",
+                encoding="utf-8",
+            )
+            tree = root / "tree"
+            tree.mkdir()
+            marker = screenshots.prepare(tree, nsh_checkout=fake_nsh)
             main = (tree / "src/main.rs").read_text(encoding="utf-8")
             # The preview branch (synthetic data in preview.rs) must survive
             # the isolated copy; no service/FIXTURE replacement may remain.
@@ -26,9 +40,18 @@ class ScreenshotTests(unittest.TestCase):
             self.assertIn('"server":"127.0.0.1"', preview)
             dashboard = (tree / "src/ui/dashboard.rs").read_text(encoding="utf-8")
             self.assertIn("fetch: clashlite::ipinfo::lookup", dashboard)
-            window = (tree / "vendor/nsh-platform-windows/src/app_window.rs").read_text(
+            staged = tree.resolve().parent / f"{tree.resolve().name}-nsh"
+            window = (staged / "crates/nsh-platform-windows/src/app_window.rs").read_text(
                 encoding="utf-8")
             self.assertIn("0x7210", window)  # capture hook only, no data
+            manifest = (tree / "Cargo.toml").read_text(encoding="utf-8")
+            self.assertIn('[patch."https://github.com/longbridge/nsh.git"]', manifest)
+            self.assertIn(
+                f'nsh-platform-windows = {{ path = "{(staged / "crates/nsh-platform-windows").as_posix()}" }}',
+                manifest,
+            )
+            lock = (tree / "Cargo.lock").read_text(encoding="utf-8")
+            self.assertNotIn("git+https://github.com/longbridge/nsh.git", lock)
 
     def test_preview_args_are_the_only_screenshot_inputs(self):
         self.assertEqual(

@@ -126,18 +126,6 @@ flowchart TD
 2. 用两个测试应用和可区分的测试出口分别验证 VPN 包含、排除、国内与海外规则、网站例外。记录实际出口及命中规则，区分通过 VPN 直连与绕过 VPN。仅在授权设备上开启测试 VPN。
 3. 在不提供额外 curl 的 ARM64 真机上验证远程导入、自动更新、网络切换和后台恢复。分别记录包体、前后台 PSS 和帧耗时。构建通过只证明能打包。
 
-## Windows NSH 本地补丁与升级步骤
-
-根目录 [Cargo.toml](../Cargo.toml) 通过 `[patch."https://github.com/ClashLite/nsh.git"]` 将 `nsh-platform-windows` 指向 `vendor/nsh-platform-windows/`。
-
-- **相对上游 `longbridge/nsh@a0fceced` 的核心差异**：
-  1. 隐藏窗口 30 秒后释放空闲图形设备，降低 Windows 托盘常驻时的 GPU 与专用工作集占用（见 `c8f0ac3`、`25592f4`）。
-  2. `vendor/nsh-platform-windows/Cargo.toml` 补齐 `Win32_Networking_Connectivity` 特性以通过 Windows CI 编译（见 `8b03d12`）。
-- **升级上游 NSH 时的验证步骤**：
-  1. 同步更新根 `Cargo.toml` 中所有 `nsh-*` 依赖的 `rev` 及 `vendor/nsh-platform-windows/` 基线，将上述空闲设备释放补丁与特性项重新变基并核对最小差异。
-  2. 在 Windows x64（及条件允许时 ARM64）运行 `cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 与离屏截图核对（亮暗主题、100%/200% 缩放）。
-  3. 实测隐藏窗口超过 30 秒后再次打开窗口、拖动缩放及首页流量动画，确认无黑屏、崩溃或设备泄漏。
-
 ## 自研基础组件与开源库取舍
 
 仓库中保留了若干纯 Rust 自研底层模块（合计约 1.1 万行）。其中多数是为控制安装包体积、零 C 工具链依赖、交叉编译稳定性和沙箱安全而做的刻意取舍，而非无意重造；后续维护或重构时应按以下结论决策，避免盲目引入重型依赖：

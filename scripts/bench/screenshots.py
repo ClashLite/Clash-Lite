@@ -2,9 +2,9 @@
 
 All demo data (subscription, rates, traffic, example IP) is produced by
 ``src/ui/preview.rs``; this script never injects business state into a copy
-of the client.  Windows still needs the vendor offscreen snapshot hook
-below because its window is kept hidden and rendered at a chosen scale;
-that hook only captures pixels.  macOS captures the real preview window by
+of the client.  Windows still needs an offscreen snapshot hook patched into
+a staged copy of upstream ``nsh-platform-windows`` because its window is kept
+hidden and rendered at a chosen scale; that hook only captures pixels.  macOS captures the real preview window by
 PID (`screencapture -l<window-id>`, never a fullscreen grab).  Linux can
 run the preview but has no automated capture here.
 """
@@ -17,7 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from startup import ROOT, isolate, replace
+from startup import ROOT, isolate, replace, stage_windows_platform
 
 CAPTURE = r'''
                     0x7210 => {
@@ -82,16 +82,16 @@ def build_preview(tree):
     return target / "debug" / exe_name()
 
 
-def prepare(tree):
+def prepare(tree, nsh_checkout=None):
     """Windows-only: isolated copy with the offscreen snapshot hook.
 
     No business-data injection: the copied tree keeps the real
     ``--preview`` path, so ``src/ui/preview.rs`` alone supplies the demo
-    state.  Only pixel capture (vendor window layer) and the hidden-window
-    sidebar-animation skip are patched.
+    state.  Only pixel capture (staged upstream window layer) and the
+    hidden-window sidebar-animation skip are patched.
     """
     marker = isolate(tree)
-    window = tree / "vendor/nsh-platform-windows/src/app_window.rs"
+    window = stage_windows_platform(tree, nsh_checkout) / "src/app_window.rs"
     replace(window, "    crate::window::show(window.hwnd);",
             """    // Never show the test window or transfer focus to it.
     unsafe { SetTimer(Some(window.hwnd), 0x7210, 900, None) };
@@ -240,7 +240,8 @@ def main():
         captured = set(capture_macos(exe, pages, args.language, folder))
     elif os.name == "nt":
         with tempfile.TemporaryDirectory() as tmp:
-            tree = Path(tmp)
+            tree = Path(tmp) / "tree"
+            tree.mkdir()
             prepare(tree)
             exe = build_preview(tree)
             capture_windows(exe, tree, pages, args.language, folder)

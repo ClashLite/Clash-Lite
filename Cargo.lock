@@ -1104,7 +1104,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-io-surface",
  "objc2-quartz-core 0.3.2",
- "skrifa 0.50.0",
+ "skrifa",
  "softbuffer",
  "sys-locale",
  "unicode-bidi",
@@ -2144,7 +2144,7 @@ checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
- "read-fonts 0.47.0",
+ "read-fonts",
  "smallvec",
  "yoke",
 ]
@@ -2932,7 +2932,7 @@ dependencies = [
 [[package]]
 name = "nsh-base"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "chrono",
  "html5ever",
@@ -2956,7 +2956,7 @@ dependencies = [
 [[package]]
 name = "nsh-core"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -2983,7 +2983,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simplecss",
- "skrifa 0.50.0",
+ "skrifa",
  "taffy",
  "tokio",
  "tokio-tungstenite",
@@ -2999,7 +2999,7 @@ dependencies = [
 [[package]]
 name = "nsh-engine"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "crossbeam-channel",
  "env_filter",
@@ -3018,12 +3018,12 @@ dependencies = [
 [[package]]
 name = "nsh-macros"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "imagesize",
  "proc-macro2",
  "quote",
- "skrifa 0.50.0",
+ "skrifa",
  "syn 2.0.119",
  "wuff",
 ]
@@ -3031,7 +3031,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-apple"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -3057,7 +3057,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-linux"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "crossbeam-channel",
  "gtk4",
@@ -3071,13 +3071,13 @@ dependencies = [
  "pangocairo",
  "rustc-hash 2.1.5",
  "serde_json",
- "skrifa 0.50.0",
+ "skrifa",
 ]
 
 [[package]]
 name = "nsh-platform-macos"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-channel",
@@ -3106,6 +3106,7 @@ dependencies = [
 [[package]]
 name = "nsh-platform-windows"
 version = "0.12.0"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "cc",
  "crossbeam-channel",
@@ -3116,7 +3117,7 @@ dependencies = [
  "nsh-engine",
  "rustc-hash 2.1.5",
  "serde_json",
- "skrifa 0.44.0",
+ "skrifa",
  "unicode-bidi",
  "unicode-properties",
  "url",
@@ -3128,7 +3129,7 @@ dependencies = [
 [[package]]
 name = "nsh-testing"
 version = "0.12.0"
-source = "git+https://github.com/ClashLite/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
+source = "git+https://github.com/longbridge/nsh.git?rev=48db4e032b49c69be5243b01857f5afd9f3f07b8#48db4e032b49c69be5243b01857f5afd9f3f07b8"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -3980,17 +3981,6 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "read-fonts"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
-dependencies = [
- "bytemuck",
- "font-types",
- "once_cell",
-]
-
-[[package]]
-name = "read-fonts"
 version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
@@ -4590,23 +4580,13 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "skrifa"
-version = "0.44.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
-dependencies = [
- "bytemuck",
- "read-fonts 0.41.0",
-]
-
-[[package]]
-name = "skrifa"
 version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
  "once_cell",
- "read-fonts 0.47.0",
+ "read-fonts",
  "smallvec",
  "yoke",
 ]
@@ -5380,7 +5360,7 @@ dependencies = [
  "roxmltree",
  "simplecss",
  "siphasher",
- "skrifa 0.50.0",
+ "skrifa",
  "strict-num",
  "svgtypes",
  "tiny-skia-path 0.12.0",

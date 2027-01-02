@@ -20,7 +20,7 @@ def platforms(path: str) -> frozenset[str]:
         "scripts/concord-android.lock", ".github/workflows/android.yml",
     }:
         return frozenset({"android"})
-    if path.startswith(("vendor/nsh-platform-windows/", "scripts/windows.", "scripts/test_windows")) or path in {
+    if path.startswith(("scripts/windows.", "scripts/test_windows")) or path in {
         "src/platform/windows.rs", "src/network/windows.rs", "src/ui/windows_icons.rs",
         ".github/workflows/windows.yml",
     }:

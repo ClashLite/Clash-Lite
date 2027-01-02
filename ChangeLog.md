@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### [桌面端]:
+
+1. **切回官方 NSH 并移除本地补丁**：桌面端 NSH 依赖由组织镜像切回官方 `longbridge/nsh` 仓库，移除 `vendor/nsh-platform-windows` 与镜像同步工作流，Windows 截图与启动基准脚本改为在隔离副本按需暂存上游源码。
+
 ## v0.7.0 - 2027-01-02
 
 ### [Android]:

@@ -5,7 +5,7 @@
 //! [`TraySpec`] into shared state and posts `WM_APP + 2`.
 //!
 //! Every Win32 import and signature follows `windows = "0.101"` as used by
-//! `vendor/nsh-platform-windows/src/tray.rs` (same crate major line) and
+//! upstream `nsh-platform-windows/src/tray.rs` (same crate major line) and
 //! cross-checked against the 0.101 sources: `GetMessageW(*mut MSG, …)`,
 //! `TrackPopupMenuEx` returning a `BOOL` whose value is the command id under
 //! `TPM_RETURNCMD`, `RegisterClassW` returning `u16`, and so on.
