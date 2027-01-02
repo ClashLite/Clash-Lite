@@ -246,6 +246,59 @@ fn entry_matches_view(core: bool, level_key: u64, query: &str, entry: &CachedEnt
 }
 
 impl LogViewCache {
+    /// Fast $O(1)$ check when the backing `Arc` pointer, monotonic `head`,
+    /// source kind, and entry count are all unchanged since the last resolve.
+    /// Avoids collecting `entries` into a `Vec` on every unchanged `rev` tick.
+    #[allow(clippy::too_many_arguments)]
+    fn try_resolve_unchanged(
+        &mut self,
+        core: bool,
+        head: u64,
+        arc_id: usize,
+        entry_len: usize,
+        query: &str,
+        level_key: u64,
+        ascending: bool,
+        limit: usize,
+        expanded: Option<u64>,
+    ) -> Option<LogModel> {
+        let labels = level_labels(core);
+        let src = self.source.as_ref()?;
+        if src.core != core
+            || src.head != head
+            || src.arc_id != arc_id
+            || src.entries.len() != entry_len
+            || src.counts.len() != labels.len()
+        {
+            return None;
+        }
+        let mut view = self.view.take()?;
+        let need_rescan = view.core != core
+            || view.query != query
+            || view.level_key != level_key
+            || view.ascending != ascending
+            || view.limit != limit
+            || view.revision != src.revision;
+        if need_rescan {
+            rescan_view(
+                &mut view, src, core, query, level_key, ascending, limit, expanded,
+            );
+        } else if view.expanded != expanded {
+            view.visible =
+                std::sync::Arc::new(build_visible(&view.rows, &view.ids, ascending, expanded));
+            view.expanded = expanded;
+        }
+        let model = LogModel {
+            counts: src.counts.clone(),
+            total: view.total,
+            rows: view.rows.clone(),
+            ids: view.ids.clone(),
+            visible: view.visible.clone(),
+        };
+        self.view = Some(view);
+        Some(model)
+    }
+
     /// `entries` is newest-first. `query` must already be trimmed and
     /// lowercased, matching the search normalization at the call site.
     #[allow(clippy::too_many_arguments)]
@@ -545,6 +598,21 @@ fn logs(
         } else {
             std::sync::Arc::as_ptr(&snapshot.events) as usize
         };
+        let entry_len = if core {
+            snapshot.core.len()
+        } else {
+            snapshot.events.len()
+        };
+        let level_key = if core {
+            u64::from(core_mask)
+        } else {
+            tab as u64
+        };
+        if let Some(cached) = cache.borrow_mut().try_resolve_unchanged(
+            core, head, arc_id, entry_len, &query, level_key, ascending, limit, expanded,
+        ) {
+            return cached;
+        }
         let entries: Vec<(u64, &str, &str)> = if core {
             snapshot
                 .core
@@ -557,11 +625,6 @@ fn logs(
                 .iter()
                 .map(|(time, level, msg)| (*time, level.as_str(), msg.as_str()))
                 .collect()
-        };
-        let level_key = if core {
-            u64::from(core_mask)
-        } else {
-            tab as u64
         };
         cache.borrow_mut().resolve(
             core, head, arc_id, &entries, &query, level_key, ascending, limit, expanded,

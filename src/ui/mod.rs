@@ -803,10 +803,10 @@ pub fn App() -> impl IntoElement {
                     .set(inputs.proxy_delay_rev.get_untracked().wrapping_add(1));
             }
             rev_task.set(rev_task.get_untracked().wrapping_add(1));
-            let tray = TraySnapshot::from_status(&status);
-            if tray != last_tray {
-                last_tray = tray;
-                if !session::is_helper() {
+            if !session::is_helper() {
+                let tray = TraySnapshot::from_status(&status);
+                if tray != last_tray {
+                    last_tray = tray;
                     tray::sync_tray(open_task, page_task, show_panel, inputs);
                 }
             }

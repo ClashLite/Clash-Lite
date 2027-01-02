@@ -280,38 +280,39 @@ pub(super) fn filtered_nodes(u: Ui, nodes: &[Value]) -> Vec<&Value> {
     let mut out: Vec<&Value> = nodes
         .iter()
         .filter(|n| {
-            let name = n["name"].as_str().unwrap_or_default().to_lowercase();
-            let kind = n["kind"].as_str().unwrap_or_default().to_lowercase();
-            let rgn = n["region"].as_str().unwrap_or_default().to_string();
-            let provider = n["provider"].as_str().unwrap_or_default().to_lowercase();
+            let rgn = n["region"].as_str().unwrap_or_default();
+            let by_r = region.is_empty() || rgn == region;
+            if !by_r {
+                return false;
+            }
+            if hide {
+                let delay_status = n["delay"]
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if delay_status == "timeout" {
+                    return false;
+                }
+            }
+            if q.is_empty() {
+                return true;
+            }
+            let name = n["name"].as_str().unwrap_or_default();
+            let kind = n["kind"].as_str().unwrap_or_default();
+            let provider = n["provider"].as_str().unwrap_or_default();
             let server = n["fields"]
                 .get("server")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_lowercase();
-            let by_q = q.is_empty()
-                || name.contains(&q)
-                || kind.contains(&q)
-                || rgn.to_lowercase().contains(&q)
-                || provider.contains(&q)
-                || server.contains(&q);
-            let by_r = region.is_empty() || rgn == region;
-            let delay_status = n["delay"]
-                .get("status")
-                .and_then(Value::as_str)
                 .unwrap_or_default();
-            let by_hide = !hide || delay_status != "timeout";
-            by_q && by_r && by_hide
+            clashlite_common::contains_lowered(name, &q)
+                || clashlite_common::contains_lowered(kind, &q)
+                || clashlite_common::contains_lowered(rgn, &q)
+                || clashlite_common::contains_lowered(provider, &q)
+                || clashlite_common::contains_lowered(server, &q)
         })
         .collect();
     match u.sort.get().as_str() {
-        "name" => out.sort_by(|a, b| {
-            a["name"]
-                .as_str()
-                .unwrap_or_default()
-                .to_lowercase()
-                .cmp(&b["name"].as_str().unwrap_or_default().to_lowercase())
-        }),
+        "name" => out.sort_by_cached_key(|n| n["name"].as_str().unwrap_or_default().to_lowercase()),
         "delay" => out.sort_by_key(|n| {
             let d = &n["delay"];
             match d.get("status").and_then(Value::as_str) {
@@ -481,6 +482,7 @@ pub(super) fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
     if nodes.is_empty() {
         box_ = box_.child(text(tr("ui.empty_nodes")).text_color(muted()));
     }
+    let shared_snap = std::rc::Rc::new(snap.clone());
     for (index, n) in list.iter().take(limit).enumerate() {
         let node_id = n["node_id"].as_str().unwrap_or_default().to_owned();
         let is_selected = selected.iter().any(|x| x == &node_id);
@@ -559,7 +561,7 @@ pub(super) fn nodes_tab(u: Ui, snap: &Value, p: &Value) -> AnyElement {
         top = top.child(delay_badge(n));
         top = top.child(view().flex_1());
         let edit_node = (*n).clone();
-        let edit_snap = snap.clone();
+        let edit_snap = std::rc::Rc::clone(&shared_snap);
         let euid = u;
         top = top.child(compact(&tr("node.edit"), true, move || {
             start_edit(euid, &edit_node, &edit_snap);

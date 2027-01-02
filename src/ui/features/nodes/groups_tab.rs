@@ -644,11 +644,26 @@ pub(super) fn groups_tab(u: Ui, _snap: &Value, p: &Value) -> AnyElement {
                 .iter()
                 .filter(|m| {
                     mq.is_empty()
-                        || vstr(m, "name").to_lowercase().contains(&mq)
-                        || vstr(m, "member_id").to_lowercase().contains(&mq)
-                        || vstr(m, "kind").to_lowercase().contains(&mq)
-                        || vstr(m, "region").to_lowercase().contains(&mq)
-                        || vstr(m, "provider").to_lowercase().contains(&mq)
+                        || clashlite_common::contains_lowered(
+                            m["name"].as_str().unwrap_or_default(),
+                            &mq,
+                        )
+                        || clashlite_common::contains_lowered(
+                            m["member_id"].as_str().unwrap_or_default(),
+                            &mq,
+                        )
+                        || clashlite_common::contains_lowered(
+                            m["kind"].as_str().unwrap_or_default(),
+                            &mq,
+                        )
+                        || clashlite_common::contains_lowered(
+                            m["region"].as_str().unwrap_or_default(),
+                            &mq,
+                        )
+                        || clashlite_common::contains_lowered(
+                            m["provider"].as_str().unwrap_or_default(),
+                            &mq,
+                        )
                 })
                 .collect();
             mem_box = mem_box.child(
