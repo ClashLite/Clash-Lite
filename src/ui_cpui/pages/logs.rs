@@ -673,8 +673,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 .py(8.0)
                                 .px(16.0)
                                 .gap(16.0)
-                                .items_center()
-                                .bg(pal.surface),
+                                .items_center(),
                         ),
                         pal,
                     )

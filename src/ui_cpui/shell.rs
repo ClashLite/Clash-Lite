@@ -57,11 +57,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     ui.container(Style::column().w(Sizing::FILL).h(Sizing::FILL).bg(pal.rail))
         .children(|ui| {
             // Title bar: traffic-light inset, then the sidebar toggle.
-            // NSH hard-codes the toggle's left padding (86px on macOS right
-            // beside the traffic lights, 24px elsewhere); keep the toggle
-            // anchored there instead of drifting with a measured inset.
+            let bar_h = if cfg!(target_os = "macos") && insets.height > 1.0 {
+                insets.height.max(tokens::TITLE_BAR_HEIGHT)
+            } else {
+                tokens::TITLE_BAR_HEIGHT
+            };
             let toggle_pl = if cfg!(target_os = "macos") {
-                86.0
+                insets.left.max(82.0)
             } else if insets.left > 1.0 {
                 insets.left + 8.0
             } else {
@@ -69,7 +71,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
             };
             let bar_style = Style::row()
                 .w(Sizing::FILL)
-                .h(tokens::TITLE_BAR_HEIGHT)
+                .h(bar_h)
                 .pl(toggle_pl)
                 .pr(if cfg!(target_os = "macos") {
                     insets.right + 12.0

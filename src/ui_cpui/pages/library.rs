@@ -1150,7 +1150,7 @@ fn render_card(
                 .items_center()
                 .justify_between()
                 .children(|ui| {
-                    ui.row().gap(8.0).items_center().children(|ui| {
+                    ui.row().fill().min_w(0.0).gap(8.0).items_center().children(|ui| {
                         // NSH title link: name hovers with `hover_fill`.
                         c::hover_fill_look(
                             ui.container(
@@ -1231,6 +1231,7 @@ fn render_card(
                             c::hover_fill_look(
                                 ui.container(
                                     Style::row()
+                                        .min_w(52.0)
                                         .h(28.0)
                                         .px(12.0)
                                         .rounded(tokens::CONTROL_RADIUS)
@@ -1245,7 +1246,8 @@ fn render_card(
                                 ui.text(switch_label.to_owned())
                                     .text_size(tokens::TEXT_SMALL)
                                     .text_color(pal.accent)
-                                    .font_medium();
+                                    .font_medium()
+                                    .truncate();
                                 switch_clicked = c::overlay_response(
                                     ui,
                                     switch_label,

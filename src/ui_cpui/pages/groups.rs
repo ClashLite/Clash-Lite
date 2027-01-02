@@ -632,11 +632,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     } else {
         format!("{} {}", strings.custom.groups_title, custom_groups.len())
     };
+    // Header row: title + custom chains/groups entry buttons.
     ui.row()
         .w(Sizing::FILL)
-        .h(c::PAGE_HEADER_H)
+        .min_h(c::PAGE_HEADER_H)
         .gap(8.0)
         .items_center()
+        .flex_wrap()
         .children(|ui| {
             c::page_title(ui, pal, strings.groups.title);
             ui.spacer();
@@ -1234,7 +1236,7 @@ fn group_keycap(
     let cap = if fixed_w {
         cap.w(150.0).h(38.0)
     } else {
-        cap.w_fill().h(38.0)
+        cap.w_fill().min_w(0.0).h(38.0)
     };
     let mut response = None;
     // NSH keycap: unchosen caps hover with `hover_fill`; the chosen cap
@@ -1633,12 +1635,12 @@ fn group_board(
                     } else {
                         ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
                             for n in chunk {
-                                ui.container(Style::column().fill()).children(|ui| {
+                                ui.container(Style::column().fill().min_w(0.0)).children(|ui| {
                                     node_card(ui, app_ref, pal, &ctx, n, running);
                                 });
                             }
                             for _ in chunk.len()..fit_cols {
-                                ui.container(Style::column().fill()).children(|_| {});
+                                ui.container(Style::column().fill().min_w(0.0)).children(|_| {});
                             }
                         });
                     }
@@ -1655,12 +1657,12 @@ fn group_board(
                 let chunk = &members[at..(at + fit_cols).min(members.len())];
                 ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
                     for n in chunk {
-                        ui.container(Style::column().fill()).children(|ui| {
+                        ui.container(Style::column().fill().min_w(0.0)).children(|ui| {
                             node_card(ui, app, pal, &ctx, n, running);
                         });
                     }
                     for _ in chunk.len()..fit_cols {
-                        ui.container(Style::column().fill()).children(|_| {});
+                        ui.container(Style::column().fill().min_w(0.0)).children(|_| {});
                     }
                 });
                 at += fit_cols;
@@ -1694,7 +1696,7 @@ fn group_board(
             let chunk = &members[at..(at + cols).min(members.len().min(page_limit))];
             ui.row().w(Sizing::FILL).gap(8.0).children(|ui| {
                 for n in chunk {
-                    ui.container(Style::column().fill()).children(|ui| {
+                    ui.container(Style::column().fill().min_w(0.0)).children(|ui| {
                         node_card(ui, app, pal, &ctx, n, running);
                     });
                 }
@@ -1782,22 +1784,19 @@ fn content_width(ui: &Ui<'_>, app: &CpuiApp) -> f32 {
     } else {
         tokens::SIDEBAR_WIDTH
     };
-    // Shell content is capped at CONTENT_MAX_WIDTH inside 16px padding, so
-    // wider windows must not inflate the column count past visible width.
-    (win_w - sidebar_w - 32.0).clamp(200.0, tokens::CONTENT_MAX_WIDTH)
+    // Shell content is capped at CONTENT_MAX_WIDTH inside 20px side padding
+    // (`shell.rs` uses `px(20.0)`), so subtract 40px to avoid right-edge clipping.
+    (win_w - sidebar_w - 40.0).clamp(200.0, tokens::CONTENT_MAX_WIDTH)
 }
 
-/// Show-all / collapse toggle for the node grid (NSH `compact` -> `action`:
-/// `BTN_H` tall, CONTROL_RADIUS, `control` fill, 1px `edge` border,
-/// TEXT_SMALL Medium ink label). Wider padding than the shared small
-/// `compact` button so the target is easy to hit under the card grid.
+/// Show-all / collapse toggle for the node grid matching NSH's comfortable button.
 fn expand_toggle_button(ui: &mut Ui<'_>, pal: &Palette, label: &str) -> bool {
     let mut clicked = false;
     c::hover_fill_look(
         ui.container(
             Style::row()
-                .h(tokens::BTN_H)
-                .px(16.0)
+                .h(36.0)
+                .px(22.0)
                 .items_center()
                 .justify_center()
                 .rounded(tokens::CONTROL_RADIUS)
@@ -2038,11 +2037,13 @@ fn node_card(
     let container = ui.container(
         Style::row()
             .w(Sizing::FILL)
+            .min_w(0.0)
             .h(60.0)
             .rounded(tokens::SUBCARD_RADIUS)
             .bg(bg)
             .border(1.0, border)
-            .items_center(),
+            .items_center()
+            .overflow_hidden(),
     );
     let container = if enabled {
         if selected {

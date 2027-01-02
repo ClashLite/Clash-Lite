@@ -660,24 +660,15 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
         );
     }
 
-    // Site count summary + right-aligned "重试异常".
-    let summary_bar = view()
-        .flex_row()
-        .items_center()
-        .gap(px(20.))
-        .h(px(40.))
-        .px(px(1.))
-        .child(
-            text(p.filter_all(SITES.len()))
-                .test_id("probes-filter-all")
-                .text_size(px(TEXT_SMALL))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(muted())
-                .number_of_lines(1),
-        )
-        .child(view().flex_1().min_w(px(0.)))
-        .when(!any_busy && err_count > 0, |v| {
-            v.child(
+    // Right-aligned "重试异常" when any probe failed.
+    let summary_bar = (!any_busy && err_count > 0).then(|| {
+        view()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .h(px(40.))
+            .px(px(1.))
+            .child(
                 button()
                     .test_id("probes-retry-failed")
                     .h(px(28.))
@@ -693,7 +684,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
                             .font_weight(FontWeight::MEDIUM),
                     ),
             )
-        });
+    });
 
     // Site keycap tiles.
     let cap_edge_normal = tone(0x383e47, 0xdee2e8);
@@ -1235,7 +1226,7 @@ pub(in crate::ui) fn tests(i: Inputs, page: Signal<Page>) -> impl IntoElement {
     view()
         .child(header)
         .child(strip)
-        .child(summary_bar)
+        .when_some(summary_bar, |v, bar| v.child(bar))
         .when(!ready, |v| {
             v.child(view().pb_2().child(empty(page, p.not_ready)))
         })

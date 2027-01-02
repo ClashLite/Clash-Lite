@@ -619,27 +619,24 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     }
                 });
 
-            // Summary bar: site count (left), retry failed (right).
-            ui.row()
-                .w(Sizing::FILL)
-                .gap(20.0)
-                .h(40.0)
-                .px(1.0)
-                .items_center()
-                .children(|ui| {
-                    ui.text(p.filter_all(SITES.len()).to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .font_medium()
-                        .text_color(pal.muted);
-                    ui.spacer();
-                    if !any_busy && err_count > 0 && c::ghost_action(ui, p.retry_failed, true) {
-                        for (i, (_, host)) in SITES.iter().enumerate() {
-                            if results.get(&i).is_some_and(|r| r.is_err()) {
-                                spawn_probe(i, host, port);
+            // Right-aligned retry failed action when any probe failed.
+            if !any_busy && err_count > 0 {
+                ui.row()
+                    .w(Sizing::FILL)
+                    .h(40.0)
+                    .px(1.0)
+                    .items_center()
+                    .justify_end()
+                    .children(|ui| {
+                        if c::ghost_action(ui, p.retry_failed, true) {
+                            for (i, (_, host)) in SITES.iter().enumerate() {
+                                if results.get(&i).is_some_and(|r| r.is_err()) {
+                                    spawn_probe(i, host, port);
+                                }
                             }
                         }
-                    }
-                });
+                    });
+            }
         });
 
     if !ready {
