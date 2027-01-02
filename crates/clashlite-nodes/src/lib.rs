@@ -9,6 +9,7 @@ pub mod group;
 pub mod identity;
 pub mod localnode;
 pub mod model;
+pub mod pool;
 pub mod regexlite;
 pub mod regions;
 pub mod runtime;

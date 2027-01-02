@@ -13,6 +13,7 @@ mod js;
 mod merge;
 mod model;
 mod nodes;
+pub mod pipeline;
 pub mod runtime;
 
 pub use clashlite_common::Draft;

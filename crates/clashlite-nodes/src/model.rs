@@ -290,6 +290,9 @@ pub struct Profile {
     /// only profiles still bound to the same stable source identity.
     #[serde(default)]
     pub source_binding: Option<SourceBinding>,
+    /// Additional subscription sources contributing nodes to this pool profile.
+    #[serde(default)]
+    pub extra_sources: Vec<SourceBinding>,
     /// Last successfully composed config tree/YAML; contains credentials and
     /// is persisted for the host but never included in snapshots.
     #[serde(default)]
@@ -344,6 +347,7 @@ impl Profile {
             composed_digest: String::new(),
             source_tree: Value::Object(serde_json::Map::new()),
             source_binding: None,
+            extra_sources: Vec::new(),
             composed_tree: Value::Object(serde_json::Map::new()),
             composed_yaml: String::new(),
             nodes: BTreeMap::new(),
@@ -356,6 +360,21 @@ impl Profile {
             local_rules: Vec::new(),
             delay_results: BTreeMap::new(),
         }
+    }
+
+    /// Returns all bound subscription sources (primary first, then extra pool sources).
+    pub fn all_sources(&self) -> Vec<&SourceBinding> {
+        let mut out = Vec::with_capacity(self.extra_sources.len() + 1);
+        if let Some(primary) = self.source_binding.as_ref() {
+            out.push(primary);
+        }
+        out.extend(self.extra_sources.iter());
+        out
+    }
+
+    /// Whether this profile pulls nodes from `source_id` (either primary or pool extra).
+    pub fn binds_source(&self, source_id: &str) -> bool {
+        self.all_sources().iter().any(|s| s.source_id == source_id)
     }
 }
 
