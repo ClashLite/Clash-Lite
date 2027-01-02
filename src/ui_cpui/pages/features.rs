@@ -161,48 +161,35 @@ pub(crate) fn interface_picker_open() -> bool {
     with_state(|s| s.tab == 1 && s.network.iface_open)
 }
 
-/// Shell-level overlay (Wave 4): the Settings > Advanced tab keeps only
-/// the NSH three sections; these editors live in a centered overlay that
-/// the shell draws after the page, with the four-way segmented switcher
-/// so every editor stays reachable from any entry point.
+/// Shell-level overlay: each feature editor opens as its own centered
+/// modal matching NSH `features/mod.rs` (no nested top-level tab bar).
 pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
-    let tab = std::cell::Cell::new(with_state(|s| s.tab));
-    // The advanced DNS/TUN editor owns its fixed tabs and footer.
-    if tab.get() == 1 {
+    let tab = with_state(|s| s.tab);
+    // The advanced DNS/TUN editor owns its fixed header, tabs and footer.
+    if tab == 1 {
         network::render(ui, app, pal);
         return;
     }
     let mut close_clicked = false;
-    let labels = [
-        strings.studio.enhance_global,
-        strings.studio.network,
-        strings.studio.nodes,
-        strings.studio.migration,
-    ];
+    let title = match tab {
+        0 => strings.studio.enhance_global,
+        2 => strings.studio.nodes,
+        _ => strings.studio.migration,
+    };
     c::overlay_panel_with_header(
         ui,
         pal,
         860.0,
         |ui| {
-            ui.column().gap(12.0).children(|ui| {
+            ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
                 ui.row()
                     .w(Sizing::FILL)
                     .gap(12.0)
                     .items_center()
                     .justify_between()
                     .children(|ui| {
-                        let mut current = tab.get();
-                        if c::segmented_bar(
-                            ui,
-                            pal,
-                            strings.settings.tab_advanced,
-                            &mut current,
-                            &labels,
-                        ) {
-                            tab.set(current);
-                            with_state(|s| s.tab = current);
-                        }
+                        c::card_title(ui, pal, title);
                         if c::close_button(ui, pal, strings.common.close) {
                             close_clicked = true;
                         }
@@ -210,9 +197,8 @@ pub fn render_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 c::divider(ui, pal);
             });
         },
-        |ui| match tab.get() {
+        |ui| match tab {
             0 => enhance::render(ui, app, pal),
-            1 => {} // The network dialog is rendered at the overlay root on the next frame.
             2 => nodes::render(ui, app, pal),
             _ => migration::render(ui, app, pal),
         },
@@ -4026,61 +4012,196 @@ mod network {
             .get("preview")
             .map(|p| get_str(p, "digest"))
             .unwrap_or_default();
-        let page_cell = std::cell::Cell::new(st.page.min(1));
+        let applied = app.status.dns.custom
+            && app.status.dns.advanced.as_ref().is_some_and(|s| {
+                clashlite::features::network::model_digest(s)
+                    == snap
+                        .get("preview")
+                        .and_then(|p| p.get("settings_digest"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+            });
+        let (badge_label, badge_color) = if !get_bool(&snap, "valid") {
+            (net("status_invalid"), pal.danger)
+        } else if applied && !dirty {
+            (net("status_applied"), pal.mint)
+        } else if get_bool(&snap, "preview_valid") {
+            (net("preview_ready"), pal.accent)
+        } else if dirty {
+            (net("status_dirty"), pal.warn)
+        } else if get_bool(&snap, "has_saved") {
+            (net("status_saved"), pal.accent)
+        } else {
+            (net("status_not_applied"), pal.muted)
+        };
+        let source_desc = match source_str.as_str() {
+            "inherit" => net("source_desc_inherit"),
+            "custom" => net("source_desc_custom"),
+            _ => net("source_desc_recommended"),
+        };
+        let current_profile = active_card(app).map(|(id, _)| id);
         let mut close_clicked = false;
-        let nav_labels = [
-            strings.studio.enhance_global,
-            strings.studio.network,
-            strings.studio.nodes,
-            strings.studio.migration,
-        ];
         c::overlay_panel_sized(
             ui,
             pal,
-            860.0,
-            (ui.window_size().1 * 0.88).max(tokens::NETWORK_DIALOG_HEIGHT),
+            tokens::NETWORK_DIALOG_WIDTH,
+            tokens::NETWORK_DIALOG_HEIGHT,
             |ui| {
-                ui.column().gap(10.0).children(|ui| {
+                ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
                     ui.row()
                         .w(Sizing::FILL)
                         .gap(12.0)
                         .items_center()
                         .justify_between()
                         .children(|ui| {
-                            let mut current_tab = 1usize;
-                            if c::segmented_bar(
-                                ui,
-                                pal,
-                                strings.settings.tab_advanced,
-                                &mut current_tab,
-                                &nav_labels,
-                            ) && current_tab != 1
-                            {
-                                with_state(|s| s.tab = current_tab);
-                            }
+                            ui.row().gap(8.0).items_center().children(|ui| {
+                                c::card_title(ui, pal, strings.studio.network);
+                                c::status_badge(ui, pal, badge_label, badge_color, true);
+                            });
                             if c::close_button(ui, pal, strings.common.close) {
                                 close_clicked = true;
                             }
                         });
                     c::divider(ui, pal);
-                    ui.row().gap(20.0).children(|ui| {
-                        if dialog_tab(ui, pal, net("tab_dns"), page_cell.get() == 0) {
-                            page_cell.set(0);
-                        }
-                        if dialog_tab(ui, pal, net("tab_tun"), page_cell.get() == 1) {
-                            page_cell.set(1);
-                        }
-                    });
-                    c::divider(ui, pal);
                 });
             },
             |ui| {
-                if st.page != page_cell.get() {
-                    st.page = page_cell.get();
-                    st.iface_open = false;
-                    st.iface_query.clear();
-                }
-                // ---- Diagnostics card (second, NSH diagnostics_card) ----
+                // ---- Global preamble: subtitle, alerts, settings source & secondary actions ----
+                ui.column().w(Sizing::FILL).gap(10.0).children(|ui| {
+                    hint(ui, pal, net("subtitle"));
+                    if app.status.save_failed {
+                        ui.text(strings.service.save_failed)
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.warn);
+                    }
+                    let host = snap.get("host").cloned().unwrap_or(Value::Null);
+                    let degraded = get_str(&host, "degraded");
+                    if !degraded.is_empty() {
+                        ui.text(format!("{}: {degraded}", net("reason_iface_unavailable")))
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.danger);
+                    }
+                    if get_bool(&host, "pending_recovery") {
+                        ui.text(net("reason_host_recovery").to_owned())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.warn);
+                    }
+                    if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
+                        let code = get_str(f, "code");
+                        let detail = if technical {
+                            format!(" ({code})")
+                        } else {
+                            String::new()
+                        };
+                        ui.text(format!(
+                            "{}: {}{detail} · {}",
+                            net("last_failure"),
+                            net_diagnostic_hint(&code),
+                            net("retry_hint")
+                        ))
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(pal.danger);
+                    }
+                    for n in get_arr(&snap, "notices") {
+                        let code = n.as_str().unwrap_or_default();
+                        let detail = if technical {
+                            format!(" ({code})")
+                        } else {
+                            String::new()
+                        };
+                        ui.text(format!("{}{detail}", net_diagnostic_hint(code)))
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(pal.warn);
+                    }
+                    let source_labels = [
+                        net("source_recommended"),
+                        net("source_inherit"),
+                        net("source_custom"),
+                    ];
+                    let before_source = st.source_idx;
+                    c::b4_row(ui, pal, net("source_label"), Some(source_desc), |ui| {
+                        if c::segmented_bar(
+                            ui,
+                            pal,
+                            net("source_label"),
+                            &mut st.source_idx,
+                            &source_labels,
+                        ) && st.source_idx != before_source
+                        {
+                            let source = ["recommended", "inherit", "custom"][st.source_idx.min(2)];
+                            send_feature(
+                                "network",
+                                "source",
+                                profile_id.clone(),
+                                revision,
+                                json!({"source": source}),
+                            );
+                        }
+                    });
+                    ui.row()
+                        .w(Sizing::FILL)
+                        .gap(8.0)
+                        .flex_wrap()
+                        .items_center()
+                        .children(|ui| {
+                            if get_bool(&can, "cancel") && c::action(ui, net("action_cancel"), true)
+                            {
+                                send_feature(
+                                    "network",
+                                    "cancel",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                            }
+                            if get_bool(&can, "retry") && c::action(ui, net("action_retry"), true) {
+                                send_feature(
+                                    "network",
+                                    "retry",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                            }
+                            if get_bool(&can, "discard")
+                                && c::action(ui, net("action_discard"), true)
+                            {
+                                send_feature(
+                                    "network",
+                                    "discard",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                                st.seeded = false;
+                            }
+                            ui.spacer();
+                            if c::action(
+                                ui,
+                                strings.studio.load_current,
+                                current_profile.is_some() && !dirty,
+                            ) {
+                                send_feature(
+                                    "network",
+                                    "load_native",
+                                    profile_id.clone(),
+                                    revision,
+                                    json!({"id": current_profile}),
+                                );
+                            }
+                            if c::action(ui, net("action_reset"), get_bool(&can, "reset")) {
+                                send_feature(
+                                    "network",
+                                    "reset_defaults",
+                                    profile_id.clone(),
+                                    revision,
+                                    Value::Null,
+                                );
+                                st.seeded = false;
+                            }
+                        });
+                });
+                // ---- Diagnostics card (NSH diagnostics_card) ----
                 {
                     let view = snap.get("view").cloned().unwrap_or(Value::Null);
                     let focus_path = get_str(&view, "focus_path");
@@ -4234,6 +4355,22 @@ mod network {
                         });
                     }
                 }
+                // ---- DNS / TUN page switcher ----
+                ui.column().w(Sizing::FILL).gap(0.0).pt(4.0).children(|ui| {
+                    ui.row().w(Sizing::FILL).gap(20.0).children(|ui| {
+                        if dialog_tab(ui, pal, net("tab_dns"), st.page == 0) {
+                            st.page = 0;
+                            st.iface_open = false;
+                            st.iface_query.clear();
+                        }
+                        if dialog_tab(ui, pal, net("tab_tun"), st.page == 1) {
+                            st.page = 1;
+                            st.iface_open = false;
+                            st.iface_query.clear();
+                        }
+                    });
+                    c::divider(ui, pal);
+                });
                 if st.page == 0 {
                     // ---- DNS card ----
                     c::card(ui, pal, |ui| {
@@ -4476,171 +4613,6 @@ mod network {
                             });
                         c::multiline_field(ui, pal, &mut st.exclude, net("list_hint"), 2, false);
                         hint(ui, pal, net("tun_hint"));
-                    });
-                }
-                // ---- Overview card (NSH overview_card) ----
-                {
-                    let applied = app.status.dns.custom
-                        && app.status.dns.advanced.as_ref().is_some_and(|s| {
-                            clashlite::features::network::model_digest(s)
-                                == snap
-                                    .get("preview")
-                                    .and_then(|p| p.get("settings_digest"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                        });
-                    let (badge_label, badge_color) = if !get_bool(&snap, "valid") {
-                        (net("status_invalid"), pal.danger)
-                    } else if applied && !dirty {
-                        (net("status_applied"), pal.mint)
-                    } else if get_bool(&snap, "preview_valid") {
-                        (net("preview_ready"), pal.accent)
-                    } else if dirty {
-                        (net("status_dirty"), pal.warn)
-                    } else if get_bool(&snap, "has_saved") {
-                        (net("status_saved"), pal.accent)
-                    } else {
-                        (net("status_not_applied"), pal.muted)
-                    };
-                    let source_desc = match source_str.as_str() {
-                        "inherit" => net("source_desc_inherit"),
-                        "custom" => net("source_desc_custom"),
-                        _ => net("source_desc_recommended"),
-                    };
-                    let current_profile = active_card(app).map(|(id, _)| id);
-                    c::card(ui, pal, |ui| {
-                        c::section_header(ui, pal, net("title"), Some(net("subtitle")), |ui| {
-                            c::status_badge(ui, pal, badge_label, badge_color, true);
-                        });
-                        c::divider(ui, pal);
-                        let source_labels = [
-                            net("source_recommended"),
-                            net("source_inherit"),
-                            net("source_custom"),
-                        ];
-                        let before_source = st.source_idx;
-                        c::b4_row(ui, pal, net("source_label"), Some(source_desc), |ui| {
-                            if c::segmented_bar(
-                                ui,
-                                pal,
-                                net("source_label"),
-                                &mut st.source_idx,
-                                &source_labels,
-                            ) && st.source_idx != before_source
-                            {
-                                let source =
-                                    ["recommended", "inherit", "custom"][st.source_idx.min(2)];
-                                send_feature(
-                                    "network",
-                                    "source",
-                                    profile_id.clone(),
-                                    revision,
-                                    json!({"source": source}),
-                                );
-                            }
-                        });
-                        c::divider(ui, pal);
-                        ui.row().gap(8.0).flex_wrap().items_center().children(|ui| {
-                            if get_bool(&can, "cancel") && c::action(ui, net("action_cancel"), true)
-                            {
-                                send_feature(
-                                    "network",
-                                    "cancel",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                            }
-                            if get_bool(&can, "retry") && c::action(ui, net("action_retry"), true) {
-                                send_feature(
-                                    "network",
-                                    "retry",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                            }
-                            if get_bool(&can, "discard")
-                                && c::action(ui, net("action_discard"), true)
-                            {
-                                send_feature(
-                                    "network",
-                                    "discard",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                                st.seeded = false;
-                            }
-                            ui.spacer();
-                            if c::action(
-                                ui,
-                                strings.studio.load_current,
-                                current_profile.is_some() && !dirty,
-                            ) {
-                                send_feature(
-                                    "network",
-                                    "load_native",
-                                    profile_id.clone(),
-                                    revision,
-                                    json!({"id": current_profile}),
-                                );
-                            }
-                            if c::action(ui, net("action_reset"), get_bool(&can, "reset")) {
-                                send_feature(
-                                    "network",
-                                    "reset_defaults",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                                st.seeded = false;
-                            }
-                        });
-                        if app.status.save_failed {
-                            ui.text(strings.service.save_failed)
-                                .text_size(tokens::TEXT_CAPTION)
-                                .text_color(pal.warn);
-                        }
-                        let host = snap.get("host").cloned().unwrap_or(Value::Null);
-                        let degraded = get_str(&host, "degraded");
-                        if !degraded.is_empty() {
-                            ui.text(format!("{}: {degraded}", net("reason_iface_unavailable")))
-                                .text_size(tokens::TEXT_CAPTION)
-                                .text_color(pal.danger);
-                        }
-                        if get_bool(&host, "pending_recovery") {
-                            ui.text(net("reason_host_recovery").to_owned())
-                                .text_size(tokens::TEXT_CAPTION)
-                                .text_color(pal.warn);
-                        }
-                        if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
-                            let code = get_str(f, "code");
-                            let detail = if technical {
-                                format!(" ({code})")
-                            } else {
-                                String::new()
-                            };
-                            ui.text(format!(
-                                "{}: {}{detail} · {}",
-                                net("last_failure"),
-                                net_diagnostic_hint(&code),
-                                net("retry_hint")
-                            ))
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.danger);
-                        }
-                        for n in get_arr(&snap, "notices") {
-                            let code = n.as_str().unwrap_or_default();
-                            let detail = if technical {
-                                format!(" ({code})")
-                            } else {
-                                String::new()
-                            };
-                            ui.text(format!("{}{detail}", net_diagnostic_hint(code)))
-                                .text_size(tokens::TEXT_CAPTION)
-                                .text_color(pal.warn);
-                        }
                     });
                 }
                 // ---- Provenance / YAML import folds (toggles live in the pinned
@@ -8467,15 +8439,16 @@ mod tests {
         Harness::new(app)
     }
 
-    fn open_tab(h: &mut Harness<CpuiApp>, label: &str) {
+    fn open_tab(h: &mut Harness<CpuiApp>, tab: usize) {
+        open(&mut h.app, tab);
         h.resize(1200, 900);
-        h.click(Role::RadioButton, label);
+        h.frame();
     }
 
     #[test]
     fn enhance_list_and_new_rule_editor_render() {
         let mut h = harness();
-        open_tab(&mut h, clashlite::i18n::t().studio.enhance_global);
+        open_tab(&mut h, 0);
         // Empty list: the 2x2 kind cards are the entry points (NSH list.rs).
         h.click(Role::Button, enh("enhance.v4.kind_rule"));
         assert!(
@@ -8566,8 +8539,9 @@ mod tests {
     #[test]
     fn nodes_tab_renders_six_subtabs() {
         let mut h = harness();
+        open_tab(&mut h, 2);
         h.resize(1200, 1600);
-        open_tab(&mut h, clashlite::i18n::t().studio.nodes);
+        h.frame();
         // Depending on harness backend init, NSH renders either only the
         // creation form (no active profile), the not-initialized warning
         // (null snapshot), or the full header + six sub-tabs.
@@ -8603,7 +8577,7 @@ mod tests {
     #[test]
     fn migration_tab_renders_scan_and_webdav() {
         let mut h = harness();
-        open_tab(&mut h, clashlite::i18n::t().studio.migration);
+        open_tab(&mut h, 3);
         // The panel segmented stop shares this name, so match via `all`.
         assert!(
             h.all(Role::Label)

@@ -1313,7 +1313,11 @@ pub fn overlay_panel_with_header(
                     .w(Sizing::FILL)
                     .max_h((max_h - 104.0).max(120.0))
                     .children(|ui| {
-                        ui.column().w(Sizing::FILL).gap(16.0).children(content);
+                        ui.column()
+                            .w(Sizing::FILL)
+                            .pr(10.0)
+                            .gap(16.0)
+                            .children(content);
                     });
             });
         });
@@ -1359,9 +1363,13 @@ pub fn overlay_panel_sized(
             .children(|ui| {
                 header(ui);
                 ui.scroll().w(Sizing::FILL).fill().children(|ui| {
-                    ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
-                        content(ui);
-                    });
+                    ui.column()
+                        .w(Sizing::FILL)
+                        .pr(10.0)
+                        .gap(12.0)
+                        .children(|ui| {
+                            content(ui);
+                        });
                 });
                 divider(ui, pal);
                 footer(ui);

@@ -1842,47 +1842,61 @@ fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyEle
             NetTab::Tun => tun_section(&page_ctx, page_draft),
         }
     });
-    let extra = dynamic(move || {
+    let preamble = dynamic(move || {
+        let snap = state.snapshot.get();
+        let ctx = Ctx::from_snapshot(&snap);
+        let mut top = view().w_full().flex_col().gap_3().child(
+            text(loc("subtitle"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+        for alert in status_alerts(&snap) {
+            top = top.child(alert);
+        }
+        top = top
+            .child(source_row(&ctx, &snap))
+            .child(secondary_actions(&ctx, &snap, current))
+            .when_some(diagnostics_card(&ctx, &snap), |v, d| v.child(d))
+            .when_some(diff_section(&snap), |v, d| v.child(d));
+        top.into_element()
+    });
+    let folds = dynamic(move || {
         let snap = state.snapshot.get();
         let ctx = Ctx::from_snapshot(&snap);
         let provenance_open = snap["view"]["provenance_open"] == true;
         let migrate_open = snap["view"]["migrate_open"] == true;
         #[cfg(test)]
         let sim_open = snap["view"]["sim_open"] == true;
-        let mut scroll_body = view().gap_3().child(
-            text(loc("subtitle"))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        );
-        for alert in status_alerts(&snap) {
-            scroll_body = scroll_body.child(alert);
-        }
-        scroll_body = scroll_body
-            .when_some(diagnostics_card(&ctx, &snap), |v, d| v.child(d))
-            .when_some(diff_section(&snap), |v, d| v.child(d))
-            .child(source_row(&ctx, &snap))
-            .child(secondary_actions(&ctx, &snap, current));
+        let mut bottom = view().w_full().flex_col().gap_3();
         if provenance_open {
-            scroll_body = scroll_body.child(provenance_card(&ctx, &snap));
+            bottom = bottom.child(provenance_card(&ctx, &snap));
         }
         if migrate_open {
-            scroll_body = scroll_body.child(migrate_section(&ctx));
+            bottom = bottom.child(migrate_section(&ctx));
         }
         #[cfg(test)]
         if sim_open {
-            scroll_body = scroll_body.child(sim_section(&ctx, &snap));
+            bottom = bottom.child(sim_section(&ctx, &snap));
         }
-
-        scroll_body.into_element()
+        bottom.into_element()
     });
+    let tabs_bar = view()
+        .w_full()
+        .flex_col()
+        .gap_0()
+        .pt_1()
+        .child(tabs)
+        .child(divider());
     let scroll_body = view()
         .gap_3()
         .w_full()
         .min_w(px(0.))
         .px_5()
         .py_3()
+        .child(preamble)
+        .child(tabs_bar)
         .child(page_body)
-        .child(extra);
+        .child(folds);
 
     view()
         .test_id("network-panel")
@@ -1900,7 +1914,6 @@ fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyEle
         .shadow_lg()
         .overflow_hidden()
         .child(header)
-        .child(view().px_5().child(tabs))
         .child(divider())
         .child(
             scroll()
