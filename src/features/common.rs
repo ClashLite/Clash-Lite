@@ -6,9 +6,7 @@
 pub use clashlite_common::{
     Diagnostic, FeatureCommand, FeaturePhase, FeatureReply, InflateError, RequestEnvelope, Severity,
 };
-pub(crate) use clashlite_common::{
-    crc32, from_json_value, hex_decode, hex_encode, inflate_raw, sha256_hex,
-};
+pub(crate) use clashlite_common::{crc32, from_json_value, hex_decode, inflate_raw, sha256_hex};
 
 static LAST_REPLY: std::sync::Mutex<Option<FeatureReply>> = std::sync::Mutex::new(None);
 

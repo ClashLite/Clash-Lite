@@ -401,9 +401,6 @@ private fun ProfileDetails(client: ServiceClient, row: ProfileRow, onRemove: () 
             }
             if (!row.remote && !row.enhanced) SheetAction(R.drawable.ic_pencil, tr(R.string.document_title),
                 drillIn = true) { show(ProfilePanel.Document) }
-            SheetAction(R.drawable.ic_shield, tr(R.string.config_check), drillIn = true) {
-                show(ProfilePanel.Check)
-            }
             SheetAction(R.drawable.ic_code, tr(R.string.profile_patch), drillIn = true) { show(ProfilePanel.Patch) }
             if (client.state.count > 1) SheetAction(R.drawable.ic_list, tr(R.string.profile_order), drillIn = true) {
                 show(ProfilePanel.Order)

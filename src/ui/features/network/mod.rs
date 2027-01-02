@@ -1,20 +1,24 @@
-//! DNS/TUN advanced settings panel styled with Clash Lite's native card and
-//! setting-row primitives. Reads the network snapshot and emits `Message::Feature`
-//! intents only; every edit and transition goes through the backend state machine.
+//! Compact DNS & TUN advanced settings modal styled with Clash Lite's native
+//! card, segmented control, and setting-row primitives. Reads directly from
+//! `session::status().dns` and commits via `Message::Dns`.
 
+use crate::ui::Inputs;
 use crate::ui::components::{
     CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE, accent, action, card,
-    compact, control, danger_action, danger_color, divider, edge, hover_fill, ink, mint,
-    modal_close, muted, primary_action, section_header, setting_row, setting_toggle,
-    sliding_segmented, status_badge, surface, surface_alt, toggle_track, warn_color,
-    weight_semibold,
+    compact, danger_color, divider, edge, ink, mint, modal_close, muted, primary_action,
+    section_header, setting_row, setting_toggle, sliding_segmented, status_badge, surface,
+    surface_alt, weight_semibold,
 };
+use crate::ui_shared::network::{diagnostic_hint, field_label};
 use crate::ui_shared::tokens::{NETWORK_DIALOG_HEIGHT, NETWORK_DIALOG_WIDTH};
-use nsh_base::button;
+use clashlite::dns::TAILSCALE_ROUTE_EXCLUDES;
+use clashlite::features::network::{
+    FallbackFilter, NetworkConfig, TunConfig, ValidationError, validate_config,
+};
+use clashlite::i18n::t;
+use clashlite::service::Message;
+use clashlite::session;
 use nsh_core::prelude::*;
-use serde_json::{Value, json};
-use std::cell::Cell;
-use std::sync::Arc;
 
 fn loc(key: &'static str) -> &'static str {
     clashlite::i18n::feature_tr(clashlite::i18n::feature_locales::NETWORK, key).unwrap_or(key)
@@ -26,1627 +30,865 @@ enum NetTab {
     Tun,
 }
 
-// Only the mounted dialog may consume the shell's Escape event.
-thread_local! {
-    static ACTIVE_DIALOG: Cell<Option<DialogState>> = const { Cell::new(None) };
-}
-
-#[derive(Clone, Copy)]
-struct DialogState {
-    owner: Owner,
-    snapshot: Signal<Arc<Value>>,
-    page_revision: Signal<u64>,
-    tab: Signal<NetTab>,
-    picker: Signal<bool>,
-    ticket: Signal<u64>,
-}
-
-impl DialogState {
-    // Poll only briefly after an intent. Keep the focused text input
-    // mounted while the service validates successive edits.
-    fn refresh_after(self, ticket: u64, attempts: u8, reload: bool) {
-        self.owner.run(move || {
-            set_timeout(std::time::Duration::from_millis(80), move || {
-                if !self.owner.is_live() || self.ticket.get_untracked() != ticket {
-                    return;
-                }
-                let next = clashlite::features::network::snapshot();
-                let prev = self.snapshot.get_untracked();
-                if *prev != next {
-                    let focus = &next["view"]["focus_path"];
-                    if focus != &prev["view"]["focus_path"]
-                        && let Some(path) = focus.as_str()
-                    {
-                        if path.starts_with("dns") || path == "ipv6" {
-                            self.tab.set(NetTab::Dns);
-                        } else if path.starts_with("tun") {
-                            self.tab.set(NetTab::Tun);
-                        }
-                    }
-                    let rebuild = [
-                        "/profile/id",
-                        "/view/focus_path",
-                        "/view/policy_search",
-                        "/draft/tun/interface",
-                        "/draft/tun/auto_detect_interface",
-                        "/draft/tun/stack",
-                        "/draft/tun/ipv6_route",
-                        "/draft/tun/strict_route",
-                        "/draft/tun/auto_route",
-                        "/draft/dns/enhanced_mode",
-                        "/draft/dns/respect_rules",
-                        "/draft/dns/fallback_filter/geoip",
-                        "/draft/ipv6",
-                    ]
-                    .iter()
-                    .any(|path| prev.pointer(path) != next.pointer(path))
-                        || prev["draft"]["dns"]["policy"].as_array().map(Vec::len)
-                            != next["draft"]["dns"]["policy"].as_array().map(Vec::len)
-                        || (next["draft"] != prev["draft"]
-                            && (reload || next["source"] != "custom"));
-                    self.snapshot.set(Arc::new(next));
-                    if rebuild {
-                        self.page_revision
-                            .set(self.page_revision.get_untracked() + 1);
-                    }
-                }
-                if attempts > 1 {
-                    self.refresh_after(ticket, attempts - 1, reload);
-                }
-            });
-        });
-    }
-}
-
-pub(crate) fn handle_escape() -> bool {
-    if let Some(state) = ACTIVE_DIALOG.with(Cell::get)
-        && state.picker.get_untracked()
-    {
-        state.picker.set(false);
-        return true;
-    }
-    false
-}
-
-/// TUN fields whose runtime values are fixed by the engine. Older settings
-/// may still carry the retired advanced controls; pin them on edit so a draft
-/// never claims to have applied a stack, route or interface the core ignores.
-fn pin_effective_tun(draft: &mut Value) {
-    let Some(tun) = draft.get_mut("tun").and_then(Value::as_object_mut) else {
-        return;
-    };
-    tun.insert("stack".into(), json!("mixed"));
-    tun.insert("auto_route".into(), json!(true));
-    tun.insert("auto_detect_interface".into(), json!(true));
-    tun.insert("dns_hijack".into(), json!(["any:53"]));
-    tun.insert("interface".into(), json!("auto"));
-    tun.insert("ipv6_route".into(), json!(false));
-    tun.insert("device".into(), json!("ClashLite"));
-}
-
-/// Display label for a raw interface value: localized for automatic
-/// detection, the exact name for known/current values, and the entered
-/// value labelled as such for a hand-typed name.
-#[cfg(test)]
-fn iface_display(raw: &str, known: &[String], current: &str) -> String {
-    if raw.is_empty() || raw == "auto" {
-        loc("interface_auto").to_owned()
-    } else if known.iter().any(|n| n == raw) || raw == current {
-        raw.to_owned()
-    } else {
-        format!("{}「{}」", loc("interface_custom"), raw)
-    }
-}
-
 #[derive(Clone)]
-struct Ctx {
-    profile_id: Option<String>,
-    revision: u64,
-    base: std::cell::RefCell<Arc<Value>>,
+struct DraftSignals {
+    nameserver: Signal<String>,
+    fallback: Signal<String>,
+    enhanced_mode: Signal<usize>, // 0 inherit, 1 redir-host, 2 fake-ip
+    fake_ip_range: Signal<String>,
+    fake_ip_filter: Signal<String>,
+    default_ns: Signal<String>,
+    proxy_ns: Signal<String>,
+    direct_ns: Signal<String>,
+    respect_rules: Signal<bool>,
+    ipv6_mode: Signal<usize>, // 0 follow, 1 on, 2 off
+    fb_geoip: Signal<bool>,
+    fb_code: Signal<String>,
+    fb_ipcidr: Signal<String>,
+    fb_domain: Signal<String>,
+    policy: Signal<Vec<(String, String)>>,
+    strict_route: Signal<bool>,
+    mtu: Signal<String>,
+    route_exclude: Signal<String>,
+    advanced_open: Signal<bool>,
+    tab: Signal<NetTab>,
 }
 
-impl Ctx {
-    fn from_snapshot(s: &Value) -> Self {
+impl DraftSignals {
+    fn from_config(cfg: &NetworkConfig) -> Self {
         Self {
-            profile_id: s["profile"]["id"].as_str().map(str::to_owned),
-            revision: s["profile"]["revision"].as_u64().unwrap_or(0),
-            base: std::cell::RefCell::new(Arc::new(s["draft"].clone())),
-        }
-    }
-    fn edit(&self, draft: Value) {
-        let mut draft = draft;
-        pin_effective_tun(&mut draft);
-        let mut patch = Vec::new();
-        diff_leaves(&self.base.borrow(), &draft, &mut Vec::new(), &mut patch);
-        if !patch.is_empty() {
-            // Each input owns a clone of Ctx. Its next keystroke is based
-            // on the previous value it submitted, even when reverting it.
-            self.base.replace(Arc::new(draft));
-            send(self, "edit", json!({ "patch": patch }));
-        }
-    }
-}
-
-use crate::ui_shared::network::diff_leaves;
-
-thread_local! {
-    // Kept between rebuilds so post-render reveal targets the row actually committed.
-    static POLICY_FOCUS_REF: Cell<Option<ElementRef>> = const { Cell::new(None) };
-}
-
-fn send(ctx: &Ctx, action_name: &str, payload: Value) {
-    let fresh = clashlite::features::network::snapshot();
-    let same_profile = fresh["profile"]["id"].as_str() == ctx.profile_id.as_deref();
-    let revision = if same_profile {
-        fresh["profile"]["revision"]
-            .as_u64()
-            .unwrap_or(ctx.revision)
-    } else {
-        ctx.revision
-    };
-    crate::ui_shared::features::send_command(
-        "network",
-        "nsh",
-        action_name,
-        ctx.profile_id.clone(),
-        revision,
-        payload,
-    );
-    if let Some(state) = ACTIVE_DIALOG.with(Cell::get) {
-        let ticket = state.ticket.get_untracked() + 1;
-        state.ticket.set(ticket);
-        state.refresh_after(
-            ticket,
-            6,
-            matches!(
-                action_name,
-                "reset_defaults" | "source" | "discard" | "migrate" | "load_native"
+            nameserver: signal(cfg.nameserver.join("\n")),
+            fallback: signal(cfg.fallback.join("\n")),
+            enhanced_mode: signal(mode_to_idx(&cfg.enhanced_mode)),
+            fake_ip_range: signal(cfg.fake_ip_range.clone()),
+            fake_ip_filter: signal(cfg.fake_ip_filter.join("\n")),
+            default_ns: signal(cfg.default_nameserver.join("\n")),
+            proxy_ns: signal(cfg.proxy_server_nameserver.join("\n")),
+            direct_ns: signal(cfg.direct_nameserver.join("\n")),
+            respect_rules: signal(cfg.respect_rules),
+            ipv6_mode: signal(match cfg.ipv6 {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            }),
+            fb_geoip: signal(cfg.fallback_filter.geoip),
+            fb_code: signal(cfg.fallback_filter.geoip_code.clone()),
+            fb_ipcidr: signal(cfg.fallback_filter.ipcidr.join("\n")),
+            fb_domain: signal(cfg.fallback_filter.domain.join("\n")),
+            policy: signal(
+                cfg.policy
+                    .iter()
+                    .map(|(p, s)| (p.clone(), s.join(", ")))
+                    .collect(),
             ),
-        );
-    }
-}
-
-fn get<'a>(v: &'a Value, path: &str) -> &'a Value {
-    crate::ui_shared::features::SnapshotView(v).path(path)
-}
-
-fn join_lines(v: &Value) -> String {
-    crate::ui_shared::features::join_lines(v)
-}
-
-fn parse_lines(s: &str) -> Vec<Value> {
-    crate::ui_shared::features::parse_lines_values(s)
-}
-
-fn scalar_text(v: &Value) -> String {
-    crate::ui_shared::features::scalar_text(v)
-}
-
-fn preview_value(v: &Value) -> String {
-    crate::ui_shared::network::preview_value(v)
-}
-
-fn rows_stack(rows: Vec<AnyElement>) -> View {
-    let mut body = view().py_1();
-    for (n, row) in rows.into_iter().enumerate() {
-        if n > 0 {
-            body = body.child(divider());
+            strict_route: signal(cfg.tun.strict_route),
+            mtu: signal(cfg.tun.mtu.to_string()),
+            route_exclude: signal(cfg.tun.route_exclude_address.join("\n")),
+            advanced_open: signal(has_advanced_values(cfg)),
+            tab: signal(NetTab::Dns),
         }
-        body = body.child(row);
     }
-    body
-}
 
-fn field_block(label: &'static str, hint: Option<&'static str>, field: AnyElement) -> AnyElement {
-    view()
-        .flex_col()
-        .gap_2()
-        .py(px(12.))
-        .w_full()
-        .min_w(px(0.))
-        .child(
-            view()
-                .flex_col()
-                .gap(px(2.))
-                .child(text(loc(label)).text_color(ink()))
-                .when_some(hint, |v, h| {
-                    v.child(text(loc(h)).text_size(px(TEXT_CAPTION)).text_color(muted()))
-                }),
-        )
-        .child(field)
-        .into_element()
-}
-
-fn text_field(
-    initial: String,
-    hint: &'static str,
-    multiline: bool,
-    submit: impl Fn(String) + 'static,
-) -> AnyElement {
-    let value: Signal<String> = signal(initial);
-    let field = nsh_base::input()
-        .value(move || value.get())
-        .on_change(move |v: &str| {
-            value.set(v.to_owned());
-            submit(v.to_owned());
-        })
-        .placeholder(hint)
-        .w_full()
-        .min_w(px(0.))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(edge())
-        .bg(control())
-        .px_3();
-    let field = if multiline {
-        field.multiline(true).min_h(px(64.)).py_2()
-    } else {
-        field.h(px(34.))
-    };
-    field.into_element()
-}
-
-fn inline_input(
-    initial: String,
-    hint: &'static str,
-    width: f32,
-    submit: impl Fn(String) + 'static,
-) -> AnyElement {
-    view()
-        .w(px(width))
-        .max_w_full()
-        .min_w(px(0.))
-        .child(text_field(initial, hint, false, submit))
-        .into_element()
-}
-
-fn atomic_button(
-    ctx: &Ctx,
-    label: &'static str,
-    enabled: bool,
-    action_name: &'static str,
-    payload: Value,
-    primary: bool,
-) -> AnyElement {
-    let ctx = ctx.clone();
-    if primary {
-        primary_action(loc(label), enabled, move || {
-            send(&ctx, action_name, payload.clone())
-        })
-        .into_element()
-    } else {
-        action(loc(label), enabled, move || {
-            send(&ctx, action_name, payload.clone())
-        })
-        .into_element()
-    }
-}
-
-fn summary_badge(snap: &Value) -> (&'static str, AdaptiveColor) {
-    let status = clashlite::session::status();
-    let applied = status.dns.custom
-        && status.dns.advanced.as_ref().is_some_and(|s| {
-            clashlite::features::network::model_digest(s) == snap["preview"]["settings_digest"]
+    fn reset_to(&self, cfg: &NetworkConfig) {
+        self.nameserver.set(cfg.nameserver.join("\n"));
+        self.fallback.set(cfg.fallback.join("\n"));
+        self.enhanced_mode.set(mode_to_idx(&cfg.enhanced_mode));
+        self.fake_ip_range.set(cfg.fake_ip_range.clone());
+        self.fake_ip_filter.set(cfg.fake_ip_filter.join("\n"));
+        self.default_ns.set(cfg.default_nameserver.join("\n"));
+        self.proxy_ns.set(cfg.proxy_server_nameserver.join("\n"));
+        self.direct_ns.set(cfg.direct_nameserver.join("\n"));
+        self.respect_rules.set(cfg.respect_rules);
+        self.ipv6_mode.set(match cfg.ipv6 {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
         });
-    if snap["valid"].as_bool() == Some(false) {
-        (loc("status_invalid"), danger_color())
-    } else if applied && snap["is_dirty"].as_bool() != Some(true) {
-        (loc("status_applied"), mint())
-    } else if snap["preview_valid"].as_bool() == Some(true) {
-        (loc("preview_ready"), accent())
-    } else if snap["is_dirty"].as_bool() == Some(true) {
-        (loc("status_dirty"), warn_color())
-    } else if snap["has_saved"].as_bool() == Some(true) {
-        (loc("status_saved"), accent())
-    } else {
-        (loc("status_not_applied"), muted())
-    }
-}
-
-/// Settings-source selector in the scrolling body. It
-/// applies to both dialog pages, so it stays outside the tab bodies.
-fn source_row(ctx: &Ctx, snap: &Value) -> AnyElement {
-    let current = snap["source"].as_str().unwrap_or("recommended");
-    let source_desc = match current {
-        "inherit" => loc("source_desc_inherit"),
-        "custom" => loc("source_desc_custom"),
-        _ => loc("source_desc_recommended"),
-    };
-    let source_bar = sliding_segmented(
-        "network-source-bar",
-        [
-            ("recommended", "source_recommended"),
-            ("inherit", "source_inherit"),
-            ("custom", "source_custom"),
-        ]
-        .into_iter()
-        .map(|(id, label_key)| {
-            let ctx2 = ctx.clone();
-            SegmentSpec::new(loc(label_key), current == id, true, move || {
-                send(&ctx2, "source", json!({ "source": id }));
-            })
-        })
-        .collect(),
-    );
-
-    setting_row(
-        loc("source_label"),
-        Some(source_desc.to_owned()),
-        source_bar,
-    )
-    .into_element()
-}
-
-fn secondary_actions(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyElement {
-    let mut actions = view().flex_row().flex_wrap().items_center().gap_2();
-    let enabled = |key: &str| snap["can"][key] == true;
-    let load_ctx = ctx.clone();
-    if enabled("cancel") {
-        actions = actions.child(atomic_button(
-            ctx,
-            "action_cancel",
-            true,
-            "cancel",
-            Value::Null,
-            false,
-        ));
-    }
-    if enabled("retry") {
-        actions = actions.child(atomic_button(
-            ctx,
-            "action_retry",
-            true,
-            "retry",
-            Value::Null,
-            false,
-        ));
-    }
-    if enabled("discard") {
-        actions = actions.child(atomic_button(
-            ctx,
-            "action_discard",
-            true,
-            "discard",
-            Value::Null,
-            false,
-        ));
-    }
-    actions = actions.child(view().flex_1());
-    actions = actions.child(
-        action(
-            clashlite::i18n::t().studio.load_current,
-            current_profile.is_some() && snap["is_dirty"] != true,
-            move || send(&load_ctx, "load_native", json!({ "id": current_profile })),
-        )
-        .into_element(),
-    );
-    actions = actions.child(atomic_button(
-        ctx,
-        "action_reset",
-        enabled("reset"),
-        "reset_defaults",
-        Value::Null,
-        false,
-    ));
-    actions.into_element()
-}
-
-/// Fixed footer actions: provenance/YAML toggles on the left, the key
-/// draft operations on the right with Apply last. Every action the old
-/// overview card offered stays reachable here.
-fn footer_actions(ctx: &Ctx, snap: &Value, tools: AnyElement) -> AnyElement {
-    let can = &snap["can"];
-    let enabled = |k: &str| can[k].as_bool().unwrap_or(false);
-    let can_apply = enabled("apply");
-    let digest = snap["preview"]["digest"].as_str().unwrap_or("").to_owned();
-
-    let mut actions = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(tools);
-    actions = actions.child(view().flex_1());
-    // Key draft flow last, with the confirming Apply action at the right end.
-    actions = actions.child(atomic_button(
-        ctx,
-        "action_save",
-        enabled("save"),
-        "save",
-        Value::Null,
-        enabled("save"),
-    ));
-    actions = actions.child(atomic_button(
-        ctx,
-        "action_preview",
-        enabled("preview"),
-        "preview",
-        Value::Null,
-        !enabled("save") && enabled("preview") && !can_apply,
-    ));
-    actions = actions.child(atomic_button(
-        ctx,
-        "action_apply",
-        can_apply,
-        "apply",
-        json!({ "digest": digest }),
-        can_apply,
-    ));
-    actions.into_element()
-}
-
-/// Only surface active alerts, host errors, or failure messages when present.
-fn status_alerts(snap: &Value) -> Vec<AnyElement> {
-    let mut body: Vec<AnyElement> = Vec::new();
-    let status = clashlite::session::status();
-    if status.save_failed {
-        body.push(
-            text(clashlite::i18n::t().service.save_failed)
-                .text_size(px(TEXT_CAPTION))
-                .text_color(warn_color())
-                .into_element(),
+        self.fb_geoip.set(cfg.fallback_filter.geoip);
+        self.fb_code.set(cfg.fallback_filter.geoip_code.clone());
+        self.fb_ipcidr.set(cfg.fallback_filter.ipcidr.join("\n"));
+        self.fb_domain.set(cfg.fallback_filter.domain.join("\n"));
+        self.policy.set(
+            cfg.policy
+                .iter()
+                .map(|(p, s)| (p.clone(), s.join(", ")))
+                .collect(),
         );
+        self.strict_route.set(cfg.tun.strict_route);
+        self.mtu.set(cfg.tun.mtu.to_string());
+        self.route_exclude
+            .set(cfg.tun.route_exclude_address.join("\n"));
     }
-    let technical = snap["view"]["diagnostics_details"]
-        .as_bool()
-        .unwrap_or(false);
-    let host = &snap["host"];
-    if host["degraded"].as_str().is_some() {
-        body.push(
-            text(format!(
-                "{}: {}",
-                loc("reason_iface_unavailable"),
-                scalar_text(&host["degraded"])
-            ))
-            .text_size(px(TEXT_CAPTION))
-            .text_color(danger_color())
-            .into_element(),
-        );
-    }
-    if host["pending_recovery"].as_bool().unwrap_or(false) {
-        body.push(
-            text(loc("reason_host_recovery"))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(warn_color())
-                .into_element(),
-        );
-    }
-    if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
-        let code = scalar_text(&f["code"]);
-        let detail = if technical {
-            format!(" ({code})")
-        } else {
-            String::new()
-        };
-        body.push(
-            text(format!(
-                "{}: {}{} · {}",
-                loc("last_failure"),
-                diagnostic_hint(&code),
-                detail,
-                loc("retry_hint"),
-            ))
-            .text_color(danger_color())
-            .text_size(px(TEXT_CAPTION))
-            .into_element(),
-        );
-    }
-    for n in snap["notices"].as_array().into_iter().flatten() {
-        let code = scalar_text(n);
-        let detail = if technical {
-            format!(" ({code})")
-        } else {
-            String::new()
-        };
-        body.push(
-            text(format!("{}{}", diagnostic_hint(&code), detail))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(warn_color())
-                .into_element(),
-        );
-    }
-    body
-}
 
-use crate::ui_shared::network::{diagnostic_hint, field_label, policy_index_from_path};
-
-fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
-    let focus_path = snap["view"]["focus_path"].as_str().unwrap_or("").to_owned();
-    let diags = snap["diagnostics"].as_array().cloned().unwrap_or_default();
-    if diags.is_empty() && focus_path.is_empty() {
-        return None;
-    }
-    let mut body = view().gap_2().child(section_header(
-        loc("diagnostics_title"),
-        None,
-        (!focus_path.is_empty()).then(|| {
-            let ctx2 = ctx.clone();
-            compact(loc("clear_focus"), true, move || {
-                send(&ctx2, "view", json!({ "focus_path": "" }));
-            })
-            .into_element()
-        }),
-    ));
-    if !focus_path.is_empty() {
-        let label = field_label(&focus_path);
-        let shown = if snap["view"]["diagnostics_details"]
-            .as_bool()
-            .unwrap_or(false)
-        {
-            format!("{label} · {focus_path}")
-        } else {
-            label.to_owned()
-        };
-        body = body.child(
-            text(format!("{}: {shown}", loc("focus_is")))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(warn_color()),
-        );
-    }
-    let details = snap["view"]["diagnostics_details"]
-        .as_bool()
-        .unwrap_or(false);
-    body = body.child(fold_toggle(
-        ctx,
-        "diagnostics_details",
-        details,
-        "diagnostics_details_open",
-        "diagnostics_details_close",
-    ));
-    for d in diags {
-        let severity = d["severity"].as_str().unwrap_or("info").to_owned();
-        let color = if severity == "blocking" || severity == "error" {
-            danger_color()
-        } else {
-            warn_color()
-        };
-        let path = d["path"].as_str().unwrap_or("").to_owned();
-        let code = scalar_text(&d["code"]);
-        let hint = diagnostic_hint(&code);
-        let title = if path.is_empty() {
-            hint.to_owned()
-        } else {
-            format!("{hint} · {}", field_label(&path))
-        };
-        let raw_detail = format!("{code} · {path} · {}", scalar_text(&d["message"]));
-        let locate = (!path.is_empty()).then(|| {
-            let ctx2 = ctx.clone();
-            let path2 = path.clone();
-            compact(loc("locate"), true, move || {
-                send(&ctx2, "view", json!({ "focus_path": path2 }));
-            })
-            .into_element()
-        });
-        body = body.child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .p_3()
-                .w_full()
-                .min_w(px(0.))
-                .rounded(px(CONTROL_RADIUS))
-                .bg(surface_alt())
-                .border_1()
-                .border_color(color)
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap_1()
-                        .child(
-                            text(title)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(color),
-                        )
-                        .when(details, |v| {
-                            v.child(
-                                text(raw_detail)
-                                    .text_size(px(TEXT_CAPTION))
-                                    .text_color(muted()),
-                            )
-                        }),
-                )
-                .when_some(locate, |v, btn| v.child(btn)),
-        );
-    }
-    Some(card(body).into_element())
-}
-
-fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
-    let mut rows: Vec<AnyElement> = Vec::new();
-    let current_mode = draft["dns"]["enhanced_mode"].as_str().unwrap_or("inherit");
-    let mode_bar = sliding_segmented(
-        "network-dns-mode",
-        ["inherit", "redir-host", "fake-ip"]
-            .into_iter()
-            .map(|mode| {
-                let c2 = ctx.clone();
-                let d2 = draft.clone();
-                let label = match mode {
-                    "inherit" => loc("mode_inherit"),
-                    "fake-ip" => loc("mode_fake_ip"),
-                    _ => loc("mode_redir_host"),
-                };
-                let enabled = mode != "fake-ip" || clashlite::dns::FAKE_IP_SUPPORTED;
-                SegmentSpec::new(label, current_mode == mode, enabled, move || {
-                    let mut d = d2.clone();
-                    d["dns"]["enhanced_mode"] = json!(mode);
-                    c2.edit(d);
+    fn build(&self) -> (NetworkConfig, bool) {
+        let mtu_parsed = self.mtu.get().trim().parse::<u16>();
+        let mtu_valid = mtu_parsed.is_ok();
+        let cfg = NetworkConfig {
+            nameserver: parse_lines(&self.nameserver.get()),
+            fallback: parse_lines(&self.fallback.get()),
+            policy: self
+                .policy
+                .get()
+                .into_iter()
+                .map(|(p, s)| {
+                    let servers = s
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    (p.trim().to_owned(), servers)
                 })
-            })
-            .collect(),
-    );
-    rows.push(
-        setting_row(
-            loc("dns_enhanced"),
-            (!clashlite::dns::FAKE_IP_SUPPORTED).then(|| loc("fake_ip_unsupported").to_owned()),
-            mode_bar,
-        )
-        .into_element(),
-    );
-
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    rows.push(
-        setting_toggle(
-            loc("dns_respect_rules"),
-            None,
-            draft["dns"]["respect_rules"].as_bool().unwrap_or(false),
-            true,
-            move || {
-                let mut d = d2.clone();
-                let next = !d["dns"]["respect_rules"].as_bool().unwrap_or(false);
-                d["dns"]["respect_rules"] = json!(next);
-                c2.edit(d);
+                .collect(),
+            enhanced_mode: idx_to_mode(self.enhanced_mode.get()).into(),
+            fake_ip_range: self.fake_ip_range.get().trim().to_owned(),
+            fake_ip_filter: parse_lines(&self.fake_ip_filter.get()),
+            default_nameserver: parse_lines(&self.default_ns.get()),
+            proxy_server_nameserver: parse_lines(&self.proxy_ns.get()),
+            direct_nameserver: parse_lines(&self.direct_ns.get()),
+            respect_rules: self.respect_rules.get(),
+            fallback_filter: FallbackFilter {
+                geoip: self.fb_geoip.get(),
+                geoip_code: self.fb_code.get().trim().to_ascii_uppercase(),
+                ipcidr: parse_lines(&self.fb_ipcidr.get()),
+                domain: parse_lines(&self.fb_domain.get()),
             },
-        )
-        .into_element(),
-    );
-
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    rows.push(
-        setting_toggle(
-            loc("dns_ipv6"),
-            None,
-            draft["ipv6"].as_bool().unwrap_or(true),
-            true,
-            move || {
-                let mut d = d2.clone();
-                let next = !d["ipv6"].as_bool().unwrap_or(true);
-                d["ipv6"] = json!(next);
-                c2.edit(d);
+            tun: TunConfig {
+                strict_route: self.strict_route.get(),
+                mtu: mtu_parsed.unwrap_or(0),
+                route_exclude_address: parse_lines(&self.route_exclude.get()),
             },
-        )
-        .into_element(),
-    );
-
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    rows.push(
-        setting_row(
-            loc("dns_fake_ip_range"),
-            None,
-            inline_input(
-                scalar_text(get(draft, "dns.fake_ip_range")),
-                "198.18.0.1/16",
-                220.,
-                move |text| {
-                    let mut d = d2.clone();
-                    d["dns"]["fake_ip_range"] = Value::String(text);
-                    c2.edit(d);
-                },
-            ),
-        )
-        .into_element(),
-    );
-
-    for (label, key) in [
-        ("dns_nameserver", "nameserver"),
-        ("dns_fallback", "fallback"),
-        ("dns_default", "default_nameserver"),
-        ("dns_proxy", "proxy_server_nameserver"),
-        ("dns_direct", "direct_nameserver"),
-        ("dns_fake_ip_filter", "fake_ip_filter"),
-    ] {
-        let path = format!("dns.{key}");
-        let is_nameserver = key == "nameserver";
-        let raw_initial = join_lines(get(draft, &path));
-        // Keep the internal "system" fallback out of the user-facing resolver list;
-        // clearing the box restores ["system"] so validation and bootstrap stay valid.
-        let initial = if is_nameserver && raw_initial.trim() == "system" {
-            String::new()
-        } else {
-            raw_initial
+            ipv6: match self.ipv6_mode.get() {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            },
         };
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            let lines = parse_lines(&text);
-            d["dns"][key] = if is_nameserver && lines.is_empty() {
-                json!(["system"])
-            } else {
-                json!(lines)
-            };
-            c2.edit(d);
-        });
-        rows.push(field_block(label, Some("list_hint"), field));
+        (cfg, mtu_valid)
     }
 
-    view()
-        .w_full()
-        .min_w(px(0.))
-        .child(
-            text(loc("dns_hint"))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        )
-        .child(rows_stack(rows))
-        .into_element()
+    fn validate(&self) -> (NetworkConfig, Vec<ValidationError>) {
+        let (cfg, mtu_ok) = self.build();
+        let mut errs = validate_config(&cfg);
+        if !mtu_ok && !errs.iter().any(|e| e.code == "tun.mtu_range") {
+            errs.push(ValidationError::new("tun.mtu_range", "tun.mtu"));
+        }
+        (cfg, errs)
+    }
 }
 
-fn fallback_filter_section(ctx: &Ctx, draft: &Value) -> AnyElement {
-    let mut rows: Vec<AnyElement> = Vec::new();
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    rows.push(
-        setting_toggle(
-            loc("fb_geoip"),
-            None,
-            draft["dns"]["fallback_filter"]["geoip"]
-                .as_bool()
-                .unwrap_or(false),
-            true,
-            move || {
-                let mut d = d2.clone();
-                let next = !d["dns"]["fallback_filter"]["geoip"]
-                    .as_bool()
-                    .unwrap_or(false);
-                d["dns"]["fallback_filter"]["geoip"] = json!(next);
-                c2.edit(d);
-            },
-        )
-        .into_element(),
-    );
+fn has_advanced_values(cfg: &NetworkConfig) -> bool {
+    !cfg.default_nameserver.is_empty()
+        || !cfg.proxy_server_nameserver.is_empty()
+        || !cfg.direct_nameserver.is_empty()
+        || cfg.respect_rules
+        || cfg.ipv6.is_some()
+        || cfg.fallback_filter != FallbackFilter::default()
+}
 
-    let c2 = ctx.clone();
-    let d2 = draft.clone();
-    rows.push(
-        setting_row(
-            loc("fb_code"),
-            None,
-            inline_input(
-                scalar_text(&draft["dns"]["fallback_filter"]["geoip_code"]),
-                "CN",
-                140.,
-                move |text| {
-                    let mut d = d2.clone();
-                    d["dns"]["fallback_filter"]["geoip_code"] = Value::String(text);
-                    c2.edit(d);
-                },
-            ),
-        )
-        .into_element(),
-    );
-
-    for (label, key) in [("fb_ipcidr", "ipcidr"), ("fb_domain", "domain")] {
-        let initial = join_lines(&draft["dns"]["fallback_filter"][key]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            d["dns"]["fallback_filter"][key] = json!(parse_lines(&text));
-            c2.edit(d);
-        });
-        rows.push(field_block(label, Some("list_hint"), field));
+fn mode_to_idx(mode: &str) -> usize {
+    match mode {
+        "redir-host" => 1,
+        "fake-ip" => 2,
+        _ => 0,
     }
+}
 
+fn idx_to_mode(idx: usize) -> &'static str {
+    match idx {
+        1 => "redir-host",
+        2 => "fake-ip",
+        _ => "inherit",
+    }
+}
+
+fn parse_lines(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn multiline_field(
+    label: &'static str,
+    placeholder: &'static str,
+    value: Signal<String>,
+    min_h: f32,
+    test_id: &'static str,
+) -> AnyElement {
     view()
-        .w_full()
+        .flex_1()
         .min_w(px(0.))
+        .gap_1()
         .child(
-            text(loc("dns_fallback_filter"))
-                .font_weight(weight_semibold())
+            text(label)
                 .text_size(px(TEXT_SMALL))
+                .font_weight(weight_semibold())
                 .text_color(ink()),
         )
-        .child(rows_stack(rows))
-        .into_element()
-}
-
-fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
-    let query = snap["view"]["policy_query"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
-    let rows = draft["dns"]["policy"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-
-    let add_btn = {
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        action(loc("policy_add"), true, move || {
-            let mut d = d2.clone();
-            let new_index = d["dns"]["policy"].as_array().map(Vec::len).unwrap_or(0);
-            if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                arr.push(json!({ "pattern": "", "servers": [] }));
-            }
-            c2.edit(d);
-            send(
-                &c2,
-                "view",
-                json!({ "focus_path": format!("dns.policy[{new_index}]") }),
-            );
-        })
-        .into_element()
-    };
-
-    let needle = query.trim().to_ascii_lowercase();
-    let focus_idx = policy_index_from_path(snap["view"]["focus_path"].as_str().unwrap_or(""));
-    let ids: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(index, row)| {
-            focus_idx == Some(*index) || needle.is_empty() || {
-                let pattern = row["pattern"].as_str().unwrap_or("");
-                let servers = join_lines(&row["servers"]);
-                format!("{pattern}\n{servers}")
-                    .to_ascii_lowercase()
-                    .contains(&needle)
-            }
-        })
-        .map(|(i, _)| i)
-        .collect();
-
-    let mut body = view().gap_3().child(section_header(
-        loc("policy_title"),
-        Some(loc("policy_hint").to_owned()),
-        Some(add_btn),
-    ));
-
-    if !rows.is_empty() || !query.is_empty() {
-        let c2 = ctx.clone();
-        let search = text_field(
-            query.clone(),
-            loc("policy_search_hint"),
-            false,
-            move |text| send(&c2, "view", json!({ "policy_query": text })),
-        );
-        let clear_btn = (!query.is_empty()).then(|| {
-            let c2 = ctx.clone();
-            compact(loc("policy_clear_search"), true, move || {
-                send(&c2, "view", json!({ "policy_query": "" }));
-            })
-            .into_element()
-        });
-        body = body.child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(view().flex_1().min_w(px(0.)).child(search))
-                .when_some(clear_btn, |v, btn| v.child(btn))
-                .child(
-                    text(
-                        loc("policy_count")
-                            .replace("{shown}", &ids.len().to_string())
-                            .replace("{total}", &rows.len().to_string()),
-                    )
-                    .text_size(px(TEXT_CAPTION))
-                    .text_color(muted()),
-                ),
-        );
-    }
-
-    if rows.is_empty() {
-        body = body.child(
-            text(loc("policy_empty"))
-                .text_size(px(TEXT_SMALL))
-                .text_color(muted()),
-        );
-    } else if ids.is_empty() {
-        body = body.child(
-            text(loc("policy_no_matches"))
-                .text_size(px(TEXT_SMALL))
-                .text_color(muted()),
-        );
-    }
-
-    for idx in ids {
-        let row = &rows[idx];
-        let focused = focus_idx == Some(idx);
-        let rows_len = rows.len();
-
-        let row_buttons = view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child({
-                let c2 = ctx.clone();
-                let d2 = draft.clone();
-                compact(loc("policy_up"), idx > 0, move || {
-                    if idx == 0 || idx >= rows_len {
-                        return;
-                    }
-                    let mut d = d2.clone();
-                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                        arr.swap(idx - 1, idx);
-                    }
-                    c2.edit(d);
-                    send(
-                        &c2,
-                        "view",
-                        json!({ "focus_path": format!("dns.policy[{}]", idx - 1) }),
-                    );
-                })
-                .into_element()
-            })
-            .child({
-                let c2 = ctx.clone();
-                let d2 = draft.clone();
-                compact(loc("policy_down"), idx + 1 < rows_len, move || {
-                    if idx + 1 >= rows_len {
-                        return;
-                    }
-                    let mut d = d2.clone();
-                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                        arr.swap(idx, idx + 1);
-                    }
-                    c2.edit(d);
-                    send(
-                        &c2,
-                        "view",
-                        json!({ "focus_path": format!("dns.policy[{}]", idx + 1) }),
-                    );
-                })
-                .into_element()
-            })
-            .child({
-                let c2 = ctx.clone();
-                let d2 = draft.clone();
-                danger_action(loc("policy_remove"), true, move || {
-                    if idx >= rows_len {
-                        return;
-                    }
-                    let mut d = d2.clone();
-                    if let Some(arr) = d["dns"]["policy"].as_array_mut() {
-                        arr.remove(idx);
-                    }
-                    c2.edit(d);
-                    send(&c2, "view", json!({ "focus_path": "" }));
-                })
-                .into_element()
-            });
-
-        let pat = {
-            let c2 = ctx.clone();
-            let d2 = draft.clone();
-            text_field(
-                scalar_text(&row["pattern"]),
-                loc("policy_pattern_placeholder"),
-                false,
-                move |text| {
-                    let mut d = d2.clone();
-                    if let Some(target) = d["dns"]["policy"].get_mut(idx) {
-                        target["pattern"] = Value::String(text);
-                        c2.edit(d);
-                    }
-                },
-            )
-        };
-        let srv = {
-            let c2 = ctx.clone();
-            let d2 = draft.clone();
-            text_field(
-                join_lines(&row["servers"]),
-                loc("list_hint"),
-                true,
-                move |text| {
-                    let mut d = d2.clone();
-                    if let Some(target) = d["dns"]["policy"].get_mut(idx) {
-                        target["servers"] = json!(parse_lines(&text));
-                        c2.edit(d);
-                    }
-                },
-            )
-        };
-
-        let row_ref = element_ref();
-        let block = view()
-            .element_ref(&row_ref)
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .w_full()
-            .min_w(px(0.))
-            .rounded(px(CONTROL_RADIUS))
-            .bg(surface_alt())
-            .border_1()
-            .border_color(if focused { accent() } else { edge() })
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        text(format!("#{} · {}", idx + 1, scalar_text(&row["pattern"])))
-                            .flex_1()
-                            .font_weight(crate::ui::components::weight_semibold())
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(if focused { accent() } else { ink() }),
-                    )
-                    .child(row_buttons),
-            )
-            .child(field_block("policy_pattern", None, pat))
-            .child(field_block("policy_servers", Some("list_hint"), srv));
-        body = body.child(block);
-
-        if focused {
-            POLICY_FOCUS_REF.with(|slot| slot.set(Some(row_ref)));
-            nsh_core::element::after_render(move || {
-                POLICY_FOCUS_REF.with(|slot| {
-                    if let Some(target) = slot.get() {
-                        target.reveal(RevealOptions::default().vertical(ScrollAlignment::Center));
-                    }
-                });
-            });
-        }
-    }
-    body.w_full().min_w(px(0.)).into_element()
-}
-
-/// One compact switch chip for the routing group: track + label on a
-/// single press target, sized by content instead of a full settings row.
-fn compact_toggle(label: &'static str, active: bool, press: impl Fn() + 'static) -> AnyElement {
-    let hover = hover_fill();
-    button()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .rounded(px(CONTROL_RADIUS))
-        .cursor_pointer()
-        .accessibility_label(label)
-        .transition()
-        .duration(120.)
-        .hover(move |s| s.bg(hover))
-        .on_press(press)
-        .child(toggle_track(active))
-        .child(text(label).text_size(px(TEXT_SMALL)).text_color(ink()))
-        .into_element()
-}
-
-fn tun_section(ctx: &Ctx, draft: &Value) -> AnyElement {
-    let strict_ctx = ctx.clone();
-    let strict_draft = draft.clone();
-    let strict_route = compact_toggle(
-        loc("tun_strict_route"),
-        draft["tun"]["strict_route"].as_bool().unwrap_or(false),
-        move || {
-            let mut d = strict_draft.clone();
-            let next = !d["tun"]["strict_route"].as_bool().unwrap_or(false);
-            d["tun"]["strict_route"] = json!(next);
-            strict_ctx.edit(d);
-        },
-    );
-    let mtu_ctx = ctx.clone();
-    let mtu_draft = draft.clone();
-    let mtu_field = text_field(
-        scalar_text(&draft["tun"]["mtu"]),
-        "1500",
-        false,
-        move |text| {
-            let mut d = mtu_draft.clone();
-            let next = match text.trim().parse::<u64>() {
-                Ok(n) => json!(n),
-                Err(_) => Value::String(text),
-            };
-            d["tun"]["mtu"] = next;
-            mtu_ctx.edit(d);
-        },
-    );
-    let exclude_ctx = ctx.clone();
-    let exclude_draft = draft.clone();
-    let exclude_field = text_field(
-        join_lines(&draft["tun"]["route_exclude_address"]),
-        loc("list_hint"),
-        true,
-        move |text| {
-            let mut d = exclude_draft.clone();
-            d["tun"]["route_exclude_address"] = json!(parse_lines(&text));
-            exclude_ctx.edit(d);
-        },
-    );
-    view()
-        .flex_col()
-        .gap_3()
-        .w_full()
-        .min_w(px(0.))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(text(loc("tun_strict_route")).text_color(ink()))
-                .child(strict_route),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(text(loc("tun_mtu")).text_color(ink()))
-                .child(view().w(px(132.)).flex_shrink(0.).child(mtu_field)),
-        )
-        .child(
-            view()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(text(loc("tun_route_exclude")).text_color(ink()))
-                        .child(
-                            text(loc("list_hint"))
-                                .text_size(px(TEXT_CAPTION))
-                                .text_color(muted()),
-                        ),
-                )
-                .child(exclude_field),
-        )
-        .child(
-            text(loc("tun_hint"))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-        )
-        .into_element()
-}
-
-fn diff_entries(label: &'static str, entries: Option<&Value>) -> Option<AnyElement> {
-    let list = entries.and_then(Value::as_array)?;
-    if list.is_empty() {
-        return None;
-    }
-    let mut block = view().flex_col().gap_2().child(
-        text(loc(label))
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(TEXT_SMALL))
-            .text_color(muted()),
-    );
-    for e in list {
-        block = block.child(
-            view()
-                .flex_col()
-                .gap_1()
-                .p_2()
+            nsh_base::input()
+                .test_id(test_id)
+                .value(move || value.get())
+                .on_change(move |v: &str| value.set(v.to_owned()))
+                .placeholder(placeholder)
+                .multiline(true)
+                .w_full()
+                .min_w(px(0.))
+                .min_h(px(min_h))
+                .px_3()
+                .py_2()
                 .rounded(px(CONTROL_RADIUS))
-                .bg(surface_alt())
                 .border_1()
                 .border_color(edge())
-                .child(
-                    text(scalar_text(&e["path"]))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(TEXT_SMALL)),
-                )
-                .child(
-                    text(format!(
-                        "{}: {}",
-                        loc("before"),
-                        preview_value(&e["before"])
-                    ))
-                    .text_color(muted())
-                    .text_size(px(TEXT_CAPTION)),
-                )
-                .child(
-                    text(format!("{}: {}", loc("after"), preview_value(&e["after"])))
-                        .text_color(accent())
-                        .text_size(px(TEXT_CAPTION)),
-                ),
-        );
-    }
-    Some(block.into_element())
+                .bg(surface_alt())
+                .text_color(ink())
+                .text_size(px(TEXT_SMALL)),
+        )
+        .into_element()
 }
 
-fn diff_section(snap: &Value) -> Option<AnyElement> {
-    let blocks: Vec<AnyElement> = [
-        diff_entries("diff_saved_title", snap.get("diff_saved")),
-        diff_entries("diff_preview_title", snap.get("diff_preview")),
-        diff_entries("diff_applied_title", snap.get("diff_applied")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if blocks.is_empty() {
-        return None;
-    }
-    let mut body = view()
-        .gap_3()
-        .child(section_header(loc("diff_title"), None, None));
-    for block in blocks {
-        body = body.child(block);
-    }
-    Some(card(body).into_element())
-}
-
-fn provenance_card(ctx: &Ctx, snap: &Value) -> AnyElement {
-    let mut body = view().gap_2().child(section_header(
-        loc("provenance_title"),
-        Some(loc("provenance_hint").to_owned()),
-        None,
-    ));
-    let details = snap["view"]["provenance_details"]
-        .as_bool()
-        .unwrap_or(false);
-    body = body.child(fold_toggle(
-        ctx,
-        "provenance_details",
-        details,
-        "provenance_details_open",
-        "provenance_details_close",
-    ));
-    if let Some(fields) = snap["provenance"].as_object() {
-        let mut rows = Vec::new();
-        for (path, source) in fields {
-            let source_code = source.as_str().unwrap_or("");
-            let label = match source_code {
-                "explicit" => loc("provenance_explicit"),
-                "inherited" => loc("provenance_inherited"),
-                "recommended" => loc("provenance_recommended"),
-                "custom" => loc("provenance_custom"),
-                "unset" => loc("provenance_unset"),
-                _ => loc("reason_unknown"),
-            };
-            let color = if source.as_str() == Some("explicit") {
-                accent()
-            } else {
-                muted()
-            };
-            let mut name = view().gap_1().child(
-                text(field_label(path))
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(ink()),
-            );
-            if details {
-                name = name.child(
-                    text(format!("{path} · {source_code}"))
-                        .text_size(px(TEXT_CAPTION))
-                        .text_color(muted()),
-                );
-            }
-            rows.push(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .py_1()
-                    .child(name)
-                    .child(text(label).text_color(color).text_size(px(TEXT_CAPTION)))
-                    .into_element(),
-            );
-        }
-        body = body.child(rows_stack(rows));
-    }
-    card(body).into_element()
-}
-
-fn fold_toggle(
-    ctx: &Ctx,
-    key: &'static str,
-    open: bool,
-    open_label: &'static str,
-    close_label: &'static str,
+fn singleline_input(
+    value: Signal<String>,
+    placeholder: &'static str,
+    width: Option<f32>,
+    test_id: &'static str,
 ) -> AnyElement {
-    let ctx = ctx.clone();
-    compact(
-        loc(if open { close_label } else { open_label }),
-        true,
-        move || {
-            let mut payload = serde_json::Map::new();
-            payload.insert(key.to_owned(), Value::Bool(!open));
-            send(&ctx, "view", Value::Object(payload));
-        },
-    )
-    .into_element()
-}
-
-fn migrate_section(ctx: &Ctx) -> AnyElement {
-    let value: Signal<String> = signal(String::new());
-    let input = nsh_base::input()
+    let mut el = nsh_base::input()
+        .test_id(test_id)
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
-        .placeholder(loc("migrate_placeholder"))
-        .multiline(true)
-        .w_full()
+        .placeholder(placeholder)
         .min_w(px(0.))
-        .min_h(px(90.))
+        .h(px(34.))
+        .px_3()
         .rounded(px(CONTROL_RADIUS))
         .border_1()
         .border_color(edge())
-        .bg(control())
-        .px_3();
-    let c2 = ctx.clone();
-    card(
+        .bg(surface_alt())
+        .text_color(ink())
+        .text_size(px(TEXT_SMALL));
+    el = match width {
+        Some(w) => el.w(px(w)),
+        None => el.w_full(),
+    };
+    el.into_element()
+}
+
+fn dns_tab(d: DraftSignals) -> AnyElement {
+    let mode_seg = dynamic({
+        let mode = d.enhanced_mode;
+        move || {
+            let cur = mode.get();
+            sliding_segmented(
+                "network-enhanced-mode",
+                vec![
+                    SegmentSpec::new(loc("source_inherit"), cur == 0, true, move || mode.set(0)),
+                    SegmentSpec::new("Redir-Host", cur == 1, true, move || mode.set(1)),
+                    SegmentSpec::new("Fake-IP", cur == 2, true, move || mode.set(2)),
+                ],
+            )
+            .into_element()
+        }
+    });
+
+    let fake_ip_extra = dynamic({
+        let d = d.clone();
+        move || {
+            if d.enhanced_mode.get() != 2 {
+                return view().into_element();
+            }
+            view()
+                .gap_3()
+                .pt_2()
+                .child(divider())
+                .child(setting_row(
+                    loc("dns_fake_ip_range"),
+                    Some("198.18.0.1/16".to_owned()),
+                    singleline_input(
+                        d.fake_ip_range,
+                        "198.18.0.1/16",
+                        Some(180.),
+                        "net-fake-ip-range",
+                    ),
+                ))
+                .child(multiline_field(
+                    loc("dns_fake_ip_filter"),
+                    loc("list_hint"),
+                    d.fake_ip_filter,
+                    84.,
+                    "net-fake-ip-filter",
+                ))
+                .into_element()
+        }
+    });
+
+    let basic_card = card(
         view()
             .gap_3()
             .child(section_header(
-                loc("migrate_title"),
-                Some(loc("migrate_hint").to_owned()),
-                None,
+                loc("dns_title"),
+                Some(loc("dns_hint").to_owned()),
+                None::<AnyElement>,
             ))
-            .child(input)
+            .child(setting_row(loc("dns_enhanced"), None::<String>, mode_seg))
             .child(
-                view().flex_row().child(
-                    action(loc("migrate_button"), true, move || {
-                        let yaml = value.get();
-                        send(&c2, "migrate", json!({ "yaml": yaml }));
-                    })
-                    .into_element(),
-                ),
-            ),
-    )
-    .into_element()
-}
+                view()
+                    .flex_row()
+                    .gap_3()
+                    .w_full()
+                    .child(multiline_field(
+                        loc("dns_nameserver"),
+                        loc("list_hint"),
+                        d.nameserver,
+                        92.,
+                        "net-nameserver",
+                    ))
+                    .child(multiline_field(
+                        loc("dns_fallback"),
+                        loc("list_hint"),
+                        d.fallback,
+                        92.,
+                        "net-fallback",
+                    )),
+            )
+            .child(fake_ip_extra),
+    );
 
-/// Entry point for the advanced DNS & TUN dialog. The dialog is capped at
-/// `NETWORK_DIALOG_WIDTH` x `NETWORK_DIALOG_HEIGHT`, centered by the modal
-/// shell in `features/mod.rs`; header and footer stay fixed while only the
-/// body scrolls, and the DNS/TUN tabs switch the body page.
-pub(crate) fn panel(close: impl Fn() + Copy + 'static) -> AnyElement {
-    panel_with_snapshot(close, clashlite::features::network::snapshot())
-}
-
-fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyElement {
-    if !snap["initialized"].as_bool().unwrap_or(false) {
-        return view()
-            .test_id("network-panel")
-            .flex_col()
-            .w_full()
-            .max_w(px(NETWORK_DIALOG_WIDTH))
-            .h_full()
-            .max_h(px(NETWORK_DIALOG_HEIGHT))
-            .min_h(px(0.))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(edge())
-            .bg(surface())
-            .text_color(ink())
-            .shadow_lg()
-            .overflow_hidden()
+    let policy_card = card(
+        view()
+            .gap_3()
             .child(
                 view()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap_3()
-                    .px_5()
-                    .pt_4()
-                    .pb_3()
-                    .child(
-                        text(clashlite::i18n::t().studio.network)
-                            .font_weight(weight_semibold())
-                            .text_size(px(TEXT_TITLE))
-                            .text_color(ink()),
-                    )
-                    .child(modal_close(close)),
+                    .gap_2()
+                    .child(section_header(
+                        loc("policy_title"),
+                        Some(loc("policy_hint").to_owned()),
+                        None::<AnyElement>,
+                    ))
+                    .child(compact(loc("policy_add"), true, {
+                        let policy = d.policy;
+                        move || {
+                            policy.update(|rows| {
+                                rows.push((String::new(), loc("policy_add_servers").to_owned()));
+                            });
+                        }
+                    })),
             )
+            .child(dynamic({
+                let policy = d.policy;
+                move || {
+                    let rows = policy.get();
+                    if rows.is_empty() {
+                        return text(loc("policy_empty"))
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(muted())
+                            .into_element();
+                    }
+                    let total = rows.len();
+                    let mut list = view().gap_2();
+                    for (idx, (pat, srvs)) in rows.into_iter().enumerate() {
+                        let pat_sig = signal(pat);
+                        let srv_sig = signal(srvs);
+                        let row = view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                nsh_base::input()
+                                    .value(move || pat_sig.get())
+                                    .on_change(move |v: &str| {
+                                        pat_sig.set(v.to_owned());
+                                        policy.update(|r| {
+                                            if let Some(entry) = r.get_mut(idx) {
+                                                entry.0 = v.to_owned();
+                                            }
+                                        });
+                                    })
+                                    .placeholder(loc("policy_pattern"))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h(px(32.))
+                                    .px_2()
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .border_1()
+                                    .border_color(edge())
+                                    .bg(surface_alt())
+                                    .text_color(ink())
+                                    .text_size(px(TEXT_SMALL)),
+                            )
+                            .child(
+                                nsh_base::input()
+                                    .value(move || srv_sig.get())
+                                    .on_change(move |v: &str| {
+                                        srv_sig.set(v.to_owned());
+                                        policy.update(|r| {
+                                            if let Some(entry) = r.get_mut(idx) {
+                                                entry.1 = v.to_owned();
+                                            }
+                                        });
+                                    })
+                                    .placeholder(loc("policy_servers"))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h(px(32.))
+                                    .px_2()
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .border_1()
+                                    .border_color(edge())
+                                    .bg(surface_alt())
+                                    .text_color(ink())
+                                    .text_size(px(TEXT_SMALL)),
+                            )
+                            .child(compact("↑", idx > 0, move || {
+                                policy.update(|r| {
+                                    if idx > 0 && idx < r.len() {
+                                        r.swap(idx - 1, idx);
+                                    }
+                                });
+                            }))
+                            .child(compact("↓", idx + 1 < total, move || {
+                                policy.update(|r| {
+                                    if idx + 1 < r.len() {
+                                        r.swap(idx, idx + 1);
+                                    }
+                                });
+                            }))
+                            .child(compact("×", true, move || {
+                                policy.update(|r| {
+                                    if idx < r.len() {
+                                        r.remove(idx);
+                                    }
+                                });
+                            }));
+                        list = list.child(row);
+                    }
+                    list.into_element()
+                }
+            })),
+    );
+
+    let advanced_card = card(
+        view()
+            .gap_3()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(section_header(
+                        loc("sim_badge"),
+                        Some(loc("fb_title").to_owned()),
+                        None::<AnyElement>,
+                    ))
+                    .child(dynamic({
+                        let open = d.advanced_open;
+                        move || {
+                            let is_open = open.get();
+                            compact(if is_open { "▴" } else { "▾" }, true, move || {
+                                open.set(!is_open)
+                            })
+                            .test_id("net-advanced-toggle")
+                            .into_element()
+                        }
+                    })),
+            )
+            .child(dynamic({
+                let d = d.clone();
+                move || {
+                    if !d.advanced_open.get() {
+                        return view().into_element();
+                    }
+                    let ipv6_seg = dynamic({
+                        let sig = d.ipv6_mode;
+                        move || {
+                            let cur = sig.get();
+                            sliding_segmented(
+                                "network-ipv6-mode",
+                                vec![
+                                    SegmentSpec::new(
+                                        loc("source_inherit"),
+                                        cur == 0,
+                                        true,
+                                        move || sig.set(0),
+                                    ),
+                                    SegmentSpec::new("IPv6 On", cur == 1, true, move || sig.set(1)),
+                                    SegmentSpec::new("IPv6 Off", cur == 2, true, move || {
+                                        sig.set(2)
+                                    }),
+                                ],
+                            )
+                            .into_element()
+                        }
+                    });
+                    view()
+                        .gap_3()
+                        .child(divider())
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_3()
+                                .w_full()
+                                .child(multiline_field(
+                                    loc("dns_default"),
+                                    "223.5.5.5",
+                                    d.default_ns,
+                                    72.,
+                                    "net-default-ns",
+                                ))
+                                .child(multiline_field(
+                                    loc("dns_proxy"),
+                                    loc("list_hint"),
+                                    d.proxy_ns,
+                                    72.,
+                                    "net-proxy-ns",
+                                ))
+                                .child(multiline_field(
+                                    loc("dns_direct"),
+                                    loc("list_hint"),
+                                    d.direct_ns,
+                                    72.,
+                                    "net-direct-ns",
+                                )),
+                        )
+                        .child(setting_toggle(
+                            loc("dns_respect_rules"),
+                            None::<String>,
+                            d.respect_rules.get(),
+                            true,
+                            {
+                                let sig = d.respect_rules;
+                                move || sig.set(!sig.get_untracked())
+                            },
+                        ))
+                        .child(setting_row(loc("dns_ipv6"), None::<String>, ipv6_seg))
+                        .child(divider())
+                        .child(setting_toggle(
+                            loc("fb_geoip"),
+                            None::<String>,
+                            d.fb_geoip.get(),
+                            true,
+                            {
+                                let sig = d.fb_geoip;
+                                move || sig.set(!sig.get_untracked())
+                            },
+                        ))
+                        .child(setting_row(
+                            loc("fb_code"),
+                            None::<String>,
+                            singleline_input(d.fb_code, "CN", Some(96.), "net-fb-code"),
+                        ))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_3()
+                                .w_full()
+                                .child(multiline_field(
+                                    loc("fb_ipcidr"),
+                                    "240.0.0.0/4",
+                                    d.fb_ipcidr,
+                                    72.,
+                                    "net-fb-ipcidr",
+                                ))
+                                .child(multiline_field(
+                                    loc("fb_domain"),
+                                    "+.google.com",
+                                    d.fb_domain,
+                                    72.,
+                                    "net-fb-domain",
+                                )),
+                        )
+                        .into_element()
+                }
+            })),
+    );
+
+    view()
+        .gap_3()
+        .child(basic_card)
+        .child(policy_card)
+        .child(advanced_card)
+        .into_element()
+}
+
+fn tun_tab(d: DraftSignals) -> AnyElement {
+    let notice = view()
+        .px_3()
+        .py_2()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(edge())
+        .bg(surface_alt())
+        .child(
+            text(loc("tun_hint"))
+                .text_size(px(TEXT_SMALL))
+                .text_color(muted()),
+        );
+
+    let tun_card = card(
+        view()
+            .gap_3()
+            .child(section_header(loc("tun_title"), None, None::<AnyElement>))
+            .child(dynamic({
+                let sig = d.strict_route;
+                move || {
+                    setting_toggle(
+                        loc("tun_strict_route"),
+                        None::<String>,
+                        sig.get(),
+                        true,
+                        move || sig.set(!sig.get_untracked()),
+                    )
+                }
+            }))
+            .child(setting_row(
+                loc("tun_mtu"),
+                Some("576 – 65535".to_owned()),
+                singleline_input(d.mtu, "1500", Some(120.), "net-tun-mtu"),
+            ))
             .child(divider())
             .child(
                 view()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
                     .gap_2()
-                    .px_5()
-                    .py_3()
                     .child(
-                        text(loc("init_missing"))
+                        text(loc("tun_route_exclude"))
                             .text_size(px(TEXT_SMALL))
+                            .font_weight(weight_semibold())
                             .text_color(ink()),
                     )
-                    .child(
-                        text(loc("refresh_missing"))
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(warn_color()),
-                    ),
+                    .child(compact("+ Tailscale", true, {
+                        let sig = d.route_exclude;
+                        move || {
+                            let mut items = parse_lines(&sig.get_untracked());
+                            for cidr in TAILSCALE_ROUTE_EXCLUDES {
+                                if !items.iter().any(|x| x.eq_ignore_ascii_case(cidr)) {
+                                    items.push(cidr.to_owned());
+                                }
+                            }
+                            sig.set(items.join("\n"));
+                        }
+                    })),
             )
-            .into_element();
-    }
-    let current = clashlite::session::status()
-        .library
-        .cards
-        .iter()
-        .find(|c| c.active)
-        .map(|c| c.id);
-
-    let open_sig = signal(false);
-    let tab_sig = signal(
-        if snap["view"]["focus_path"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("dns")
-        {
-            NetTab::Dns
-        } else {
-            NetTab::Tun
-        },
+            .child(
+                nsh_base::input()
+                    .test_id("net-tun-exclude")
+                    .value(move || d.route_exclude.get())
+                    .on_change(move |v: &str| d.route_exclude.set(v.to_owned()))
+                    .placeholder(loc("list_hint"))
+                    .multiline(true)
+                    .w_full()
+                    .min_w(px(0.))
+                    .min_h(px(96.))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(edge())
+                    .bg(surface_alt())
+                    .text_color(ink())
+                    .text_size(px(TEXT_SMALL)),
+            ),
     );
 
-    let state = DialogState {
-        owner: Owner::current(),
-        snapshot: signal(Arc::new(snap)),
-        page_revision: signal(0),
-        tab: tab_sig,
-        picker: open_sig,
-        ticket: signal(0),
-    };
-    ACTIVE_DIALOG.with(|slot| slot.set(Some(state)));
-    cleanup(|| ACTIVE_DIALOG.with(|slot| slot.set(None)));
-    let footer = dynamic(move || {
-        let snap = state.snapshot.get();
-        let ctx = Ctx::from_snapshot(&snap);
-        let provenance_open = snap["view"]["provenance_open"].as_bool().unwrap_or(false);
-        let migrate_open = snap["view"]["migrate_open"].as_bool().unwrap_or(false);
+    view().gap_3().child(notice).child(tun_card).into_element()
+}
 
-        let tools = view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(fold_toggle(
-                &ctx,
-                "provenance_open",
-                provenance_open,
-                "provenance_open",
-                "provenance_close",
-            ))
-            .child(fold_toggle(
-                &ctx,
-                "migrate_open",
-                migrate_open,
-                "migrate_open",
-                "migrate_close",
-            ));
+pub(super) fn handle_escape() -> bool {
+    false
+}
 
-        footer_actions(&ctx, &snap, tools.into_element())
-    });
-    let badge = dynamic(move || {
-        let (label, color) = summary_badge(&state.snapshot.get());
-        status_badge(label.to_owned(), color, true).into_element()
-    });
+pub(super) fn panel(inputs: Inputs, close: impl Fn() + Copy + 'static) -> AnyElement {
+    let saved_dns = session::status().dns.clone();
+    let initial = NetworkConfig::from_dns(&saved_dns);
+    let d = DraftSignals::from_config(&initial);
+    let baseline = initial.clone();
+
     let header = view()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_3()
         .px_5()
-        .pt_4()
-        .pb_3()
+        .py_3()
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(2.))
+                .child(
+                    text(loc("title"))
+                        .text_size(px(TEXT_TITLE))
+                        .font_weight(weight_semibold())
+                        .text_color(ink()),
+                )
+                .child(
+                    text(loc("sim_note"))
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(muted()),
+                ),
+        )
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .min_w(px(0.))
-                .child(
-                    view().flex_1().min_w(px(0.)).overflow_hidden().child(
-                        text(clashlite::i18n::t().studio.network)
-                            .font_weight(weight_semibold())
-                            .text_size(px(TEXT_TITLE))
-                            .text_color(ink())
-                            .number_of_lines(1),
-                    ),
-                )
-                .child(badge),
-        )
-        .child(modal_close(close));
-
-    let tabs = dynamic(move || {
-        let mut tabs = view().flex_row().gap_5().items_center();
-        for (key, target) in [("tab_dns", NetTab::Dns), ("tab_tun", NetTab::Tun)] {
-            let selected = tab_sig.get() == target;
-            tabs = tabs.child(
-                button()
-                    .px_2()
-                    .gap_2()
-                    .items_center()
-                    .cursor_pointer()
-                    .accessibility_label(loc(key))
-                    .on_press(move || {
-                        open_sig.set(false);
-                        tab_sig.set(target);
-                    })
-                    .child(
-                        text(loc(key))
-                            .font_weight(weight_semibold())
-                            .text_color(if selected { accent() } else { muted() }),
-                    )
-                    .child(view().h(px(2.)).w_full().bg(if selected {
-                        accent()
-                    } else {
-                        surface()
-                    })),
-            );
-        }
-        tabs.into_element()
-    });
-
-    let page_body = dynamic(move || {
-        let _ = state.page_revision.get();
-        let page_snap = state.snapshot.get_untracked();
-        let page_draft = &page_snap["draft"];
-        let page_ctx = Ctx::from_snapshot(&page_snap);
-        match tab_sig.get() {
-            NetTab::Dns => view()
-                .flex_col()
-                .gap_3()
-                .w_full()
-                .min_w(px(0.))
-                .child(dns_section(&page_ctx, page_draft))
-                .child(fallback_filter_section(&page_ctx, page_draft))
-                .child(policy_section(&page_ctx, &page_snap, page_draft))
-                .into_element(),
-            NetTab::Tun => tun_section(&page_ctx, page_draft),
-        }
-    });
-    let preamble = dynamic(move || {
-        let snap = state.snapshot.get();
-        let ctx = Ctx::from_snapshot(&snap);
-        let mut top = view().w_full().flex_col().gap_3().child(
-            text(loc("subtitle"))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
+                .child(dynamic({
+                    let d = d.clone();
+                    let baseline = baseline.clone();
+                    move || {
+                        let (cfg, errs) = d.validate();
+                        if !errs.is_empty() {
+                            status_badge(loc("status_invalid").to_owned(), danger_color(), true)
+                        } else if cfg != baseline {
+                            status_badge(loc("status_dirty").to_owned(), accent(), true)
+                        } else {
+                            status_badge(loc("status_valid").to_owned(), mint(), true)
+                        }
+                    }
+                }))
+                .child(modal_close(close)),
         );
-        for alert in status_alerts(&snap) {
-            top = top.child(alert);
+
+    let tabs = dynamic({
+        let tab = d.tab;
+        move || {
+            let cur = tab.get();
+            sliding_segmented(
+                "network-panel-tabs",
+                vec![
+                    SegmentSpec::new(loc("tab_dns"), cur == NetTab::Dns, true, move || {
+                        tab.set(NetTab::Dns)
+                    }),
+                    SegmentSpec::new(loc("tab_tun"), cur == NetTab::Tun, true, move || {
+                        tab.set(NetTab::Tun)
+                    }),
+                ],
+            )
+            .into_element()
         }
-        top = top
-            .child(source_row(&ctx, &snap))
-            .child(secondary_actions(&ctx, &snap, current))
-            .when_some(diagnostics_card(&ctx, &snap), |v, d| v.child(d))
-            .when_some(diff_section(&snap), |v, d| v.child(d));
-        top.into_element()
     });
-    let folds = dynamic(move || {
-        let snap = state.snapshot.get();
-        let ctx = Ctx::from_snapshot(&snap);
-        let provenance_open = snap["view"]["provenance_open"] == true;
-        let migrate_open = snap["view"]["migrate_open"] == true;
-        let mut bottom = view().w_full().flex_col().gap_3();
-        if provenance_open {
-            bottom = bottom.child(provenance_card(&ctx, &snap));
+
+    let diagnostics = dynamic({
+        let d = d.clone();
+        move || {
+            let (_, errs) = d.validate();
+            if errs.is_empty() {
+                return view().into_element();
+            }
+            let mut list = view().gap_1();
+            for err in errs.into_iter().take(4) {
+                let is_tun = err.path.starts_with("tun.");
+                let is_adv = err.path.starts_with("dns.default_")
+                    || err.path.starts_with("dns.proxy_")
+                    || err.path.starts_with("dns.direct_")
+                    || err.path.starts_with("dns.fallback_filter");
+                let tab = d.tab;
+                let adv = d.advanced_open;
+                list = list.child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_press(move || {
+                            tab.set(if is_tun { NetTab::Tun } else { NetTab::Dns });
+                            if is_adv {
+                                adv.set(true);
+                            }
+                        })
+                        .child(
+                            text(format!(
+                                "{} · {}",
+                                field_label(&err.path),
+                                diagnostic_hint(err.code)
+                            ))
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(danger_color()),
+                        ),
+                );
+            }
+            view()
+                .px_3()
+                .py_2()
+                .rounded(px(CONTROL_RADIUS))
+                .border_1()
+                .border_color(danger_color())
+                .bg(surface_alt())
+                .child(list)
+                .into_element()
         }
-        if migrate_open {
-            bottom = bottom.child(migrate_section(&ctx));
-        }
-        bottom.into_element()
     });
-    let tabs_bar = view()
-        .w_full()
-        .flex_col()
-        .gap_0()
-        .pt_1()
-        .child(tabs)
-        .child(divider());
-    let scroll_body = view()
-        .gap_3()
-        .w_full()
-        .min_w(px(0.))
-        .px_5()
-        .py_3()
-        .child(preamble)
-        .child(tabs_bar)
-        .child(page_body)
-        .child(folds);
+
+    let body = dynamic({
+        let d = d.clone();
+        move || match d.tab.get() {
+            NetTab::Dns => dns_tab(d.clone()),
+            NetTab::Tun => tun_tab(d.clone()),
+        }
+    });
+
+    let footer = dynamic({
+        let d = d.clone();
+        let baseline = baseline.clone();
+        move || {
+            let (cfg, errs) = d.validate();
+            let valid = errs.is_empty();
+            let dirty = cfg != baseline;
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(action(loc("action_reset"), true, {
+                            let d = d.clone();
+                            move || d.reset_to(&NetworkConfig::default())
+                        }))
+                        .when(dirty, |v| {
+                            let d = d.clone();
+                            let baseline = baseline.clone();
+                            v.child(action(loc("action_discard"), true, move || {
+                                d.reset_to(&baseline)
+                            }))
+                        }),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(action(t().common.cancel, true, close))
+                        .child(primary_action(loc("action_apply"), valid, {
+                            let d = d.clone();
+                            let saved_dns = saved_dns.clone();
+                            move || {
+                                let (cfg, errs) = d.validate();
+                                if !errs.is_empty() {
+                                    return;
+                                }
+                                if let Ok(next_dns) = cfg.into_dns(&saved_dns) {
+                                    session::send(Message::Dns(next_dns));
+                                    inputs.notify(loc("native_saved"));
+                                    close();
+                                }
+                            }
+                        })),
+                )
+                .into_element()
+        }
+    });
 
     view()
         .test_id("network-panel")
@@ -1666,15 +908,24 @@ fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyEle
         .child(header)
         .child(divider())
         .child(
+            view()
+                .px_5()
+                .pt_3()
+                .pb_2()
+                .gap_2()
+                .child(tabs)
+                .child(diagnostics),
+        )
+        .child(
             scroll()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
                 .scrollbar(true)
-                .child(scroll_body),
+                .child(view().px_5().pb_4().pt_1().child(body)),
         )
         .child(divider())
-        .child(view().px_4().py_3().child(footer))
+        .child(view().px_5().py_3().child(footer))
         .into_element()
 }
 
@@ -1683,68 +934,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ui_line_codec_round_trips_and_trims_blank_entries() {
-        let edited = "203.0.113.1\n\n 203.0.113.2 \n";
-        let encoded = json!(parse_lines(edited));
-        assert_eq!(encoded, json!(["203.0.113.1", "203.0.113.2"]));
-        assert_eq!(join_lines(&encoded), "203.0.113.1\n203.0.113.2");
-        assert_eq!(join_lines(&json!("system")), "system");
-    }
-
-    #[test]
-    fn ui_diagnostic_path_selects_the_edited_policy_row() {
-        assert_eq!(policy_index_from_path("dns.policy[17]"), Some(17));
-        assert_eq!(policy_index_from_path("dns.policy[17].pattern"), Some(17));
-        assert_eq!(policy_index_from_path("dns.nameserver[0]"), None);
-        assert_eq!(policy_index_from_path("dns.policy[x]"), None);
-        let long = "x".repeat(200);
-        assert_eq!(preview_value(&json!(long)).chars().count(), 141);
-    }
-
-    #[test]
-    fn ui_diff_sends_base_for_concurrent_array_merge() {
-        let base = json!({"dns": {"policy": [{"pattern": "a.example", "servers": ["1.1.1.1"]}], "fallback": ["1.1.1.1"]}});
-        let next = json!({"dns": {"policy": [{"pattern": "a.example", "servers": ["1.1.1.1"]}, {"pattern": "b.example", "servers": ["8.8.8.8"]}], "fallback": ["1.1.1.1"]}});
-        let mut out = Vec::new();
-        diff_leaves(&base, &next, &mut Vec::new(), &mut out);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0]["path"], json!(["dns", "policy"]));
-        assert_eq!(out[0]["base"], base["dns"]["policy"]);
-        assert_eq!(out[0]["value"], next["dns"]["policy"]);
-        let added = json!({"dns": {"new_key": true}});
-        let mut added_out = Vec::new();
-        diff_leaves(&json!({"dns": {}}), &added, &mut Vec::new(), &mut added_out);
-        assert_eq!(added_out[0]["base"], Value::Null);
-    }
-
-    #[test]
-    fn ui_diagnostics_use_localized_field_and_hint_instead_of_raw_codes() {
+    fn line_codec_trims_blank_lines() {
         assert_eq!(
-            field_label("dns.policy[2].pattern"),
-            loc("field_dns_policy")
-        );
-        assert_eq!(field_label("tun.stack"), loc("field_tun_stack"));
-        assert_ne!(field_label("tun.ipv6_route"), "tun.ipv6_route");
-        assert_eq!(diagnostic_hint("edit.conflict"), loc("diag_edit_conflict"));
-        assert_eq!(diagnostic_hint("no.such.code"), loc("diag_generic"));
-    }
-
-    #[test]
-    fn ui_iface_display_labels_auto_known_and_custom_names() {
-        let known = vec!["en0".to_owned(), "Wi-Fi 2".to_owned()];
-        assert_eq!(iface_display("auto", &known, "en0"), loc("interface_auto"));
-        assert_eq!(iface_display("", &known, ""), loc("interface_auto"));
-        assert_eq!(iface_display("en0", &known, "en0"), "en0");
-        // A saved name that is no longer detected stays exact.
-        assert_eq!(iface_display("en9", &known, "en9"), "en9");
-        assert_eq!(
-            iface_display("eth7", &known, "en0"),
-            format!("{}「eth7」", loc("interface_custom"))
+            parse_lines("203.0.113.1\n\n 203.0.113.2 \n"),
+            vec!["203.0.113.1", "203.0.113.2"]
         );
     }
 
     #[test]
-    fn ui_locale_tables_are_parseable_and_have_identical_keys() {
+    fn locale_tables_are_parseable_and_have_identical_keys() {
         let table = clashlite::i18n::feature_locales::NETWORK;
         assert!(!table.is_empty());
         assert_eq!(
@@ -1756,57 +954,5 @@ mod tests {
                 .iter()
                 .all(|(_, en, zh)| !en.is_empty() && !zh.is_empty())
         );
-    }
-}
-
-#[cfg(test)]
-#[component]
-fn NetworkFixture() -> impl IntoElement {
-    let names: Vec<_> = (0..64).map(|i| format!("utun{i}")).collect();
-    let snapshot = json!({
-        "initialized":true,
-        "profile":{"id":"synthetic","revision":1},
-        "draft":{
-            "dns":{"nameserver":["system"],"enhanced_mode":"inherit","policy":[],
-                "fallback_filter":{"geoip":false,"geoip_code":"CN"}},
-            "tun":{"device":"ClashLite","stack":"mixed","mtu":1500,
-                "interface":"auto","auto_detect_interface":true,"auto_route":true,
-                "strict_route":false,"ipv6_route":false,"dns_hijack":["any:53"],
-                "route_exclude_address":[]}
-        },
-        "platform":{"known_interfaces":names},
-        "valid":true,"can":{"save":true}
-    });
-    view()
-        .flex_1()
-        .p_4()
-        .items_center()
-        .justify_center()
-        .child(panel_with_snapshot(|| {}, snapshot))
-}
-
-#[test]
-fn network_window_geometry() {
-    let _s = crate::ui::tests::preview_session();
-    for w in [860., 390.] {
-        let config = nsh_engine::EngineConfig {
-            viewport: nsh_core::Size::new(px(w), px(762.)),
-            ui_sets: vec![crate::ui::widget_registry()],
-            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NetworkFixture>())
-        };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for(loc("tab_tun")).unwrap();
-        app.wait_for(loc("tun_mtu")).unwrap();
-        assert!(app.wait_for("id:network-interface-trigger").is_err());
-        let panel = app.screen().layout("id:network-panel").unwrap().unwrap();
-        assert_eq!(
-            panel.bounds.size.width.0,
-            (w - 32.).min(NETWORK_DIALOG_WIDTH)
-        );
-        assert_eq!(panel.bounds.size.height.0, NETWORK_DIALOG_HEIGHT);
-        app.press(loc("tab_dns")).unwrap();
-        app.wait_for(loc("dns_nameserver")).unwrap();
-        app.press(loc("tab_tun")).unwrap();
-        app.wait_for(loc("tun_mtu")).unwrap();
     }
 }

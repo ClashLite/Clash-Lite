@@ -746,7 +746,6 @@ dependencies = [
  "async-channel",
  "base64",
  "clashlite-common",
- "clashlite-compat",
  "clashlite-enhance",
  "clashlite-js",
  "clashlite-migration",
@@ -820,15 +819,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
-]
-
-[[package]]
-name = "clashlite-compat"
-version = "0.7.0"
-dependencies = [
- "serde",
- "serde_json",
- "url",
 ]
 
 [[package]]

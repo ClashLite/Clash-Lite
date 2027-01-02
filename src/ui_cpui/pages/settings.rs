@@ -972,6 +972,99 @@ fn tab_advanced_extra(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, width: 
             }
         },
     );
+    section(
+        ui,
+        app,
+        pal,
+        width,
+        false,
+        ICON_SLIDERS,
+        at.mcp_title,
+        |ui, app| {
+            let mut mcp_on = app.status.prefs.mcp_enabled;
+            if setting_toggle(ui, pal, at.mcp_enable, Some(at.mcp_hint), &mut mcp_on, true) {
+                clashlite::session::send(Message::Set(Change::McpEnabled(mcp_on)));
+            }
+            c::divider(ui, pal);
+            if get_store(app, "settings:mcp_port_init").is_empty() {
+                let initial = if app.status.prefs.mcp_port == 0 {
+                    String::new()
+                } else {
+                    app.status.prefs.mcp_port.to_string()
+                };
+                set_store(app, "settings:mcp_port", initial);
+                set_store(app, "settings:mcp_port_init", "1");
+            }
+            let mut port_text = get_store(app, "settings:mcp_port");
+            setting_row(ui, pal, at.mcp_port, Some(at.mcp_port_hint), |ui| {
+                ui.row().gap(8.0).items_center().children(|ui| {
+                    if ui
+                        .text_input(&mut port_text)
+                        .placeholder(at.mcp_port_placeholder.to_owned())
+                        .w(110.0)
+                        .changed()
+                    {
+                        set_store(app, "settings:mcp_port", port_text.clone());
+                        set_flag(app, "settings:mcp_port_err", false);
+                    }
+                    if c::compact(ui, strings.common.save, true) {
+                        let trimmed = port_text.trim();
+                        let parsed = if trimmed.is_empty() {
+                            Some(0u16)
+                        } else {
+                            trimmed.parse::<u16>().ok().filter(|&p| p == 0 || p >= 1024)
+                        };
+                        match parsed {
+                            Some(port) => {
+                                set_flag(app, "settings:mcp_port_err", false);
+                                clashlite::session::send(Message::Set(Change::McpPort(port)));
+                                app.notify(ToastLevel::Success, strings.common.saved);
+                            }
+                            None => set_flag(app, "settings:mcp_port_err", true),
+                        }
+                    }
+                });
+            });
+            if flag(app, "settings:mcp_port_err") {
+                ui.text(at.mcp_port_invalid.to_owned())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.warn);
+            }
+            let mcp = app.status.mcp.clone();
+            if let Some(err) = &mcp.error {
+                ui.text(err.clone())
+                    .text_size(tokens::TEXT_SMALL)
+                    .text_color(pal.warn);
+            }
+            if mcp.running {
+                c::divider(ui, pal);
+                setting_row(ui, pal, at.mcp_endpoint, Some(&mcp.endpoint), |ui| {
+                    if c::compact(ui, at.mcp_copy_url, true) {
+                        ui.copy_text(mcp.endpoint.clone());
+                        app.notify(ToastLevel::Info, at.mcp_url_copied);
+                    }
+                });
+                c::divider(ui, pal);
+                let masked = if mcp.token.len() > 8 {
+                    format!("{}••••", &mcp.token[..6])
+                } else {
+                    "••••".into()
+                };
+                setting_row(ui, pal, at.mcp_token, Some(&masked), |ui| {
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        if c::compact(ui, at.mcp_copy_token, true) {
+                            ui.copy_text(mcp.token.clone());
+                            app.notify(ToastLevel::Info, at.mcp_token_copied);
+                        }
+                        if c::compact(ui, at.mcp_reset_token, true) {
+                            clashlite::session::send(Message::ResetMcpToken);
+                            app.notify(ToastLevel::Info, at.mcp_token_reset);
+                        }
+                    });
+                });
+            }
+        },
+    );
     if flag(app, "settings:config_open") {
         let config_text = get_store(app, "settings:generated_config");
         let mut close_clicked = false;

@@ -20,8 +20,7 @@ import org.json.JSONObject
 internal enum class ProfilePanel(val title: Int, val read: String) : ProfileDestination {
     Options(R.string.profile_options, "read"), Order(R.string.profile_order, "read"),
     Patch(R.string.profile_patch, "read_patch"), Missing(R.string.profile_missing, "missing"),
-    Qr(R.string.profile_qr, "qr"), Document(R.string.document_title, "open"),
-    Check(R.string.config_check, "start")
+    Qr(R.string.profile_qr, "qr"), Document(R.string.document_title, "open")
 }
 
 internal fun validProfileName(name: String): Boolean = name.trim().let {
@@ -61,12 +60,6 @@ private suspend fun ServiceClient.profileOption(id: String, command: JSONObject)
 internal fun ProfileEditor(
     client: ServiceClient, id: String, name: String, panel: ProfilePanel, cancel: () -> Unit, close: () -> Unit
 ) {
-    if (panel == ProfilePanel.Check) {
-        FormSheet(tr(R.string.config_check), close, secure = true) {
-            ConfigCheck(client, id, null, close)
-        }
-        return
-    }
     if (panel == ProfilePanel.Document) {
         DocumentSheet(client, id, name, close = close)
         return

@@ -43,7 +43,7 @@ pub(super) fn section(
         if matches!(tab, Tab::Enhance | Tab::Network) {
             // These editors provide their own pinned header, footer and Escape handling.
             let panel = if tab == Tab::Network {
-                network::panel(close)
+                network::panel(inputs, close)
             } else {
                 enhance::panel(close)
             };

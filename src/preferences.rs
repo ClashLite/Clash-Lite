@@ -410,6 +410,12 @@ pub struct Preferences {
     pub node_list_view: bool,
     /// Shell syntax used when copying proxy environment variables from the tray.
     pub env_type: EnvType,
+    /// Local read-only MCP HTTP server (`127.0.0.1`) for AI tools.
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    /// Port for the local read-only MCP server (`0` = automatic).
+    #[serde(default)]
+    pub mcp_port: u16,
 }
 
 impl Preferences {
@@ -502,6 +508,8 @@ impl Default for Preferences {
             ui_backend: UiBackend::Nsh,
             node_list_view: false,
             env_type: EnvType::default(),
+            mcp_enabled: false,
+            mcp_port: 0,
         }
     }
 }
@@ -544,6 +552,8 @@ pub enum Change {
     UiBackend(UiBackend),
     NodeListView(bool),
     EnvType(EnvType),
+    McpEnabled(bool),
+    McpPort(u16),
     /// Every choice on the settings page back to its default.
     Reset,
 }
@@ -585,6 +595,8 @@ impl Preferences {
             Change::UiBackend(v) => self.ui_backend = v,
             Change::NodeListView(v) => self.node_list_view = v,
             Change::EnvType(v) => self.env_type = v,
+            Change::McpEnabled(v) => self.mcp_enabled = v,
+            Change::McpPort(v) => self.mcp_port = v,
             Change::Reset => *self = self.reset(),
             Change::Probe(target, ms) => {
                 self.probe_target = target;

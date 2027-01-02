@@ -1,180 +1,74 @@
-//! DNS/TUN advanced settings. The backend owns validation, persistence and
-//! the host adapter; the UI only reads its snapshot and sends intent messages.
-mod actions;
+//! Typed DNS and TUN advanced settings layered over `dns::Settings`.
 mod mobile;
-pub use mobile::AdvancedDns;
 mod model;
-mod plan;
-#[cfg(test)]
-mod resolution;
-#[cfg(test)]
-mod runtime;
-mod state;
-#[cfg(test)]
-mod tests;
 mod validate;
 
-#[cfg(test)]
-use super::common::RequestEnvelope;
-use super::common::{FeatureCommand, FeatureReply};
-use state::Backend;
-use std::sync::{Mutex, OnceLock};
+pub use mobile::AdvancedDns;
+pub use model::{
+    FAKE_IP_FILTER_DEFAULT, FallbackFilter, NetworkConfig, SECURE_SERVERS, TunConfig,
+    default_fallback_filter, default_filter, recommended,
+};
+pub use validate::{ValidationError, cidr_contains, parse_cidr, validate_config, validate_json};
 
-static BACKEND: OnceLock<Mutex<Option<Backend>>> = OnceLock::new();
+use serde_json::Value;
 
-fn backend() -> &'static Mutex<Option<Backend>> {
-    BACKEND.get_or_init(|| Mutex::new(None))
-}
-
-/// Called once at service startup. Re-initialising replaces the backend so
-/// tests and profile switches never share in-memory state.
-pub(crate) fn init(dir: &std::path::Path) {
-    let loaded = Backend::load(dir);
-    *backend().lock().unwrap_or_else(|e| e.into_inner()) = Some(loaded);
-}
-
-/// Runs on the service thread. Every mutation is persisted before this
-/// returns; the in-memory state is rolled back when the write fails.
-pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
-    let mut guard = backend().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(backend) = guard.as_mut() else {
-        return FeatureReply::error(
-            command.envelope,
-            "network",
-            "not_initialized",
-            "Network settings are not initialised.",
-        );
-    };
-    backend.dispatch(command)
-}
-
-/// Test-only seam for the host adapter contract. It is compiled out of the
-/// service binary: JSON evidence is not an unforgeable capability, and there
-/// is no wired production caller yet. Production messages therefore cannot
-/// authorize or adopt a preview.
-#[cfg(test)]
-pub(crate) fn host_authorize_apply(
-    profile_id: &str,
-    preview_digest: &str,
-    finalize_data: &serde_json::Value,
-) -> FeatureReply {
-    let mut guard = backend().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(backend) = guard.as_mut() else {
-        return FeatureReply::error(
-            RequestEnvelope::new("host-network-not-initialized", None, 0),
-            "network",
-            "not_initialized",
-            "Network settings are not initialised.",
-        );
-    };
-    backend.host_authorize(profile_id, preview_digest, finalize_data)
-}
-
-/// Test-only seam for validation of finalize/confirm evidence. The real host
-/// must receive those replies itself and call an unforgeable capability;
-/// these JSON-taking functions are never present in a production build.
-#[cfg(test)]
-pub(crate) fn host_adopt_final(
-    profile_id: &str,
-    preview_digest: &str,
-    finalize_data: &serde_json::Value,
-    confirm_data: &serde_json::Value,
-) -> FeatureReply {
-    let mut guard = backend().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(backend) = guard.as_mut() else {
-        return FeatureReply::error(
-            RequestEnvelope::new("host-network-not-initialized", None, 0),
-            "network",
-            "not_initialized",
-            "Network settings are not initialised.",
-        );
-    };
-    backend.host_adopt(profile_id, preview_digest, finalize_data, confirm_data)
-}
-
-/// Pure read. With no backend yet it returns a navigable empty description
-/// so the workbench can render before the first context request.
-pub fn snapshot() -> serde_json::Value {
-    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    if let Some(snapshot) = super::remote_snapshot("network") {
-        return snapshot;
-    }
-    match backend().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        Some(backend) => backend.snapshot_json(),
-        None => state::uninitialized_snapshot(),
-    }
-}
-
-#[cfg(test)]
-pub(super) fn with_backend<R>(f: impl FnOnce() -> R) -> R {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    f()
-}
-
-/// Rebuild from typed settings only. Never trust preview trees, simulated
-/// authorization, listener fields or takeover flags supplied by an editor.
-pub(crate) fn native_tree(settings: &serde_json::Value) -> Option<serde_json::Value> {
-    let mut caps = model::Capabilities::probe_os();
-    caps.fake_ip = crate::dns::FAKE_IP_SUPPORTED;
-    if !validate::is_valid(&validate::validate(settings, &caps)) {
+/// Build the normalized `dns`/`tun`/`ipv6` YAML-ready JSON tree from a saved
+/// `dns::Settings::advanced` document. Returns `None` if validation fails.
+pub(crate) fn native_tree(settings: &Value) -> Option<Value> {
+    if !validate::validate_json(settings).is_empty() {
         return None;
     }
-    let (plan, _) = plan::plan_candidate(&plan::blank_candidate("native"), settings).ok()?;
-    Some(plan["tree"].clone())
+    model::to_native_tree(settings)
 }
 
-pub(crate) fn native_settings(cmd: &FeatureCommand) -> Option<crate::dns::Settings> {
-    let guard = backend().lock().ok()?;
-    let backend = guard.as_ref()?;
-    let profile = backend.active();
-    let preview = profile.preview.as_ref()?;
-    let concrete = state::concretize(profile, &profile.draft);
-    if cmd.envelope.cancelled
-        || cmd.envelope.profile_id.as_ref() != Some(&backend.state.active)
-        || cmd.envelope.base_revision != profile.revision
-        || preview.base_revision != profile.revision
-        || preview.candidate_revision != profile.candidate_revision()
-        || preview.expires_ms <= backend.now_ms()
-        || preview.settings_digest != model::digest(&concrete)
-        || cmd.payload["digest"].as_str() != Some(preview.digest.as_str())
-        || profile.draft != profile.saved_or_default(&backend.caps())
-    {
-        return None;
-    }
-    let (_, plan_digest) = plan::plan_candidate(&profile.candidate, &concrete).ok()?;
-    if plan_digest != preview.plan_digest {
-        return None;
-    }
-    // Unchanged baseline must round-trip exactly, including a custom DNS
-    // document without any advanced TUN fields.
-    let unchanged = (profile.saved.is_none() && profile.host_baseline.is_none())
-        || (profile.saved.is_some() && profile.saved == profile.host_baseline);
-    if unchanged
-        && let Some(raw) = profile.host_settings.as_ref()
-        && let Ok(settings) = clashlite_common::from_json_value(raw)
-    {
-        return Some(settings);
-    }
-    crate::dns::Settings::from_advanced(concrete)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dns::Settings;
 
-/// Integration hook: pass the currently saved `Files.dns` after startup, after
-/// every saved DNS update, and when switching profiles. The module keeps the
-/// doc as its baseline; no file or network write happens here.
-pub(crate) fn sync_host_dns(settings: &crate::dns::Settings) {
-    let Ok(raw) = serde_json::to_value(settings) else {
-        return;
-    };
-    if let Ok(mut guard) = backend().lock()
-        && let Some(backend) = guard.as_mut()
-    {
-        backend.sync_host_baseline(raw, settings);
+    #[test]
+    fn default_config_validates_and_round_trips_through_dns_settings() {
+        let cfg = NetworkConfig::default();
+        assert!(validate_config(&cfg).is_empty());
+        let dns = cfg.into_dns(&Settings::default()).unwrap();
+        assert!(dns.custom);
+        assert!(dns.advanced.is_some());
+        assert!(native_tree(dns.advanced.as_ref().unwrap()).is_some());
+        let back = NetworkConfig::from_dns(&dns);
+        assert_eq!(back.nameserver, cfg.nameserver);
+        assert_eq!(back.tun, cfg.tun);
+        assert_eq!(back.enhanced_mode, cfg.enhanced_mode);
+    }
+
+    #[test]
+    fn pinned_tun_defaults_are_preserved_in_native_tree() {
+        let mut cfg = NetworkConfig::default();
+        cfg.tun.strict_route = false;
+        cfg.tun.mtu = 1400;
+        cfg.tun.route_exclude_address = vec!["192.168.0.0/16".into()];
+        let doc = cfg.to_advanced_json();
+        let tree = native_tree(&doc).unwrap();
+        assert_eq!(tree["tun"]["strict-route"], false);
+        assert_eq!(tree["tun"]["mtu"], 1400);
+        assert_eq!(tree["tun"]["auto-route"], true);
+        assert_eq!(tree["tun"]["auto-detect-interface"], true);
+        assert_eq!(tree["tun"]["dns-hijack"], serde_json::json!(["any:53"]));
+        assert_eq!(tree["tun"]["device"], "ClashLite");
+        assert!(tree["tun"].get("stack").is_none());
+        assert!(tree["tun"].get("interface").is_none());
+        assert!(tree["tun"].get("ipv6-route").is_none());
+    }
+
+    #[test]
+    fn validation_catches_invalid_tun_and_dns_conflicts() {
+        let mut cfg = NetworkConfig::default();
+        cfg.nameserver.clear();
+        cfg.tun.mtu = 100;
+        cfg.tun.route_exclude_address = vec!["999.0.0.0/24".into(), "10.0.0.0/0".into()];
+        let errs = validate_config(&cfg);
+        assert!(errs.iter().any(|e| e.code == "dns.nameserver_empty"));
+        assert!(errs.iter().any(|e| e.code == "tun.mtu_range"));
+        assert!(errs.iter().any(|e| e.code == "tun.cidr_invalid"));
+        assert!(errs.iter().any(|e| e.code == "tun.excludes_all"));
     }
 }
-
-#[allow(
-    unused_imports,
-    reason = "consumed by the ui module, unused in headless builds"
-)]
-pub use model::digest as model_digest;

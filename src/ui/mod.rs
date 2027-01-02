@@ -255,6 +255,8 @@ struct Inputs {
     process: Signal<String>,
     target: Signal<String>,
     port: Signal<String>,
+    mcp_port: Signal<String>,
+    mcp_port_error: Signal<bool>,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1717,6 +1719,11 @@ impl Inputs {
                     .map(|v| v.to_string())
                     .unwrap_or_default(),
             ),
+            mcp_port: signal({
+                let p = session::status().prefs.mcp_port;
+                if p == 0 { String::new() } else { p.to_string() }
+            }),
+            mcp_port_error: signal(false),
         }
     }
 

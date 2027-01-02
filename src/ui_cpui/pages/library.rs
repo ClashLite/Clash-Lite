@@ -54,17 +54,6 @@ struct LibState {
     history_notice: String,
     // Link fetched by the copy action, copied on the next frame (needs Ui).
     copy_after_fetch: Option<String>,
-    // Compatibility check outcome text.
-    check_id: Option<u64>,
-    check_name: String,
-    check_text: String,
-    check_outcome: Option<clashlite::features::compat::check::CheckOutcome>,
-    check_ack: Vec<String>,
-    check_expanded: bool,
-    check_stale: bool,
-    check_draft: bool,
-    check_notice: String,
-    check_running: bool,
     // Merge picker.
     merge_open: bool,
     merge_name: String,
@@ -81,10 +70,6 @@ enum Pending {
         async_channel::Receiver<Vec<clashlite::subscriptions::Version>>,
     ),
     Version(async_channel::Receiver<Result<String, String>>),
-    Check(
-        u64,
-        std::sync::mpsc::Receiver<Result<clashlite::features::compat::check::CheckOutcome, String>>,
-    ),
     Link(u64, async_channel::Receiver<Option<String>>, bool),
     QrLink(async_channel::Receiver<Option<String>>),
 }
@@ -292,23 +277,6 @@ fn poll_pending() {
             }
             Err(_) => {}
         },
-        Pending::Check(id, rx) => match rx.try_recv() {
-            Ok(Ok(outcome)) => with_state(|s| {
-                s.check_running = false;
-                s.check_text = check_report(&outcome);
-                s.check_outcome = Some(outcome);
-                let _ = id;
-            }),
-            Ok(Err(e)) => with_state(|s| {
-                s.check_running = false;
-                s.check_notice = e;
-                s.check_outcome = None;
-            }),
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                with_state(|s| s.pending = Some(Pending::Check(id, rx)));
-            }
-            Err(_) => with_state(|s| s.check_running = false),
-        },
         Pending::Link(id, rx, copy) => match rx.try_recv() {
             Ok(Some(link)) => with_state(|s| {
                 if copy {
@@ -336,60 +304,6 @@ fn poll_pending() {
             Err(_) => {}
         },
     }
-}
-
-fn check_report(outcome: &clashlite::features::compat::check::CheckOutcome) -> String {
-    clashlite::features::compat::check::redacted_report(outcome)
-}
-
-fn start_check(id: u64, name: String, draft: Option<String>) {
-    start_check_ack(id, name, draft, Vec::new());
-}
-
-fn start_check_ack(id: u64, name: String, draft: Option<String>, ack: Vec<String>) {
-    let is_draft = draft.is_some();
-    with_state(|s| {
-        s.check_id = Some(id);
-        s.check_name = name.clone();
-        s.check_running = true;
-        s.check_text.clear();
-        s.check_outcome = None;
-        s.check_ack = ack.clone();
-        s.check_expanded = is_draft;
-        s.check_stale = false;
-        s.check_draft = is_draft;
-        s.check_notice.clear();
-    });
-    let body = draft.or_else(|| {
-        // Read the snapshot the service would use for this card.
-        clashlite::session::status()
-            .library
-            .cards
-            .iter()
-            .find(|c| c.id == id)
-            .and_then(|c| c.local.as_ref())
-            .and_then(|p| std::fs::read_to_string(p).ok())
-    });
-    let Some(body) = body else {
-        with_state(|s| {
-            s.check_running = false;
-            s.check_notice = clashlite::i18n::t().files.history_unreadable.into();
-        });
-        return;
-    };
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let policy = clashlite::features::compat::check::HostPolicy { ipv6: true };
-        let report = clashlite::features::compat::check::check(&body, &policy, &ack);
-        let outcome = clashlite::features::compat::check::CheckOutcome {
-            report,
-            diff: serde_json::Value::Null,
-            changes: Vec::new(),
-            kernel: clashlite::features::compat::check::KernelVerdict::NotRun,
-        };
-        let _ = tx.send(Ok(outcome));
-    });
-    with_state(|s| s.pending = Some(Pending::Check(id, rx)));
 }
 
 fn start_history(id: u64, name: String) {
@@ -886,7 +800,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     render_manage_dialog(ui, app, pal, &cards, ready);
     render_remove_confirm(ui, app, pal, &cards, ready, &status);
     render_history_dialog(ui, app, pal, ready);
-    render_check_dialog(ui, app, pal);
     render_qr_dialog(ui, app, pal, &cards);
 }
 
@@ -995,13 +908,6 @@ fn card_menu_items(
             .clicked()
     {
         clashlite::commands::open_url(url);
-    }
-    if ui
-        .menu_item(f.check_title)
-        .icon(IconName::ShieldCheck)
-        .clicked()
-    {
-        start_check(card.id, card.name.clone(), None);
     }
     if ui
         .menu_item(f.history_title)
@@ -1370,19 +1276,6 @@ fn render_card(
                                         app.drafts.selected_subscription = Some(card.id);
                                         open_manage(card);
                                         app.drafts.open_dialog("library-manage");
-                                    }
-                                    if c::compact_menu_item(
-                                        ui,
-                                        &mut app.assets,
-                                        pal,
-                                        "shield-check",
-                                        include_str!("../../../assets/ui/shield-check.svg"),
-                                        f.check_title,
-                                        true,
-                                        false,
-                                    ) {
-                                        with_state(close);
-                                        start_check(card.id, card.name.clone(), None);
                                     }
                                     if c::compact_menu_item(
                                         ui,
@@ -1774,207 +1667,8 @@ fn icon_square(
     clicked
 }
 
-fn close_check() {
-    with_state(|s| {
-        s.check_id = None;
-        s.check_running = false;
-        s.check_outcome = None;
-        s.check_ack.clear();
-        s.check_stale = false;
-        s.check_draft = false;
-        s.check_notice.clear();
-    });
-}
-
-/// Toggle one acknowledged path and re-run the check with the new set.
-fn ack_toggle(path: String) {
-    let (id, name, draft) = with_state(|s| {
-        if let Some(pos) = s.check_ack.iter().position(|p| p == &path) {
-            s.check_ack.remove(pos);
-        } else {
-            s.check_ack.push(path);
-        }
-        let draft = if s.check_draft {
-            Some(s.edit_body.clone())
-        } else {
-            None
-        };
-        (s.check_id, s.check_name.clone(), draft)
-    });
-    if let Some(id) = id {
-        let ack = with_state(|s| s.check_ack.clone());
-        start_check_ack(id, name, draft, ack);
-    }
-}
-
-/// Re-run the current check target with its current acknowledgements.
-fn rerun_check() {
-    let (id, name, draft, ack) = with_state(|s| {
-        let draft = if s.check_draft {
-            Some(s.edit_body.clone())
-        } else {
-            None
-        };
-        (s.check_id, s.check_name.clone(), draft, s.check_ack.clone())
-    });
-    if let Some(id) = id {
-        start_check_ack(id, name, draft, ack);
-    }
-}
-
-/// NSH `Check::body`: verdict/kernel badges, confirmation toggles,
-/// diagnostic rows, the expandable taken-over list, and the re-run row.
-/// Shared by the check dialog and the editor's inline draft result.
-fn render_check_body(ui: &mut Ui<'_>, pal: &Palette) {
-    use clashlite::features::compat::check::KernelVerdict;
-    let f = &clashlite::i18n::t().files;
-    let (running, notice, stale, ack, expanded, outcome) = with_state(|s| {
-        (
-            s.check_running,
-            s.check_notice.clone(),
-            s.check_stale,
-            s.check_ack.clone(),
-            s.check_expanded,
-            s.check_outcome.clone(),
-        )
-    });
-    ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
-        if running {
-            ui.text(f.check_running.to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-        }
-        if !notice.is_empty() {
-            ui.text(notice)
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.warn);
-        }
-        if stale {
-            ui.text(f.check_stale.to_owned())
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.warn);
-        }
-        if let Some(outcome) = outcome.filter(|_| !stale) {
-            let report = &outcome.report;
-            let (verdict, vcolor) = if report.blocked {
-                (f.check_verdict_blocked, pal.danger)
-            } else if !report.needs_confirmation.is_empty() {
-                (f.check_verdict_confirm, pal.warn)
-            } else {
-                (f.check_verdict_pass, pal.mint)
-            };
-            let (kernel_label, kcolor) = match &outcome.kernel {
-                KernelVerdict::NotRun => (f.check_kernel_not_run, pal.muted),
-                KernelVerdict::Passed => (f.check_kernel_verified, pal.mint),
-                KernelVerdict::Failed(_) => (f.check_kernel_failed, pal.danger),
-            };
-            ui.row().gap(8.0).flex_wrap().children(|ui| {
-                c::status_badge(ui, pal, verdict, vcolor, true);
-                c::status_badge(ui, pal, kernel_label, kcolor, true);
-            });
-            if let KernelVerdict::Failed(reason) = &outcome.kernel {
-                ui.text(reason.clone())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.warn);
-            }
-            if report.diagnostics.is_empty() {
-                ui.text(f.check_no_issues.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            }
-            if !report.needs_confirmation.is_empty() {
-                ui.column().gap(8.0).children(|ui| {
-                    ui.text(f.check_confirm_title.to_owned())
-                        .text_size(tokens::TEXT_BODY)
-                        .font_semibold()
-                        .text_color(pal.ink);
-                    ui.text(f.check_confirm_hint.to_owned())
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.muted);
-                    for path in &report.needs_confirmation {
-                        let on = ack.iter().any(|p| p == path);
-                        let r = ui
-                            .button(format!("{}  {path}", if on { "☑" } else { "☐" }))
-                            .outline()
-                            .small()
-                            .response();
-                        if r.clicked() {
-                            ack_toggle(path.clone());
-                        }
-                    }
-                });
-            }
-            if !report.diagnostics.is_empty() {
-                ui.column().gap(8.0).children(|ui| {
-                    ui.text(f.check_issues.to_owned())
-                        .text_size(tokens::TEXT_BODY)
-                        .font_semibold()
-                        .text_color(pal.ink);
-                    for d in &report.diagnostics {
-                        let (label, color) = match d.severity {
-                            clashlite::features::common::Severity::Error
-                            | clashlite::features::common::Severity::Blocking => {
-                                (clashlite::i18n::t().diagnose.fail, pal.danger)
-                            }
-                            clashlite::features::common::Severity::Warning => {
-                                (clashlite::i18n::t().diagnose.warn, pal.warn)
-                            }
-                            _ => (clashlite::i18n::t().diagnose.pass, pal.muted),
-                        };
-                        ui.row().gap(12.0).items_start().children(|ui| {
-                            c::status_badge(ui, pal, label, color, true);
-                            ui.column().gap(0.0).children(|ui| {
-                                ui.text(d.path.clone())
-                                    .text_size(tokens::TEXT_BODY)
-                                    .font_semibold()
-                                    .text_color(pal.ink);
-                                ui.text(d.message.clone())
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .text_color(pal.muted);
-                            });
-                        });
-                    }
-                });
-            }
-            if !outcome.changes.is_empty() {
-                ui.column().gap(8.0).children(|ui| {
-                    let label = if expanded {
-                        f.check_taken_over_hide.to_owned()
-                    } else {
-                        f.check_taken_over(outcome.changes.len())
-                    };
-                    if c::compact(ui, &label, true) {
-                        with_state(|s| s.check_expanded = !s.check_expanded);
-                    }
-                    if expanded {
-                        ui.text(f.check_taken_over_hint.to_owned())
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.muted);
-                        for change in &outcome.changes {
-                            ui.text(format!("{}  {}", change.action, change.path))
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.muted);
-                        }
-                    }
-                });
-            }
-        }
-        ui.row().gap(8.0).flex_wrap().items_center().children(|ui| {
-            if c::compact(ui, f.check_run, !running) {
-                rerun_check();
-            }
-            if with_state(|s| s.check_draft) {
-                ui.text(f.check_draft_hint.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            }
-        });
-    });
-}
-
-/// NSH `document` (editor.rs): 1040px panel, title + language + fold/check
-/// actions in the header, the bordered code area, discard question,
-/// conflict card and inline draft-check result below it.
+/// NSH `document` (editor.rs): 1040px panel, title + language + actions
+/// in the header, the bordered code area and discard/conflict cards below it.
 fn render_editor_document(
     ui: &mut Ui<'_>,
     app: &mut CpuiApp,
@@ -2007,11 +1701,6 @@ fn render_editor_document(
                     .text_size(tokens::TEXT_CAPTION)
                     .text_color(pal.muted);
                 ui.spacer();
-                if c::compact(ui, ed.check, true) {
-                    let body = with_state(|s| s.edit_body.clone());
-                    let n = with_state(|s| s.edit_name.clone());
-                    start_check(card.id, n, Some(body));
-                }
                 if c::action(ui, clashlite::i18n::t().common.cancel, true) {
                     let dirty = with_state(|s| s.edit_body != s.edit_original);
                     let discarding = with_state(|s| s.edit_discard);
@@ -2036,23 +1725,14 @@ fn render_editor_document(
                 .overflow_hidden(),
         )
         .children(|ui| {
-            let changed = with_state(|s| {
+            with_state(|s| {
                 ui.textarea(&mut s.edit_body)
                     .placeholder(ed.content.to_owned())
                     .mono()
                     .unframed()
                     .w(Sizing::FILL)
-                    .h(Sizing::FILL)
-                    .changed()
+                    .h(Sizing::FILL);
             });
-            if changed {
-                with_state(|s| {
-                    if s.check_draft {
-                        s.check_stale = true;
-                        s.check_ack.clear();
-                    }
-                });
-            }
         });
         if with_state(|s| s.edit_discard) {
             c::card(ui, pal, |ui| {
@@ -2074,15 +1754,6 @@ fn render_editor_document(
                             app.drafts.close_dialog();
                         }
                     });
-            });
-        }
-        if with_state(|s| s.check_draft && s.check_id == Some(card.id)) {
-            c::card(ui, pal, |ui| {
-                ui.text(ed.check_result.to_owned())
-                    .text_size(tokens::TEXT_BODY)
-                    .font_semibold()
-                    .text_color(pal.ink);
-                render_check_body(ui, pal);
             });
         }
         let notice = with_state(|s| s.notice.clone());
@@ -2386,16 +2057,6 @@ fn render_manage_dialog(
                     let _ =
                         c::multiline_field(ui, pal, &mut s.edit_body, f.editor.content, 10, true);
                 });
-                if card.is_some() {
-                    ui.row().gap(6.0).children(|ui| {
-                        if c::compact(ui, f.editor.check, true)
-                            && let Some(c) = &card
-                        {
-                            let body = with_state(|s| s.edit_body.clone());
-                            start_check(c.id, c.name.clone(), Some(body));
-                        }
-                    });
-                }
             }
             let notice = with_state(|s| s.notice.clone());
             if !notice.is_empty() && !is_editor {
@@ -2408,15 +2069,11 @@ fn render_manage_dialog(
             c::divider(ui, pal);
         }
         c::dialog_footer(ui, pal, |ui| {
-            // NSH manage footer: Remove / Check / History on the left,
+            // NSH manage footer: Remove / History on the left,
             // Cancel / Save on the right.
             if let Some(c) = &card {
                 if c::danger_action(ui, clashlite::i18n::t().common.remove, ready) {
                     with_state(|s| s.confirm_remove = Some(c.id));
-                }
-                if c::compact(ui, clashlite::i18n::t().files.check_title, true) {
-                    let n = with_state(|s| s.edit_name.clone());
-                    start_check(c.id, n, None);
                 }
                 if c::compact(ui, clashlite::i18n::t().files.history_title, true) {
                     let n = with_state(|s| s.edit_name.clone());
@@ -2935,43 +2592,6 @@ fn history_when(time: u64) -> String {
         v @ 3600..86400 => f.history_hours_ago(v / 3600),
         v => f.history_days_ago(v / 86400),
     }
-}
-
-fn render_check_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
-    let (Some(_id), name) = (
-        with_state(|s| s.check_id),
-        with_state(|s| s.check_name.clone()),
-    ) else {
-        return;
-    };
-    // Draft results render inline in the editor, not as a second dialog.
-    if with_state(|s| s.check_draft) {
-        return;
-    }
-    let f = &clashlite::i18n::t().files;
-    let has_outcome = with_state(|s| s.check_outcome.is_some());
-    let title = format!("{} · {}", f.check_title, name);
-    // NSH check modal: 680px, title + hint, scrolling body, footer with
-    // Close / Copy.
-    c::overlay_panel(ui, pal, 680.0, |ui| {
-        c::card_title(ui, pal, &title);
-        ui.text(f.check_hint.to_owned())
-            .text_size(tokens::TEXT_SMALL)
-            .text_color(pal.muted);
-        render_check_body(ui, pal);
-        c::dialog_footer(ui, pal, |ui| {
-            if c::action(ui, clashlite::i18n::t().common.close, true) {
-                close_check();
-            }
-            if has_outcome {
-                let text = with_state(|s| s.check_text.clone());
-                if c::action(ui, f.check_copy, true) {
-                    ui.copy_text(text);
-                    app.notify(ToastLevel::Info, f.check_copied);
-                }
-            }
-        });
-    });
 }
 
 fn render_qr_dialog(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, _cards: &[Card]) {

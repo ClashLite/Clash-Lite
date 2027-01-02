@@ -226,14 +226,6 @@ pub fn format_filter(items: &[String]) -> String {
     items.join(", ")
 }
 
-fn json_string_list(value: &serde_json::Value) -> Option<Vec<String>> {
-    value
-        .as_array()?
-        .iter()
-        .map(|item| item.as_str().map(str::to_owned))
-        .collect()
-}
-
 /// Converts a JSON subtree into the equivalent YAML value without going
 /// through serde's serializer/deserializer machinery or cloning the source.
 fn json_to_yaml(value: &serde_json::Value) -> Value {
@@ -313,35 +305,6 @@ impl Settings {
         } else {
             strings(&self.fake_ip_filter)
         };
-    }
-
-    pub(crate) fn from_advanced(settings: serde_json::Value) -> Option<Self> {
-        crate::features::network::native_tree(&settings)?;
-        let dns = &settings["dns"];
-        let policy = dns["policy"]
-            .as_array()?
-            .iter()
-            .map(|row| {
-                Some((
-                    row["pattern"].as_str()?.to_owned(),
-                    json_string_list(&row["servers"])?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let fake_ip_filter: Vec<String> =
-            json_string_list(&dns["fake_ip_filter"]).unwrap_or_default();
-        let value = Self {
-            custom: true,
-            nameserver: json_string_list(&dns["nameserver"])?,
-            fallback: json_string_list(&dns["fallback"])?,
-            policy,
-            fake_ip: dns["enhanced_mode"] == "fake-ip",
-            fake_ip_filter,
-            advanced: Some(settings),
-            explicit_mode: false,
-        };
-        value.validate().ok()?;
-        Some(value)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -627,7 +590,14 @@ mod tests {
                 "device": "ClashLite"
             }
         });
-        let s = Settings::from_advanced(advanced).expect("valid advanced settings");
+        let seed = Settings {
+            custom: true,
+            advanced: Some(advanced),
+            ..Default::default()
+        };
+        let s = crate::features::network::NetworkConfig::from_dns(&seed)
+            .into_dns(&Settings::default())
+            .expect("valid advanced settings");
         assert!(!s.fake_ip);
         s.apply(&mut v);
         #[cfg(target_os = "android")]

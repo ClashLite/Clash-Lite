@@ -7,7 +7,11 @@
 //! - Exposes strictly read-only, redacted tools via [`ReadonlyProvider`].
 //! - Zero external HTTP framework dependencies (minimal bounded HTTP/1.1 + JSON-RPC 2.0).
 
-use crate::service::readonly_api::{ReadonlyProvider, redact_line};
+use crate::service::failover::FailoverEvent;
+use crate::service::readonly_api::{
+    ReadonlyProvider, RedactedDiagnoseCheck, RedactedGroup, RedactedLogEntry, RedactedStatus,
+    redact_line,
+};
 use clashlite_common::helper_proto::constant_time_eq;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,6 +19,149 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Live read-only provider backed by `crate::session` snapshots and redacted config files.
+#[derive(Default)]
+pub struct ServiceReadonlyProvider;
+
+impl ReadonlyProvider for ServiceReadonlyProvider {
+    fn status(&self) -> RedactedStatus {
+        let s = crate::session::status();
+        let active_profile_name = s
+            .library
+            .cards
+            .iter()
+            .find(|c| c.active)
+            .map(|c| c.name.clone())
+            .or_else(|| (!s.yaml.is_empty()).then(|| s.yaml.clone()));
+        RedactedStatus {
+            running: s.phase == crate::service::Phase::Running,
+            phase: format!("{:?}", s.phase).to_ascii_lowercase(),
+            version: s.version.clone(),
+            http_port: s.http_port,
+            system_proxy: s.network.system(),
+            tun: s.network.tun(),
+            active_profile_name,
+            has_error: s.error.is_some(),
+            has_network_error: s.network_error.is_some(),
+        }
+    }
+
+    fn diagnose(&self) -> Vec<RedactedDiagnoseCheck> {
+        let st = self.status();
+        let mut checks = vec![
+            RedactedDiagnoseCheck {
+                name: "core".into(),
+                level: if st.running { "pass" } else { "warn" }.into(),
+                detail: if st.running {
+                    format!("running ({})", st.version)
+                } else {
+                    format!("phase={}", st.phase)
+                },
+            },
+            RedactedDiagnoseCheck {
+                name: "listener".into(),
+                level: if st.http_port.is_some() {
+                    "pass"
+                } else {
+                    "warn"
+                }
+                .into(),
+                detail: st
+                    .http_port
+                    .map(|p| format!("127.0.0.1:{p}"))
+                    .unwrap_or_else(|| "none".into()),
+            },
+            RedactedDiagnoseCheck {
+                name: "network".into(),
+                level: if st.has_network_error { "fail" } else { "pass" }.into(),
+                detail: format!("system_proxy={} tun={}", st.system_proxy, st.tun),
+            },
+        ];
+        if st.has_error {
+            checks.push(RedactedDiagnoseCheck {
+                name: "service_error".into(),
+                level: "fail".into(),
+                detail: "service reported an error (see redacted logs)".into(),
+            });
+        }
+        checks
+    }
+
+    fn groups(&self) -> Vec<RedactedGroup> {
+        let Some(snap) = crate::session::groups() else {
+            return Vec::new();
+        };
+        snap.groups
+            .iter()
+            .map(|g| RedactedGroup {
+                name: g.name.clone(),
+                kind: g.kind.clone(),
+                now: g.now.clone(),
+                node_count: g.members.len(),
+                cached_delay_ms: snap
+                    .nodes
+                    .get(&g.now)
+                    .and_then(|n| n.delay)
+                    .and_then(|ms| u16::try_from(ms).ok()),
+            })
+            .collect()
+    }
+
+    fn redacted_config(&self) -> Result<String, String> {
+        let status = crate::session::status();
+        let Some(path) = status
+            .library
+            .cards
+            .iter()
+            .find(|c| c.active)
+            .and_then(|c| c.local.as_ref())
+        else {
+            return Err("no_active_profile".into());
+        };
+        let raw = std::fs::read_to_string(path).map_err(|_| "unreadable_profile".to_owned())?;
+        let parsed = crate::features::compat::yaml::parse_with(
+            &raw,
+            crate::features::compat::yaml::Limits::default(),
+        );
+        if let Some(tree) = parsed.value {
+            let safe = crate::features::compat::redact::redact_value("$", &tree);
+            serde_json::to_string_pretty(&safe).map_err(|_| "serialize_failed".to_owned())
+        } else {
+            let safe_lines: Vec<String> = raw.lines().map(redact_line).collect();
+            Ok(safe_lines.join("\n"))
+        }
+    }
+
+    fn recent_logs(&self, limit: usize) -> Vec<RedactedLogEntry> {
+        let cap = limit.clamp(1, 200);
+        let mut combined: Vec<RedactedLogEntry> = Vec::new();
+        for (time, level, text) in crate::session::events().iter() {
+            combined.push(RedactedLogEntry {
+                time: *time,
+                level: level.clone(),
+                message: redact_line(text),
+            });
+        }
+        for entry in crate::session::core_logs().iter() {
+            combined.push(RedactedLogEntry {
+                time: entry.time,
+                level: entry.level.badge().to_owned(),
+                message: redact_line(&entry.text),
+            });
+        }
+        combined.sort_by_key(|e| e.time);
+        if combined.len() > cap {
+            combined.split_off(combined.len() - cap)
+        } else {
+            combined
+        }
+    }
+
+    fn failover_history(&self) -> Vec<FailoverEvent> {
+        Vec::new()
+    }
+}
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -555,5 +702,34 @@ mod tests {
         srv.shutdown();
         // Port must be released after shutdown.
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    #[test]
+    fn live_service_provider_serves_mcp_over_loopback() {
+        let srv = McpServer::start(0, Arc::new(ServiceReadonlyProvider)).unwrap();
+        let tok = srv.token().to_owned();
+        assert!(srv.endpoint_url().starts_with("http://127.0.0.1:"));
+
+        for tool in ["clashlite_status", "clashlite_diagnose", "clashlite_groups"] {
+            let body = serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": tool,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": {} }
+            }))
+            .unwrap();
+            let (code, resp) = http_post(srv.port(), "/mcp", Some(&tok), &body);
+            assert_eq!(code, 200);
+            assert!(resp["result"]["content"][0]["text"].is_string());
+        }
+
+        let (code, _) = http_post(
+            srv.port(),
+            "/mcp",
+            None,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+        );
+        assert_eq!(code, 401);
+        srv.shutdown();
     }
 }

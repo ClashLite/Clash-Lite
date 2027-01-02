@@ -741,23 +741,6 @@ impl Catalog {
             self.active = Some(1);
         }
     }
-    /// Resolve a checker target without rereading an entire saved document
-    /// when the editor already provided the draft. Keep routing tied to its card.
-    pub(crate) fn check_target(
-        &self,
-        id: Option<u64>,
-        draft: Option<String>,
-    ) -> Option<(String, Routes)> {
-        let Some(id) = id else {
-            return Some((draft?, self.routes().cloned().unwrap_or_default()));
-        };
-        let item = self.items.iter().find(|p| p.id == id)?;
-        let yaml = match draft {
-            Some(text) => text,
-            None => read_snapshot(&item.path).ok()?,
-        };
-        Some((yaml, item.routes.clone()))
-    }
     pub(crate) fn precheck_sources(&self) -> Vec<crate::features::enhance::review::Source> {
         self.items
             .iter()

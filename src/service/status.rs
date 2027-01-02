@@ -41,6 +41,17 @@ pub enum LegacyLoad {
     HistoryFailed(u64),
 }
 
+/// Runtime status of the local read-only MCP server (`127.0.0.1`).
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpStatus {
+    pub running: bool,
+    pub port: u16,
+    pub endpoint: String,
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Status {
     #[serde(skip)]
@@ -117,6 +128,9 @@ pub struct Status {
     /// The last quick repair, kept only while it has something to show.
     #[serde(default)]
     pub repair: Option<RepairReport>,
+    /// Local read-only MCP server runtime state.
+    #[serde(default)]
+    pub mcp: McpStatus,
 }
 impl Status {
     /// The mobile tunnel must keep its listener throughout authorization and recovery.
@@ -169,6 +183,7 @@ impl Status {
             && self.http_port == other.http_port
             && self.geo == other.geo
             && self.repair == other.repair
+            && self.mcp == other.mcp
     }
 
     pub fn testing(&self) -> bool {
@@ -307,8 +322,6 @@ pub enum Message {
     CancelUpdates,
     Feature(crate::features::common::FeatureCommand),
     #[serde(skip)]
-    CheckProfile(crate::features::compat::check::LocalRequest),
-    #[serde(skip)]
     PrecheckExtensions(crate::features::enhance::review::Request),
 
     #[serde(skip)]
@@ -335,6 +348,7 @@ pub enum Message {
     Run(Action),
     Pick(PathBuf),
     Set(Change),
+    ResetMcpToken,
     Dns(crate::dns::Settings),
     /// Save the secure preset and custom payload together, with one restart.
     DnsMode(bool, crate::dns::Settings),

@@ -1793,49 +1793,6 @@ fn batch_profile(id: u64, source: Source, cached: &Path) -> Profile {
 }
 
 #[test]
-fn check_target_keeps_drafts_and_routing_on_their_own_card() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("stored.yaml");
-    let missing = dir.path().join("gone.yaml");
-    fs::write(&path, "mode: rule").unwrap();
-    let mut primary = batch_profile(1, Source::Local(path.clone()), &path);
-    let mut other = batch_profile(2, Source::Local(missing.clone()), &missing);
-    primary
-        .routes
-        .sites
-        .insert("qa.test".into(), "DIRECT".into());
-    other.routes.sites.insert("qa.test".into(), "REJECT".into());
-    let library = Catalog {
-        items: vec![primary, other],
-        active: Some(1),
-        ..Default::default()
-    };
-    let (stored, routes) = library.check_target(Some(1), None).unwrap();
-    assert_eq!(stored, "mode: rule");
-    assert_eq!(routes.sites["qa.test"], "DIRECT");
-    assert!(library.check_target(Some(2), None).is_none());
-    let (draft, routes) = library
-        .check_target(Some(2), Some("mode: global".into()))
-        .unwrap();
-    assert_eq!(draft, "mode: global");
-    assert_eq!(routes.sites["qa.test"], "REJECT");
-    assert!(
-        library
-            .check_target(Some(3), Some("mode: rule".into()))
-            .is_none()
-    );
-    assert!(library.check_target(None, None).is_none());
-    assert_eq!(
-        library
-            .check_target(None, Some("mode: rule".into()))
-            .unwrap()
-            .1
-            .sites["qa.test"],
-        "DIRECT"
-    );
-}
-
-#[test]
 fn batch_summary_lists_each_outcome_and_leaves_out_empty_parts() {
     let s = &t().subscription;
     let full = Batch {

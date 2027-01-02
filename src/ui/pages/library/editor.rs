@@ -158,16 +158,6 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
             }))
         })
         .child(view().flex_1())
-        .when(!loading, |v| {
-            v.child(compact(ed.check, !saving, move || {
-                let mut text = e.body.get_untracked().to_string();
-                if e.crlf.get_untracked() {
-                    text = text.replace("\r\n", "\n");
-                }
-                e.check
-                    .open_draft(e.id.get_untracked(), &e.name.get_untracked(), text)
-            }))
-        })
         .child(action(t().common.cancel, !saving, close))
         .when(!loading, |v| {
             v.child(primary_action(
@@ -274,13 +264,11 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                             .folding(true)
                             .indent_guides(true)
                             .fold_ranges(move || ranges.get())
-                            .diagnostics(e.check.marks)
                             .auto_focus(true)
                             .read_only(saving)
                             .default_value(e.body.get_untracked())
                             .on_change(move |v: &nsh_base::editor::EditorChange| {
                                 e.body.set(v.value.clone());
-                                e.check.edited();
                             })
                             .on_selection_change(move |all: &Vec<EditorSelection>| {
                                 if let Some(sel) = all.last() {
@@ -313,19 +301,6 @@ pub(super) fn document(e: Editor, ready: bool) -> impl IntoElement {
                 ))
             })
             .when(conflict, |v| v.child(card(conflict_card)))
-            // The check of the draft shows its result here, not in a second dialog.
-            .when(e.check.target.get().is_some(), |v| {
-                v.child(card(
-                    view()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            text(ed.check_result)
-                                .font_weight(crate::ui::components::weight_semibold()),
-                        )
-                        .child(e.check.body()),
-                ))
-            })
             .when(!e.notice.get().is_empty(), |v| {
                 v.child(warning(e.notice.get()))
             })
@@ -452,31 +427,5 @@ mod tests {
         app.press(ed.discard).unwrap();
         app.wait_for_gone("document-text", std::time::Duration::from_secs(2))
             .unwrap();
-    }
-
-    #[test]
-    fn editing_a_checked_draft_makes_its_result_stale() {
-        #[component]
-        fn StaleCheck() -> impl IntoElement {
-            let e = Editor::new();
-            // A check of a card is about the card, not the text; editing does not age it.
-            e.check.open_card(7, "demo");
-            e.check.edited();
-            assert!(!e.check.stale.get_untracked());
-            e.check
-                .open_draft(Some(7), "demo", "mode: rule\n".to_owned());
-            assert!(!e.check.stale.get_untracked());
-            e.check.marks.set(Vec::new());
-            // What the user agreed to belongs to that text; it is not carried to the next.
-            e.check.acknowledge("proxy-groups[0].interface-name");
-            assert_eq!(e.check.agreed(), ["proxy-groups[0].interface-name"]);
-            e.check.edited();
-            assert!(e.check.stale.get_untracked());
-            assert!(e.check.agreed().is_empty());
-            text("stale")
-        }
-        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StaleCheck>());
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("stale").unwrap();
     }
 }

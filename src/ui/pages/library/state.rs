@@ -48,7 +48,6 @@ pub(in crate::ui) struct Editor {
     pub(super) merge_open: Signal<bool>,
     pub(super) merge_name: Signal<String>,
     pub(super) merge_ids: Signal<Vec<u64>>,
-    pub(super) check: Check,
     pub(super) history: History,
     /// The import text sent to the service and how many operations had finished
     /// then. The field is only cleared by the answer to that text.
@@ -70,7 +69,6 @@ impl Editor {
     pub(in crate::ui) fn new() -> Self {
         Self {
             owner: Owner::current(),
-            check: Check::new(),
             history: History::new(),
             importing: signal(None),
             discard: signal(false),
@@ -261,8 +259,7 @@ impl Editor {
         self.revealed.set(None);
         self.qr_confirm.set(None);
         self.qr_svg.set(None);
-        // A check or a history shows the configuration's fields; neither survives hiding.
-        self.check.close();
+        // History shows the configuration's fields; it does not survive hiding.
         self.history.close();
     }
     /// Drops an opened profile buffer when the window closes, preserving unsaved edits and manage forms.

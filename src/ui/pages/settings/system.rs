@@ -1049,6 +1049,111 @@ pub(super) fn advanced_sections(
         )
     });
 
+    let mcp = &s.mcp;
+    let mcp_enabled = prefs.mcp_enabled;
+    let mcp_port_err = i.mcp_port_error.get();
+    let mcp_endpoint = mcp.endpoint.clone();
+    let mcp_token = mcp.token.clone();
+    let mcp_token_masked = if mcp_token.len() > 8 {
+        format!("{}••••", &mcp_token[..6])
+    } else if mcp_token.is_empty() {
+        String::new()
+    } else {
+        "••••".into()
+    };
+    let mcp_body = view()
+        .gap(px(2.))
+        .child(b4_toggle(
+            at.mcp_enable,
+            Some(at.mcp_hint.to_owned()),
+            mcp_enabled,
+            true,
+            move || {
+                session::send(Message::Set(Change::McpEnabled(!mcp_enabled)));
+            },
+        ))
+        .child(b4_row(
+            at.mcp_port,
+            Some(at.mcp_port_hint.to_owned()),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view().w(px(110.)).child(
+                        nsh_base::input()
+                            .test_id("settings-mcp-port")
+                            .placeholder(at.mcp_port_placeholder)
+                            .value(i.mcp_port.get())
+                            .on_change(move |v: &str| {
+                                i.mcp_port.set(v.to_owned());
+                                i.mcp_port_error.set(false);
+                            }),
+                    ),
+                )
+                .child(compact(t().common.save, true, move || {
+                    let raw = i.mcp_port.get_untracked();
+                    let trimmed = raw.trim();
+                    let parsed = if trimmed.is_empty() {
+                        Some(0u16)
+                    } else {
+                        trimmed.parse::<u16>().ok().filter(|&p| p == 0 || p >= 1024)
+                    };
+                    match parsed {
+                        Some(port) => {
+                            i.mcp_port_error.set(false);
+                            session::send(Message::Set(Change::McpPort(port)));
+                            i.notify_success(t().common.saved);
+                        }
+                        None => i.mcp_port_error.set(true),
+                    }
+                })),
+        ))
+        .when(mcp_port_err, |v| v.child(warning(at.mcp_port_invalid)))
+        .when_some(mcp.error.clone(), |v, err| v.child(warning(err)))
+        .when(mcp.running, |v| {
+            let copy_url = mcp_endpoint.clone();
+            let copy_tok = mcp_token.clone();
+            v.child(b4_row(
+                at.mcp_endpoint,
+                Some(mcp_endpoint.clone()),
+                compact(at.mcp_copy_url, true, move || {
+                    let payload = copy_url.clone();
+                    run_task(i.owner, async move {
+                        let res = nsh_core::element::set_clipboard_text(payload).await;
+                        if matches!(res, nsh_core::element::ClipboardWrite::Failed) {
+                            i.notify_error(t().files.copy_failed);
+                        } else {
+                            i.notify_info(t().settings.advanced.mcp_url_copied);
+                        }
+                    });
+                }),
+            ))
+            .child(b4_row(
+                at.mcp_token,
+                Some(mcp_token_masked.clone()),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(compact(at.mcp_copy_token, true, move || {
+                        let payload = copy_tok.clone();
+                        run_task(i.owner, async move {
+                            let res = nsh_core::element::set_clipboard_text(payload).await;
+                            if matches!(res, nsh_core::element::ClipboardWrite::Failed) {
+                                i.notify_error(t().files.copy_failed);
+                            } else {
+                                i.notify_info(t().settings.advanced.mcp_token_copied);
+                            }
+                        });
+                    }))
+                    .child(compact(at.mcp_reset_token, true, move || {
+                        session::send(Message::ResetMcpToken);
+                        i.notify_info(t().settings.advanced.mcp_token_reset);
+                    })),
+            ))
+        });
+
     view()
         .child(split_section(
             ICON_ACTIVITY,
@@ -1065,6 +1170,14 @@ pub(super) fn advanced_sections(
             false,
             narrow,
             config_body.into_element(),
+        ))
+        .child(split_section(
+            ICON_CODE,
+            at.mcp_title,
+            false,
+            false,
+            narrow,
+            mcp_body.into_element(),
         ))
         .child(split_section(
             ICON_REFRESH,

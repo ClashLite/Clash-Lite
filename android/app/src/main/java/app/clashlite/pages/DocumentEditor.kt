@@ -51,7 +51,7 @@ internal sealed interface DocumentKind {
     data class History(val version: String) : DocumentKind
 }
 
-internal enum class DocumentPane { Edit, Check, Changes, Copy, Discard, Reload }
+internal enum class DocumentPane { Edit, Changes, Copy, Discard, Reload }
 
 @Stable
 internal class DocumentEditor(
@@ -157,12 +157,6 @@ internal class DocumentEditor(
         draft.set(index, stored.takeIf { result.optBoolean("changed") }, result.getInt("original_size"))
         if (input.text != stored) input = TextFieldValue(stored)
         return true
-    }
-
-    val checkToken get() = token
-
-    suspend fun checkDraft() {
-        if (kind == DocumentKind.Local && valid && stage()) pane = DocumentPane.Check
     }
 
     suspend fun move(page: Int) {

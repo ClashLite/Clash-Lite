@@ -24,8 +24,6 @@ struct FeatState {
     tab: usize,
     enhance: EnhanceState,
     network: NetworkState,
-    #[cfg(test)]
-    network_fixture: Option<Value>,
     migration: MigrationState,
 }
 
@@ -79,9 +77,6 @@ fn rev_of(v: &Value) -> u64 {
 fn parse_lines(text: &str) -> Vec<String> {
     crate::ui_shared::features::parse_lines(text)
 }
-fn lines_value(text: &str) -> Value {
-    json!(parse_lines(text))
-}
 
 fn active_card(app: &CpuiApp) -> Option<(u64, String)> {
     app.status
@@ -101,8 +96,6 @@ pub const DIALOG_KINDS: [&str; 3] = ["feature-enhance", "feature-network", "feat
 pub fn open(app: &mut CpuiApp, tab: usize) {
     with_state(|s| {
         s.tab = tab.min(2);
-        s.network.iface_open = false;
-        s.network.iface_query.clear();
     });
     app.drafts.open_dialog(DIALOG_KINDS[tab.min(2)]);
 }
@@ -111,10 +104,8 @@ pub fn dialog_open(app: &CpuiApp) -> bool {
     DIALOG_KINDS.iter().any(|k| app.drafts.dialog_open(k))
 }
 
-/// Whether the network dialog's interface picker menu is currently open
-/// (the shell lets it consume the first Esc).
 pub(crate) fn interface_picker_open() -> bool {
-    with_state(|s| s.tab == 1 && s.network.iface_open)
+    false
 }
 
 /// Shell-level overlay: each feature editor opens as its own centered
@@ -673,1451 +664,545 @@ mod enhance {
 #[derive(Clone)]
 struct NetworkState {
     seeded: bool,
-    source_idx: usize,
+    seed_rev: u64,
+    page: usize, // 0 DNS, 1 TUN
+    advanced_open: bool,
     nameserver: String,
     fallback: String,
+    enhanced_idx: usize, // 0 inherit, 1 redir-host, 2 fake-ip
+    fake_range: String,
+    fake_filter: String,
     default_ns: String,
     proxy_ns: String,
     direct_ns: String,
-    enhanced_idx: usize,
-    fake_range: String,
-    fake_filter: String,
     respect_rules: bool,
-    ipv6: bool,
+    ipv6_idx: usize, // 0 inherit, 1 on, 2 off
     fb_geoip: bool,
     fb_code: String,
     fb_ipcidr: String,
     fb_domain: String,
-    stack_idx: usize,
-    auto_route: bool,
-    auto_detect: bool,
+    policy: Vec<(String, String)>,
     strict_route: bool,
     mtu: String,
-    interface_text: String,
-    ipv6_route: bool,
-    device: String,
-    hijack: String,
     exclude: String,
-    policy: Vec<(String, String)>,
-    policy_search: String,
-    policy_focus: Option<usize>,
-    migrate_text: String,
-    seed_key: String,
-    seed_values: std::sync::Arc<Value>,
-    focus_path: String,
-    /// Advanced DNS/TUN dialog page: 0 DNS, 1 TUN.
-    page: usize,
-    /// Outbound-interface picker menu open + its search text.
-    iface_open: bool,
-    iface_query: String,
 }
 
 impl Default for NetworkState {
     fn default() -> Self {
+        Self::from_config(&clashlite::features::network::NetworkConfig::default())
+    }
+}
+
+impl NetworkState {
+    fn from_config(cfg: &clashlite::features::network::NetworkConfig) -> Self {
         Self {
-            seeded: false,
-            seed_values: std::sync::Arc::default(),
-            focus_path: String::new(),
-            source_idx: 0,
-            nameserver: "system".into(),
-            fallback: String::new(),
-            default_ns: String::new(),
-            proxy_ns: String::new(),
-            direct_ns: String::new(),
-            enhanced_idx: 0,
-            fake_range: "198.18.0.1/16".into(),
-            fake_filter:
-                "*.lan\n+.local\n+.home.arpa\n+.msftconnecttest.com\n+.msftncsi.com\ntime.*.com"
-                    .into(),
-            respect_rules: false,
-            ipv6: true,
-            fb_geoip: false,
-            fb_code: "CN".into(),
-            fb_ipcidr: String::new(),
-            fb_domain: String::new(),
-            stack_idx: 2,
-            auto_route: true,
-            auto_detect: true,
-            strict_route: true,
-            mtu: "1500".into(),
-            interface_text: "auto".into(),
-            ipv6_route: false,
-            device: "ClashLite".into(),
-            hijack: "any:53".into(),
-            exclude: String::new(),
-            policy: Vec::new(),
-            policy_search: String::new(),
-            policy_focus: None,
-            migrate_text: String::new(),
-            seed_key: String::new(),
-            page: 1,
-            iface_open: false,
-            iface_query: String::new(),
+            seeded: true,
+            seed_rev: 0,
+            page: 0,
+            advanced_open: !cfg.default_nameserver.is_empty()
+                || !cfg.proxy_server_nameserver.is_empty()
+                || !cfg.direct_nameserver.is_empty()
+                || cfg.respect_rules
+                || cfg.ipv6.is_some()
+                || cfg.fallback_filter != clashlite::features::network::FallbackFilter::default(),
+            nameserver: cfg.nameserver.join("\n"),
+            fallback: cfg.fallback.join("\n"),
+            enhanced_idx: match cfg.enhanced_mode.as_str() {
+                "redir-host" => 1,
+                "fake-ip" => 2,
+                _ => 0,
+            },
+            fake_range: cfg.fake_ip_range.clone(),
+            fake_filter: cfg.fake_ip_filter.join("\n"),
+            default_ns: cfg.default_nameserver.join("\n"),
+            proxy_ns: cfg.proxy_server_nameserver.join("\n"),
+            direct_ns: cfg.direct_nameserver.join("\n"),
+            respect_rules: cfg.respect_rules,
+            ipv6_idx: match cfg.ipv6 {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
+            fb_geoip: cfg.fallback_filter.geoip,
+            fb_code: cfg.fallback_filter.geoip_code.clone(),
+            fb_ipcidr: cfg.fallback_filter.ipcidr.join("\n"),
+            fb_domain: cfg.fallback_filter.domain.join("\n"),
+            policy: cfg
+                .policy
+                .iter()
+                .map(|(p, s)| (p.clone(), s.join(", ")))
+                .collect(),
+            strict_route: cfg.tun.strict_route,
+            mtu: cfg.tun.mtu.to_string(),
+            exclude: cfg.tun.route_exclude_address.join("\n"),
         }
     }
-}
 
-fn recommended_settings() -> Value {
-    json!({
-        "dns":{"nameserver":["system"],"fallback":[],"policy":[],"enhanced_mode":"inherit",
-        "fake_ip_range":"198.18.0.1/16","fake_ip_filter":["*.lan","+.local","+.home.arpa",
-        "+.msftconnecttest.com","+.msftncsi.com","time.*.com"],"default_nameserver":[],
-        "proxy_server_nameserver":[],"direct_nameserver":[],"respect_rules":false,
-        "fallback_filter":{"geoip":false,"geoip_code":"CN","ipcidr":[],"domain":[]}},
-        "tun":{"stack":"mixed","auto_route":true,"auto_detect_interface":true,"strict_route":true,
-        "dns_hijack":["any:53"],"route_exclude_address":[],"mtu":1500,"interface":"auto",
-        "ipv6_route":false,"device":"ClashLite"},
-        "ipv6": null
-    })
-}
-
-fn valid_server(s: &str) -> bool {
-    if s == "system" {
-        return true;
-    }
-    if s.len() > 256 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    if let Some((scheme, rest)) = s.split_once("://") {
-        return matches!(scheme, "udp" | "tcp" | "tls" | "https" | "quic")
-            && url::Url::parse(s).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
-            && !rest.contains('@');
-    }
-    s.parse::<std::net::IpAddr>().is_ok() || s.parse::<std::net::SocketAddr>().is_ok()
-}
-
-fn valid_pattern(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 253
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*' | '+' | ':'))
-}
-
-fn valid_cidr(s: &str) -> bool {
-    let Some((ip, bits)) = s.split_once('/') else {
-        return false;
-    };
-    let Ok(addr) = ip.parse::<std::net::IpAddr>() else {
-        return false;
-    };
-    let Ok(b) = bits.parse::<u32>() else {
-        return false;
-    };
-    match addr {
-        std::net::IpAddr::V4(_) => b <= 32,
-        std::net::IpAddr::V6(_) => b <= 128,
-    }
-}
-
-fn valid_hijack(s: &str) -> bool {
-    let body = s
-        .strip_prefix("udp://")
-        .or_else(|| s.strip_prefix("tcp://"))
-        .unwrap_or(s);
-    if let Some(port) = body.strip_prefix("any:") {
-        return port.parse::<u16>().is_ok_and(|p| p != 0);
-    }
-    body.parse::<std::net::SocketAddr>()
-        .is_ok_and(|a| a.port() != 0)
-}
-
-/// Local mirror of the backend network validation core rules
-/// (`src/features/network/validate.rs`).
-#[allow(dead_code)]
-fn network_validate(settings: &Value, known_interfaces: &[String]) -> Vec<String> {
-    let mut errs: Vec<String> = Vec::new();
-    let dns = settings.get("dns").cloned().unwrap_or(Value::Null);
-    let tun = settings.get("tun").cloned().unwrap_or(Value::Null);
-    let servers = |v: &Value, key: &str, errs: &mut Vec<String>, required: bool| {
-        let arr = v
-            .get(key)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if required && arr.is_empty() {
-            errs.push(net("diag_dns_required").to_owned());
-            return;
-        }
-        if arr.len() > 8 {
-            errs.push(net("diag_dns_too_many").to_owned());
-        }
-        let mut seen: Vec<String> = Vec::new();
-        for s in &arr {
-            let s = s.as_str().unwrap_or_default();
-            if !valid_server(s) {
-                errs.push(net("diag_dns_server").to_owned());
-            }
-            let low = s.to_lowercase();
-            if seen.contains(&low) {
-                errs.push("duplicate_server".into());
-            }
-            seen.push(low);
-        }
-    };
-    servers(&dns, "nameserver", &mut errs, true);
-    servers(&dns, "fallback", &mut errs, false);
-    servers(&dns, "proxy_server_nameserver", &mut errs, false);
-    servers(&dns, "direct_nameserver", &mut errs, false);
-    // default_nameserver: bootstrap only (system / IP / IP:port)
-    if let Some(arr) = dns.get("default_nameserver").and_then(Value::as_array) {
-        if arr.len() > 8 {
-            errs.push(net("diag_dns_too_many").to_owned());
-        }
-        for s in arr {
-            let s = s.as_str().unwrap_or_default();
-            let ok = s == "system"
-                || s.parse::<std::net::IpAddr>().is_ok()
-                || s.parse::<std::net::SocketAddr>().is_ok();
-            if !ok {
-                errs.push(net("diag_dns_bootstrap").to_owned());
-            }
-        }
-    }
-    let mode = get_str(&dns, "enhanced_mode");
-    if !matches!(mode.as_str(), "inherit" | "redir-host" | "fake-ip") {
-        errs.push(net("diag_dns_mode").to_owned());
-    }
-    let range = get_str(&dns, "fake_ip_range");
-    let range_ok = {
-        let mut ok = false;
-        if let Some((ip, bits)) = range.split_once('/')
-            && let (Ok(std::net::IpAddr::V4(_)), Ok(b)) =
-                (ip.parse::<std::net::IpAddr>(), bits.parse::<u32>())
-        {
-            ok = true;
-            if mode == "fake-ip" && !(8..=30).contains(&b) {
-                ok = false;
-            }
-        }
-        ok
-    };
-    if !range_ok {
-        errs.push(net("diag_dns_fake_ip_range").to_owned());
-    }
-    if let Some(arr) = dns.get("fake_ip_filter").and_then(Value::as_array) {
-        let mut seen: Vec<String> = Vec::new();
-        for s in arr {
-            let s = s.as_str().unwrap_or_default();
-            if !valid_pattern(s) {
-                errs.push(net("diag_dns_fake_ip_filter").to_owned());
-            }
-            let low = s.to_lowercase();
-            if seen.contains(&low) {
-                errs.push(net("diag_dns_fake_ip_filter").to_owned());
-            }
-            seen.push(low);
-        }
-    }
-    if let Some(arr) = dns.get("policy").and_then(Value::as_array) {
-        let mut seen: Vec<String> = Vec::new();
-        for row in arr {
-            let pattern = get_str(row, "pattern");
-            if !valid_pattern(&pattern) {
-                errs.push(net("diag_dns_policy_pattern").to_owned());
-            }
-            let low = pattern.to_lowercase();
-            if seen.contains(&low) {
-                errs.push(net("diag_dns_policy_duplicate").to_owned());
-            }
-            seen.push(low);
-            let srvs = row
-                .get("servers")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if srvs.is_empty() || srvs.len() > 8 {
-                errs.push(net("diag_dns_policy_empty").to_owned());
-            }
-            for s in &srvs {
-                if !valid_server(s.as_str().unwrap_or_default()) {
-                    errs.push(net("diag_dns_server").to_owned());
-                }
-            }
-        }
-    }
-    if get_bool(&dns, "respect_rules")
-        && dns
-            .get("proxy_server_nameserver")
-            .and_then(Value::as_array)
-            .is_none_or(|a| a.is_empty())
-    {
-        errs.push(net("diag_dns_respect_rules").to_owned());
-    }
-    // TUN
-    let stack = get_str(&tun, "stack");
-    if !matches!(stack.as_str(), "system" | "gvisor" | "mixed") {
-        errs.push(net("diag_tun_stack").to_owned());
-    }
-    match tun.get("mtu").and_then(Value::as_u64) {
-        Some(mtu) if (576..=65535).contains(&mtu) => {
-            if get_bool(&tun, "ipv6_route") && mtu < 1280 {
-                errs.push(net("diag_tun_mtu_ipv6").to_owned());
-            }
-        }
-        _ => errs.push(net("diag_tun_mtu").to_owned()),
-    }
-    let device = get_str(&tun, "device");
-    if device.is_empty()
-        || device.len() > 32
-        || device == "auto"
-        || !device
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-    {
-        errs.push(net("diag_tun_device").to_owned());
-    }
-    if let Some(arr) = tun.get("dns_hijack").and_then(Value::as_array) {
-        for s in arr {
-            if !valid_hijack(s.as_str().unwrap_or_default()) {
-                errs.push(net("diag_tun_dns_hijack").to_owned());
-            }
-        }
-    }
-    if let Some(arr) = tun.get("route_exclude_address").and_then(Value::as_array) {
-        let mut seen: Vec<String> = Vec::new();
-        for s in arr {
-            let s = s.as_str().unwrap_or_default();
-            if !valid_cidr(s) {
-                errs.push(net("diag_tun_cidr_invalid").to_owned());
-                continue;
-            }
-            if s.rsplit('/').next() == Some("0") {
-                errs.push(net("diag_tun_excludes_all").to_owned());
-            }
-            let norm = s.to_lowercase();
-            if seen.contains(&norm) {
-                errs.push(net("diag_tun_cidr_duplicate").to_owned());
-            }
-            seen.push(norm);
-        }
-    }
-    let iface = get_str(&tun, "interface");
-    let auto_detect = get_bool(&tun, "auto_detect_interface");
-    if iface == "auto" || iface.is_empty() {
-        if !auto_detect {
-            errs.push(net("diag_tun_interface_auto").to_owned());
-        }
-    } else {
-        if auto_detect {
-            errs.push(net("diag_tun_interface_conflict").to_owned());
-        }
-        if !known_interfaces.is_empty() && !known_interfaces.iter().any(|i| i == &iface) {
-            errs.push(net("diag_tun_unknown_interface").to_owned());
-        }
-    }
-    if get_bool(&tun, "ipv6_route") && settings.get("ipv6").and_then(Value::as_bool) == Some(false)
-    {
-        errs.push(net("diag_tun_ipv6_route_disabled").to_owned());
-    }
-    errs.dedup();
-    errs
-}
-
-fn network_settings(st: &NetworkState) -> Value {
-    let enhanced = ["inherit", "redir-host", "fake-ip"][st.enhanced_idx.min(2)];
-    let stack = ["system", "gvisor", "mixed"][st.stack_idx.min(2)];
-    let mtu: Value = st
-        .mtu
-        .trim()
-        .parse::<u64>()
-        .map_or_else(|_| json!(st.mtu.trim()), |n| json!(n));
-    let policy: Vec<Value> = st
-        .policy
-        .iter()
-        .map(|(pattern, servers)| json!({"pattern":pattern.trim(),"servers":parse_lines(servers)}))
-        .collect();
-    let nameserver = {
-        let parsed = parse_lines(&st.nameserver);
-        if parsed.is_empty() {
-            json!(["system"])
-        } else {
-            json!(parsed)
-        }
-    };
-    json!({
-        "dns":{
-            "nameserver":nameserver,
-            "fallback":lines_value(&st.fallback),
-            "policy":policy,
-            "enhanced_mode":enhanced,
-            "fake_ip_range":st.fake_range.trim(),
-            "fake_ip_filter":lines_value(&st.fake_filter),
-            "default_nameserver":lines_value(&st.default_ns),
-            "proxy_server_nameserver":lines_value(&st.proxy_ns),
-            "direct_nameserver":lines_value(&st.direct_ns),
-            "respect_rules":st.respect_rules,
-            "fallback_filter":{
-                "geoip":st.fb_geoip,"geoip_code":st.fb_code.trim(),
-                "ipcidr":lines_value(&st.fb_ipcidr),"domain":lines_value(&st.fb_domain)
-            }
-        },
-        "tun":{
-            "stack":stack,
-            "auto_route":st.auto_route,
-            "auto_detect_interface":st.auto_detect,
-            "strict_route":st.strict_route,
-            "dns_hijack":lines_value(&st.hijack),
-            "route_exclude_address":lines_value(&st.exclude),
-            "mtu":mtu,
-            "interface":st.interface_text.trim(),
-            "ipv6_route":st.ipv6_route,
-            "device":st.device.trim()
-        },
-        "ipv6": st.ipv6
-    })
-}
-
-fn seed_network(st: &mut NetworkState, draft: &Value) {
-    let fallback = recommended_settings();
-    let draft = if draft.is_object() { draft } else { &fallback };
-    let dns = draft.get("dns").cloned().unwrap_or(Value::Null);
-    let tun = draft.get("tun").cloned().unwrap_or(Value::Null);
-    let lines = |v: &Value, key: &str| -> String {
-        v.get(key)
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default()
-    };
-    // NSH dns_section: a lone "system" renders as an empty box; clearing
-    // the box submits ["system"] again (see network_settings).
-    st.nameserver = lines(&dns, "nameserver");
-    if st.nameserver.trim() == "system" {
-        st.nameserver.clear();
-    }
-    st.fallback = lines(&dns, "fallback");
-    st.default_ns = lines(&dns, "default_nameserver");
-    st.proxy_ns = lines(&dns, "proxy_server_nameserver");
-    st.direct_ns = lines(&dns, "direct_nameserver");
-    st.enhanced_idx = match get_str(&dns, "enhanced_mode").as_str() {
-        "redir-host" => 1,
-        "fake-ip" => 2,
-        _ => 0,
-    };
-    st.fake_range = get_str(&dns, "fake_ip_range");
-    st.fake_filter = lines(&dns, "fake_ip_filter");
-    st.respect_rules = get_bool(&dns, "respect_rules");
-    st.ipv6 = draft.get("ipv6").and_then(Value::as_bool).unwrap_or(true);
-    if let Some(fb) = dns.get("fallback_filter") {
-        st.fb_geoip = get_bool(fb, "geoip");
-        st.fb_code = get_str(fb, "geoip_code");
-        st.fb_ipcidr = lines(fb, "ipcidr");
-        st.fb_domain = lines(fb, "domain");
-    }
-    st.policy = get_arr(&dns, "policy")
-        .iter()
-        .map(|row| {
-            let servers = row
-                .get("servers")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
+    fn to_config(&self) -> (clashlite::features::network::NetworkConfig, bool) {
+        let mtu_parsed = self.mtu.trim().parse::<u16>();
+        let mtu_ok = mtu_parsed.is_ok();
+        let cfg = clashlite::features::network::NetworkConfig {
+            nameserver: parse_lines(&self.nameserver),
+            fallback: parse_lines(&self.fallback),
+            policy: self
+                .policy
+                .iter()
+                .map(|(p, s)| {
+                    let srvs = s
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
                         .map(str::to_owned)
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .collect();
+                    (p.trim().to_owned(), srvs)
                 })
-                .unwrap_or_default();
-            (get_str(row, "pattern"), servers)
-        })
-        .collect();
-    st.strict_route = get_bool(&tun, "strict_route");
-    st.mtu = match &tun["mtu"] {
-        Value::String(value) => value.clone(),
-        Value::Null => String::new(),
-        value => value.to_string(),
-    };
-    st.exclude = lines(&tun, "route_exclude_address");
-    // The runtime always uses these values. Do not let a draft loaded from an
-    // older build keep presenting controls that cannot take effect.
-    st.stack_idx = 2;
-    st.auto_route = true;
-    st.auto_detect = true;
-    st.interface_text = "auto".into();
-    st.ipv6_route = false;
-    st.device = "ClashLite".into();
-    st.hijack = "any:53".into();
-    st.seed_values = std::sync::Arc::new(network_settings(st));
-    st.seeded = true;
+                .collect(),
+            enhanced_mode: match self.enhanced_idx {
+                1 => "redir-host",
+                2 => "fake-ip",
+                _ => "inherit",
+            }
+            .into(),
+            fake_ip_range: self.fake_range.trim().to_owned(),
+            fake_ip_filter: parse_lines(&self.fake_filter),
+            default_nameserver: parse_lines(&self.default_ns),
+            proxy_server_nameserver: parse_lines(&self.proxy_ns),
+            direct_nameserver: parse_lines(&self.direct_ns),
+            respect_rules: self.respect_rules,
+            fallback_filter: clashlite::features::network::FallbackFilter {
+                geoip: self.fb_geoip,
+                geoip_code: self.fb_code.trim().to_ascii_uppercase(),
+                ipcidr: parse_lines(&self.fb_ipcidr),
+                domain: parse_lines(&self.fb_domain),
+            },
+            tun: clashlite::features::network::TunConfig {
+                strict_route: self.strict_route,
+                mtu: mtu_parsed.unwrap_or(0),
+                route_exclude_address: parse_lines(&self.exclude),
+            },
+            ipv6: match self.ipv6_idx {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            },
+        };
+        (cfg, mtu_ok)
+    }
 }
 
 use crate::ui_shared::network::{
     diagnostic_hint as net_diagnostic_hint, field_label as net_field_label,
-    policy_index_from_path as net_policy_index_from_path, preview_value as net_preview_value,
 };
 
 mod network {
     use super::*;
-
-    /// Fixed DNS/TUN underline tab: label plus a 2px bar
-    /// in accent when selected, edge-tone otherwise.
-    fn dialog_tab(ui: &mut Ui<'_>, pal: &Palette, label: &str, selected: bool) -> bool {
-        let mut clicked = false;
-        ui.container(Style::column().gap(6.0).px(6.0).items_center())
-            .children(|ui| {
-                ui.text(label.to_owned())
-                    .text_size(tokens::TEXT_BODY)
-                    .font_weight(if selected {
-                        crate::ui_cpui::theme::weight_semibold()
-                    } else {
-                        crate::ui_cpui::theme::weight_medium()
-                    })
-                    .text_color(if selected { pal.accent } else { pal.muted });
-                ui.container(
-                    Style::row()
-                        .w(Sizing::FILL)
-                        .h(2.0)
-                        .rounded(1.0)
-                        .bg(if selected { pal.accent } else { pal.edge }),
-                )
-                .children(|_| {});
-                clicked = c::overlay_click(ui, label, true);
-            });
-        clicked
-    }
-
-    /// Full-width label + trailing toggle row matching NSH settings rhythm.
-    fn compact_toggle(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool) {
-        ui.row()
-            .w(Sizing::FILL)
-            .min_h(36.0)
-            .gap(12.0)
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                ui.text(label.to_owned())
-                    .text_size(tokens::TEXT_BODY)
-                    .text_color(pal.ink);
-                c::toggle(ui, pal, label, on, true);
-            });
-    }
+    use clashlite::dns::TAILSCALE_ROUTE_EXCLUDES;
+    use clashlite::features::network::{NetworkConfig, ValidationError, validate_config};
+    use clashlite::service::Message;
 
     pub(super) fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         let strings = clashlite::i18n::t();
-        #[cfg(test)]
-        let snap = with_state(|s| s.network_fixture.clone())
-            .unwrap_or_else(clashlite::features::network::snapshot);
-        #[cfg(not(test))]
-        let snap = clashlite::features::network::snapshot();
-        let initialized = get_bool(&snap, "initialized");
-        let profile_id = snap
-            .get("profile")
-            .map(|p| get_str(p, "id"))
-            .filter(|s| !s.is_empty());
-        let revision = snap
-            .get("profile")
-            .map(|p| get_u64(p, "revision"))
-            .unwrap_or(0);
+        let dns_rev = app.status.dns.revision(app.status.prefs.secure_dns);
+        let baseline = NetworkConfig::from_dns(&app.status.dns);
         let mut st = with_state(|s| s.network.clone());
-        if !initialized {
-            let mut close_clicked = false;
-            c::overlay_panel_sized(
-                ui,
-                pal,
-                tokens::NETWORK_DIALOG_WIDTH,
-                tokens::NETWORK_DIALOG_HEIGHT,
-                |ui| {
-                    ui.row()
-                        .w(Sizing::FILL)
-                        .items_center()
-                        .justify_between()
-                        .children(|ui| {
-                            c::card_title(ui, pal, strings.studio.network);
-                            ui.spacer();
-                            if c::close_button(ui, pal, strings.common.close) {
-                                close_clicked = true;
-                            }
-                        });
-                },
-                |ui| {
-                    c::card(ui, pal, |ui| {
-                        ui.text(net("init_missing").to_owned())
-                            .text_size(tokens::TEXT_SMALL)
-                            .font_weight(crate::ui_cpui::theme::weight_semibold())
-                            .text_color(pal.ink);
-                        ui.text(net("refresh_missing").to_owned())
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.warn);
-                    });
-                },
-                |_| {},
-            );
-            with_state(|s| s.network = st);
-            if close_clicked {
-                app.drafts.close_dialog();
-            }
-            return;
+        if !st.seeded || st.seed_rev != dns_rev {
+            let page = st.page;
+            st = NetworkState::from_config(&baseline);
+            st.seed_rev = dns_rev;
+            st.page = page;
         }
-        // Reseed only when the backend identity (profile/source/revision)
-        // changes, so typing in a local draft is never clobbered.
-        let source_str = snap
-            .get("source")
-            .and_then(Value::as_str)
-            .unwrap_or("recommended")
-            .to_owned();
-        let seed_key = format!(
-            "{}|{source_str}|{revision}",
-            profile_id.clone().unwrap_or_default()
-        );
-        if !st.seeded || st.seed_key != seed_key {
-            let draft = snap.get("draft").cloned().unwrap_or(Value::Null);
-            seed_network(&mut st, &draft);
-            st.seed_key = seed_key;
+
+        let (cfg, mtu_ok) = st.to_config();
+        let mut errs = validate_config(&cfg);
+        if !mtu_ok && !errs.iter().any(|e| e.code == "tun.mtu_range") {
+            errs.push(ValidationError::new("tun.mtu_range", "tun.mtu"));
         }
-        st.source_idx = match source_str.as_str() {
-            "inherit" => 1,
-            "custom" => 2,
-            _ => 0,
-        };
-        let focus_path = get_str(&snap["view"], "focus_path");
-        if st.focus_path != focus_path {
-            if focus_path.starts_with("dns") || focus_path == "ipv6" {
-                st.page = 0;
-            } else if focus_path.starts_with("tun") {
-                st.page = 1;
-            }
-            st.focus_path = focus_path;
-            st.iface_open = false;
-        }
-        let can = snap.get("can").cloned().unwrap_or(Value::Null);
-        let dirty = get_bool(&snap, "is_dirty");
-        let technical = snap
-            .get("view")
-            .and_then(|v| v.get("diagnostics_details"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        // Footer state is captured before the panel call: the content
-        // closure owns the draft, the footer re-reads it from state.
-        let footer_view = snap.get("view").cloned().unwrap_or(Value::Null);
-        let footer_provenance_open = get_bool(&footer_view, "provenance_open");
-        let footer_migrate_open = get_bool(&footer_view, "migrate_open");
-        let footer_preview_digest = snap
-            .get("preview")
-            .map(|p| get_str(p, "digest"))
-            .unwrap_or_default();
-        let applied = app.status.dns.custom
-            && app.status.dns.advanced.as_ref().is_some_and(|s| {
-                clashlite::features::network::model_digest(s)
-                    == snap
-                        .get("preview")
-                        .and_then(|p| p.get("settings_digest"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-            });
-        let (badge_label, badge_color) = if !get_bool(&snap, "valid") {
-            (net("status_invalid"), pal.danger)
-        } else if applied && !dirty {
-            (net("status_applied"), pal.mint)
-        } else if get_bool(&snap, "preview_valid") {
-            (net("preview_ready"), pal.accent)
-        } else if dirty {
-            (net("status_dirty"), pal.warn)
-        } else if get_bool(&snap, "has_saved") {
-            (net("status_saved"), pal.accent)
-        } else {
-            (net("status_not_applied"), pal.muted)
-        };
-        let source_desc = match source_str.as_str() {
-            "inherit" => net("source_desc_inherit"),
-            "custom" => net("source_desc_custom"),
-            _ => net("source_desc_recommended"),
-        };
-        let current_profile = active_card(app).map(|(id, _)| id);
-        let mut close_clicked = false;
+        let valid = errs.is_empty();
+        let dirty = cfg != baseline;
+
+        let mut header_close = false;
+        let mut footer_close = false;
+        let mut apply_clicked = false;
+        let mut reset_clicked = false;
+        let mut discard_clicked = false;
+        let mut page = st.page;
+
         c::overlay_panel_sized(
             ui,
             pal,
             tokens::NETWORK_DIALOG_WIDTH,
             tokens::NETWORK_DIALOG_HEIGHT,
             |ui| {
-                ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
+                ui.column().w(Sizing::FILL).gap(10.0).children(|ui| {
                     ui.row()
                         .w(Sizing::FILL)
                         .gap(12.0)
                         .items_center()
                         .justify_between()
                         .children(|ui| {
-                            ui.row().gap(8.0).items_center().children(|ui| {
-                                c::card_title(ui, pal, strings.studio.network);
-                                c::status_badge(ui, pal, badge_label, badge_color, true);
+                            ui.column().gap(2.0).children(|ui| {
+                                c::card_title(ui, pal, net("title"));
+                                c::muted_caption(ui, pal, net("sim_note"));
                             });
-                            if c::close_button(ui, pal, strings.common.close) {
-                                close_clicked = true;
-                            }
+                            ui.row().gap(8.0).items_center().children(|ui| {
+                                if !valid {
+                                    c::status_badge(
+                                        ui,
+                                        pal,
+                                        net("status_invalid"),
+                                        pal.danger,
+                                        true,
+                                    );
+                                } else if dirty {
+                                    c::status_badge(ui, pal, net("status_dirty"), pal.accent, true);
+                                } else {
+                                    c::status_badge(ui, pal, net("status_valid"), pal.mint, true);
+                                }
+                                if c::close_button(ui, pal, strings.common.close) {
+                                    header_close = true;
+                                }
+                            });
                         });
-                    c::divider(ui, pal);
+                    c::segmented_bar(
+                        ui,
+                        pal,
+                        net("title"),
+                        &mut page,
+                        &[net("tab_dns"), net("tab_tun")],
+                    );
                 });
             },
             |ui| {
-                // ---- Global preamble: subtitle, alerts, settings source & secondary actions ----
-                ui.column().w(Sizing::FILL).gap(10.0).children(|ui| {
-                    hint(ui, pal, net("subtitle"));
-                    if app.status.save_failed {
-                        ui.text(strings.service.save_failed)
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
+                ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
+                    if !errs.is_empty() {
+                        c::card_tinted(ui, pal, pal.surface_alt, pal.danger, |ui| {
+                            for err in errs.iter().take(4) {
+                                ui.text(format!(
+                                    "{} · {}",
+                                    net_field_label(&err.path),
+                                    net_diagnostic_hint(err.code)
+                                ))
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.danger);
+                            }
+                        });
                     }
-                    let host = snap.get("host").cloned().unwrap_or(Value::Null);
-                    let degraded = get_str(&host, "degraded");
-                    if !degraded.is_empty() {
-                        ui.text(format!("{}: {degraded}", net("reason_iface_unavailable")))
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.danger);
-                    }
-                    if get_bool(&host, "pending_recovery") {
-                        ui.text(net("reason_host_recovery").to_owned())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
-                    }
-                    if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
-                        let code = get_str(f, "code");
-                        let detail = if technical {
-                            format!(" ({code})")
-                        } else {
-                            String::new()
-                        };
-                        ui.text(format!(
-                            "{}: {}{detail} · {}",
-                            net("last_failure"),
-                            net_diagnostic_hint(&code),
-                            net("retry_hint")
-                        ))
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.danger);
-                    }
-                    for n in get_arr(&snap, "notices") {
-                        let code = n.as_str().unwrap_or_default();
-                        let detail = if technical {
-                            format!(" ({code})")
-                        } else {
-                            String::new()
-                        };
-                        ui.text(format!("{}{detail}", net_diagnostic_hint(code)))
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
-                    }
-                    let source_labels = [
-                        net("source_recommended"),
-                        net("source_inherit"),
-                        net("source_custom"),
-                    ];
-                    let before_source = st.source_idx;
-                    c::b4_row(ui, pal, net("source_label"), Some(source_desc), |ui| {
-                        if c::segmented_bar(
-                            ui,
-                            pal,
-                            net("source_label"),
-                            &mut st.source_idx,
-                            &source_labels,
-                        ) && st.source_idx != before_source
-                        {
-                            let source = ["recommended", "inherit", "custom"][st.source_idx.min(2)];
-                            send_feature(
-                                "network",
-                                "source",
-                                profile_id.clone(),
-                                revision,
-                                json!({"source": source}),
+                    if st.page == 0 {
+                        // ---- Basic DNS ----
+                        c::card(ui, pal, |ui| {
+                            c::section_header(
+                                ui,
+                                pal,
+                                net("dns_title"),
+                                Some(net("dns_hint")),
+                                |_| {},
                             );
-                        }
-                    });
-                    ui.row()
-                        .w(Sizing::FILL)
-                        .gap(8.0)
-                        .flex_wrap()
-                        .items_center()
-                        .children(|ui| {
-                            if get_bool(&can, "cancel") && c::action(ui, net("action_cancel"), true)
-                            {
-                                send_feature(
-                                    "network",
-                                    "cancel",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                            }
-                            if get_bool(&can, "retry") && c::action(ui, net("action_retry"), true) {
-                                send_feature(
-                                    "network",
-                                    "retry",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                            }
-                            if get_bool(&can, "discard")
-                                && c::action(ui, net("action_discard"), true)
-                            {
-                                send_feature(
-                                    "network",
-                                    "discard",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                                st.seeded = false;
-                            }
-                            ui.spacer();
-                            if c::action(
-                                ui,
-                                strings.studio.load_current,
-                                current_profile.is_some() && !dirty,
-                            ) {
-                                send_feature(
-                                    "network",
-                                    "load_native",
-                                    profile_id.clone(),
-                                    revision,
-                                    json!({"id": current_profile}),
-                                );
-                            }
-                            if c::action(ui, net("action_reset"), get_bool(&can, "reset")) {
-                                send_feature(
-                                    "network",
-                                    "reset_defaults",
-                                    profile_id.clone(),
-                                    revision,
-                                    Value::Null,
-                                );
-                                st.seeded = false;
-                            }
-                        });
-                });
-                // ---- Diagnostics card (NSH diagnostics_card) ----
-                {
-                    let view = snap.get("view").cloned().unwrap_or(Value::Null);
-                    let focus_path = get_str(&view, "focus_path");
-                    let diags = get_arr(&snap, "diagnostics").to_vec();
-                    if !diags.is_empty() || !focus_path.is_empty() {
-                        c::card(ui, pal, |ui| {
-                            c::section_header(ui, pal, net("diagnostics_title"), None, |ui| {
-                                if !focus_path.is_empty()
-                                    && c::compact(ui, net("clear_focus"), true)
-                                {
-                                    send_feature(
-                                        "network",
-                                        "view",
-                                        profile_id.clone(),
-                                        revision,
-                                        json!({"focus_path": ""}),
-                                    );
-                                }
-                            });
-                            if !focus_path.is_empty() {
-                                let shown = if technical {
-                                    format!("{} · {focus_path}", net_field_label(&focus_path))
-                                } else {
-                                    net_field_label(&focus_path).to_owned()
-                                };
-                                ui.text(format!("{}: {shown}", net("focus_is")))
-                                    .text_size(tokens::TEXT_CAPTION)
-                                    .text_color(pal.warn);
-                            }
-                            if c::compact(
-                                ui,
-                                if technical {
-                                    net("diagnostics_details_close")
-                                } else {
-                                    net("diagnostics_details_open")
-                                },
-                                true,
-                            ) {
-                                send_feature(
-                                    "network",
-                                    "view",
-                                    profile_id.clone(),
-                                    revision,
-                                    json!({"diagnostics_details": !technical}),
-                                );
-                            }
-                            for d in &diags {
-                                let severity = get_str(d, "severity");
-                                let color = if severity == "blocking" || severity == "error" {
-                                    pal.danger
-                                } else {
-                                    pal.warn
-                                };
-                                let path = get_str(d, "path");
-                                let code = get_str(d, "code");
-                                let hint_text = net_diagnostic_hint(&code);
-                                let title = if path.is_empty() {
-                                    hint_text.to_owned()
-                                } else {
-                                    format!("{hint_text} · {}", net_field_label(&path))
-                                };
-                                c::card_tinted(ui, pal, pal.surface_alt, color, |ui| {
-                                    ui.row().gap(12.0).items_center().children(|ui| {
-                                        ui.column().gap(4.0).children(|ui| {
-                                            ui.text(title.clone())
-                                                .text_size(tokens::TEXT_SMALL)
-                                                .font_weight(crate::ui_cpui::theme::weight_medium())
-                                                .text_color(color);
-                                            if technical {
-                                                c::muted_caption(
-                                                    ui,
-                                                    pal,
-                                                    &format!(
-                                                        "{code} · {path} · {}",
-                                                        get_str(d, "message")
-                                                    ),
-                                                );
-                                            }
-                                        });
-                                        ui.spacer();
-                                        if !path.is_empty() && c::compact(ui, net("locate"), true) {
-                                            send_feature(
-                                                "network",
-                                                "view",
-                                                profile_id.clone(),
-                                                revision,
-                                                json!({"focus_path": path}),
-                                            );
-                                        }
-                                    });
-                                });
-                            }
-                        });
-                    }
-                }
-                // ---- Diff card (NSH diff_section) ----
-                {
-                    let blocks: Vec<(&str, Value)> = [
-                        (
-                            "diff_saved_title",
-                            snap.get("diff_saved").cloned().unwrap_or(Value::Null),
-                        ),
-                        (
-                            "diff_preview_title",
-                            snap.get("diff_preview").cloned().unwrap_or(Value::Null),
-                        ),
-                        (
-                            "diff_applied_title",
-                            snap.get("diff_applied").cloned().unwrap_or(Value::Null),
-                        ),
-                    ]
-                    .into_iter()
-                    .filter(|(_, v)| v.as_array().is_some_and(|a| !a.is_empty()))
-                    .collect();
-                    if !blocks.is_empty() {
-                        c::card(ui, pal, |ui| {
-                            c::section_header(ui, pal, net("diff_title"), None, |_| {});
-                            for (label_key, entries) in &blocks {
-                                ui.text(net(label_key).to_owned())
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .font_weight(crate::ui_cpui::theme::weight_medium())
-                                    .text_color(pal.muted);
-                                for e in entries.as_array().cloned().unwrap_or_default().iter() {
-                                    c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
-                                        ui.text(get_str(e, "path"))
-                                            .text_size(tokens::TEXT_SMALL)
-                                            .font_weight(crate::ui_cpui::theme::weight_medium())
-                                            .text_color(pal.ink);
-                                        let before =
-                                            e.get("before").cloned().unwrap_or(Value::Null);
-                                        let after = e.get("after").cloned().unwrap_or(Value::Null);
-                                        c::muted_caption(
-                                            ui,
-                                            pal,
-                                            &format!(
-                                                "{}: {}",
-                                                net("before"),
-                                                net_preview_value(&before)
-                                            ),
-                                        );
-                                        ui.text(format!(
-                                            "{}: {}",
-                                            net("after"),
-                                            net_preview_value(&after)
-                                        ))
-                                        .text_size(tokens::TEXT_CAPTION)
-                                        .text_color(pal.accent);
-                                    });
-                                }
-                            }
-                        });
-                    }
-                }
-                // ---- DNS / TUN page switcher ----
-                ui.column().w(Sizing::FILL).gap(0.0).pt(4.0).children(|ui| {
-                    ui.row().w(Sizing::FILL).gap(20.0).children(|ui| {
-                        if dialog_tab(ui, pal, net("tab_dns"), st.page == 0) {
-                            st.page = 0;
-                            st.iface_open = false;
-                            st.iface_query.clear();
-                        }
-                        if dialog_tab(ui, pal, net("tab_tun"), st.page == 1) {
-                            st.page = 1;
-                            st.iface_open = false;
-                            st.iface_query.clear();
-                        }
-                    });
-                    c::divider(ui, pal);
-                });
-                if st.page == 0 {
-                    // ---- DNS card ----
-                    c::card(ui, pal, |ui| {
-                        c::section_header(ui, pal, net("dns_title"), Some(net("dns_hint")), |_| {});
-                        let modes = [
-                            net("mode_inherit"),
-                            net("mode_redir_host"),
-                            net("mode_fake_ip"),
-                        ];
-                        let unsupported = !clashlite::dns::FAKE_IP_SUPPORTED;
-                        let before_mode = st.enhanced_idx;
-                        c::b4_row(
-                            ui,
-                            pal,
-                            net("dns_enhanced"),
-                            if unsupported {
-                                Some(net("fake_ip_unsupported"))
-                            } else {
-                                None
-                            },
-                            |ui| {
+                            c::b4_row(ui, pal, net("dns_enhanced"), None, |ui| {
                                 c::segmented_bar(
                                     ui,
                                     pal,
                                     net("dns_enhanced"),
                                     &mut st.enhanced_idx,
-                                    &modes,
+                                    &[net("source_inherit"), "Redir-Host", "Fake-IP"],
                                 );
-                            },
-                        );
-                        if unsupported && st.enhanced_idx == 2 {
-                            st.enhanced_idx = before_mode.min(1);
-                        }
-                        c::divider(ui, pal);
-                        c::switch_tile(
-                            ui,
-                            pal,
-                            net("dns_respect_rules"),
-                            "",
-                            &mut st.respect_rules,
-                            true,
-                        );
-                        c::divider(ui, pal);
-                        c::switch_tile(ui, pal, net("dns_ipv6"), "", &mut st.ipv6, true);
-                        c::divider(ui, pal);
-                        c::b4_row(ui, pal, net("dns_fake_ip_range"), None, |ui| {
-                            ui.container(Style::column().w(220.0)).children(|ui| {
-                                c::field(ui, pal, &mut st.fake_range, "198.18.0.1/16", false);
                             });
-                        });
-                        for (label_key, value, _rows) in [
-                            ("dns_nameserver", &mut st.nameserver, 2),
-                            ("dns_fallback", &mut st.fallback, 2),
-                            ("dns_default", &mut st.default_ns, 2),
-                            ("dns_proxy", &mut st.proxy_ns, 2),
-                            ("dns_direct", &mut st.direct_ns, 2),
-                            ("dns_fake_ip_filter", &mut st.fake_filter, 2),
-                        ] {
                             c::divider(ui, pal);
-                            field_label(ui, pal, net(label_key));
-                            hint(ui, pal, net("list_hint"));
-                            c::multiline_field(ui, pal, value, net("list_hint"), 2, false);
-                        }
-                    });
-                    // ---- Fallback filter card ----
-                    c::card(ui, pal, |ui| {
-                        c::section_header(ui, pal, net("dns_fallback_filter"), None, |_| {});
-                        c::switch_tile(ui, pal, net("fb_geoip"), "", &mut st.fb_geoip, true);
-                        c::divider(ui, pal);
-                        c::b4_row(ui, pal, net("fb_code"), None, |ui| {
-                            ui.container(Style::column().w(140.0)).children(|ui| {
-                                c::field(ui, pal, &mut st.fb_code, "CN", false);
-                            });
-                        });
-                        c::divider(ui, pal);
-                        field_label(ui, pal, net("fb_ipcidr"));
-                        hint(ui, pal, net("list_hint"));
-                        c::multiline_field(ui, pal, &mut st.fb_ipcidr, net("list_hint"), 2, false);
-                        c::divider(ui, pal);
-                        field_label(ui, pal, net("fb_domain"));
-                        hint(ui, pal, net("list_hint"));
-                        c::multiline_field(ui, pal, &mut st.fb_domain, net("list_hint"), 2, false);
-                    });
-                    // ---- Policy card ----
-                    c::card(ui, pal, |ui| {
-                        c::section_header(
-                            ui,
-                            pal,
-                            net("policy_title"),
-                            Some(net("policy_hint")),
-                            |ui| {
-                                if c::action(ui, net("policy_add"), true) {
-                                    st.policy.push((String::new(), String::new()));
-                                    st.policy_focus = Some(st.policy.len() - 1);
-                                }
-                            },
-                        );
-                        let backend_focus = snap
-                            .get("view")
-                            .and_then(|v| v.get("focus_path"))
-                            .and_then(Value::as_str)
-                            .and_then(net_policy_index_from_path);
-                        let q = st.policy_search.trim().to_lowercase();
-                        let ids: Vec<usize> = st
-                            .policy
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, (pattern, servers))| {
-                                st.policy_focus == Some(*i)
-                                    || backend_focus == Some(*i)
-                                    || q.is_empty()
-                                    || pattern.to_lowercase().contains(&q)
-                                    || servers.to_lowercase().contains(&q)
-                            })
-                            .map(|(i, _)| i)
-                            .collect();
-                        if !st.policy.is_empty() || !st.policy_search.is_empty() {
-                            ui.row().gap(8.0).items_center().children(|ui| {
-                                ui.container(Style::column().fill()).children(|ui| {
-                                    c::search_field(
-                                        ui,
-                                        pal,
-                                        &mut st.policy_search,
-                                        net("policy_search_hint"),
-                                    );
-                                });
-                                if !st.policy_search.is_empty()
-                                    && c::compact(ui, net("policy_clear_search"), true)
-                                {
-                                    st.policy_search.clear();
-                                }
-                                c::muted_caption(
-                                    ui,
-                                    pal,
-                                    &fmt(
-                                        feature_locales::NETWORK,
-                                        "policy_count",
-                                        &[
-                                            ("shown", &ids.len().to_string()),
-                                            ("total", &st.policy.len().to_string()),
-                                        ],
-                                    ),
-                                );
-                            });
-                        }
-                        if st.policy.is_empty() {
-                            ui.text(net("policy_empty").to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.muted);
-                        } else if ids.is_empty() {
-                            ui.text(net("policy_no_matches").to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.muted);
-                        }
-                        let mut remove_idx: Option<usize> = None;
-                        let mut move_idx: Option<(usize, i32)> = None;
-                        for &i in &ids {
-                            let focused = st.policy_focus == Some(i) || backend_focus == Some(i);
-                            let total = st.policy.len();
-                            let (pattern, servers) = &mut st.policy[i];
-                            c::card_tinted(
+                            field_label(ui, pal, net("dns_nameserver"));
+                            c::multiline_field(
                                 ui,
                                 pal,
-                                pal.surface_alt,
-                                if focused { pal.accent } else { pal.edge },
-                                |ui| {
-                                    ui.row().gap(8.0).items_center().children(|ui| {
-                                        ui.text(format!("#{i} · {pattern}", i = i + 1))
-                                            .text_size(tokens::TEXT_SMALL)
-                                            .font_weight(crate::ui_cpui::theme::weight_semibold())
-                                            .text_color(if focused { pal.accent } else { pal.ink });
-                                        ui.spacer();
-                                        if c::compact(ui, net("policy_up"), i > 0) {
-                                            move_idx = Some((i, -1));
-                                        }
-                                        if c::compact(ui, net("policy_down"), i + 1 < total) {
-                                            move_idx = Some((i, 1));
-                                        }
-                                        if c::danger_action(ui, net("policy_remove"), true) {
-                                            remove_idx = Some(i);
-                                        }
-                                    });
-                                    field_label(ui, pal, net("policy_pattern"));
-                                    c::field(
-                                        ui,
-                                        pal,
-                                        pattern,
-                                        net("policy_pattern_placeholder"),
-                                        false,
-                                    );
-                                    field_label(ui, pal, net("policy_servers"));
-                                    hint(ui, pal, net("list_hint"));
-                                    c::multiline_field(
-                                        ui,
-                                        pal,
-                                        servers,
-                                        net("list_hint"),
-                                        2,
-                                        false,
-                                    );
-                                },
+                                &mut st.nameserver,
+                                net("list_hint"),
+                                3,
+                                false,
                             );
-                        }
-                        if let Some(i) = remove_idx
-                            && i < st.policy.len()
-                        {
-                            st.policy.remove(i);
-                            st.policy_focus = None;
-                        }
-                        if let Some((i, d)) = move_idx {
-                            let j = (i as i32 + d)
-                                .clamp(0, st.policy.len().saturating_sub(1) as i32)
-                                as usize;
-                            if i != j && i < st.policy.len() && j < st.policy.len() {
-                                st.policy.swap(i, j);
-                                st.policy_focus = Some(j);
-                            }
-                        }
-                    });
-                }
-                if st.page == 1 {
-                    // ---- TUN card: only settings the runtime actually honors ----
-                    ui.column().w(Sizing::FILL).gap(10.).children(|ui| {
-                        compact_toggle(ui, pal, net("tun_strict_route"), &mut st.strict_route);
-                        c::divider(ui, pal);
-                        ui.container(Style::column().fill().gap(4.)).children(|ui| {
-                            ui.text(net("tun_mtu").to_owned())
-                                .text_size(tokens::TEXT_BODY)
-                                .text_color(pal.ink);
-                            c::field(ui, pal, &mut st.mtu, "1500", false);
-                        });
-                        c::divider(ui, pal);
-                        ui.row()
-                            .w(Sizing::FILL)
-                            .justify_between()
-                            .items_center()
-                            .children(|ui| {
-                                field_label(ui, pal, net("tun_route_exclude"));
-                                hint(ui, pal, net("list_hint"));
-                            });
-                        c::multiline_field(ui, pal, &mut st.exclude, net("list_hint"), 2, false);
-                        hint(ui, pal, net("tun_hint"));
-                    });
-                }
-                // ---- Provenance / YAML import folds (toggles live in the pinned
-                // footer; the sections themselves stay in the scrolling body) ----
-                let view = snap.get("view").cloned().unwrap_or(Value::Null);
-                let provenance_open = get_bool(&view, "provenance_open");
-                let migrate_open = get_bool(&view, "migrate_open");
-                if provenance_open {
-                    let details = get_bool(&view, "provenance_details");
-                    c::card(ui, pal, |ui| {
-                        c::section_header(
-                            ui,
-                            pal,
-                            net("provenance_title"),
-                            Some(net("provenance_hint")),
-                            |_| {},
-                        );
-                        if c::compact(
-                            ui,
-                            if details {
-                                net("provenance_details_close")
-                            } else {
-                                net("provenance_details_open")
-                            },
-                            true,
-                        ) {
-                            send_feature(
-                                "network",
-                                "view",
-                                profile_id.clone(),
-                                revision,
-                                json!({"provenance_details": !details}),
+                            c::divider(ui, pal);
+                            field_label(ui, pal, net("dns_fallback"));
+                            c::multiline_field(
+                                ui,
+                                pal,
+                                &mut st.fallback,
+                                net("list_hint"),
+                                2,
+                                false,
                             );
-                        }
-                        if let Some(fields) = snap.get("provenance").and_then(Value::as_object) {
-                            for (path, source) in fields {
+                            if st.enhanced_idx == 2 {
                                 c::divider(ui, pal);
-                                let source_code = source.as_str().unwrap_or("");
-                                let label = match source_code {
-                                    "explicit" => net("provenance_explicit"),
-                                    "inherited" => net("provenance_inherited"),
-                                    "recommended" => net("provenance_recommended"),
-                                    "custom" => net("provenance_custom"),
-                                    "unset" => net("provenance_unset"),
-                                    _ => net("reason_unknown"),
-                                };
-                                ui.row()
-                                    .gap(12.0)
-                                    .items_center()
-                                    .justify_between()
-                                    .children(|ui| {
-                                        ui.column().gap(4.0).children(|ui| {
-                                            ui.text(net_field_label(path).to_owned())
-                                                .text_size(tokens::TEXT_SMALL)
-                                                .text_color(pal.ink);
-                                            if details {
-                                                c::muted_caption(
-                                                    ui,
-                                                    pal,
-                                                    &format!("{path} · {source_code}"),
-                                                );
-                                            }
-                                        });
-                                        ui.text(label.to_owned())
-                                            .text_size(tokens::TEXT_CAPTION)
-                                            .text_color(if source_code == "explicit" {
-                                                pal.accent
-                                            } else {
-                                                pal.muted
-                                            });
+                                c::b4_row(ui, pal, net("dns_fake_ip_range"), None, |ui| {
+                                    ui.container(Style::column().w(200.0)).children(|ui| {
+                                        c::field(
+                                            ui,
+                                            pal,
+                                            &mut st.fake_range,
+                                            "198.18.0.1/16",
+                                            false,
+                                        );
                                     });
-                            }
-                        }
-                    });
-                }
-                if migrate_open {
-                    c::card(ui, pal, |ui| {
-                        c::section_header(
-                            ui,
-                            pal,
-                            net("migrate_title"),
-                            Some(net("migrate_hint")),
-                            |_| {},
-                        );
-                        c::multiline_field(
-                            ui,
-                            pal,
-                            &mut st.migrate_text,
-                            net("migrate_placeholder"),
-                            4,
-                            false,
-                        );
-                        ui.row().gap(8.0).children(|ui| {
-                            if c::action(ui, net("migrate_button"), true) {
-                                send_feature(
-                                    "network",
-                                    "migrate",
-                                    profile_id.clone(),
-                                    revision,
-                                    json!({"yaml": st.migrate_text}),
+                                });
+                                c::divider(ui, pal);
+                                field_label(ui, pal, net("dns_fake_ip_filter"));
+                                c::multiline_field(
+                                    ui,
+                                    pal,
+                                    &mut st.fake_filter,
+                                    net("list_hint"),
+                                    3,
+                                    false,
                                 );
                             }
                         });
-                    });
-                }
-                with_state(|s| s.network = st);
+                        // ---- Policy ----
+                        c::card(ui, pal, |ui| {
+                            c::section_header(
+                                ui,
+                                pal,
+                                net("policy_title"),
+                                Some(net("policy_hint")),
+                                |ui| {
+                                    if c::action(ui, net("policy_add"), true) {
+                                        st.policy.push((
+                                            String::new(),
+                                            net("policy_add_servers").to_owned(),
+                                        ));
+                                    }
+                                },
+                            );
+                            if st.policy.is_empty() {
+                                hint(ui, pal, net("policy_empty"));
+                            } else {
+                                let mut remove_at = None;
+                                let mut move_up = None;
+                                let mut move_down = None;
+                                let total = st.policy.len();
+                                for (i, (pat, srvs)) in st.policy.iter_mut().enumerate() {
+                                    ui.row().w(Sizing::FILL).gap(8.0).items_center().children(
+                                        |ui| {
+                                            ui.container(Style::column().w(Sizing::FILL)).children(
+                                                |ui| {
+                                                    c::field(
+                                                        ui,
+                                                        pal,
+                                                        pat,
+                                                        net("policy_pattern"),
+                                                        false,
+                                                    );
+                                                },
+                                            );
+                                            ui.container(Style::column().w(Sizing::FILL)).children(
+                                                |ui| {
+                                                    c::field(
+                                                        ui,
+                                                        pal,
+                                                        srvs,
+                                                        net("policy_servers"),
+                                                        false,
+                                                    );
+                                                },
+                                            );
+                                            if c::compact(ui, "↑", i > 0) {
+                                                move_up = Some(i);
+                                            }
+                                            if c::compact(ui, "↓", i + 1 < total) {
+                                                move_down = Some(i);
+                                            }
+                                            if c::compact(ui, "×", true) {
+                                                remove_at = Some(i);
+                                            }
+                                        },
+                                    );
+                                }
+                                if let Some(i) = move_up {
+                                    st.policy.swap(i - 1, i);
+                                } else if let Some(i) = move_down {
+                                    st.policy.swap(i, i + 1);
+                                } else if let Some(i) = remove_at {
+                                    st.policy.remove(i);
+                                }
+                            }
+                        });
+                        // ---- Advanced (collapsible) ----
+                        c::card(ui, pal, |ui| {
+                            c::section_header(
+                                ui,
+                                pal,
+                                net("sim_badge"),
+                                Some(net("fb_title")),
+                                |ui| {
+                                    if c::compact(
+                                        ui,
+                                        if st.advanced_open { "▴" } else { "▾" },
+                                        true,
+                                    ) {
+                                        st.advanced_open = !st.advanced_open;
+                                    }
+                                },
+                            );
+                            if st.advanced_open {
+                                c::divider(ui, pal);
+                                for (k, val) in [
+                                    ("dns_default", &mut st.default_ns),
+                                    ("dns_proxy", &mut st.proxy_ns),
+                                    ("dns_direct", &mut st.direct_ns),
+                                ] {
+                                    field_label(ui, pal, net(k));
+                                    c::multiline_field(ui, pal, val, net("list_hint"), 2, false);
+                                }
+                                c::divider(ui, pal);
+                                c::switch_tile(
+                                    ui,
+                                    pal,
+                                    net("dns_respect_rules"),
+                                    "",
+                                    &mut st.respect_rules,
+                                    true,
+                                );
+                                c::divider(ui, pal);
+                                c::b4_row(ui, pal, net("dns_ipv6"), None, |ui| {
+                                    c::segmented_bar(
+                                        ui,
+                                        pal,
+                                        net("dns_ipv6"),
+                                        &mut st.ipv6_idx,
+                                        &[net("source_inherit"), "On", "Off"],
+                                    );
+                                });
+                                c::divider(ui, pal);
+                                c::switch_tile(
+                                    ui,
+                                    pal,
+                                    net("fb_geoip"),
+                                    "",
+                                    &mut st.fb_geoip,
+                                    true,
+                                );
+                                c::b4_row(ui, pal, net("fb_code"), None, |ui| {
+                                    ui.container(Style::column().w(120.0)).children(|ui| {
+                                        c::field(ui, pal, &mut st.fb_code, "CN", false);
+                                    });
+                                });
+                                field_label(ui, pal, net("fb_ipcidr"));
+                                c::multiline_field(
+                                    ui,
+                                    pal,
+                                    &mut st.fb_ipcidr,
+                                    net("list_hint"),
+                                    2,
+                                    false,
+                                );
+                                field_label(ui, pal, net("fb_domain"));
+                                c::multiline_field(
+                                    ui,
+                                    pal,
+                                    &mut st.fb_domain,
+                                    net("list_hint"),
+                                    2,
+                                    false,
+                                );
+                            }
+                        });
+                    } else {
+                        // ---- TUN ----
+                        c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
+                            hint(ui, pal, net("tun_hint"));
+                        });
+                        c::card(ui, pal, |ui| {
+                            c::section_header(ui, pal, net("tun_title"), None, |_| {});
+                            c::switch_tile(
+                                ui,
+                                pal,
+                                net("tun_strict_route"),
+                                "",
+                                &mut st.strict_route,
+                                true,
+                            );
+                            c::divider(ui, pal);
+                            c::b4_row(ui, pal, net("tun_mtu"), Some("576 – 65535"), |ui| {
+                                ui.container(Style::column().w(140.0)).children(|ui| {
+                                    c::field(ui, pal, &mut st.mtu, "1500", false);
+                                });
+                            });
+                            c::divider(ui, pal);
+                            ui.row()
+                                .w(Sizing::FILL)
+                                .items_center()
+                                .justify_between()
+                                .children(|ui| {
+                                    field_label(ui, pal, net("tun_route_exclude"));
+                                    if c::compact(ui, "+ Tailscale", true) {
+                                        let mut items = parse_lines(&st.exclude);
+                                        for cidr in TAILSCALE_ROUTE_EXCLUDES {
+                                            if !items.iter().any(|x| x.eq_ignore_ascii_case(cidr)) {
+                                                items.push(cidr.to_owned());
+                                            }
+                                        }
+                                        st.exclude = items.join("\n");
+                                    }
+                                });
+                            c::multiline_field(
+                                ui,
+                                pal,
+                                &mut st.exclude,
+                                net("list_hint"),
+                                3,
+                                false,
+                            );
+                        });
+                    }
+                });
             },
             |ui| {
-                // Compare the normalized controls, then submit only the fields the
-                // user edited. Hidden DNS/TUN fields and inherited values stay intact.
-                let mut patch = Vec::new();
-                with_state(|s| {
-                    crate::ui_shared::network::diff_leaves(
-                        &s.network.seed_values,
-                        &network_settings(&s.network),
-                        &mut Vec::new(),
-                        &mut patch,
-                    )
-                });
-                let footer_can_save = !patch.is_empty() || get_bool(&can, "save");
-                let footer_can_preview = patch.is_empty() && get_bool(&can, "preview");
-                let footer_can_apply = patch.is_empty() && get_bool(&can, "apply");
-                let footer_preview_primary =
-                    !footer_can_save && footer_can_preview && !footer_can_apply;
                 ui.row()
                     .w(Sizing::FILL)
                     .gap(8.0)
                     .items_center()
+                    .justify_between()
                     .children(|ui| {
-                        if c::compact(
-                            ui,
-                            if footer_provenance_open {
-                                net("provenance_close")
-                            } else {
-                                net("provenance_open")
-                            },
-                            true,
-                        ) {
-                            send_feature(
-                                "network",
-                                "view",
-                                profile_id.clone(),
-                                revision,
-                                json!({"provenance_open": !footer_provenance_open}),
-                            );
-                        }
-                        if c::compact(
-                            ui,
-                            if footer_migrate_open {
-                                net("migrate_close")
-                            } else {
-                                net("migrate_open")
-                            },
-                            true,
-                        ) {
-                            send_feature(
-                                "network",
-                                "view",
-                                profile_id.clone(),
-                                revision,
-                                json!({"migrate_open": !footer_migrate_open}),
-                            );
-                        }
-                        ui.spacer();
-                        if if footer_can_save {
-                            c::primary_action(ui, net("action_save"), true)
-                        } else {
-                            c::action(ui, net("action_save"), false)
-                        } {
-                            if !patch.is_empty() {
-                                send_feature(
-                                    "network",
-                                    "edit",
-                                    profile_id.clone(),
-                                    revision,
-                                    json!({"patch":patch}),
-                                );
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            if c::action(ui, net("action_reset"), true) {
+                                reset_clicked = true;
                             }
-                            send_feature(
-                                "network",
-                                "save",
-                                profile_id.clone(),
-                                revision,
-                                Value::Null,
-                            );
-                        }
-                        if if footer_preview_primary {
-                            c::primary_action(ui, net("action_preview"), footer_can_preview)
-                        } else {
-                            c::action(ui, net("action_preview"), footer_can_preview)
-                        } {
-                            send_feature(
-                                "network",
-                                "preview",
-                                profile_id.clone(),
-                                revision,
-                                Value::Null,
-                            );
-                        }
-                        if if footer_can_apply {
-                            c::primary_action(ui, net("action_apply"), true)
-                        } else {
-                            c::action(ui, net("action_apply"), false)
-                        } {
-                            send_feature(
-                                "network",
-                                "apply",
-                                profile_id.clone(),
-                                revision,
-                                json!({"digest": footer_preview_digest}),
-                            );
-                        }
+                            if dirty && c::action(ui, net("action_discard"), true) {
+                                discard_clicked = true;
+                            }
+                        });
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            if c::action(ui, strings.common.cancel, true) {
+                                footer_close = true;
+                            }
+                            if c::primary_action(ui, net("action_apply"), valid) {
+                                apply_clicked = true;
+                            }
+                        });
                     });
             },
         );
+
+        st.page = page;
+        let mut close_clicked = header_close || footer_close;
+
+        if reset_clicked {
+            let page = st.page;
+            st = NetworkState::from_config(&NetworkConfig::default());
+            st.seed_rev = dns_rev;
+            st.page = page;
+        } else if discard_clicked {
+            let page = st.page;
+            st = NetworkState::from_config(&baseline);
+            st.seed_rev = dns_rev;
+            st.page = page;
+        } else if apply_clicked && valid {
+            let (final_cfg, _) = st.to_config();
+            if let Ok(next_dns) = final_cfg.into_dns(&app.status.dns) {
+                clashlite::session::send(Message::Dns(next_dns));
+                app.notify(
+                    crate::ui_cpui::toast::ToastLevel::Success,
+                    net("native_saved"),
+                );
+                close_clicked = true;
+            }
+        }
+        with_state(|s| s.network = st);
         if close_clicked {
-            with_state(|s| s.network.iface_open = false);
             app.drafts.close_dialog();
         }
     }
@@ -2812,13 +1897,6 @@ mod tests {
 
     fn network_dialog(width: u32) -> Harness<CpuiApp> {
         let mut h = harness();
-        with_state(|s| {
-            s.network_fixture = Some(json!({
-                "initialized": true, "draft": recommended_settings(),
-                "platform":{"known_interfaces":(0..64).map(|i|format!("utun{i}")).collect::<Vec<_>>()},
-                "valid": true, "can": {"save":true}
-            }))
-        });
         open(&mut h.app, 1);
         h.resize(width as f32, 762);
         h.frame();
@@ -2826,54 +1904,23 @@ mod tests {
     }
 
     #[test]
-    fn network_seed_pins_tun_fields_the_runtime_controls() {
-        let mut draft = recommended_settings();
-        draft["tun"]["stack"] = json!("system");
-        draft["tun"]["auto_route"] = json!(false);
-        draft["tun"]["auto_detect_interface"] = json!(false);
-        draft["tun"]["interface"] = json!("utun1");
-        draft["tun"]["ipv6_route"] = json!(true);
-        draft["tun"]["dns_hijack"] = json!(["1.1.1.1"]);
-        draft["tun"]["device"] = json!("Other");
-        draft["ipv6"] = Value::Null;
-        let mut st = NetworkState::default();
-        seed_network(&mut st, &draft);
-        let settings = network_settings(&st);
-        assert_eq!(settings["tun"]["stack"], "mixed");
-        assert_eq!(settings["tun"]["auto_route"], true);
-        assert_eq!(settings["tun"]["auto_detect_interface"], true);
-        assert_eq!(settings["tun"]["interface"], "auto");
-        assert_eq!(settings["tun"]["ipv6_route"], false);
-        assert_eq!(settings["tun"]["dns_hijack"], json!(["any:53"]));
-        assert_eq!(settings["tun"]["device"], "ClashLite");
-        assert_eq!(settings["ipv6"], true);
-    }
-
-    #[test]
     fn network_tab_renders_dns_and_tun_sections() {
         let mut h = network_dialog(860);
+        assert!(h.find(Role::Label, net("dns_nameserver")).is_some());
+        assert!(h.find(Role::Label, net("tun_mtu")).is_none());
+        h.click(Role::RadioButton, net("tab_tun"));
+        h.frame();
         assert!(h.find(Role::Label, net("tun_mtu")).is_some());
         assert!(h.find(Role::Label, net("tun_route_exclude")).is_some());
         assert!(h.find(Role::Label, net("tun_strict_route")).is_some());
         assert!(h.find(Role::Label, net("tun_stack")).is_none());
         assert!(h.find(Role::Label, net("tun_dns_hijack")).is_none());
-        assert!(h.find(Role::Button, net("interface_label")).is_none());
-        assert!(h.find(Role::Label, net("dns_nameserver")).is_none());
-        h.click(Role::Button, net("tab_dns"));
-        h.frame();
-        assert!(h.find(Role::Label, net("dns_nameserver")).is_some());
-        assert!(h.find(Role::Label, net("tun_mtu")).is_none());
-        assert!(h.find(Role::Button, net("provenance_open")).is_some());
-        h.click(Role::Button, net("tab_tun"));
-        h.frame();
-        assert!(h.find(Role::Label, net("tun_mtu")).is_some());
     }
 
     #[test]
-    fn network_retired_interface_picker_stays_absent() {
+    fn network_escape_closes_dialog() {
         for width in [860, 390] {
             let mut h = network_dialog(width);
-            assert!(h.find(Role::Button, net("interface_label")).is_none());
             assert!(!interface_picker_open());
             h.key(cpui::Key::Escape);
             h.frame();
@@ -2899,33 +1946,18 @@ mod tests {
     }
 
     #[test]
-    fn network_validate_accepts_recommended_and_rejects_bad_tun() {
-        let ok = recommended_settings();
-        assert!(
-            network_validate(&ok, &[]).is_empty(),
-            "{:?}",
-            network_validate(&ok, &[])
-        );
-        let mut bad = ok.clone();
-        bad["tun"]["mtu"] = json!(100);
-        bad["tun"]["stack"] = json!("bogus");
-        bad["tun"]["route_exclude_address"] = json!(["999.0.0.0/24", "10.0.0.0/0"]);
-        bad["dns"]["nameserver"] = json!([]);
-        let errs = network_validate(&bad, &[]);
-        assert!(errs.len() >= 3, "{errs:?}");
-    }
-
-    #[test]
-    fn network_settings_round_trips_editable_fields() {
-        let mut st = NetworkState::default();
-        seed_network(&mut st, &recommended_settings());
-        st.mtu = "1400".into();
-        st.exclude = "192.168.0.0/16\n".into();
-        let v = network_settings(&st);
-        assert_eq!(v["tun"]["mtu"], json!(1400));
-        assert_eq!(v["tun"]["stack"], json!("mixed"));
-        assert_eq!(v["tun"]["route_exclude_address"], json!(["192.168.0.0/16"]));
-        assert_eq!(v["dns"]["nameserver"], json!(["system"]));
+    fn network_state_round_trips_editable_fields() {
+        let st = NetworkState {
+            mtu: "1400".into(),
+            exclude: "192.168.0.0/16\n".into(),
+            ..Default::default()
+        };
+        let (cfg, mtu_ok) = st.to_config();
+        assert!(mtu_ok);
+        assert_eq!(cfg.tun.mtu, 1400);
+        assert_eq!(cfg.tun.route_exclude_address, vec!["192.168.0.0/16"]);
+        assert_eq!(cfg.nameserver, vec!["system"]);
+        assert!(clashlite::features::network::validate_config(&cfg).is_empty());
     }
 
     #[test]

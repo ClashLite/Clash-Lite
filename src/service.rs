@@ -28,7 +28,9 @@ mod status;
 mod store;
 use repair::RepairOps;
 pub use repair::{MobileMaintenance, RepairBlock, RepairPlan, RepairReport};
-pub use status::{Action, GeoRequest, GeoState, LegacyLoad, Library, Message, Phase, Status};
+pub use status::{
+    Action, GeoRequest, GeoState, LegacyLoad, Library, McpStatus, Message, Phase, Status,
+};
 use store::{load_files, persist, save_state};
 #[cfg(target_os = "macos")]
 const SYSTEM_PROXY_REFRESH: Option<Duration> = Some(Duration::from_secs(2));
@@ -686,7 +688,6 @@ fn serve_with_geo(
         #[cfg(not(test))]
         {
             crate::features::init(&dir);
-            crate::features::network::sync_host_dns(&files.dns);
         }
         // Service fixtures share a process with module tests. Opening an unrelated
         // fixture must not replace every module's temporary data directory.
@@ -761,6 +762,7 @@ fn serve_with_geo(
         let catalog_change = std::cell::Cell::new(catalog::PendingChange::Save);
         let catalog_auto = std::cell::Cell::new(false);
         let proxy_started_at = std::cell::Cell::new(0u64);
+        let mcp_state = std::cell::RefCell::new(McpStatus::default());
         let publish = |s: &Status, busy: bool, updater: &crate::updater::Manager| {
             let mut status = s.clone();
             let proxy_active = status.phase == Phase::Running && status.network.active();
@@ -792,8 +794,72 @@ fn serve_with_geo(
             status.update_prompt = updater.prompt;
             status.update_confirm = updater.confirm;
             (*status.update).clone_from(&updater.state);
+            status.mcp = mcp_state.borrow().clone();
             publish(status)
         };
+        let mcp_provider: std::sync::Arc<dyn readonly_api::ReadonlyProvider> =
+            std::sync::Arc::new(mcp::ServiceReadonlyProvider);
+        let mut mcp_server: Option<mcp::McpServer> = None;
+        let mut mcp_requested_port: u16 = 0;
+        let sync_mcp = |server: &mut Option<mcp::McpServer>,
+                        requested_port: &mut u16,
+                        enabled: bool,
+                        port: u16,
+                        force_reset: bool| {
+            if !enabled {
+                if let Some(old) = server.take() {
+                    old.shutdown();
+                }
+                *requested_port = 0;
+                *mcp_state.borrow_mut() = McpStatus::default();
+                return;
+            }
+            if !force_reset && server.is_some() && *requested_port == port {
+                return;
+            }
+            if let Some(old) = server.take() {
+                old.shutdown();
+            }
+            *requested_port = port;
+            if port != 0 && port < 1024 {
+                *mcp_state.borrow_mut() = McpStatus {
+                    running: false,
+                    port: 0,
+                    endpoint: String::new(),
+                    token: String::new(),
+                    error: Some("Port must be 0 (auto) or 1024-65535".into()),
+                };
+                return;
+            }
+            match mcp::McpServer::start(port, mcp_provider.clone()) {
+                Ok(srv) => {
+                    *mcp_state.borrow_mut() = McpStatus {
+                        running: true,
+                        port: srv.port(),
+                        endpoint: srv.endpoint_url(),
+                        token: srv.token().to_owned(),
+                        error: None,
+                    };
+                    *server = Some(srv);
+                }
+                Err(err) => {
+                    *mcp_state.borrow_mut() = McpStatus {
+                        running: false,
+                        port: 0,
+                        endpoint: String::new(),
+                        token: String::new(),
+                        error: Some(err.to_string()),
+                    };
+                }
+            }
+        };
+        sync_mcp(
+            &mut mcp_server,
+            &mut mcp_requested_port,
+            files.prefs.mcp_enabled,
+            files.prefs.mcp_port,
+            false,
+        );
         publish(&view, pending.is_some(), &updater);
         let mut core: Option<Core> = None;
         let mut tasks = CoreTasks::default();
@@ -1464,19 +1530,11 @@ fn serve_with_geo(
             // A manual takeover request may also start the local service. Never
             // retain it across a failed start or a later subscription import.
             let mut requested_network = None;
-            let (msg, local_check) = match msg {
-                Message::CheckProfile(request) => {
-                    let (command, reply) = request.split();
-                    (Message::Feature(command), Some(reply))
-                }
-                other => (other, None),
-            };
             let needs_worker = matches!(&msg, Message::Feature(_) | Message::PrecheckExtensions(_));
             #[cfg(test)]
             if needs_worker {
                 feature_init.call_once(|| {
                     crate::features::init(&dir);
-                    crate::features::network::sync_host_dns(&files.dns);
                     observe_enhance_sources(&files.profiles, &mut enhance_sources);
                 });
             }
@@ -1588,50 +1646,6 @@ fn serve_with_geo(
                 continue;
             }
             let msg = match msg {
-                Message::Feature(mut command)
-                    if command.module == "config_check" && command.action == "check" =>
-                {
-                    // Only the service knows which snapshot a card id names, the policy
-                    // and where the verified kernel is; the check itself runs on the worker.
-                    let mut request = std::mem::take(&mut command.payload);
-                    let id = request.get("id").and_then(serde_json::Value::as_u64);
-                    let draft = match request.get_mut("yaml").map(serde_json::Value::take) {
-                        Some(serde_json::Value::String(text)) => Some(text),
-                        _ => None,
-                    };
-                    let Some((yaml, routes)) = files.profiles.check_target(id, draft) else {
-                        // Dropping the private sender tells the editor the target changed.
-                        // A read-only check must never complete an unrelated catalog job.
-                        if local_check.is_some() {
-                            continue;
-                        }
-                        view.library.result = Some(Err(t().studio.stale.into()));
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    };
-                    let kernel = verify_core(&files.exe).is_ok();
-                    command.action = "run".into();
-                    command.payload = serde_json::json!({
-                        "policy": crate::features::compat::check::HostPolicy { ipv6: files.prefs.ipv6 },
-                        "acknowledged": request.get("acknowledged").cloned().unwrap_or_else(|| serde_json::json!([])),
-                        "routes": serde_json::to_value(&routes).unwrap_or(serde_json::Value::Null),
-                        "exe": if kernel { files.exe.to_string_lossy() } else { "".into() },
-                        "dir": dir.to_string_lossy(),
-                    });
-                    command.payload["yaml"] = serde_json::Value::String(yaml);
-                    Message::Feature(command)
-                }
-                Message::Feature(command)
-                    if command.module == "network" && command.action == "apply" =>
-                {
-                    if let Some(settings) = crate::features::network::native_settings(&command) {
-                        Message::Dns(settings)
-                    } else {
-                        view.error = Some(t().studio.stale.into());
-                        publish(&view, pending.is_some(), &updater);
-                        continue;
-                    }
-                }
                 Message::Network(next) => {
                     // Checking for a pending restore costs a filesystem probe, so it
                     // only runs on the path that could start a core.
@@ -1802,7 +1816,6 @@ fn serve_with_geo(
                 Message::MobileMaintenance(..)
                 | Message::MobileDnsMode(..)
                 | Message::ReviewedBandwidth(..)
-                | Message::CheckProfile(_)
                 | Message::MobileCatalog(..)
                 | Message::MobileCancelUpdates(_)
                 | Message::ProfileCloseConnections { .. }
@@ -1819,30 +1832,6 @@ fn serve_with_geo(
                 | Message::ReadVersion { .. }
                 | Message::RenderConfig(_)
                 | Message::ReadRules => {}
-                Message::Feature(mut command)
-                    if command.module == "network" && command.action == "load_native" =>
-                {
-                    let current = files
-                        .profiles
-                        .cards()
-                        .into_iter()
-                        .find(|c| c.active && command.payload["id"] == c.id);
-                    let raw = crate::subscriptions::read_snapshot(&files.yaml).ok();
-                    if let (Some(card), Some(raw)) = (current, raw)
-                        && let Ok(tree) = serde_yaml::from_str::<serde_json::Value>(&raw)
-                    {
-                        let pid = format!("native-{}", card.id);
-                        command.envelope.profile_id = Some(pid.clone());
-                        command.action = "context".into();
-                        command.payload = serde_json::json!({"profile_id":pid,"revision":card.updated,"tree":{"dns":tree.get("dns").cloned().unwrap_or_else(||serde_json::json!({})),"ipv6":tree["ipv6"].as_bool().unwrap_or(files.prefs.ipv6)}});
-                        crate::features::dispatch(command);
-                        crate::features::network::sync_host_dns(&files.dns);
-                    } else {
-                        view.error = Some(t().studio.stale.into());
-                        publish(&view, pending.is_some(), &updater);
-                    }
-                    continue;
-                }
                 Message::Feature(mut command)
                     if command.module == "enhance" && command.action == "preview_native" =>
                 {
@@ -2046,10 +2035,7 @@ fn serve_with_geo(
                     continue;
                 }
                 Message::Feature(command) => {
-                    queue_feature(match local_check {
-                        Some(reply) => crate::features::Work::Check(command, reply),
-                        None => crate::features::Work::Command(command),
-                    });
+                    queue_feature(crate::features::Work::Command(command));
                     continue;
                 }
                 Message::Connections(token) => {
@@ -2194,7 +2180,6 @@ fn serve_with_geo(
                     // Only a failed run keeps a visible record next to the button.
                     view.repair = (report.failed() || report.blocked.is_some()).then_some(report);
                     view.notice_success = Some(view.repair.is_none());
-                    crate::features::network::sync_host_dns(&files.dns);
                     if let Some(error) = view.repair.as_ref().and_then(RepairReport::first_error) {
                         view.error = Some(error.to_owned());
                     }
@@ -2417,6 +2402,17 @@ fn serve_with_geo(
                 #[cfg(test)]
                 Message::CrashTestCore => core.as_mut().unwrap().crash_for_test(),
                 Message::RetryLegacy { .. } => continue,
+                Message::ResetMcpToken => {
+                    sync_mcp(
+                        &mut mcp_server,
+                        &mut mcp_requested_port,
+                        files.prefs.mcp_enabled,
+                        files.prefs.mcp_port,
+                        true,
+                    );
+                    publish(&view, pending.is_some(), &updater);
+                    continue;
+                }
                 Message::Quit => break,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 Message::Update(crate::updater::Action::Install) => {
@@ -2861,7 +2857,6 @@ fn serve_with_geo(
                         proxy_start_override |= sets_startup;
                         // The catalog that ended an undo is the one on disk now.
                         files.profiles.purge_removed(&dir);
-                        crate::features::network::sync_host_dns(&files.dns);
                         if subscription {
                             observe_enhance_sources(&files.profiles, &mut enhance_sources);
                             if copy_warning {
@@ -3223,9 +3218,19 @@ fn serve_with_geo(
                 view.notice = view.network_error.clone();
                 view.notice_success = Some(false);
             }
+            sync_mcp(
+                &mut mcp_server,
+                &mut mcp_requested_port,
+                files.prefs.mcp_enabled,
+                files.prefs.mcp_port,
+                false,
+            );
             publish(&view, pending.is_some(), &updater);
             view.notice = None;
             view.notice_success = None;
+        }
+        if let Some(srv) = mcp_server.take() {
+            srv.shutdown();
         }
         drop(log_follow);
         let _ = session.release(core.as_ref());

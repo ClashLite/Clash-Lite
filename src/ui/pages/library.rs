@@ -1,13 +1,11 @@
 use super::*;
 mod backup;
-mod check;
 mod editor;
 mod history;
 mod quota;
 mod state;
 pub(super) use backup::backup_controls;
 use backup::legacy;
-use check::Check;
 use editor::{compare_lines, document};
 use history::History;
 use quota::{QuotaView, interval, quota_body, remove_hint};
@@ -712,13 +710,6 @@ pub(in crate::ui) fn files(
                         .into_element(),
                     );
                 }
-                let check_name = source_name.clone();
-                items.push(
-                    menu_item(f.check_title, true, move || {
-                        e.check.open_card(id, &check_name);
-                    })
-                    .into_element(),
-                );
                 let hist_name = source_name.clone();
                 items.push(
                     menu_item(f.history_title, true, move || {
@@ -1403,10 +1394,6 @@ pub(in crate::ui) fn files(
                 .child(danger_action(t().common.remove, ready, move || {
                     e.confirm.set(Some(id))
                 }))
-                .child(compact(f.check_title, true, move || {
-                    let name = e.name.get_untracked();
-                    e.check.open_card(id, &name);
-                }))
                 .child(
                     compact(f.history_title, true, move || {
                         e.history.open(id, &e.name.get_untracked());
@@ -1520,7 +1507,6 @@ pub(in crate::ui) fn files(
         .when_some(manage_modal, |v, m| v.child(m))
         .when_some(remove_modal, |v, m| v.child(m))
         .when_some(qr_modal, |v, m| v.child(m))
-        .when_some(e.check.modal(i, selected), |v, m| v.child(m))
         .when_some(e.history.modal(ready), |v, m| v.child(m))
         .when(open_document, |v| v.child(document(e, ready)))
         .when_some(legacy(i), |v, card| v.child(view().pt_4().child(card)))

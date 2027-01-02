@@ -46,7 +46,6 @@ LOCAL = {
         "core::tests::live_app_and_site_precedence",
         "core::tests::live_process_routing",
         "core::tests::route_probe::live_batch_preview_and_merged_targets",
-        "features::network::tests::native_concord_loopback",
         "geo::tests::live_install_accepts_bundled_and_rolls_back_corrupt",
     ),
     "smart": (
@@ -88,7 +87,6 @@ SERVICE = {
     "mobile_providers": "mobile_providers",
     "mobile_probes": "mobile_probes",
     "mobile_document": "mobile_document",
-    "mobile_check": "mobile_check",
     "mobile_enhance": "mobile_enhance",
     "mobile_library": "mobile_library",
     "mobile_options": "mobile_options",

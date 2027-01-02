@@ -183,7 +183,86 @@ fn safe_pointer(pointer: &str) -> String {
             break;
         }
     }
-    super::config_check::field(&path)
+    safe_field(&path)
+}
+
+fn safe_field(path: &str) -> String {
+    if let Some(pos) = path.strip_prefix("yaml[").and_then(|s| s.strip_suffix(']'))
+        && let Some((line, col)) = pos.split_once(':')
+        && let (Ok(line), Ok(col)) = (line.parse::<u32>(), col.parse::<u32>())
+    {
+        return format!("yaml[{line}:{col}]");
+    }
+    let mut keys = Vec::new();
+    for part in path.trim_start_matches("$.").split('.').take(5) {
+        let (key, index) = part.split_once('[').unwrap_or((part, ""));
+        if !matches!(
+            key,
+            "mode"
+                | "port"
+                | "mixed-port"
+                | "socks-port"
+                | "redir-port"
+                | "tproxy-port"
+                | "allow-lan"
+                | "bind-address"
+                | "interface-name"
+                | "routing-mark"
+                | "ipv6"
+                | "proxies"
+                | "proxy-groups"
+                | "proxy-providers"
+                | "rule-providers"
+                | "rules"
+                | "sub-rules"
+                | "hosts"
+                | "find-process-mode"
+                | "unified-delay"
+                | "tcp-concurrent"
+                | "global-client-fingerprint"
+                | "authentication"
+                | "external-controller"
+                | "external-ui"
+                | "tun"
+                | "dns"
+                | "log-level"
+                | "sniffer"
+                | "secret"
+                | "enable"
+                | "nameserver"
+                | "listen"
+                | "type"
+                | "name"
+                | "url"
+                | "path"
+                | "server"
+                | "use"
+                | "filter"
+                | "dialer-proxy"
+                | "strategy"
+                | "interval"
+                | "udp"
+                | "tls"
+                | "skip-cert-verify"
+                | "password"
+                | "uuid"
+                | "cipher"
+                | "client-fingerprint"
+                | "network"
+        ) {
+            break;
+        }
+        let safe = match index.strip_suffix(']').and_then(|n| n.parse::<u32>().ok()) {
+            Some(i) => format!("{key}[{i}]"),
+            None => key.to_owned(),
+        };
+        keys.push(safe);
+    }
+    if keys.is_empty() {
+        "$".into()
+    } else {
+        keys.join(".")
+    }
 }
 
 fn original(c: &clashlite::subscriptions::Card) -> bool {

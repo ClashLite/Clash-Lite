@@ -40,7 +40,7 @@ SCRIPT_TEST_MAP = {
 # Module prefixes whose regression suites live outside implementation files.
 MODULE_SUITES = ("ui", "features/network", "subscriptions", "network", "service")
 MEMBER_SUITES = frozenset({
-    "clashlite-common", "clashlite-compat", "clashlite-enhance", "clashlite-js",
+    "clashlite-common", "clashlite-enhance", "clashlite-js",
     "clashlite-migration", "clashlite-regions",
 })
 

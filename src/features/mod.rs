@@ -8,7 +8,6 @@ pub mod network;
 
 pub(crate) fn init(dir: &std::path::Path) {
     enhance::init(dir);
-    network::init(dir);
     migration::init(dir);
 }
 
@@ -16,7 +15,6 @@ pub(crate) fn init(dir: &std::path::Path) {
 /// review uses its own channel, dropped as soon as the reader leaves.
 pub(crate) enum Work {
     Command(common::FeatureCommand),
-    Check(common::FeatureCommand, compat::check::LocalReply),
     Precheck(enhance::review::Batch),
 }
 
@@ -24,7 +22,6 @@ impl Work {
     pub(crate) fn run(self) {
         match self {
             Self::Command(command) => dispatch(command),
-            Self::Check(command, reply) => reply.finish(&command.payload),
             Self::Precheck(batch) => batch.run(),
         }
     }
@@ -33,9 +30,7 @@ impl Work {
 /// Called on the single service thread. A module owns its validation and persists its snapshot before replying.
 pub(crate) fn dispatch(command: common::FeatureCommand) {
     let reply = match command.module.as_str() {
-        "config_check" => compat::check::handle(command),
         "enhance" => enhance::handle(command),
-        "network" => network::handle(command),
         "migration" => migration::handle(command),
         _ => common::FeatureReply::error(
             command.envelope,
@@ -76,7 +71,6 @@ pub(crate) fn remote_snapshot(module: &str) -> Option<serde_json::Value> {
 pub(crate) fn remote_wire() -> serde_json::Value {
     let mut snapshots = serde_json::Map::new();
     snapshots.insert("enhance".into(), enhance::snapshot());
-    snapshots.insert("network".into(), network::snapshot());
     snapshots.insert("migration".into(), migration::snapshot());
     serde_json::json!({
         "snapshots": snapshots,
@@ -103,18 +97,6 @@ pub(crate) fn apply_remote_wire(value: serde_json::Value) {
         .get("reply")
         .and_then(|reply| clashlite_common::from_json_value(reply).ok());
     if let Some(reply) = remote.reply.clone() {
-        if reply.module == "config_check"
-            && reply.ok
-            && let Some(req_id) = reply
-                .data
-                .get("request_id")
-                .and_then(serde_json::Value::as_str)
-            && let Some(raw_outcome) = reply.data.get("outcome")
-            && let Ok(outcome) =
-                clashlite_common::from_json_value::<compat::check::CheckOutcome>(raw_outcome)
-        {
-            compat::check::store_remote(req_id.to_owned(), outcome);
-        }
         common::remember_reply(reply);
     }
 }

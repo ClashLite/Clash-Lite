@@ -21,13 +21,9 @@ pub struct AdvancedDns {
     pub domains: String,
 }
 
-fn defaults() -> Value {
-    model::recommended(&model::Capabilities::probe(Vec::new()))
-}
-
 impl AdvancedDns {
     pub fn read(settings: &Settings) -> Self {
-        let defaults = defaults();
+        let defaults = model::recommended();
         let doc = settings.advanced.as_ref().unwrap_or(&defaults);
         let dns = &doc["dns"];
         let filter = &dns["fallback_filter"];
@@ -58,19 +54,17 @@ impl AdvancedDns {
     /// Validate the entire current document, including changes to ordinary
     /// upstreams. Basic edits alone can invalidate a previously valid range.
     pub fn apply(self, mut settings: Settings) -> Result<Settings, &'static str> {
-        // Returning to the mobile defaults restores the ordinary writer,
-        // including its automatic system bootstrap for hostname resolvers.
-        // Preserve external settings that cannot be edited on this screen.
+        let defaults = model::recommended();
         if self == Self::read(&Settings::default())
             && settings
                 .advanced
                 .as_ref()
-                .is_none_or(|doc| doc["ipv6"].is_null() && doc["tun"] == defaults()["tun"])
+                .is_none_or(|doc| doc["ipv6"].is_null() && doc["tun"] == defaults["tun"])
         {
             settings.advanced = None;
             return Ok(settings);
         }
-        let mut doc = settings.advanced.take().unwrap_or_else(defaults);
+        let mut doc = settings.advanced.take().unwrap_or(defaults);
         let d = doc
             .get_mut("dns")
             .filter(|v| v.is_object())
@@ -89,28 +83,27 @@ impl AdvancedDns {
             .filter(|s| !s.is_empty())
             .collect();
         d["fallback_filter"] = json!({
-            "geoip":self.geoip,"geoip_code":self.country.trim().to_ascii_uppercase(),"ipcidr":cidr,
-            "domain":dns::parse_filter(&self.domains).map_err(|_|"dns_filter")?,
+            "geoip": self.geoip,
+            "geoip_code": self.country.trim().to_ascii_uppercase(),
+            "ipcidr": cidr,
+            "domain": dns::parse_filter(&self.domains).map_err(|_| "dns_filter")?,
         });
         settings.advanced = Some(doc);
         settings.sync_advanced();
         let document = settings.advanced.as_ref().ok_or("dns_invalid")?;
-        let caps = model::Capabilities::probe_os();
-        for item in validate::validate(document, &caps) {
-            if matches!(validate::severity_key(&item), "error" | "blocking") {
-                return Err(match item.code.as_str() {
-                    "dns.respect_rules_needs_server" => "dns_respect",
-                    "dns.default_server_not_ip" | "dns.bootstrap_cycle" => "dns_bootstrap",
-                    reason
-                        if reason.starts_with("dns.fake_ip_conflict")
-                            || reason == "dns.fake_ip_range_invalid" =>
-                    {
-                        "dns_range"
-                    }
-                    reason if reason.starts_with("dns.fallback_filter") => "dns_filter",
-                    _ => "dns_invalid",
-                });
-            }
+        if let Some(item) = validate::validate_json(document).into_iter().next() {
+            return Err(match item.code {
+                "dns.respect_rules_needs_server" => "dns_respect",
+                "dns.default_server_not_ip" | "dns.bootstrap_cycle" => "dns_bootstrap",
+                reason
+                    if reason.starts_with("dns.fake_ip_conflict")
+                        || reason == "dns.fake_ip_range_invalid" =>
+                {
+                    "dns_range"
+                }
+                reason if reason.starts_with("dns.fallback_filter") => "dns_filter",
+                _ => "dns_invalid",
+            });
         }
         // VpnService assigns this subnet to the TUN address and its resolver.
         if settings.fake_ip

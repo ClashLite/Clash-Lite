@@ -315,29 +315,6 @@ impl Store {
     }
 }
 
-/// Hand an unsaved draft directly to the shared checker, never through the UI.
-pub(super) fn check_edition(id: u64, token: u64) -> Result<u64> {
-    let mut store = STORE.lock().map_err(|_| "storage")?;
-    let doc = store.check(token, id)?;
-    if doc.preview.is_some() || doc.pending.is_some() {
-        return Err("check_stale");
-    }
-    Ok(doc.edition)
-}
-
-pub(super) fn check_body(id: u64, token: u64, edition: u64) -> Result<String> {
-    let mut store = STORE.lock().map_err(|_| "storage")?;
-    let doc = store.check(token, id)?;
-    if doc.preview.is_some() || doc.pending.is_some() || doc.edition != edition {
-        return Err("check_stale");
-    }
-    let text = document::restore_newlines(doc.assemble(), doc.crlf);
-    if text.len() > document::MAX_BYTES {
-        return Err("document_limit");
-    }
-    Ok(text)
-}
-
 pub(crate) fn release() {
     STORE.lock().unwrap_or_else(|e| e.into_inner()).active = None;
 }
