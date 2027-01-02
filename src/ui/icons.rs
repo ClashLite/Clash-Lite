@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(any(target_os = "macos", test))]
 use clashlite::service::Status;
 use nsh_core::element::ImageSrc;
 
