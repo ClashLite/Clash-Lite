@@ -1552,7 +1552,7 @@ fn render_card(
 fn render_quota(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, q: &Quota) {
     let f = &clashlite::i18n::t().files;
     let has_left = q.total > 0 || q.used > 0;
-    ui.column().gap(0.0).children(|ui| {
+    ui.column().w(Sizing::FILL).gap(0.0).children(|ui| {
         ui.row()
             .w(Sizing::FILL)
             .gap(12.0)
