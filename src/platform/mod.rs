@@ -6,6 +6,7 @@ pub(crate) mod linux_tun;
 pub mod macos_alloc;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_tun;
+pub mod windows_tun;
 /// The platform's one-time TUN authorization, where TUN needs a separate core.
 #[cfg(target_os = "linux")]
 pub(crate) use linux_tun::Grant as TunGrant;

@@ -12,6 +12,8 @@ pub struct Options {
     pub watch_pipe: bool,
     pub reload: bool,
     pub proxy_guard: bool,
+    /// `--tun-helper`: run the privileged TUN helper service loop.
+    pub tun_helper: bool,
     #[cfg(windows)]
     pub launch_proxy_guard: bool,
     #[cfg(windows)]
@@ -50,7 +52,8 @@ pub fn usage() -> String {
          --ui <nsh|cpui>       Renderer frontend for this launch\n  \
          --page <id>           Page to open at launch\n  \
          --relaunch-wait-pid <PID>  Wait for PID to exit before starting\n  \
-         --proxy-guard         Run internal system-proxy watchdog helper\n",
+         --proxy-guard         Run internal system-proxy watchdog helper\n  \
+         --tun-helper          Run privileged TUN helper service loop\n",
     );
     if cfg!(debug_assertions) {
         text.push_str(
@@ -84,6 +87,7 @@ where
             "--login" => opts.login = true,
             "--local-once" => opts.local_once = true,
             "--proxy-guard" => opts.proxy_guard = true,
+            "--tun-helper" => opts.tun_helper = true,
             #[cfg(windows)]
             "--launch-proxy-guard" => opts.launch_proxy_guard = true,
             #[cfg(windows)]

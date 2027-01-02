@@ -512,7 +512,7 @@ impl Backend for Option<&Core> {
     }
     fn elevated(&self) -> bool {
         #[cfg(windows)]
-        return windows::elevated();
+        return windows::elevated() || crate::platform::windows_tun::helper_available();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         return self.is_some_and(Core::privileged_session);
         #[cfg(target_os = "android")]

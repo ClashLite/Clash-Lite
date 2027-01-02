@@ -3,6 +3,8 @@
 //! In-memory messages are not logs: callers must never serialize request payloads into logs.
 use serde::{Deserialize, Serialize};
 
+pub mod helper_proto;
+
 /// A user-visible pipeline stage. A stage is data, not a substitute for persisted progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
