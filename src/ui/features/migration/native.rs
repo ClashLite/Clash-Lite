@@ -1,8 +1,6 @@
 //! Lean native Migration & WebDAV panel wired directly to live `Files` and `backup::Bundle`.
 use crate::ui::components::*;
-use clashlite::features::common::{FeatureCommand, RequestEnvelope};
 use clashlite::features::migration::locale::{tr, tr_static};
-use clashlite::service::Message;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -29,7 +27,6 @@ struct NativeUi {
     confirm_discard: Signal<bool>,
     confirm_remove: Signal<bool>,
     confirm_restore: Signal<String>,
-    seq: Cell<u64>,
 }
 
 thread_local! {
@@ -60,7 +57,6 @@ fn with_ui<R>(f: impl FnOnce(&NativeUi) -> R) -> R {
                 confirm_discard: signal(false),
                 confirm_remove: signal(false),
                 confirm_restore: signal(String::new()),
-                seq: Cell::new(0),
             });
             *cell.borrow_mut() = Some(created);
         }
@@ -69,18 +65,7 @@ fn with_ui<R>(f: impl FnOnce(&NativeUi) -> R) -> R {
 }
 
 fn send(rev: u64, action_name: &str, payload: Value) {
-    let seq = with_ui(|ui| {
-        let next = ui.seq.get().wrapping_add(1);
-        ui.seq.set(next);
-        next
-    });
-    let env = RequestEnvelope::new(format!("migration-ui-{rev}-{seq}"), None, rev);
-    clashlite::session::send(Message::Feature(FeatureCommand::new(
-        "migration",
-        action_name,
-        env,
-        payload,
-    )));
+    crate::ui_shared::features::send_command("migration", "nsh", action_name, None, rev, payload);
 }
 
 fn run_dialog(fut: impl Future<Output = ()> + 'static) {

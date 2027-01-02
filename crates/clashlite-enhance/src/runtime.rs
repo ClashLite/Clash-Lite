@@ -6,7 +6,7 @@
 //! output and a Windows Job Object/Unix address-space backstop. No file,
 //! process, network or environment API is exposed to scripts.
 
-use super::{diff, js, merge, model, nodes};
+use super::{diff, js, merge, model};
 use clashlite_common::{Diagnostic, FeatureCommand, FeatureReply, RequestEnvelope, Severity};
 use model::{Candidate, Issue, Item, Kind, Limits, ScopeKind, StoredState, *};
 use serde::{Deserialize, Serialize};
@@ -2014,7 +2014,6 @@ fn run_chain(
         let prior_digest = tree_digest(&tree);
         let result: Result<Value, Vec<Issue>> = match item.kind {
             Kind::Merge => merge::apply(&tree, &item.definition).map_err(|issue| vec![issue]),
-            Kind::Nodes => nodes::apply(&tree, &item.definition),
             Kind::Script => run_script(item, &tree, limits, chain_deadline, cancel, available),
         };
         match result {
@@ -2727,12 +2726,6 @@ pub fn source_meta(profile_id: &str) -> Value {
         .get(profile_id)
         .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
         .unwrap_or(Value::Null)
-}
-
-/// Preview helper for P2 dynamic node pattern replacement using the exact same
-/// bounded matcher as the runtime engine.
-pub fn dynamic_replace_preview(name: &str, pattern: &str, replacement: &str) -> Option<String> {
-    super::nodes::dynamic_replace(name, pattern, replacement)
 }
 
 /// Runs enabled and trusted extensions without changing the preview or authorizing publication.

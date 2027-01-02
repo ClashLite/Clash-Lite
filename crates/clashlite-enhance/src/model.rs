@@ -24,7 +24,6 @@ pub(crate) const MIN_OUTPUT_BYTES: usize = 1024;
 pub(crate) enum Kind {
     Merge,
     Script,
-    Nodes,
 }
 
 impl Kind {
@@ -32,7 +31,6 @@ impl Kind {
         match self {
             Kind::Merge => "merge",
             Kind::Script => "script",
-            Kind::Nodes => "nodes",
         }
     }
 }
@@ -467,10 +465,6 @@ pub(crate) fn validate_item(item: &Item) -> Vec<Issue> {
     }
     match item.kind {
         Kind::Merge => issues.extend(super::merge::validate_definition(
-            &item.definition,
-            item.format_version,
-        )),
-        Kind::Nodes => issues.extend(super::nodes::validate_definition(
             &item.definition,
             item.format_version,
         )),

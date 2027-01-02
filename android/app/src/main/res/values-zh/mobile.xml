@@ -769,4 +769,14 @@
     <string name="browser_check_failed">无法保存浏览器检测页。</string>
     <string name="browser_check_saved">已保存检测页，请用浏览器打开 HTML 文件进行检测。</string>
     <string name="mobile_invalid_share_list">节点列表含无效或不支持的链接，未导入任何节点。</string>
+    <string name="editor_empty">没有匹配项或可用节点</string>
+    <string name="editor_group">请检查成员、筛选条件和分组引用</string>
+    <string name="editor_groups">分组</string>
+    <string name="editor_invalid">修改无效，请检查字段和引用</string>
+    <string name="editor_name">名称已被占用</string>
+    <string name="editor_no">关</string>
+    <string name="editor_reference">仍有分组或规则引用，请先替换或移除引用</string>
+    <string name="editor_rule">请检查规则类型、匹配值和目标</string>
+    <string name="editor_undo">撤销删除</string>
+    <string name="editor_yes">开</string>
 </resources>

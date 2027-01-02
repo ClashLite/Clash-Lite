@@ -452,11 +452,7 @@ pub(super) fn strategy_icon(kind: &str) -> &'static str {
 // ---------------------------------------------------------------------------
 
 fn is_generated_chain_hop(name: &str, chain_names: &HashSet<&str>) -> bool {
-    chain_names.iter().any(|ch| {
-        name.strip_prefix(ch)
-            .and_then(|rest| rest.strip_prefix(" #"))
-            .is_some_and(|idx| !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()))
-    })
+    crate::ui_shared::custom::is_generated_chain_hop(name, chain_names.iter().copied())
 }
 
 fn build_search_blob(

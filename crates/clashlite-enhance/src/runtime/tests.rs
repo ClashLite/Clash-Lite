@@ -163,13 +163,7 @@ fn ordered_chain_runs_each_script_once_and_confirms() {
         "script",
         "Middle",
         json!({"format": 1, "source":
-        "function main(config) { config.seen = config.value; config.value = config.value + \"-script\"; config.list.push(\"c\"); return config; }"}),
-        Some("p1"),
-    );
-    let nd = save(
-        "nodes",
-        "Rename",
-        json!({"format": 1, "op": "rename", "rename": {"Old": "New"}}),
+        "function main(config) { config.seen = config.value; config.value = config.value + \"-script\"; config.list.push(\"c\"); config.proxies[0].name = \"New\"; return config; }"}),
         Some("p1"),
     );
     let m2 = save(
@@ -180,18 +174,18 @@ fn ordered_chain_runs_each_script_once_and_confirms() {
         {"op": "append", "path": ["list"], "value": ["b"]}]}),
         Some("p1"),
     );
-    let ids = [item_id(&m1), item_id(&sc), item_id(&nd), item_id(&m2)];
+    let ids = [item_id(&m1), item_id(&sc), item_id(&m2)];
     for id in &ids {
         trust_and_enable(id, Some("p1"));
     }
     let cand = candidate("p1", 7);
     let started = send("preview", json!({"candidate": cand}), Some("p1"), rev());
     assert!(started.ok, "{:?}", started.diagnostics);
-    assert_eq!(started.data["chain"].as_array().unwrap().len(), 4);
+    assert_eq!(started.data["chain"].as_array().unwrap().len(), 3);
     let preview = wait_preview();
     assert_eq!(preview["status"], "ready", "{preview}");
     let steps = preview["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 4);
+    assert_eq!(steps.len(), 3);
     for (i, step) in steps.iter().enumerate() {
         assert_eq!(step["id"], ids[i]);
         assert_eq!(step["index"], i);

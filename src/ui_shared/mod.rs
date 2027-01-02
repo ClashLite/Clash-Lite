@@ -9,6 +9,12 @@
 pub mod app_icons;
 #[cfg(feature = "ui-common")]
 #[allow(dead_code)]
+pub mod custom;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
+pub mod features;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
 pub mod format;
 #[cfg(feature = "ui-common")]
 #[allow(dead_code)]

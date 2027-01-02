@@ -386,21 +386,9 @@ pub(super) fn list_view(
     // Keep unused `i` lint clean if not directly used here.
     let _ = i;
 
-    let enter = motion();
-    if state.consume_view_enter() {
-        enter.entering(if reduce_motion() {
-            MotionSpec::new(KeyframeTiming::new(120.).easing(Easing::EaseOut))
-                .values(MotionChannel::Opacity, [0., 1.])
-        } else {
-            MotionSpec::new(KeyframeTiming::new(220.).easing(EASE_OUT_EXPO))
-                .values(MotionChannel::Opacity, [0., 1.])
-                .values(MotionChannel::TranslateX, [-8., 0.])
-        });
-    }
     view()
         .test_id("chains-list-view")
         .key("chains-list")
-        .bind_motion(&enter)
         .child(header)
         .child(
             scroll()

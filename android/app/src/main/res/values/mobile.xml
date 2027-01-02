@@ -779,4 +779,14 @@
     <string name="browser_check_failed">Could not save the browser test page.</string>
     <string name="browser_check_saved">Page saved. Open the HTML file in a browser to run the test.</string>
     <string name="mobile_invalid_share_list">A node link is invalid or unsupported. No nodes were imported.</string>
+    <string name="editor_empty">No matches or available nodes</string>
+    <string name="editor_group">Check members, filters and group references</string>
+    <string name="editor_groups">Groups</string>
+    <string name="editor_invalid">Invalid change. Check fields and references.</string>
+    <string name="editor_name">Name already in use</string>
+    <string name="editor_no">Off</string>
+    <string name="editor_reference">Replace or remove references from groups and rules first</string>
+    <string name="editor_rule">Check rule type, value and target</string>
+    <string name="editor_undo">Undo delete</string>
+    <string name="editor_yes">On</string>
 </resources>

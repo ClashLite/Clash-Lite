@@ -2613,9 +2613,9 @@ fn library_and_settings_open_feature_panels() {
     app.wait_for(t().studio.enhance_global).unwrap();
     app.press(t().studio.enhance_global).unwrap();
     app.wait_for("id:enhance-v4-panel").unwrap();
-    app.wait_for("id:enhance-empty-card-3").unwrap();
+    app.wait_for("id:enhance-empty-card-1").unwrap();
     assert!(!app.shows("id:enhance-editor"));
-    app.press("id:enhance-empty-card-3").unwrap();
+    app.press("id:enhance-empty-card-1").unwrap();
     app.wait_for("id:enhance-editor").unwrap();
     app.wait_for("JavaScript").unwrap();
     app.press("id:enhance-editor-back").unwrap();
@@ -2678,28 +2678,15 @@ fn enhance_v4_editors_and_narrow_viewport_render_cleanly() {
     app.press(t().studio.enhance_global).unwrap();
     app.wait_for("id:enhance-v4-panel").unwrap();
 
-    // Rule editor card
+    // YAML Merge editor card
     app.press("id:enhance-empty-card-0").unwrap();
-    app.wait_for("id:enhance-rule-editor").unwrap();
-    app.wait_for("id:enhance-rule-value-input").unwrap();
+    app.wait_for("id:enhance-merge-editor").unwrap();
+    app.wait_for("id:enhance-editor").unwrap();
     app.press("id:enhance-editor-back").unwrap();
     app.wait_for("id:enhance-list-view").unwrap();
 
-    // Nodes editor card
+    // JS Script editor card
     app.press("id:enhance-empty-card-1").unwrap();
-    app.wait_for("id:enhance-nodes-editor").unwrap();
-    app.press("id:enhance-editor-back").unwrap();
-    app.wait_for("id:enhance-list-view").unwrap();
-
-    // Config override editor card
-    app.press("id:enhance-empty-card-2").unwrap();
-    app.wait_for("id:enhance-config-editor").unwrap();
-    app.wait_for("id:enhance-config-path").unwrap();
-    app.press("id:enhance-editor-back").unwrap();
-    app.wait_for("id:enhance-list-view").unwrap();
-
-    // Script editor card
-    app.press("id:enhance-empty-card-3").unwrap();
     app.wait_for("id:enhance-script-editor").unwrap();
     app.wait_for("id:enhance-editor").unwrap();
     app.press("id:enhance-editor-back").unwrap();

@@ -12,7 +12,7 @@ pub use clashlite_enhance::runtime::{panel_changes, panel_summary};
 pub fn parse_definition(kind: &str, text: &str) -> Option<serde_json::Value> {
     match kind {
         "script" => Some(serde_json::json!({"format":1,"source":text})),
-        "nodes" | "merge" => serde_yaml::from_str::<serde_json::Value>(text)
+        "merge" => serde_yaml::from_str::<serde_json::Value>(text)
             .ok()
             .filter(|v| v.is_object()),
         _ => None,
@@ -34,7 +34,7 @@ pub fn history(revision: u64, id: &str, index: usize) -> Option<serde_json::Valu
 fn definition_text(kind: &str, definition: &serde_json::Value) -> Option<String> {
     match kind {
         "script" => definition["source"].as_str().map(str::to_owned),
-        "nodes" | "merge" => serde_yaml::to_string(definition).ok(),
+        "merge" => serde_yaml::to_string(definition).ok(),
         _ => None,
     }
 }
@@ -72,10 +72,6 @@ pub fn snapshot() -> serde_json::Value {
 
 pub fn source_meta(profile_id: &str) -> serde_json::Value {
     clashlite_enhance::source_meta(profile_id)
-}
-
-pub fn dynamic_replace_preview(name: &str, pattern: &str, replacement: &str) -> Option<String> {
-    clashlite_enhance::dynamic_replace_preview(name, pattern, replacement)
 }
 
 pub fn precheck_all(sources: Vec<(String, u64, serde_json::Value)>) -> serde_json::Value {

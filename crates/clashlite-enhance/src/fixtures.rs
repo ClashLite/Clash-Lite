@@ -1,11 +1,10 @@
-use super::{js, merge, nodes};
+use super::{js, merge};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
 fn fixture(name: &str) -> Value {
     let text = match name {
         "merge" => include_str!("../../../tests/fixtures/enhance/merge-golden.json"),
-        "nodes" => include_str!("../../../tests/fixtures/enhance/nodes-golden.json"),
         "script" => include_str!("../../../tests/fixtures/enhance/script-golden.json"),
         _ => panic!("unknown fixture"),
     };
@@ -22,12 +21,23 @@ fn golden_merge_matches_expected_tree() {
 }
 
 #[test]
-fn golden_nodes_matches_expected_tree() {
-    let case = fixture("nodes");
-    let issues = nodes::validate_definition(&case["definition"], 1);
+fn direct_yaml_override_prepends_rules_and_merges_fields() {
+    let input = serde_json::json!({
+        "mode": "rule",
+        "rules": ["MATCH,DIRECT"]
+    });
+    let def = serde_json::json!({
+        "prepend-rules": ["DOMAIN-SUFFIX,example.com,DIRECT"],
+        "dns": {"enable": true}
+    });
+    let issues = merge::validate_definition(&def, 1);
     assert!(issues.is_empty(), "{issues:?}");
-    let output = nodes::apply(&case["input"], &case["definition"]).expect("nodes apply");
-    assert_eq!(output, case["expected"]);
+    let output = merge::apply(&input, &def).expect("direct yaml apply");
+    assert_eq!(
+        output["rules"],
+        serde_json::json!(["DOMAIN-SUFFIX,example.com,DIRECT", "MATCH,DIRECT"])
+    );
+    assert_eq!(output["dns"]["enable"], serde_json::json!(true));
 }
 
 #[test]

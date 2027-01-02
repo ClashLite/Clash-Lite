@@ -6,13 +6,15 @@
 
 1. **JS 覆写切换 QuickJS**：`clashlite-js` 改用 `rquickjs`（QuickJS-NG），支持正则表达式、模板字符串、展开运算符、解构、可选链与 `try/catch` 等现代语法，继续禁用 `eval` 并保留内存、栈深与超时限制（全平台）。
 2. **订阅元数据回退与自动通道切换**：远程订阅新增 `profile-update-interval`、`profile-web-page-url`、`support-url` 与 `moved-permanently-to`（仅校验 `https://`）解析，并支持文件前 10 行 `#key: value` 注释回退；「自动」下载通道在直连失败且本机代理可用时自动回退代理重试；桌面端卡片菜单同步接入服务商链接与一键迁移地址（全平台）。
-3. **精简解析依赖与迁移存储**：移除自研 `clashlite-yaml` 改用 `serde_yaml`，迁移归档与 WebDAV 目录列表改用 `zip`、`roxmltree`，FlClash `database.sqlite` 迁移在 macOS 与 Linux 改用系统 `libsqlite3`（Windows 与 Android 不再支持直接导入 SQLite，请导出 YAML 后导入）。
-4. **清理冗余字体与静态资产**：删除仓库中未引用的字体与静态图片，NSH 国旗统一复用离线 SVG 管线并移除重复的 `ClashLiteEmoji.ttf`，合并 `assets/smart/` 重复规则模板，并清理 Android 废弃的旧版 Java 遗留类。
+3. **极简订阅扩展与直接 YAML 覆写**：移除增强引擎中的节点批处理形态，聚焦 YAML Merge 与 JS 脚本两种覆写；Merge 新增兼容 `prepend-rules` / `append-rules` 等直接 YAML 覆写语法，并同步精简桌面双前端扩展编辑界面（全平台）。
+4. **精简解析依赖与迁移存储**：移除自研 `clashlite-yaml` 改用 `serde_yaml`，迁移归档与 WebDAV 目录列表改用 `zip`、`roxmltree`，FlClash `database.sqlite` 迁移在 macOS 与 Linux 改用系统 `libsqlite3`（Windows 与 Android 不再支持直接导入 SQLite，请导出 YAML 后导入）。
+5. **清理冗余字体与静态资产**：删除仓库中未引用的字体与静态图片，NSH 国旗统一复用离线 SVG 管线并移除重复的 `ClashLiteEmoji.ttf`，合并 `assets/smart/` 重复规则模板，并清理 Android 废弃的旧版 Java 类、调试画廊及孤儿字符串资源。
 
 ### [桌面端]:
 
 1. **事件驱动 IPC 与热路径性能优化**：三端代理 IPC 以条件变量替代 25ms 轮询并缩短冷启动重连退避；连接/日志筛选改为零分配 ASCII 匹配，合并控制器 HTTP 写入并流式计算规则摘要；优化 NSH 与 CPUI 日志、连接和代理组缓存与渲染开销。
-2. **切回官方 NSH 并移除本地补丁**：桌面端 NSH 依赖由组织镜像切回官方 `longbridge/nsh` 仓库，移除 `vendor/nsh-platform-windows` 与镜像同步工作流，Windows 截图与启动基准脚本改为在隔离副本按需暂存上游源码。
+2. **简化代理链编辑器**：桌面 NSH 代理链编辑器改为轻量下拉选择与上下排序列表（支持入口、多跳中转与出口），移除拖拽排序与航线动画，并同步抽取双前端共享模块（桌面端）。
+3. **切回官方 NSH 并移除本地补丁**：桌面端 NSH 依赖由组织镜像切回官方 `longbridge/nsh` 仓库，移除 `vendor/nsh-platform-windows` 与镜像同步工作流，Windows 截图与启动基准脚本改为在隔离副本按需暂存上游源码。
 
 ## v0.7.0 - 2027-01-02
 

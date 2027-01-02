@@ -223,11 +223,7 @@ impl Lists {
 }
 
 fn is_generated_chain_hop(name: &str, chain_names: &HashSet<String>) -> bool {
-    chain_names.iter().any(|ch| {
-        name.strip_prefix(ch.as_str())
-            .and_then(|rest| rest.strip_prefix(" #"))
-            .is_some_and(|idx| !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()))
-    })
+    crate::ui_shared::custom::is_generated_chain_hop(name, chain_names.iter().map(String::as_str))
 }
 
 // --- Candidates (mirror NSH `build_candidates` / `chain_candidates`) -------
@@ -806,18 +802,7 @@ fn validate_chain(
 }
 
 fn suggest_copy_name(base: &str, existing: &HashSet<String>, suffix: &str) -> String {
-    let trimmed = base.trim();
-    let candidate = format!("{trimmed} {suffix}");
-    if !existing.contains(&candidate) {
-        return candidate;
-    }
-    for n in 2..=999 {
-        let numbered = format!("{trimmed} {suffix} {n}");
-        if !existing.contains(&numbered) {
-            return numbered;
-        }
-    }
-    candidate
+    crate::ui_shared::custom::suggest_copy_name(base, existing, suffix)
 }
 
 fn cascade_rename(lists: &mut Lists, old: &str, new: &str) {

@@ -19,13 +19,13 @@ import app.clashlite.android.ServiceClient
 import app.clashlite.ui.*
 
 @Composable
-internal fun SoftwareInfo(client: ServiceClient, openGallery: () -> Unit) {
+internal fun SoftwareInfo(client: ServiceClient) {
     val state = client.state
     var licenses by remember { mutableStateOf(false) }
     Panel(contentPadding = SettingInsets) {
         Row(Modifier.fillMaxWidth().heightIn(min = SettingHeight).padding(vertical = if (LocalPageFrame.current.rail) 10.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            DebugEntry(Modifier.weight(1f), openGallery) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BrandMark(about = true)
                 Column(Modifier.weight(1f)) {
                     Text("ClashLite", fontWeight = FontWeight.Bold, fontSize = 20.sp)

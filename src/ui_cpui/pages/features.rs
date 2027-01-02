@@ -10,9 +10,7 @@ use crate::ui_cpui::CpuiApp;
 use crate::ui_cpui::components as c;
 use crate::ui_cpui::theme::Palette;
 use crate::ui_shared::tokens;
-use clashlite::features::common::{FeatureCommand, RequestEnvelope};
 use clashlite::i18n::{feature_format, feature_locales, feature_tr};
-use clashlite::service::Message;
 use cpui::{FileDialog, Sizing, Style, Ui};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -24,7 +22,6 @@ thread_local! {
 #[derive(Default)]
 struct FeatState {
     tab: usize,
-    seq: u64,
     enhance: EnhanceState,
     network: NetworkState,
     #[cfg(test)]
@@ -34,13 +31,6 @@ struct FeatState {
 
 fn with_state<R>(f: impl FnOnce(&mut FeatState) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
-}
-
-fn next_seq() -> u64 {
-    with_state(|s| {
-        s.seq += 1;
-        s.seq
-    })
 }
 
 fn loc(table: clashlite::i18n::FeatureTable, key: &str) -> &'static str {
@@ -66,53 +56,28 @@ fn send_feature(
     revision: u64,
     payload: Value,
 ) -> String {
-    let request_id = format!(
-        "{module}-cpui-{}-{request_seq}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0),
-        request_seq = next_seq()
-    );
-    let cmd = FeatureCommand::new(
-        module,
-        action,
-        RequestEnvelope::new(request_id.clone(), profile_id, revision),
-        payload,
-    );
-    clashlite::session::send(Message::Feature(cmd));
-    request_id
+    crate::ui_shared::features::send_command(module, "cpui", action, profile_id, revision, payload)
 }
 
 // --- JSON snapshot helpers ---------------------------------------------------
 
 fn get_str(v: &Value, key: &str) -> String {
-    v.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+    crate::ui_shared::features::SnapshotView(v).string(key)
 }
 fn get_bool(v: &Value, key: &str) -> bool {
-    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+    crate::ui_shared::features::SnapshotView(v).bool(key)
 }
 fn get_u64(v: &Value, key: &str) -> u64 {
-    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+    crate::ui_shared::features::SnapshotView(v).u64(key)
 }
 fn get_arr<'a>(v: &'a Value, key: &str) -> &'a [Value] {
-    v.get(key)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+    crate::ui_shared::features::SnapshotView(v).array(key)
 }
 fn rev_of(v: &Value) -> u64 {
-    get_u64(v, "revision").max(get_u64(v, "global_revision"))
+    crate::ui_shared::features::SnapshotView(v).revision()
 }
 fn parse_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect()
+    crate::ui_shared::features::parse_lines(text)
 }
 fn lines_value(text: &str) -> Value {
     json!(parse_lines(text))
@@ -211,55 +176,24 @@ fn field_label(ui: &mut Ui<'_>, pal: &Palette, text: &str) {
 
 // ============================ ENHANCE =======================================
 
+const ENH_YAML_TEMPLATE: &str =
+    "# Clash YAML override (Merge)\nprepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n";
+const ENH_JS_TEMPLATE: &str = "function main(config, profileName) {\n  return config;\n}\n";
+
 #[derive(Default)]
 struct EnhanceState {
     view: EnhanceView,
-    // editor drafts
     edit_id: String,
-    edit_kind: usize, // 0 rule(merge) 1 config(merge) 2 script 3 nodes
-    scope_idx: usize,
-    profile_id: String,
-    name: String,
-    name_touched: bool,
-    opened_sig: String,
+    edit_is_script: bool,
+    scope_idx: usize, // 0 global, 1 profile
     selected_source: String,
-    overlay: String,
-    new_global: bool,
-    history_id: String,
-    manual_text: String,
-    manual_msg: String,
-    batch_text: String,
-    pending_trust_name: String,
-    rule_target_kind_idx: usize,
-    rule_group: String,
-    cfg_visual: bool,
-    cfg_op_idx: usize,
-    cfg_path: String,
-    cfg_value: String,
-    cfg_extra_ops: Vec<Value>,
-    script_expanded: bool,
-    dry_confirm: bool,
-    preview_filter: usize,
-    tech_open: bool,
-    publish_confirm: bool,
-    rule_type_idx: usize,
-    rule_value: String,
-    rule_target: String,
-    rule_position_idx: usize, // 0 prepend 1 append
-    rule_no_resolve: bool,
-    code_text: String,   // config definition JSON / script source
-    nodes_op_idx: usize, // 0 rename 1 delete 2 dynamic
-    nodes_old: String,
-    nodes_new: String,
-    nodes_names: String,
-    nodes_include: String,
-    nodes_exclude: String,
-    nodes_pattern: String,
-    nodes_replacement: String,
+    name: String,
+    code_text: String,
     error: String,
+    status_msg: String,
+    status_is_err: bool,
     confirm_delete: Option<String>,
-    trust_review: Option<String>,
-    new_menu: bool,
+    pending_apply: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -267,2760 +201,470 @@ enum EnhanceView {
     #[default]
     List,
     Editor,
-    Preview,
 }
-
-const RULE_TYPES: [&str; 9] = [
-    "DOMAIN-SUFFIX",
-    "DOMAIN",
-    "DOMAIN-KEYWORD",
-    "IP-CIDR",
-    "IP-CIDR6",
-    "PROCESS-NAME",
-    "GEOIP",
-    "GEOSITE",
-    "RULE-SET",
-];
 
 mod enhance {
     use super::*;
 
-    fn kind_of(item: &Value) -> usize {
-        // Mirror NSH DisplayKind::of_item: script->2(code), nodes->3,
-        // merge with single rule op->0 else config->1.
-        match get_str(item, "kind").as_str() {
-            "script" => 2,
-            "nodes" => 3,
-            _ => {
-                let def = item.get("definition").cloned().unwrap_or(Value::Null);
-                if parse_rule(&def).is_some() { 0 } else { 1 }
-            }
-        }
-    }
-
-    pub(super) fn parse_rule(def: &Value) -> Option<(String, String, bool)> {
-        // Returns (rule_line, position, no_resolve) for a single prepend/append rules op.
-        let ops = def.get("ops")?.as_array()?;
-        if ops.len() != 1 {
-            return None;
-        }
-        let op = &ops[0];
-        let name = get_str(op, "op");
-        let op_path = op.get("path").and_then(Value::as_array);
-        if name == "delete"
-            && op_path.is_some_and(|p| {
-                p.len() == 2 && p[0].as_str() == Some("rules") && p[1].as_u64() == Some(0)
-            })
-        {
-            return Some((
-                "DOMAIN-SUFFIX,,DIRECT".to_owned(),
-                "delete".to_owned(),
-                false,
-            ));
-        }
-        if name != "prepend" && name != "append" {
-            return None;
-        }
-        let path = op.get("path")?.as_array()?;
-        if path.len() != 1 || path[0].as_str() != Some("rules") {
-            return None;
-        }
-        let value = op.get("value")?.as_array()?;
-        if value.len() != 1 {
-            return None;
-        }
-        let line = value[0].as_str()?.to_owned();
-        let no_resolve = line.ends_with(",no-resolve");
-        Some((line, name, no_resolve))
-    }
-
-    pub(super) const CFG_OPS: [&str; 5] = ["replace", "merge", "delete", "prepend", "append"];
-
-    pub(super) use crate::ui_shared::format::parse_path_text;
-
-    pub(super) fn format_path_json(path: Option<&Value>) -> String {
-        path.map(crate::ui_shared::format::format_path_json)
-            .unwrap_or_default()
-    }
-
-    pub(super) fn cfg_coerce(text: &str) -> Value {
-        let t = text.trim();
-        match t {
-            "true" => return Value::Bool(true),
-            "false" => return Value::Bool(false),
-            _ => {}
-        }
-        if let Ok(n) = t.parse::<u64>() {
-            return json!(n);
-        }
-        if let Ok(n) = t.parse::<i64>() {
-            return json!(n);
-        }
-        if (t.starts_with('[') || t.starts_with('{'))
-            && let Ok(v) = serde_json::from_str::<Value>(t)
-        {
-            return v;
-        }
-        Value::String(t.to_owned())
-    }
-
-    pub(super) fn comma_values(text: &str) -> Value {
-        json!(
-            text.split([',', '\n'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        )
-    }
-
-    pub(super) fn build_definition(st: &EnhanceState) -> Result<Value, String> {
-        match st.edit_kind {
-            0 if st.rule_position_idx == 2 => Ok(json!({
-                "format": 1,
-                "ops": [{"op": "delete", "path": ["rules", 0]}]
-            })),
-            0 => {
-                let value = st.rule_value.trim();
-                if value.is_empty() {
-                    return Err(enh("enhance.ui.need_name").to_owned());
-                }
-                let ty = RULE_TYPES[st.rule_type_idx.min(RULE_TYPES.len() - 1)];
-                let target = if st.rule_target.trim().is_empty() {
-                    "PROXY"
-                } else {
-                    st.rule_target.trim()
-                };
-                let no_resolve = st.rule_no_resolve
-                    && matches!(ty, "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET");
-                let suffix = if no_resolve { ",no-resolve" } else { "" };
-                let line = format!("{ty},{value},{target}{suffix}");
-                let op = if st.rule_position_idx == 1 {
-                    "append"
-                } else {
-                    "prepend"
-                };
-                Ok(json!({"format":1,"ops":[{"op":op,"path":["rules"],"value":[line]}]}))
-            }
-            2 => Ok(json!({"format":1,"source": st.code_text})),
-            3 => match st.nodes_op_idx {
-                0 => {
-                    let old = st.nodes_old.trim();
-                    let new = st.nodes_new.trim();
-                    if old.is_empty() || new.is_empty() || new.contains(',') {
-                        return Err(enh("enhance.v4.nodes_invalid_new").to_owned());
-                    }
-                    Ok(json!({"format":1,"op":"rename","rename":{old:new}}))
-                }
-                1 => {
-                    let names = parse_lines(&st.nodes_names);
-                    if names.is_empty() {
-                        return Err(enh("enhance.v4.nodes_none_selected").to_owned());
-                    }
-                    Ok(json!({"format":1,"op":"delete","names":names}))
-                }
-                _ => Ok(json!({
-                    "format":1,"op":"dynamic",
-                    "include":comma_values(&st.nodes_include),
-                    "exclude":comma_values(&st.nodes_exclude),
-                    "pattern":st.nodes_pattern,"replacement":st.nodes_replacement,
-                    "action":"rename"
-                })),
-            },
-            _ => {
-                if st.cfg_visual {
-                    let op_name = CFG_OPS[st.cfg_op_idx.min(CFG_OPS.len() - 1)];
-                    let path = parse_path_text(&st.cfg_path)?;
-                    let mut first = json!({"op": op_name, "path": path});
-                    if op_name != "delete" {
-                        first["value"] = cfg_coerce(&st.cfg_value);
-                    }
-                    let mut ops = vec![first];
-                    ops.extend(st.cfg_extra_ops.iter().cloned());
-                    return Ok(json!({"format": 1, "ops": ops}));
-                }
-                let v: Value =
-                    serde_json::from_str(st.code_text.trim()).map_err(|e| format!("{e}"))?;
-                if !v.is_object() {
-                    return Err(enh("enhance.ui.definition_invalid").to_owned());
-                }
-                Ok(v)
-            }
-        }
-    }
-
-    fn backend_kind(edit_kind: usize) -> &'static str {
-        match edit_kind {
-            2 => "script",
-            3 => "nodes",
-            _ => "merge",
-        }
-    }
-
-    fn open_new(st: &mut EnhanceState, kind: usize, scope_profile: bool) {
-        st.edit_id.clear();
-        st.edit_kind = kind;
-        st.scope_idx = if scope_profile { 1 } else { 0 };
-        st.name.clear();
-        st.rule_type_idx = 0;
-        st.rule_value.clear();
-        st.rule_target.clear();
-        st.rule_position_idx = 0;
-        st.rule_no_resolve = false;
-        st.code_text = match kind {
-            2 => "function main(input) {\n  return input;\n}".into(),
-            1 => "{\n  \"format\": 1,\n  \"ops\": [{\"op\": \"replace\", \"path\": [\"mode\"], \"value\": \"global\"}]\n}\n".into(),
-            _ => String::new(),
-        };
-        st.profile_id.clear();
-        st.name_touched = false;
-        st.rule_target = "DIRECT".into();
-        st.rule_target_kind_idx = 0;
-        st.rule_group.clear();
-        st.cfg_visual = true;
-        st.cfg_op_idx = 0;
-        st.cfg_path = "mode".into();
-        st.cfg_value = "global".into();
-        st.cfg_extra_ops = Vec::new();
-        st.script_expanded = false;
-        st.dry_confirm = false;
-        st.overlay.clear();
-        st.nodes_op_idx = 0;
-        st.nodes_old.clear();
-        st.nodes_new.clear();
-        st.nodes_names.clear();
-        st.nodes_include.clear();
-        st.nodes_exclude.clear();
-        st.nodes_pattern.clear();
-        st.nodes_replacement.clear();
-        st.error.clear();
-        st.opened_sig = draft_sig(st);
-        st.view = EnhanceView::Editor;
-        st.new_menu = false;
-    }
-
-    fn open_edit(st: &mut EnhanceState, item: &Value) {
-        st.edit_id = get_str(item, "id");
-        st.edit_kind = kind_of(item);
-        st.scope_idx = if get_str(item, "scope") == "profile" {
-            1
-        } else {
-            0
-        };
-        st.name = get_str(item, "name");
-        let def = item.get("definition").cloned().unwrap_or(Value::Null);
-        match st.edit_kind {
-            0 => {
-                if let Some((line, pos, nr)) = parse_rule(&def) {
-                    let body = line.strip_suffix(",no-resolve").unwrap_or(&line);
-                    let mut parts = body.splitn(3, ',');
-                    let ty = parts.next().unwrap_or_default();
-                    st.rule_type_idx = RULE_TYPES.iter().position(|t| *t == ty).unwrap_or(0);
-                    st.rule_value = parts.next().unwrap_or_default().to_owned();
-                    st.rule_target = parts.next().unwrap_or_default().to_owned();
-                    st.rule_position_idx = match pos.as_str() {
-                        "append" => 1,
-                        "delete" => 2,
-                        _ => 0,
-                    };
-                    st.rule_target_kind_idx = match st.rule_target.as_str() {
-                        "DIRECT" => 0,
-                        "REJECT" => 2,
-                        _ => 1,
-                    };
-                    if st.rule_target_kind_idx == 1 {
-                        st.rule_group = st.rule_target.clone();
-                    }
-                    st.rule_no_resolve = nr;
-                }
-            }
-            2 => {
-                st.code_text = def
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-            }
-            3 => {
-                let op = get_str(&def, "op");
-                st.nodes_op_idx = match op.as_str() {
-                    "delete" => 1,
-                    "dynamic" => 2,
-                    _ => 0,
-                };
-                if let Some(rename) = def.get("rename").and_then(Value::as_object)
-                    && let Some((k, v)) = rename.iter().next()
-                {
-                    st.nodes_old = k.clone();
-                    st.nodes_new = v.as_str().unwrap_or_default().to_owned();
-                }
-                if let Some(names) = def.get("names").and_then(Value::as_array) {
-                    st.nodes_names = names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                }
-                let lines = |k: &str| -> String {
-                    def.get(k)
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        })
-                        .unwrap_or_default()
-                };
-                st.nodes_include = lines("include");
-                st.nodes_exclude = lines("exclude");
-                st.nodes_pattern = get_str(&def, "pattern");
-                st.nodes_replacement = get_str(&def, "replacement");
-            }
-            _ => {
-                st.code_text = serde_json::to_string_pretty(&def).unwrap_or_default();
-                if let Some(ops) = def.get("ops").and_then(Value::as_array)
-                    && let Some(first) = ops.first()
-                {
-                    st.cfg_visual = true;
-                    st.cfg_op_idx = CFG_OPS
-                        .iter()
-                        .position(|o| *o == get_str(first, "op"))
-                        .unwrap_or(0);
-                    st.cfg_path = format_path_json(first.get("path"));
-                    st.cfg_value = match first.get("value") {
-                        Some(Value::String(s)) => s.clone(),
-                        Some(v) => v.to_string(),
-                        None => String::new(),
-                    };
-                    st.cfg_extra_ops = ops.iter().skip(1).cloned().collect();
-                } else {
-                    st.cfg_visual = false;
-                }
-            }
-        }
-        st.profile_id = item
-            .get("profile_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        st.scope_idx = if st.profile_id.is_empty() { 0 } else { 1 };
-        st.name_touched = true;
-        st.script_expanded = false;
-        st.dry_confirm = false;
-        st.overlay.clear();
-        st.error.clear();
-        st.opened_sig = draft_sig(st);
-        st.view = EnhanceView::Editor;
-    }
-
-    pub(super) fn draft_sig(st: &EnhanceState) -> String {
-        [
-            st.name.clone(),
-            st.profile_id.clone(),
-            st.rule_type_idx.to_string(),
-            st.rule_value.clone(),
-            st.rule_target.clone(),
-            st.rule_position_idx.to_string(),
-            st.rule_no_resolve.to_string(),
-            st.code_text.clone(),
-            st.nodes_op_idx.to_string(),
-            st.nodes_old.clone(),
-            st.nodes_new.clone(),
-            st.nodes_names.clone(),
-            st.nodes_include.clone(),
-            st.nodes_exclude.clone(),
-            st.nodes_pattern.clone(),
-            st.nodes_replacement.clone(),
-            st.cfg_visual.to_string(),
-            st.cfg_op_idx.to_string(),
-            st.cfg_path.clone(),
-            st.cfg_value.clone(),
-        ]
-        .join("\u{1f}")
-    }
-
-    /// Normal (non-enhanced-draft) subscriptions, NSH `normal_sources`.
-    pub(super) fn normal_sources(app: &CpuiApp) -> Vec<(u64, String, bool)> {
+    fn normal_sources(app: &CpuiApp) -> Vec<(String, String)> {
         app.status
             .library
             .cards
             .iter()
-            .filter(|c| {
-                !c.draft
+            .filter(|card| {
+                !card
+                    .draft
                     .as_ref()
-                    .is_some_and(|(key, _)| key.starts_with("enhanced:"))
+                    .is_some_and(|(k, _)| k.starts_with("enhanced:"))
             })
-            .map(|c| (c.id, c.name.clone(), c.active))
+            .map(|card| (card.id.to_string(), card.name.clone()))
             .collect()
     }
 
-    pub(super) fn resolve_source_id(app: &CpuiApp, selected: &str) -> String {
-        let sources = normal_sources(app);
-        if !selected.is_empty() && sources.iter().any(|(id, _, _)| id.to_string() == selected) {
-            return selected.to_owned();
+    fn target_profile(source_id: &str) -> Option<String> {
+        if source_id.is_empty() {
+            None
+        } else if source_id.starts_with("native-") {
+            Some(source_id.to_owned())
+        } else {
+            Some(format!("native-{source_id}"))
         }
-        if let Some(card) = app.status.library.cards.iter().find(|c| c.active) {
-            if let Some((key, _)) = &card.draft
-                && let Some(orig) = key.strip_prefix("enhanced:")
-            {
-                return orig.strip_prefix("native-").unwrap_or(orig).to_owned();
+    }
+
+    pub(super) fn build_definition(is_script: bool, code: &str) -> Result<Value, String> {
+        if is_script {
+            if code.trim().is_empty() {
+                return Err(enh("enhance.script.source_missing").to_owned());
             }
-            return card.id.to_string();
-        }
-        sources
-            .first()
-            .map(|(id, _, _)| id.to_string())
-            .unwrap_or_default()
-    }
-
-    pub(super) fn source_name_of(app: &CpuiApp, id: &str) -> String {
-        if id.is_empty() {
-            return enh("enhance.v4.scope_global").to_owned();
-        }
-        normal_sources(app)
-            .into_iter()
-            .find(|(cid, _, _)| cid.to_string() == id)
-            .map(|(_, name, _)| name)
-            .unwrap_or_else(|| format!("#{id}"))
-    }
-
-    pub(super) fn source_groups(pid_native: &str) -> Vec<String> {
-        let meta = clashlite::features::enhance::source_meta(pid_native);
-        meta.get("groups")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub(super) fn source_nodes(pid_native: &str) -> Vec<String> {
-        let meta = clashlite::features::enhance::source_meta(pid_native);
-        meta.get("nodes")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub(super) fn source_rules(pid_native: &str) -> (Vec<String>, bool) {
-        let meta = clashlite::features::enhance::source_meta(pid_native);
-        let rules = meta
-            .get("rules")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let has_fallback = get_bool(&meta, "has_fallback_rule");
-        (rules, has_fallback)
-    }
-
-    pub(super) fn clipped(text: &str, max: usize) -> String {
-        if text.chars().count() <= max {
-            text.to_owned()
+            Ok(json!({"format": 1, "source": code}))
         } else {
-            format!("{}…", text.chars().take(max).collect::<String>())
+            match serde_yaml::from_str::<Value>(code) {
+                Ok(v) if v.is_object() => Ok(v),
+                Ok(_) => Err(enh("enhance.ui.definition_invalid").to_owned()),
+                Err(err) => Err(err.to_string()),
+            }
         }
     }
 
-    pub(super) fn diagnostic_text(d: &Value) -> String {
-        let code = get_str(d, "code");
-        let local = enh(&code);
-        let message = if local.is_empty() {
-            let m = get_str(d, "message");
-            if m.is_empty() { code.clone() } else { m }
+    fn open_new(is_script: bool, has_source: bool) {
+        with_state(|s| {
+            let e = &mut s.enhance;
+            e.view = EnhanceView::Editor;
+            e.edit_id.clear();
+            e.edit_is_script = is_script;
+            e.scope_idx = usize::from(has_source && !e.selected_source.is_empty());
+            e.name.clear();
+            e.code_text = if is_script {
+                ENH_JS_TEMPLATE.to_owned()
+            } else {
+                ENH_YAML_TEMPLATE.to_owned()
+            };
+            e.error.clear();
+        });
+    }
+
+    fn open_edit(item: &Value) {
+        let is_script = get_str(item, "kind") == "script";
+        let body = if is_script {
+            item["definition"]["source"]
+                .as_str()
+                .unwrap_or(ENH_JS_TEMPLATE)
+                .to_owned()
         } else {
-            local.to_owned()
+            serde_yaml::to_string(&item["definition"])
+                .unwrap_or_else(|_| ENH_YAML_TEMPLATE.to_owned())
         };
-        let path = get_str(d, "path");
-        let line = d
-            .get("line")
-            .and_then(Value::as_u64)
-            .map(|n| format!(" (line {n})"))
-            .unwrap_or_default();
-        if path.is_empty() {
-            format!("{message}{line}")
-        } else {
-            format!("{message}{line} · {path}")
-        }
-    }
-
-    pub(super) fn item_brief(item: &Value) -> String {
-        match kind_of(item) {
-            0 => {
-                if let Some((line, _, _)) = parse_rule(&item["definition"]) {
-                    let body = line.strip_suffix(",no-resolve").unwrap_or(&line);
-                    let mut parts = body.splitn(3, ',');
-                    let _ty = parts.next().unwrap_or_default();
-                    let val = parts.next().unwrap_or_default();
-                    let target = parts.next().unwrap_or_default();
-                    let target_label = match target {
-                        "DIRECT" => enh("enhance.v4.target_direct"),
-                        "REJECT" => enh("enhance.v4.target_reject"),
-                        other => other,
-                    };
-                    format!("{val} → {target_label}")
-                } else {
-                    enh("enhance.v4.kind_rule").to_owned()
-                }
-            }
-            3 => {
-                let def = &item["definition"];
-                match get_str(def, "op").as_str() {
-                    "delete" => {
-                        let count = def
-                            .get("names")
-                            .and_then(Value::as_array)
-                            .map_or(0, Vec::len);
-                        format!("{} {count}", enh("enhance.v4.nodes_remove_tag"))
-                    }
-                    "dynamic" => {
-                        let pat = get_str(def, "pattern");
-                        let rep = get_str(def, "replacement");
-                        if pat.is_empty() {
-                            enh("enhance.v4.nodes_mode_dynamic").to_owned()
-                        } else {
-                            format!("{pat} → {rep}")
-                        }
-                    }
-                    _ => {
-                        if let Some(map) = def.get("rename").and_then(Value::as_object)
-                            && let Some((k, v)) = map.iter().next()
-                        {
-                            format!("{k} → {}", v.as_str().unwrap_or(""))
-                        } else {
-                            enh("enhance.v4.kind_nodes").to_owned()
-                        }
-                    }
-                }
-            }
-            2 => "JavaScript".to_owned(),
-            _ => {
-                if let Some(ops) = item["definition"].get("ops").and_then(Value::as_array)
-                    && let Some(first) = ops.first()
-                {
-                    let op_label = match get_str(first, "op").as_str() {
-                        "merge" => enh("enhance.v4.config_op_merge"),
-                        "delete" => enh("enhance.v4.config_op_delete"),
-                        "prepend" => enh("enhance.v4.config_op_prepend"),
-                        "append" => enh("enhance.v4.config_op_append"),
-                        _ => enh("enhance.v4.config_op_replace"),
-                    };
-                    let path = format_path_json(first.get("path"));
-                    if path.is_empty() {
-                        op_label.to_owned()
-                    } else {
-                        format!("{op_label} {path}")
-                    }
-                } else {
-                    "JSON".to_owned()
-                }
-            }
-        }
-    }
-
-    pub(super) fn rule_type_label(ty: &str) -> &'static str {
-        match ty {
-            "DOMAIN" => enh("enhance.v4.rule_type_domain"),
-            "DOMAIN-KEYWORD" => enh("enhance.v4.rule_type_keyword"),
-            "IP-CIDR" => enh("enhance.v4.rule_type_cidr"),
-            "IP-CIDR6" => enh("enhance.v4.rule_type_cidr6"),
-            "PROCESS-NAME" => enh("enhance.v4.rule_type_process"),
-            "GEOIP" => enh("enhance.v4.rule_type_geoip"),
-            "GEOSITE" => enh("enhance.v4.rule_type_geosite"),
-            "RULE-SET" => enh("enhance.v4.rule_type_ruleset"),
-            _ => enh("enhance.v4.rule_type_suffix"),
-        }
-    }
-
-    pub(super) fn suggest_rule_name(rule_type: &str, value: &str, target_kind: &str) -> String {
-        let val = value.trim();
-        if val.is_empty() {
-            return enh("enhance.v4.kind_rule").to_owned();
-        }
-        let suffix = match target_kind {
-            "direct" => enh("enhance.v4.target_direct"),
-            "reject" => enh("enhance.v4.target_reject"),
-            _ => enh("enhance.v4.target_group"),
-        };
-        let short = if rule_type == "PROCESS-NAME" {
-            val
-        } else {
-            val.split('/').next().unwrap_or(val)
-        };
-        format!("{short} {suffix}")
+        with_state(|s| {
+            let e = &mut s.enhance;
+            e.view = EnhanceView::Editor;
+            e.edit_id = get_str(item, "id");
+            e.edit_is_script = is_script;
+            e.scope_idx = usize::from(get_str(item, "scope") == "profile");
+            e.name = get_str(item, "name");
+            e.code_text = body;
+            e.error.clear();
+        });
     }
 
     pub(super) fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         let snap = clashlite::features::enhance::snapshot();
-        let revision = rev_of(&snap);
-        let items: Vec<Value> = get_arr(&snap, "items").to_vec();
-        let view = with_state(|s| s.enhance.view);
-        render_overlays(ui, app, pal, &snap, revision, &items);
-        if let Some(storage) = snap.get("storage")
-            && !get_bool(storage, "ok")
-        {
-            c::card_tinted(ui, pal, pal.surface_alt, pal.warn, |ui| {
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    let code = get_str(storage, "error");
-                    let localized = enh(&code);
-                    ui.container(Style::column().fill()).children(|ui| {
-                        ui.text(if localized.is_empty() {
-                            &code
-                        } else {
-                            localized
-                        })
-                        .text_size(tokens::TEXT_SMALL)
-                        .text_color(pal.warn);
-                    });
-                    if c::compact(ui, enh("enhance.ui.recover"), true) {
-                        send_feature(
-                            "enhance",
-                            "recover",
-                            None,
-                            revision,
-                            json!({"confirm": true}),
-                        );
-                    }
-                });
-            });
-        }
-        match view {
-            EnhanceView::Editor => render_editor(ui, app, pal, &snap, revision),
-            EnhanceView::Preview => render_preview(ui, app, pal, &snap, revision),
-            EnhanceView::List => render_list(ui, app, pal, &snap, revision, &items),
-        }
-    }
-
-    fn overlay_close() {
-        with_state(|s| s.enhance.overlay.clear());
-    }
-
-    fn render_overlays(
-        ui: &mut Ui<'_>,
-        app: &mut CpuiApp,
-        pal: &Palette,
-        snap: &Value,
-        revision: u64,
-        items: &[Value],
-    ) {
-        let strings = clashlite::i18n::t();
-        let overlay = with_state(|s| s.enhance.overlay.clone());
-        let selected = resolve_source_id(app, &with_state(|s| s.enhance.selected_source.clone()));
-        // More-tools menu.
-        if overlay == "menu" {
-            ui.container(Style::column().max_w(260.0)).children(|ui| {
-                c::card(ui, pal, |ui| {
-                    if c::action(ui, enh("enhance.v4.exec_order"), true) {
-                        with_state(|s| s.enhance.overlay = "exec".into());
-                    }
-                    if c::action(ui, enh("enhance.v4.manual_json"), true) {
-                        with_state(|s| s.enhance.overlay = "manual".into());
-                    }
-                    if c::action(ui, enh("enhance.v4.precheck_all"), true) {
-                        send_feature("enhance", "precheck_all_native", None, revision, json!({}));
-                        with_state(|s| s.enhance.overlay = "precheck".into());
-                    }
-                    if c::action(ui, enh("enhance.v4.script_library"), true) {
-                        with_state(|s| s.enhance.overlay = "library".into());
-                    }
-                    if c::action(ui, enh("enhance.v4.rule_batch_btn"), true) {
-                        with_state(|s| s.enhance.overlay = "batch".into());
-                    }
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                });
-            });
-        }
-        // New-extension menu (scope preserved from the invoking button).
-        if overlay == "new" {
-            let global = with_state(|s| s.enhance.new_global);
-            ui.container(Style::column().max_w(420.0)).children(|ui| {
-                c::card(ui, pal, |ui| {
-                    for (kind, title_key, sub_key) in [
-                        (0usize, "enhance.v4.kind_rule", "enhance.v4.kind_rule_sub"),
-                        (3, "enhance.v4.kind_nodes", "enhance.v4.kind_nodes_sub"),
-                        (1, "enhance.v4.kind_config", "enhance.v4.kind_config_sub"),
-                        (2, "enhance.v4.kind_script", "enhance.v4.kind_script_sub"),
-                    ] {
-                        ui.row().gap(8.0).items_center().children(|ui| {
-                            if c::compact(ui, enh(title_key), true) {
-                                with_state(|s| {
-                                    open_new(&mut s.enhance, kind, !global);
-                                    if !global {
-                                        s.enhance.profile_id = format!("native-{selected}");
-                                        s.enhance.scope_idx = 1;
-                                        let sig = draft_sig(&s.enhance);
-                                        s.enhance.opened_sig = sig;
-                                    }
-                                });
-                            }
-                            ui.column().gap(2.0).children(|ui| {
-                                hint(ui, pal, enh(sub_key));
-                            });
-                            ui.spacer();
-                            if c::compact(ui, "+", true) {
-                                with_state(|s| {
-                                    open_new(&mut s.enhance, kind, !global);
-                                    if !global {
-                                        s.enhance.profile_id = format!("native-{selected}");
-                                        s.enhance.scope_idx = 1;
-                                        let sig = draft_sig(&s.enhance);
-                                        s.enhance.opened_sig = sig;
-                                    }
-                                });
-                            }
-                        });
-                    }
-                    ui.row().gap(8.0).justify_end().children(|ui| {
-                        if c::compact(ui, enh("enhance.v4.close"), true) {
-                            overlay_close();
-                        }
-                    });
-                });
-            });
-        }
-        // Execution order.
-        if overlay == "exec" {
-            let pid = format!("native-{selected}");
-            let mut chain: Vec<Value> = items
-                .iter()
-                .filter(|it| {
-                    get_bool(it, "enabled")
-                        && get_bool(it, "trusted")
-                        && (get_str(it, "scope") == "global" || get_str(it, "profile_id") == pid)
-                })
-                .cloned()
-                .collect();
-            chain.sort_by_key(|it| get_u64(it, "order"));
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.exec_order"));
-                if chain.is_empty() {
-                    hint(ui, pal, enh("enhance.v4.empty_group"));
-                }
-                for (i, it) in chain.iter().enumerate() {
-                    ui.text(format!(
-                        "{}  {}  ·  {}",
-                        i + 1,
-                        get_str(it, "name"),
-                        if get_str(it, "scope") == "global" {
-                            enh("enhance.v4.global_title")
-                        } else {
-                            enh("enhance.v4.profile_title")
-                        }
-                    ))
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink);
-                }
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                });
-            });
-        }
-        // Manual JSON candidate preview.
-        if overlay == "manual" {
-            let mut text = with_state(|s| s.enhance.manual_text.clone());
-            let msg = with_state(|s| s.enhance.manual_msg.clone());
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.manual_json"));
-                hint(ui, pal, enh("enhance.ui.candidate_hint"));
-                c::multiline_field(ui, pal, &mut text, "", 6, true);
-                if !msg.is_empty() {
-                    ui.text(msg)
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.warn);
-                }
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                    if c::primary_action(ui, enh("enhance.ui.run_preview"), true) {
-                        match serde_json::from_str::<Value>(text.trim()) {
-                            Err(e) => {
-                                with_state(|s| s.enhance.manual_msg = e.to_string());
-                            }
-                            Ok(val) => match val.get("profile_id").and_then(Value::as_str) {
-                                None => {
-                                    with_state(|s| {
-                                        s.enhance.manual_msg =
-                                            enh("enhance.ui.candidate_profile").to_owned();
-                                    });
-                                }
-                                Some(pid) => {
-                                    let pid = pid.to_owned();
-                                    send_feature(
-                                        "enhance",
-                                        "preview",
-                                        Some(pid),
-                                        revision,
-                                        json!({"candidate": val}),
-                                    );
-                                    overlay_close();
-                                    with_state(|s| s.enhance.view = EnhanceView::Preview);
-                                }
-                            },
-                        }
-                    }
-                });
-            });
-            with_state(|s| s.enhance.manual_text = text);
-        }
-        // Rule batch import.
-        if overlay == "batch" {
-            let mut text = with_state(|s| s.enhance.batch_text.clone());
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.rule_batch_title"));
-                hint(ui, pal, strings.custom.batch_hint);
-                c::multiline_field(
-                    ui,
-                    pal,
-                    &mut text,
-                    "DOMAIN-SUFFIX,example.com,DIRECT",
-                    6,
-                    true,
-                );
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                    if c::primary_action(ui, enh("enhance.v4.rule_batch_apply"), true) {
-                        let valid_lines: Vec<Value> = text
-                            .lines()
-                            .map(str::trim)
-                            .filter(|l| {
-                                !l.is_empty() && !l.starts_with('#') && l.split(',').count() >= 3
-                            })
-                            .map(|l| Value::String(l.to_owned()))
-                            .collect();
-                        if !valid_lines.is_empty() {
-                            let stored = with_state(|s| s.enhance.selected_source.clone());
-                            let (scope, pid) = if stored.is_empty() {
-                                ("global", Value::Null)
-                            } else {
-                                ("profile", json!(format!("native-{stored}")))
-                            };
-                            let count = valid_lines.len();
-                            send_feature(
-                                "enhance",
-                                "save",
-                                None,
-                                revision,
-                                json!({"item": {
-                                    "name": fmt(feature_locales::ENHANCE, "enhance.v4.rule_batch_name", &[("n", &count.to_string())]),
-                                    "kind": "merge",
-                                    "scope": scope,
-                                    "profile_id": pid,
-                                    "source": "manual",
-                                    "format_version": 1,
-                                    "definition": {"format": 1, "ops": [{"op": "prepend", "path": ["rules"], "value": valid_lines}]}
-                                }}),
-                            );
-                        }
-                        overlay_close();
-                    }
-                });
-            });
-            with_state(|s| s.enhance.batch_text = text);
-        }
-        // Script template library.
-        if overlay == "library" {
-            const TEMPLATES: [(&str, &str); 4] = [
-                (
-                    "enhance.v4.tpl_basic",
-                    "function main(input) {\n  return input;\n}",
-                ),
-                (
-                    "enhance.v4.tpl_log_level",
-                    "function main(input) {\n  input[\"log-level\"] = \"info\";\n  return input;\n}",
-                ),
-                (
-                    "enhance.v4.tpl_prepend_rule",
-                    "function main(input) {\n  const rules = input.rules || [];\n  rules.unshift(\"DOMAIN-SUFFIX,example.com,DIRECT\");\n  input.rules = rules;\n  return input;\n}",
-                ),
-                (
-                    "enhance.v4.tpl_filter_expired",
-                    "function main(input) {\n  const list = input.proxies || [];\n  input.proxies = list.filter(p => !String(p.name || \"\").includes(\"__WORD__\"));\n  return input;\n}",
-                ),
-            ];
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.script_templates"));
-                for (label_key, body) in TEMPLATES {
-                    if c::compact(ui, enh(label_key), true) {
-                        let body =
-                            body.replace("__WORD__", enh("enhance.v4.tpl_filter_expired_word"));
-                        with_state(|s| {
-                            open_new(&mut s.enhance, 2, false);
-                            s.enhance.code_text = body;
-                            let sig = draft_sig(&s.enhance);
-                            s.enhance.opened_sig = sig;
-                        });
-                    }
-                }
-                c::divider(ui, pal);
-                hint(ui, pal, enh("enhance.v4.script_url_hint"));
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                });
-            });
-        }
-        // Cross-subscription precheck results.
-        if overlay == "precheck" {
-            let results: Vec<Value> = snap
-                .get("last_precheck")
-                .map(|l| get_arr(l, "results").to_vec())
-                .unwrap_or_default();
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.precheck_all"));
-                if results.is_empty() {
-                    hint(
-                        ui,
-                        pal,
-                        if normal_sources(app).is_empty() {
-                            enh("enhance.v4.source_global_only")
-                        } else {
-                            enh("enhance.v4.precheck_running")
-                        },
-                    );
-                }
-                for entry in &results {
-                    let name = {
-                        let n = get_str(entry, "name");
-                        if n.is_empty() {
-                            get_str(entry, "profile_id")
-                        } else {
-                            n
-                        }
-                    };
-                    let (status_text, color) = match get_str(entry, "status").as_str() {
-                        "ok" => (
-                            format!(
-                                "+{} / ~{} / -{}",
-                                get_u64(entry, "added"),
-                                get_u64(entry, "changed"),
-                                get_u64(entry, "removed")
-                            ),
-                            pal.mint,
-                        ),
-                        "no_match" => (enh("enhance.v4.no_changes_title").to_owned(), pal.muted),
-                        "failed" => (get_str(entry, "reason"), pal.danger),
-                        _ => (enh("enhance.v4.precheck_skip").to_owned(), pal.muted),
-                    };
-                    ui.row().gap(8.0).items_center().children(|ui| {
-                        ui.text(name)
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.ink);
-                        ui.spacer();
-                        ui.text(status_text)
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(color);
-                    });
-                }
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                    if c::action(ui, enh("enhance.ui.preview"), true) {
-                        send_feature("enhance", "precheck_all_native", None, revision, json!({}));
-                    }
-                });
-            });
-        }
-        // Per-kind guide.
-        if overlay == "help" {
-            let kind = with_state(|s| s.enhance.edit_kind);
-            let body = match kind {
-                0 => enh("enhance.v4.kind_rule_sub"),
-                3 => enh("enhance.v4.nodes_dyn_hint"),
-                2 => enh("enhance.ui.worker_unavailable"),
-                _ => enh("enhance.v4.config_hint_merge"),
-            };
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.help"));
-                ui.text(body.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                });
-            });
-        }
-        // Item history.
-        if overlay == "history" {
-            let hist_id = with_state(|s| s.enhance.history_id.clone());
-            if let Some(item) = items.iter().find(|i| get_str(i, "id") == hist_id) {
-                let history: Vec<Value> = get_arr(item, "history").to_vec();
-                c::card(ui, pal, |ui| {
-                    c::section_label(
-                        ui,
-                        pal,
-                        &format!("{} · {}", enh("enhance.v4.history"), get_str(item, "name")),
-                    );
-                    if history.is_empty() {
-                        hint(ui, pal, enh("enhance.v4.history_empty"));
-                    }
-                    for (idx, h) in history.iter().enumerate() {
-                        c::divider(ui, pal);
-                        ui.row().gap(8.0).items_center().children(|ui| {
-                            ui.container(Style::column().fill().gap(2.0))
-                                .children(|ui| {
-                                    ui.text(format!(
-                                        "rev {} · {}",
-                                        get_u64(h, "rev"),
-                                        get_str(h, "name")
-                                    ))
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .text_color(pal.ink);
-                                    c::muted_caption(ui, pal, &clipped(&get_str(h, "digest"), 24));
-                                });
-                            if c::compact(ui, enh("enhance.v4.restore_draft"), true) {
-                                send_feature(
-                                    "enhance",
-                                    "restore_version",
-                                    None,
-                                    revision,
-                                    json!({"id": hist_id, "history_index": idx}),
-                                );
-                                overlay_close();
-                            }
-                        });
-                    }
-                    ui.row().gap(8.0).justify_end().children(|ui| {
-                        if c::compact(ui, enh("enhance.v4.close"), true) {
-                            overlay_close();
-                        }
-                    });
-                });
-            }
-        }
-        // Discard-changes confirmation (editor back layer).
-        if overlay == "discard" {
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.discard_title"));
-                ui.text(enh("enhance.v4.discard_desc").to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
-                    if c::danger_action(ui, enh("enhance.v4.discard_confirm"), true) {
-                        overlay_close();
-                        with_state(|s| s.enhance.view = EnhanceView::List);
-                    }
-                });
-            });
-        }
-        // Script dry-run confirmation.
-        if with_state(|s| s.enhance.dry_confirm) {
-            let code = with_state(|s| s.enhance.code_text.clone());
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.script_review_title"));
-                ui.text(enh("enhance.v4.script_review_desc").to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        with_state(|s| s.enhance.dry_confirm = false);
-                    }
-                    if c::primary_action(ui, enh("enhance.v4.script_run_once"), true) {
-                        send_feature(
-                            "enhance",
-                            "dry_run_script",
-                            None,
-                            revision,
-                            json!({"reviewed": true, "source": code}),
-                        );
-                        with_state(|s| s.enhance.dry_confirm = false);
-                    }
-                });
-            });
-        }
-        // Trust review / revoke (always opens this card, NSH TrustReview).
-        let trust_id = with_state(|s| s.enhance.trust_review.clone());
-        if let Some(id) = trust_id
-            && let Some(item) = items.iter().find(|i| get_str(i, "id") == id)
-        {
-            let trusted = get_bool(item, "trusted");
-            let scope_label = if get_str(item, "scope") == "global" {
-                enh("enhance.v4.scope_global").to_owned()
-            } else {
-                let pid = get_str(item, "profile_id");
-                source_name_of(app, pid.strip_prefix("native-").unwrap_or(&pid))
-            };
-            let summary = if kind_of(item) == 2 {
-                get_str(&item["definition"], "source")
-            } else {
-                serde_json::to_string_pretty(&item["definition"]).unwrap_or_default()
-            };
-            c::card(ui, pal, |ui| {
-                c::section_label(
-                    ui,
-                    pal,
-                    if trusted {
-                        enh("enhance.v4.revoke_modal_title")
-                    } else {
-                        enh("enhance.v4.trust_modal_title")
-                    },
-                );
-                ui.text(format!("{}  ·  {scope_label}", get_str(item, "name")))
-                    .text_size(tokens::TEXT_SMALL)
-                    .font_weight(crate::ui_cpui::theme::weight_medium())
-                    .text_color(pal.ink);
-                c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
-                    ui.text(clipped(&summary, 1200))
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.ink);
-                    c::muted_caption(
-                        ui,
-                        pal,
-                        &format!("SHA-256: {}", clipped(&get_str(item, "digest"), 40)),
-                    );
-                });
-                if trusted {
-                    ui.text(enh("enhance.v4.revoke_modal_note").to_owned())
-                        .text_size(tokens::TEXT_CAPTION)
-                        .text_color(pal.warn);
-                } else {
-                    hint(ui, pal, enh("enhance.v4.trust_modal_note"));
-                }
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        with_state(|s| s.enhance.trust_review = None);
-                    }
-                    if trusted {
-                        if c::danger_action(ui, enh("enhance.v4.revoke_action"), true) {
-                            send_feature(
-                                "enhance",
-                                "trust",
-                                None,
-                                revision,
-                                json!({"id": id, "trusted": false}),
-                            );
-                            with_state(|s| s.enhance.trust_review = None);
-                        }
-                    } else if c::primary_action(ui, enh("enhance.v4.trust_and_enable"), true) {
-                        send_feature(
-                            "enhance",
-                            "trust",
-                            None,
-                            revision,
-                            json!({"id": id, "trusted": true}),
-                        );
-                        send_feature(
-                            "enhance",
-                            "set_enabled",
-                            None,
-                            revision,
-                            json!({"id": id, "enabled": true}),
-                        );
-                        with_state(|s| s.enhance.trust_review = None);
-                    }
-                });
-            });
-        }
-        // Delete confirmation.
-        let delete_id = with_state(|s| s.enhance.confirm_delete.clone());
-        if let Some(id) = delete_id
-            && let Some(item) = items.iter().find(|i| get_str(i, "id") == id)
-        {
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.delete_title"));
-                ui.text(fmt(
-                    feature_locales::ENHANCE,
-                    "enhance.v4.delete_desc",
-                    &[("name", &get_str(item, "name"))],
-                ))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        with_state(|s| s.enhance.confirm_delete = None);
-                    }
-                    if c::danger_action(ui, enh("enhance.ui.delete"), true) {
-                        send_feature("enhance", "delete", None, revision, json!({"id": id}));
-                        with_state(|s| s.enhance.confirm_delete = None);
-                    }
-                });
-            });
-        }
-    }
-
-    fn render_list(
-        ui: &mut Ui<'_>,
-        app: &mut CpuiApp,
-        pal: &Palette,
-        snap: &Value,
-        revision: u64,
-        items: &[Value],
-    ) {
-        let strings = clashlite::i18n::t();
-        // Trust-after-save: surface the review card for the just-saved item.
-        let pending_name = with_state(|s| s.enhance.pending_trust_name.clone());
-        if !pending_name.is_empty()
-            && let Some(item) = items
-                .iter()
-                .find(|i| get_str(i, "name") == pending_name && !get_bool(i, "trusted"))
-        {
-            let id = get_str(item, "id");
-            with_state(|s| {
-                s.enhance.trust_review = Some(id);
-                s.enhance.pending_trust_name.clear();
-            });
-        }
         let sources = normal_sources(app);
-        let stored_source = with_state(|s| s.enhance.selected_source.clone());
-        let selected = resolve_source_id(app, &stored_source);
-        // Header: title, Undo, more-tools, New.
-        ui.row()
-            .w(Sizing::FILL)
-            .gap(8.0)
-            .items_center()
-            .children(|ui| {
-                ui.text(enh("enhance.v4.title").to_owned())
-                    .text_size(17.0)
-                    .font_weight(crate::ui_cpui::theme::weight_semibold())
-                    .text_color(pal.ink);
-                ui.spacer();
-                if c::compact(ui, enh("enhance.v4.undo"), get_bool(snap, "can_undo")) {
-                    send_feature("enhance", "undo", None, revision, json!({}));
-                }
-                if c::compact(ui, enh("enhance.v4.more_tools"), true) {
-                    with_state(|s| {
-                        s.enhance.overlay = if s.enhance.overlay == "menu" {
-                            String::new()
-                        } else {
-                            "menu".into()
-                        };
-                    });
-                }
-                if !items.is_empty()
-                    && c::action(ui, enh("enhance.v4.new_extension"), items.len() < 64)
-                {
-                    with_state(|s| {
-                        s.enhance.overlay = "new".into();
-                        s.enhance.new_global = false;
-                    });
-                }
-            });
-        // Source selector toolbar.
-        ui.row()
-            .w(Sizing::FILL)
-            .gap(8.0)
-            .items_center()
-            .flex_wrap()
-            .children(|ui| {
-                hint(ui, pal, enh("enhance.v4.preview_source"));
-                if !sources.is_empty() {
-                    let opts: Vec<(usize, String)> = sources
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (_, n, _))| (i, n.clone()))
-                        .collect();
-                    let mut sel = sources
-                        .iter()
-                        .position(|(id, _, _)| id.to_string() == selected)
-                        .unwrap_or(0);
-                    if c::dropdown_w(
-                        ui,
-                        pal,
-                        enh("enhance.v4.preview_source"),
-                        &mut sel,
-                        &opts,
-                        136.0,
-                    ) {
-                        let id = sources[sel].0.to_string();
-                        with_state(|s| s.enhance.selected_source = id);
+        with_state(|s| {
+            if s.enhance.selected_source.is_empty()
+                || !sources
+                    .iter()
+                    .any(|(id, _)| *id == s.enhance.selected_source)
+            {
+                s.enhance.selected_source = active_card(app)
+                    .map(|(id, _)| id.to_string())
+                    .filter(|id| sources.iter().any(|(sid, _)| sid == id))
+                    .or_else(|| sources.first().map(|(id, _)| id.clone()))
+                    .unwrap_or_default();
+            }
+            if s.enhance.pending_apply {
+                match snap["preview"]["status"].as_str().unwrap_or("") {
+                    "ready" => {
+                        s.enhance.pending_apply = false;
+                        let target = target_profile(&s.enhance.selected_source);
+                        let rev = rev_of(&snap);
+                        send_feature("enhance", "confirm", target.clone(), rev, json!({}));
+                        send_feature("enhance", "activate", target, rev, json!({}));
+                        s.enhance.status_is_err = false;
+                        s.enhance.status_msg = enh("enhance.ui.last_ok").to_owned();
                     }
-                }
-                ui.spacer();
-                let count_text = if items.is_empty() {
-                    format!("{} / 64", items.len())
-                } else {
-                    format!("{} / 64  {}", items.len(), enh("enhance.v4.order_hint"))
-                };
-                c::muted_caption(ui, pal, &count_text);
-            });
-        if sources.is_empty() {
-            ui.row().gap(8.0).items_center().flex_wrap().children(|ui| {
-                ui.text(enh("enhance.v4.source_global_only").to_owned())
-                    .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.warn);
-                if c::compact(ui, strings.studio.open_files, true) {
-                    app.page = clashlite::preferences::Page::Files;
-                }
-            });
-        }
-        if !stored_source.is_empty()
-            && !sources
-                .iter()
-                .any(|(id, _, _)| id.to_string() == stored_source)
-        {
-            ui.text(enh("enhance.ui.preview_source_missing").to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.warn);
-        }
-        if snap.get("worker_available").and_then(Value::as_bool) == Some(false) {
-            ui.text(enh("enhance.ui.worker_unavailable").to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.warn);
-        }
-        if items.is_empty() {
-            // NSH 2x2 empty state: centered layers icon + heading + 2x2 full-card horizontal buttons.
-            ui.container(
-                Style::column()
-                    .w(Sizing::FILL)
-                    .gap(8.0)
-                    .items_center()
-                    .justify_center()
-                    .pt(24.0)
-                    .pb(12.0)
-                    .px(16.0),
-            )
-            .children(|ui| {
-                c::svg_icon(
-                    ui,
-                    &mut app.assets,
-                    "enhance-empty-layers",
-                    include_str!("../../../assets/ui/layers.svg"),
-                    30,
-                    Some(pal.muted),
-                );
-                ui.text(enh("enhance.v4.empty_title").to_owned())
-                    .text_size(17.0)
-                    .font_weight(crate::ui_cpui::theme::weight_semibold())
-                    .text_color(pal.ink);
-                ui.text(enh("enhance.v4.empty_desc").to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            });
-            for row_kinds in [[0usize, 3], [1, 2]] {
-                ui.row().w(Sizing::FILL).gap(10.0).children(|ui| {
-                    for kind in row_kinds {
-                        let (title_key, sub_key, icon_key, icon_svg) = match kind {
-                            0 => (
-                                "enhance.v4.kind_rule",
-                                "enhance.v4.kind_rule_sub",
-                                "enhance-kind-rule",
-                                include_str!("../../../assets/ui/route.svg"),
-                            ),
-                            3 => (
-                                "enhance.v4.kind_nodes",
-                                "enhance.v4.kind_nodes_sub",
-                                "enhance-kind-nodes",
-                                include_str!("../../../assets/ui/wifi.svg"),
-                            ),
-                            1 => (
-                                "enhance.v4.kind_config",
-                                "enhance.v4.kind_config_sub",
-                                "enhance-kind-config",
-                                include_str!("../../../assets/ui/sliders-horizontal.svg"),
-                            ),
-                            _ => (
-                                "enhance.v4.kind_script",
-                                "enhance.v4.kind_script_sub",
-                                "enhance-kind-script",
-                                include_str!("../../../assets/ui/code.svg"),
-                            ),
-                        };
-                        let title = enh(title_key);
-                        let mut clicked = false;
-                        c::hover_look(
-                            ui.container(
-                                Style::row()
-                                    .fill()
-                                    .min_h(72.0)
-                                    .p(16.0)
-                                    .gap(12.0)
-                                    .items_center()
-                                    .rounded(10.0)
-                                    .bg(pal.surface)
-                                    .border(1.0, pal.edge),
-                            ),
-                            pal.hover_fill,
-                            Some(tokens::PRESSED_OPACITY),
-                        )
-                        .children(|ui| {
-                            c::svg_icon(
-                                ui,
-                                &mut app.assets,
-                                icon_key,
-                                icon_svg,
-                                20,
-                                Some(pal.muted),
-                            );
-                            ui.container(Style::column().fill().gap(2.0))
-                                .children(|ui| {
-                                    ui.text(title.to_owned())
-                                        .text_size(13.5)
-                                        .font_weight(crate::ui_cpui::theme::weight_semibold())
-                                        .text_color(pal.ink)
-                                        .truncate();
-                                    ui.text(enh(sub_key).to_owned())
-                                        .text_size(tokens::TEXT_CAPTION)
-                                        .text_color(pal.muted)
-                                        .truncate();
-                                });
-                            c::svg_icon(
-                                ui,
-                                &mut app.assets,
-                                "enhance-empty-plus",
-                                include_str!("../../../assets/ui/plus.svg"),
-                                14,
-                                Some(pal.muted),
-                            );
-                            clicked = c::overlay_click(ui, title, true);
-                        });
-                        if clicked {
-                            let global = sources.is_empty();
-                            with_state(|s| {
-                                open_new(&mut s.enhance, kind, global);
-                                if !global {
-                                    s.enhance.profile_id = format!("native-{selected}");
-                                    s.enhance.scope_idx = 1;
-                                    let sig = draft_sig(&s.enhance);
-                                    s.enhance.opened_sig = sig;
-                                }
-                            });
-                        }
+                    "failed" | "cancelled" => {
+                        s.enhance.pending_apply = false;
+                        s.enhance.status_is_err = true;
+                        s.enhance.status_msg = enh("enhance.preview.failed").to_owned();
                     }
-                });
-            }
-        } else {
-            let pid = format!("native-{selected}");
-            let global_items: Vec<Value> = items
-                .iter()
-                .filter(|i| get_str(i, "scope") == "global")
-                .cloned()
-                .collect();
-            let profile_items: Vec<Value> = items
-                .iter()
-                .filter(|i| get_str(i, "scope") == "profile" && get_str(i, "profile_id") == pid)
-                .cloned()
-                .collect();
-            let groups_data = [
-                (
-                    global_items,
-                    enh("enhance.v4.global_title").to_owned(),
-                    enh("enhance.v4.global_sub").to_owned(),
-                    true,
-                ),
-                (
-                    profile_items,
-                    enh("enhance.v4.profile_title").to_owned(),
-                    fmt(
-                        feature_locales::ENHANCE,
-                        "enhance.v4.profile_sub",
-                        &[("name", &source_name_of(app, &selected))],
-                    ),
-                    false,
-                ),
-            ];
-            for (group_items, gtitle, gsub, is_global) in groups_data {
-                ui.row().gap(8.0).items_center().children(|ui| {
-                    ui.column().gap(2.0).children(|ui| {
-                        ui.text(gtitle.clone())
-                            .text_size(14.0)
-                            .font_weight(crate::ui_cpui::theme::weight_semibold())
-                            .text_color(pal.ink);
-                        if !gsub.is_empty() {
-                            c::muted_caption(ui, pal, &gsub);
-                        }
-                    });
-                    ui.spacer();
-                    let can_add = items.len() < 64 && (is_global || !selected.is_empty());
-                    if c::compact(ui, &format!("+ {}", enh("enhance.v4.add")), can_add) {
-                        with_state(|s| {
-                            s.enhance.overlay = "new".into();
-                            s.enhance.new_global = is_global;
-                        });
-                    }
-                });
-                if group_items.is_empty() {
-                    c::muted_caption(ui, pal, enh("enhance.v4.empty_group"));
+                    _ => {}
                 }
-                let total_in_group = group_items.len();
-                for (gidx, item) in group_items.iter().enumerate() {
-                    c::divider(ui, pal);
-                    let id = get_str(item, "id");
-                    let name = get_str(item, "name");
-                    let kind = kind_of(item);
-                    let kind_label = enh(match kind {
-                        0 => "enhance.v4.kind_rule",
-                        2 => "enhance.v4.kind_script",
-                        3 => "enhance.v4.kind_nodes",
-                        _ => "enhance.v4.kind_config",
-                    });
-                    let trusted = get_bool(item, "trusted");
-                    let mut enabled_box = get_bool(item, "enabled");
-                    ui.row()
-                        .w(Sizing::FILL)
-                        .gap(12.0)
-                        .items_center()
-                        .px(4.0)
-                        .py(6.0)
-                        .children(|ui| {
-                            if c::compact(ui, "↑", gidx > 0) {
-                                send_feature(
-                                    "enhance",
-                                    "move",
-                                    None,
-                                    revision,
-                                    json!({"id": id, "direction": "up"}),
-                                );
-                            }
-                            if c::compact(ui, "↓", gidx + 1 < total_in_group) {
-                                send_feature(
-                                    "enhance",
-                                    "move",
-                                    None,
-                                    revision,
-                                    json!({"id": id, "direction": "down"}),
-                                );
-                            }
-                            ui.container(Style::column().fill().gap(2.0))
-                                .children(|ui| {
-                                    c::section_label(ui, pal, &name);
-                                    c::muted_caption(
-                                        ui,
-                                        pal,
-                                        &format!("{kind_label} · {}", item_brief(item)),
-                                    );
-                                });
-                            if c::compact(
-                                ui,
-                                if trusted {
-                                    enh("enhance.v4.trusted")
-                                } else {
-                                    enh("enhance.v4.review_trust")
-                                },
-                                true,
-                            ) {
-                                with_state(|s| s.enhance.trust_review = Some(id.clone()));
-                            }
-                            let was = enabled_box;
-                            if c::toggle(ui, pal, &name, &mut enabled_box, true)
-                                && enabled_box != was
-                            {
-                                if enabled_box && !trusted {
-                                    with_state(|s| s.enhance.trust_review = Some(id.clone()));
-                                } else {
-                                    send_feature(
-                                        "enhance",
-                                        "set_enabled",
-                                        None,
-                                        revision,
-                                        json!({"id": id, "enabled": enabled_box}),
-                                    );
-                                }
-                            }
-                            if c::compact(ui, strings.common.edit, true) {
-                                with_state(|s| open_edit(&mut s.enhance, item));
-                            }
-                            if c::compact(ui, enh("enhance.ui.duplicate"), true) {
-                                send_feature(
-                                    "enhance",
-                                    "duplicate",
-                                    None,
-                                    revision,
-                                    json!({"id": id}),
-                                );
-                            }
-                            if c::compact(ui, enh("enhance.v4.history"), true) {
-                                with_state(|s| {
-                                    s.enhance.history_id = id.clone();
-                                    s.enhance.overlay = "history".into();
-                                });
-                            }
-                            if c::danger_action(ui, enh("enhance.ui.delete"), true) {
-                                with_state(|s| s.enhance.confirm_delete = Some(id.clone()));
-                            }
-                        });
-                }
-            }
-        }
-        // Footer: status + Preview.
-        let active_count = items
-            .iter()
-            .filter(|i| get_bool(i, "enabled") && get_bool(i, "trusted"))
-            .count();
-        ui.row()
-            .w(Sizing::FILL)
-            .pt(8.0)
-            .gap(8.0)
-            .items_center()
-            .children(|ui| {
-                c::muted_caption(
-                    ui,
-                    pal,
-                    &format!(
-                        "{} · {}",
-                        fmt(
-                            feature_locales::ENHANCE,
-                            "enhance.v4.footer_active",
-                            &[("count", &active_count.to_string())]
-                        ),
-                        enh("enhance.v4.footer_trust_note")
-                    ),
-                );
-                ui.spacer();
-                let numeric_id: u64 = selected.parse().unwrap_or(0);
-                let source_nm = source_name_of(app, &selected);
-                if c::primary_action(
-                    ui,
-                    enh("enhance.v4.preview_btn"),
-                    !items.is_empty() && !selected.is_empty(),
-                ) {
-                    send_feature(
-                        "enhance",
-                        "preview_native",
-                        Some(format!("native-{selected}")),
-                        revision,
-                        json!({"id": numeric_id, "name": source_nm}),
-                    );
-                    with_state(|s| {
-                        s.enhance.view = EnhanceView::Preview;
-                        s.enhance.preview_filter = 0;
-                        s.enhance.publish_confirm = false;
-                    });
-                }
-            });
-    }
-
-    fn render_editor(
-        ui: &mut Ui<'_>,
-        app: &mut CpuiApp,
-        pal: &Palette,
-        snap: &Value,
-        revision: u64,
-    ) {
-        let _ = snap;
-        let sources = normal_sources(app);
-        let selected = resolve_source_id(app, &with_state(|s| s.enhance.selected_source.clone()));
-        // Pull drafts out for field binding.
-        let mut name = with_state(|s| s.enhance.name.clone());
-        let mut name_touched = with_state(|s| s.enhance.name_touched);
-        let mut profile_id = with_state(|s| s.enhance.profile_id.clone());
-        let kind_idx = with_state(|s| s.enhance.edit_kind);
-        let edit_id = with_state(|s| s.enhance.edit_id.clone());
-        let mut rule_type_idx = with_state(|s| s.enhance.rule_type_idx);
-        let mut rule_value = with_state(|s| s.enhance.rule_value.clone());
-        let mut rule_target_kind = with_state(|s| s.enhance.rule_target_kind_idx);
-        let mut rule_group = with_state(|s| s.enhance.rule_group.clone());
-        let mut rule_pos = with_state(|s| s.enhance.rule_position_idx);
-        let mut no_resolve = with_state(|s| s.enhance.rule_no_resolve);
-        let mut code_text = with_state(|s| s.enhance.code_text.clone());
-        let mut nodes_op = with_state(|s| s.enhance.nodes_op_idx);
-        let mut n_old = with_state(|s| s.enhance.nodes_old.clone());
-        let mut n_new = with_state(|s| s.enhance.nodes_new.clone());
-        let mut n_names = with_state(|s| s.enhance.nodes_names.clone());
-        let mut n_inc = with_state(|s| s.enhance.nodes_include.clone());
-        let mut n_exc = with_state(|s| s.enhance.nodes_exclude.clone());
-        let mut n_pat = with_state(|s| s.enhance.nodes_pattern.clone());
-        let mut n_rep = with_state(|s| s.enhance.nodes_replacement.clone());
-        let mut cfg_visual = with_state(|s| s.enhance.cfg_visual);
-        let mut cfg_op_idx = with_state(|s| s.enhance.cfg_op_idx);
-        let mut cfg_path = with_state(|s| s.enhance.cfg_path.clone());
-        let mut cfg_value = with_state(|s| s.enhance.cfg_value.clone());
-        let mut cfg_extra_ops = with_state(|s| s.enhance.cfg_extra_ops.clone());
-        let mut script_expanded = with_state(|s| s.enhance.script_expanded);
-        let error = with_state(|s| s.enhance.error.clone());
-        let pid_native = if profile_id.is_empty() {
-            format!("native-{selected}")
-        } else {
-            profile_id.clone()
-        };
-        let editor_title = match kind_idx {
-            0 => {
-                if edit_id.is_empty() {
-                    enh("enhance.v4.rule_new")
-                } else {
-                    enh("enhance.v4.rule_edit")
-                }
-            }
-            1 => enh("enhance.v4.kind_config"),
-            2 => enh("enhance.v4.kind_script"),
-            _ => enh("enhance.v4.kind_nodes"),
-        };
-        let mut back_clicked = false;
-        ui.row().gap(8.0).items_center().children(|ui| {
-            if c::ghost_action(ui, enh("enhance.v4.back_edit"), true) {
-                back_clicked = true;
-            }
-            ui.text(editor_title.to_owned())
-                .text_size(17.0)
-                .font_weight(crate::ui_cpui::theme::weight_semibold())
-                .text_color(pal.ink);
-            ui.spacer();
-            if kind_idx == 0 && c::compact(ui, enh("enhance.v4.rule_batch_btn"), true) {
-                with_state(|s| s.enhance.overlay = "batch".into());
-            }
-            if kind_idx == 2 && c::compact(ui, enh("enhance.v4.script_library"), true) {
-                with_state(|s| s.enhance.overlay = "library".into());
-            }
-            if c::compact(ui, enh("enhance.v4.help"), true) {
-                with_state(|s| s.enhance.overlay = "help".into());
             }
         });
-        c::card(ui, pal, |ui| {
-            field_label(ui, pal, enh("enhance.v4.basic_info"));
-            field_label(ui, pal, enh("enhance.v4.name"));
-            if c::field(
-                ui,
-                pal,
-                &mut name,
-                enh("enhance.ui.name_placeholder"),
-                false,
-            ) {
-                name_touched = true;
-            }
-            field_label(ui, pal, enh("enhance.ui.scope_label"));
-            {
-                let mut opts: Vec<(usize, String)> =
-                    vec![(0, enh("enhance.v4.scope_global").to_owned())];
-                for (i, (_, n, _)) in sources.iter().enumerate() {
-                    opts.push((i + 1, n.clone()));
-                }
-                let mut sel = if profile_id.is_empty() {
-                    0
-                } else {
-                    sources
-                        .iter()
-                        .position(|(id, _, _)| format!("native-{id}") == profile_id)
-                        .map(|i| i + 1)
-                        .unwrap_or(0)
-                };
-                if c::dropdown_w(
-                    ui,
-                    pal,
-                    enh("enhance.ui.scope_label"),
-                    &mut sel,
-                    &opts,
-                    200.0,
-                ) {
-                    profile_id = if sel == 0 {
-                        String::new()
-                    } else {
-                        format!("native-{}", sources[sel - 1].0)
-                    };
-                }
-            }
-            match kind_idx {
-                0 => {
-                    let ty = RULE_TYPES[rule_type_idx.min(RULE_TYPES.len() - 1)];
-                    field_label(ui, pal, enh("enhance.v4.match_cond"));
-                    let mut sel = rule_type_idx;
-                    let opts: Vec<(usize, String)> = RULE_TYPES
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| (i, rule_type_label(t).to_owned()))
-                        .collect();
-                    if c::dropdown_w(
-                        ui,
-                        pal,
-                        enh("enhance.v4.match_cond"),
-                        &mut sel,
-                        &opts,
-                        124.0,
-                    ) {
-                        rule_type_idx = sel;
-                    }
-                    let value_changed = c::field(ui, pal, &mut rule_value, "office.example", false);
-                    let hint_text = match ty {
-                        "DOMAIN-SUFFIX" => fmt(
-                            feature_locales::ENHANCE,
-                            "enhance.v4.rule_hint_suffix",
-                            &[(
-                                "val",
-                                if rule_value.trim().is_empty() {
-                                    "example.com"
-                                } else {
-                                    rule_value.trim()
-                                },
-                            )],
-                        ),
-                        "DOMAIN" => enh("enhance.v4.rule_hint_domain").to_owned(),
-                        "DOMAIN-KEYWORD" => enh("enhance.v4.rule_hint_keyword").to_owned(),
-                        "IP-CIDR" | "IP-CIDR6" => enh("enhance.v4.rule_hint_cidr").to_owned(),
-                        "PROCESS-NAME" => enh("enhance.v4.rule_hint_process").to_owned(),
-                        _ => enh("enhance.v4.rule_hint_geo").to_owned(),
-                    };
-                    hint(ui, pal, &hint_text);
-                    let eligible = matches!(ty, "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET");
-                    if eligible {
-                        ui.row().gap(7.0).items_center().children(|ui| {
-                            let mut box_style = Style::row()
-                                .w(15.0)
-                                .h(15.0)
-                                .rounded(4.0)
-                                .items_center()
-                                .justify_center();
-                            box_style = if no_resolve {
-                                box_style.bg(pal.primary_fill).border(1.0, pal.primary_fill)
-                            } else {
-                                box_style.bg(pal.surface).border(1.0, pal.edge)
-                            };
-                            ui.container(box_style).children(|ui| {
-                                if no_resolve {
-                                    ui.text("✓".to_owned())
-                                        .text_size(10.0)
-                                        .text_color(pal.on_primary);
-                                }
-                                if c::overlay_click(ui, enh("enhance.v4.no_resolve"), true) {
-                                    no_resolve = !no_resolve;
-                                }
-                            });
-                            c::muted_caption(ui, pal, enh("enhance.v4.no_resolve"));
-                        });
-                    }
-                    field_label(ui, pal, enh("enhance.v4.route_way"));
-                    field_label(ui, pal, enh("enhance.v4.target"));
-                    let targets = [
-                        enh("enhance.v4.target_direct"),
-                        enh("enhance.v4.target_group"),
-                        enh("enhance.v4.target_reject"),
-                    ];
-                    c::segmented_bar(
-                        ui,
-                        pal,
-                        enh("enhance.v4.target"),
-                        &mut rule_target_kind,
-                        &targets,
-                    );
-                    let groups = source_groups(&pid_native);
-                    if rule_target_kind == 1 {
-                        let gopts: Vec<(usize, String)> = if groups.is_empty() {
-                            vec![(0, "PROXY".to_owned())]
-                        } else {
-                            groups
-                                .iter()
-                                .enumerate()
-                                .map(|(i, g)| (i, g.clone()))
-                                .collect()
-                        };
-                        let mut gsel = groups.iter().position(|g| *g == rule_group).unwrap_or(0);
-                        if c::dropdown_w(
-                            ui,
-                            pal,
-                            enh("enhance.v4.target"),
-                            &mut gsel,
-                            &gopts,
-                            150.0,
-                        ) {
-                            rule_group = if groups.is_empty() {
-                                "PROXY".into()
-                            } else {
-                                groups[gsel].clone()
-                            };
-                        }
-                    }
-                    let resolved_target = match rule_target_kind {
-                        0 => "DIRECT".to_owned(),
-                        2 => "REJECT".to_owned(),
-                        _ => {
-                            if groups.contains(&rule_group) {
-                                rule_group.clone()
-                            } else if rule_group.is_empty() {
-                                groups.first().cloned().unwrap_or_else(|| "PROXY".into())
-                            } else {
-                                rule_group.clone()
-                            }
-                        }
-                    };
-                    if !name_touched && (value_changed || rule_target_kind == 1) {
-                        let tk = match rule_target_kind {
-                            0 => "direct",
-                            2 => "reject",
-                            _ => "group",
-                        };
-                        name = suggest_rule_name(ty, &rule_value, tk);
-                    }
-                    field_label(ui, pal, enh("enhance.v4.rule_pos"));
-                    let positions = [
-                        enh("enhance.v4.pos_top"),
-                        enh("enhance.v4.pos_bottom"),
-                        enh("enhance.v4.pos_delete"),
-                    ];
-                    let pos_opts: Vec<(usize, String)> = positions
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| (i, (*p).to_owned()))
-                        .collect();
-                    let mut psel = rule_pos;
-                    if c::dropdown_w(
-                        ui,
-                        pal,
-                        enh("enhance.v4.rule_pos"),
-                        &mut psel,
-                        &pos_opts,
-                        124.0,
-                    ) {
-                        rule_pos = psel;
-                    }
-                    let (existing_rules, has_fallback) = source_rules(&pid_native);
-                    if rule_pos == 1 && has_fallback {
-                        ui.text(enh("enhance.v4.rule_fallback_warn").to_owned())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
-                    }
-                    if !rule_value.trim().is_empty()
-                        && existing_rules.iter().any(|r| {
-                            r.to_lowercase()
-                                .starts_with(&format!("{ty},{}", rule_value.trim()).to_lowercase())
-                        })
-                    {
-                        ui.text(enh("enhance.v4.rule_dup_warn").to_owned())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
-                    }
-                    if rule_target_kind == 1
-                        && !groups.contains(&resolved_target)
-                        && resolved_target != "PROXY"
-                    {
-                        ui.text(enh("enhance.v4.rule_missing_target").to_owned())
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.warn);
-                    }
-                    field_label(ui, pal, enh("enhance.v4.rule_preview"));
-                    ui.row().gap(2.0).items_center().children(|ui| {
-                        ui.text(format!("{ty},"))
-                            .text_size(tokens::TEXT_SMALL)
-                            .font_weight(crate::ui_cpui::theme::weight_semibold())
-                            .text_color(pal.ink);
-                        c::muted_caption(
-                            ui,
-                            pal,
-                            &format!(
-                                "{},",
-                                if rule_value.trim().is_empty() {
-                                    "…"
-                                } else {
-                                    rule_value.trim()
-                                }
-                            ),
-                        );
-                        let suffix = if no_resolve && eligible {
-                            ", no-resolve"
-                        } else {
-                            ""
-                        };
-                        ui.text(format!("{resolved_target}{suffix}"))
-                            .text_size(tokens::TEXT_SMALL)
-                            .font_weight(crate::ui_cpui::theme::weight_medium())
-                            .text_color(pal.accent);
-                    });
-                    // Stash resolved target for write-back below.
-                    rule_group = if rule_target_kind == 1 {
-                        resolved_target
-                    } else {
-                        rule_group.clone()
-                    };
-                }
-                3 => {
-                    field_label(ui, pal, enh("enhance.v4.nodes_edit_way"));
-                    let ops = [
-                        enh("enhance.v4.nodes_op_rename"),
-                        enh("enhance.v4.nodes_op_delete"),
-                        enh("enhance.v4.nodes_op_dynamic"),
-                    ];
-                    c::segmented_bar(ui, pal, "op", &mut nodes_op, &ops);
-                    match nodes_op {
-                        0 => {
-                            field_label(ui, pal, enh("enhance.v4.nodes_find"));
-                            c::field(ui, pal, &mut n_old, "", false);
-                            field_label(ui, pal, enh("enhance.v4.nodes_replace"));
-                            c::field(ui, pal, &mut n_new, "", false);
-                        }
-                        1 => {
-                            c::multiline_field(ui, pal, &mut n_names, "", 4, false);
-                        }
-                        _ => {
-                            field_label(ui, pal, enh("enhance.v4.nodes_dyn_include"));
-                            c::field(
-                                ui,
-                                pal,
-                                &mut n_inc,
-                                enh("enhance.v4.nodes_dyn_include"),
-                                false,
-                            );
-                            field_label(ui, pal, enh("enhance.v4.nodes_dyn_exclude"));
-                            c::field(
-                                ui,
-                                pal,
-                                &mut n_exc,
-                                enh("enhance.v4.nodes_dyn_exclude"),
-                                false,
-                            );
-                            field_label(ui, pal, enh("enhance.v4.nodes_dyn_pattern"));
-                            c::field(
-                                ui,
-                                pal,
-                                &mut n_pat,
-                                enh("enhance.v4.nodes_dyn_pattern"),
-                                false,
-                            );
-                            field_label(ui, pal, enh("enhance.v4.nodes_dyn_rep"));
-                            c::field(ui, pal, &mut n_rep, enh("enhance.v4.nodes_dyn_rep"), false);
-                            hint(ui, pal, enh("enhance.v4.nodes_dyn_hint"));
-                        }
-                    }
-                    field_label(ui, pal, enh("enhance.v4.nodes_effect_preview"));
-                    let node_names = source_nodes(&pid_native);
-                    let delete_names = parse_lines(&n_names);
-                    let mut matched: Vec<String> = Vec::new();
-                    for node_name in &node_names {
-                        let shown = match nodes_op {
-                            0 => {
-                                if !n_old.trim().is_empty() && *node_name == n_old.trim() {
-                                    Some(format!("{node_name} → {}", n_new.trim()))
-                                } else {
-                                    None
-                                }
-                            }
-                            1 => {
-                                if delete_names.contains(node_name) {
-                                    Some(node_name.clone())
-                                } else {
-                                    None
-                                }
-                            }
-                            _ => clashlite::features::enhance::dynamic_replace_preview(
-                                node_name, &n_pat, &n_rep,
-                            )
-                            .filter(|new| new != node_name)
-                            .map(|new| format!("{node_name} → {new}")),
-                        };
-                        if let Some(row) = shown {
-                            matched.push(row);
-                        }
-                    }
-                    for row in matched.iter().take(10) {
-                        c::muted_caption(ui, pal, row);
-                    }
-                    if matched.len() > 10 {
-                        c::muted_caption(ui, pal, &format!("+{}", matched.len() - 10));
-                    }
-                }
-                1 => {
-                    ui.row().gap(8.0).justify_end().children(|ui| {
-                        if c::compact(
-                            ui,
-                            if cfg_visual {
-                                enh("enhance.v4.config_mode_json")
-                            } else {
-                                enh("enhance.v4.config_mode_visual")
-                            },
-                            true,
-                        ) {
-                            if cfg_visual {
-                                let op_name = CFG_OPS[cfg_op_idx.min(CFG_OPS.len() - 1)];
-                                let path = parse_path_text(&cfg_path).unwrap_or_default();
-                                let mut first = json!({"op": op_name, "path": path});
-                                if op_name != "delete" {
-                                    first["value"] = cfg_coerce(&cfg_value);
-                                }
-                                let mut ops = vec![first];
-                                ops.extend(cfg_extra_ops.iter().cloned());
-                                code_text = serde_json::to_string_pretty(&json!({
-                                    "format": 1, "ops": ops
-                                }))
-                                .unwrap_or_default();
-                                cfg_visual = false;
-                            } else if let Ok(def) = serde_json::from_str::<Value>(code_text.trim())
-                                && let Some(ops) = def.get("ops").and_then(Value::as_array)
-                                && let Some(first) = ops.first()
-                            {
-                                cfg_op_idx = CFG_OPS
-                                    .iter()
-                                    .position(|o| *o == get_str(first, "op"))
-                                    .unwrap_or(0);
-                                cfg_path = format_path_json(first.get("path"));
-                                cfg_value = match first.get("value") {
-                                    Some(Value::String(s)) => s.clone(),
-                                    Some(v) => v.to_string(),
-                                    None => String::new(),
-                                };
-                                cfg_extra_ops = ops.iter().skip(1).cloned().collect();
-                                cfg_visual = true;
-                            }
-                        }
-                    });
-                    if cfg_visual {
-                        field_label(ui, pal, enh("enhance.v4.config_op"));
-                        let op_labels = [
-                            enh("enhance.v4.config_op_replace"),
-                            enh("enhance.v4.config_op_merge"),
-                            enh("enhance.v4.config_op_delete"),
-                            enh("enhance.v4.config_op_prepend"),
-                            enh("enhance.v4.config_op_append"),
-                        ];
-                        let opts: Vec<(usize, String)> = op_labels
+
+        let view = with_state(|s| s.enhance.view);
+        match view {
+            EnhanceView::List => render_list(ui, pal, &snap, &sources),
+            EnhanceView::Editor => render_editor(ui, pal, &snap, &sources),
+        }
+    }
+
+    fn render_list(ui: &mut Ui<'_>, pal: &Palette, snap: &Value, sources: &[(String, String)]) {
+        let items = get_arr(snap, "items");
+        let rev = rev_of(snap);
+        let (selected_src, confirm_del, status_msg, status_is_err, pending_apply) =
+            with_state(|s| {
+                (
+                    s.enhance.selected_source.clone(),
+                    s.enhance.confirm_delete.clone(),
+                    s.enhance.status_msg.clone(),
+                    s.enhance.status_is_err,
+                    s.enhance.pending_apply,
+                )
+            });
+
+        ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    if !sources.is_empty() {
+                        let opts: Vec<(usize, String)> = sources
                             .iter()
                             .enumerate()
-                            .map(|(i, l)| (i, (*l).to_owned()))
+                            .map(|(i, (_, n))| (i, n.clone()))
                             .collect();
-                        let mut sel = cfg_op_idx;
-                        if c::dropdown_w(
-                            ui,
-                            pal,
-                            enh("enhance.v4.config_op"),
-                            &mut sel,
-                            &opts,
-                            140.0,
-                        ) {
-                            cfg_op_idx = sel;
-                        }
-                        field_label(ui, pal, enh("enhance.v4.config_path"));
-                        c::field(ui, pal, &mut cfg_path, "log-level", false);
-                        if CFG_OPS[cfg_op_idx.min(CFG_OPS.len() - 1)] != "delete" {
-                            field_label(ui, pal, enh("enhance.v4.config_value"));
-                            c::field(ui, pal, &mut cfg_value, "info", false);
-                        }
+                        let mut cur = sources
+                            .iter()
+                            .position(|(id, _)| *id == selected_src)
+                            .unwrap_or(0);
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            hint(ui, pal, enh("enhance.ui.choose"));
+                            if c::dropdown(ui, pal, "enh-source", &mut cur, &opts)
+                                && let Some((id, _)) = sources.get(cur)
+                            {
+                                with_state(|s| s.enhance.selected_source = id.clone());
+                            }
+                        });
+                    }
+                    if !items.is_empty() {
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            if c::action(ui, enh("enhance.ui.new_merge"), true) {
+                                open_new(false, !sources.is_empty());
+                            }
+                            if c::action(ui, enh("enhance.ui.new_script"), true) {
+                                open_new(true, !sources.is_empty());
+                            }
+                        });
+                    }
+                });
+
+            if items.is_empty() {
+                c::card(ui, pal, |ui| {
+                    ui.column().w(Sizing::FILL).gap(10.0).children(|ui| {
                         hint(
                             ui,
                             pal,
-                            enh(match CFG_OPS[cfg_op_idx.min(CFG_OPS.len() - 1)] {
-                                "merge" => "enhance.v4.config_hint_merge",
-                                "delete" => "enhance.v4.config_hint_delete",
-                                "prepend" => "enhance.v4.config_hint_prepend",
-                                "append" => "enhance.v4.config_hint_append",
-                                _ => "enhance.v4.config_hint_replace",
-                            }),
+                            "YAML Merge (prepend-rules / dns / tun) · JS Script (function main(config))",
                         );
-                        field_label(ui, pal, enh("enhance.v4.config_preview"));
-                        ui.row().gap(6.0).items_center().children(|ui| {
-                            ui.text(op_labels[cfg_op_idx.min(op_labels.len() - 1)].to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .font_weight(crate::ui_cpui::theme::weight_semibold())
-                                .text_color(pal.ink);
-                            c::muted_caption(ui, pal, &format!("/{cfg_path}"));
-                            if CFG_OPS[cfg_op_idx.min(CFG_OPS.len() - 1)] != "delete" {
-                                ui.text(cfg_value.clone())
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .text_color(pal.accent);
+                        ui.row().w(Sizing::FILL).gap(10.0).children(|ui| {
+                            if c::primary_action(ui, enh("enhance.ui.new_merge"), true) {
+                                open_new(false, !sources.is_empty());
+                            }
+                            if c::action(ui, enh("enhance.ui.new_script"), true) {
+                                open_new(true, !sources.is_empty());
                             }
                         });
+                    });
+                });
+            } else {
+                for (idx, item) in items.iter().enumerate() {
+                    let id = get_str(item, "id");
+                    let name = get_str(item, "name");
+                    let is_script = get_str(item, "kind") == "script";
+                    let mut enabled = get_bool(item, "enabled");
+                    let trusted = get_bool(item, "trusted");
+                    let digest = get_str(item, "digest");
+                    let scope = if get_str(item, "scope") == "profile" {
+                        enh("enhance.ui.scope.profile")
                     } else {
-                        field_label(ui, pal, enh("enhance.ui.definition"));
-                        c::multiline_field(ui, pal, &mut code_text, "", 10, true);
-                    }
-                }
-                _ => {
-                    ui.container(
-                        Style::column()
-                            .w(Sizing::FILL)
-                            .rounded(10.0)
-                            .border(1.0, pal.edge)
-                            .bg(pal.surface_alt),
-                    )
-                    .children(|ui| {
+                        enh("enhance.ui.scope.global")
+                    };
+                    let tag = if is_script { "JS" } else { "YAML" };
+
+                    c::card(ui, pal, |ui| {
                         ui.row()
                             .w(Sizing::FILL)
-                            .gap(8.0)
+                            .gap(10.0)
                             .items_center()
-                            .px(12.0)
-                            .py(8.0)
+                            .justify_between()
                             .children(|ui| {
-                                c::row_label(ui, pal, "main.js");
-                                ui.spacer();
-                                if c::compact(ui, enh("enhance.v4.script_dry_run"), true) {
-                                    with_state(|s| {
-                                        s.enhance.code_text = code_text.clone();
-                                        s.enhance.dry_confirm = true;
+                                ui.column().w(Sizing::Grow(1.0)).gap(2.0).children(|ui| {
+                                    ui.row().gap(6.0).items_center().children(|ui| {
+                                        c::status_badge(
+                                            ui,
+                                            pal,
+                                            tag,
+                                            if is_script { pal.warn } else { pal.accent },
+                                            false,
+                                        );
+                                        ui.text(name.clone()).text_color(pal.ink);
                                     });
-                                }
-                                if c::compact(
-                                    ui,
-                                    if script_expanded {
-                                        enh("enhance.v4.script_shrink")
+                                    hint(ui, pal, scope);
+                                });
+                                ui.row().gap(6.0).items_center().children(|ui| {
+                                    if confirm_del.as_deref() == Some(id.as_str()) {
+                                        if c::danger_action(ui, enh("enhance.ui.delete"), true) {
+                                            with_state(|s| s.enhance.confirm_delete = None);
+                                            send_feature("enhance", "delete", None, rev, json!({"id": id}));
+                                        }
+                                        if c::action(ui, clashlite::i18n::t().common.cancel, true) {
+                                            with_state(|s| s.enhance.confirm_delete = None);
+                                        }
                                     } else {
-                                        enh("enhance.v4.script_expand")
-                                    },
-                                    true,
-                                ) {
-                                    script_expanded = !script_expanded;
-                                }
-                                c::muted_caption(ui, pal, "JavaScript");
-                            });
-                        c::divider(ui, pal);
-                        ui.container(Style::column().w(Sizing::FILL).p(12.0))
-                            .children(|ui| {
-                                c::multiline_field(
-                                    ui,
-                                    pal,
-                                    &mut code_text,
-                                    "",
-                                    if script_expanded { 16 } else { 10 },
-                                    true,
-                                );
-                            });
-                        c::divider(ui, pal);
-                        ui.row()
-                            .w(Sizing::FILL)
-                            .gap(8.0)
-                            .items_center()
-                            .px(12.0)
-                            .py(8.0)
-                            .children(|ui| {
-                                c::muted_caption(ui, pal, enh("enhance.v4.script_sandbox"));
-                                ui.spacer();
-                                c::muted_caption(ui, pal, "UTF-8");
+                                        let was_enabled = enabled;
+                                        if c::toggle(ui, pal, &format!("enh-on-{id}"), &mut enabled, true) {
+                                            if !was_enabled && !trusted && !digest.is_empty() {
+                                                send_feature(
+                                                    "enhance",
+                                                    "trust",
+                                                    None,
+                                                    rev,
+                                                    json!({"id": id, "digest": digest, "trusted": true}),
+                                                );
+                                            }
+                                            send_feature(
+                                                "enhance",
+                                                "set_enabled",
+                                                None,
+                                                rev,
+                                                json!({"id": id, "enabled": enabled}),
+                                            );
+                                        }
+                                        if idx > 0 && c::action(ui, "↑", true) {
+                                            send_feature("enhance", "move", None, rev, json!({"id": id, "direction": "up"}));
+                                        }
+                                        if idx + 1 < items.len() && c::action(ui, "↓", true) {
+                                            send_feature("enhance", "move", None, rev, json!({"id": id, "direction": "down"}));
+                                        }
+                                        if c::action(ui, enh("enhance.ui.edit"), true) {
+                                            open_edit(item);
+                                        }
+                                        if c::action(ui, enh("enhance.ui.delete"), true) {
+                                            with_state(|s| s.enhance.confirm_delete = Some(id.clone()));
+                                        }
+                                    }
+                                });
                             });
                     });
                 }
             }
-            if !error.is_empty() {
-                ui.text(error.clone())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.danger);
-            }
-        });
-        // Write drafts back; rule_target resolved from target kind above.
-        let resolved_rule_target = match rule_target_kind {
-            0 => "DIRECT".to_owned(),
-            2 => "REJECT".to_owned(),
-            _ => {
-                if rule_group.is_empty() {
-                    "PROXY".into()
-                } else {
-                    rule_group.clone()
-                }
-            }
-        };
-        with_state(|s| {
-            s.enhance.name = name.clone();
-            s.enhance.name_touched = name_touched;
-            s.enhance.profile_id = profile_id.clone();
-            s.enhance.scope_idx = if profile_id.is_empty() { 0 } else { 1 };
-            s.enhance.rule_type_idx = rule_type_idx;
-            s.enhance.rule_value = rule_value.clone();
-            s.enhance.rule_target = resolved_rule_target.clone();
-            s.enhance.rule_target_kind_idx = rule_target_kind;
-            s.enhance.rule_group = rule_group.clone();
-            s.enhance.rule_position_idx = rule_pos;
-            s.enhance.rule_no_resolve = no_resolve;
-            s.enhance.code_text = code_text.clone();
-            s.enhance.nodes_op_idx = nodes_op;
-            s.enhance.nodes_old = n_old.clone();
-            s.enhance.nodes_new = n_new.clone();
-            s.enhance.nodes_names = n_names.clone();
-            s.enhance.nodes_include = n_inc.clone();
-            s.enhance.nodes_exclude = n_exc.clone();
-            s.enhance.nodes_pattern = n_pat.clone();
-            s.enhance.nodes_replacement = n_rep.clone();
-            s.enhance.cfg_visual = cfg_visual;
-            s.enhance.cfg_op_idx = cfg_op_idx;
-            s.enhance.cfg_path = cfg_path.clone();
-            s.enhance.cfg_value = cfg_value.clone();
-            s.enhance.cfg_extra_ops = cfg_extra_ops.clone();
-            s.enhance.script_expanded = script_expanded;
-        });
-        if back_clicked {
-            let dirty = with_state(|s| draft_sig(&s.enhance) != s.enhance.opened_sig);
-            if dirty {
-                with_state(|s| s.enhance.overlay = "discard".into());
-            } else {
-                with_state(|s| s.enhance.view = EnhanceView::List);
-            }
-            return;
-        }
-        // Footer: status + Cancel / Save draft / Review & enable.
-        ui.row().gap(8.0).items_center().children(|ui| {
-            c::muted_caption(ui, pal, enh("enhance.v4.footer_trust_note"));
-            ui.spacer();
-            if c::ghost_action(ui, enh("enhance.v4.cancel"), true) {
-                let dirty = with_state(|s| {
-                    draft_sig(&s.enhance) != s.enhance.opened_sig
-                });
-                if dirty {
-                    with_state(|s| s.enhance.overlay = "discard".into());
-                } else {
-                    with_state(|s| s.enhance.view = EnhanceView::List);
-                }
-            }
-            let attempt = |trust_after: bool| {
-                let st_snapshot = with_state(|s| EnhanceState {
-                    edit_kind: s.enhance.edit_kind,
-                    rule_type_idx: s.enhance.rule_type_idx,
-                    rule_value: s.enhance.rule_value.clone(),
-                    rule_target: s.enhance.rule_target.clone(),
-                    rule_position_idx: s.enhance.rule_position_idx,
-                    rule_no_resolve: s.enhance.rule_no_resolve,
-                    code_text: s.enhance.code_text.clone(),
-                    nodes_op_idx: s.enhance.nodes_op_idx,
-                    nodes_old: s.enhance.nodes_old.clone(),
-                    nodes_new: s.enhance.nodes_new.clone(),
-                    nodes_names: s.enhance.nodes_names.clone(),
-                    nodes_include: s.enhance.nodes_include.clone(),
-                    nodes_exclude: s.enhance.nodes_exclude.clone(),
-                    nodes_pattern: s.enhance.nodes_pattern.clone(),
-                    nodes_replacement: s.enhance.nodes_replacement.clone(),
-                    cfg_visual: s.enhance.cfg_visual,
-                    cfg_op_idx: s.enhance.cfg_op_idx,
-                    cfg_path: s.enhance.cfg_path.clone(),
-                    cfg_value: s.enhance.cfg_value.clone(),
-                    cfg_extra_ops: s.enhance.cfg_extra_ops.clone(),
-                    ..EnhanceState::default()
-                });
-                let nm = with_state(|s| s.enhance.name.trim().to_owned());
-                let res = if nm.is_empty() {
-                    Err(enh("enhance.ui.need_name").to_owned())
-                } else {
-                    build_definition(&st_snapshot)
-                };
-                match res {
-                    Ok(definition) => {
-                        let profile_id =
-                            with_state(|s| s.enhance.profile_id.clone());
-                        let edit_id = with_state(|s| s.enhance.edit_id.clone());
-                        let kind = backend_kind(st_snapshot.edit_kind);
-                        send_feature(
-                            "enhance",
-                            "save",
-                            None,
-                            revision,
-                            json!({"item":{
-                                "id":edit_id,"name":nm,"kind":kind,
-                                "scope":if profile_id.is_empty() {"global"} else {"profile"},
-                                "profile_id":if profile_id.is_empty() { Value::Null } else { json!(profile_id) },
-                                "source":"manual",
-                                "format_version":1,"definition":definition
-                            }}),
-                        );
-                        with_state(|s| {
-                            s.enhance.error.clear();
-                            s.enhance.view = EnhanceView::List;
-                            if trust_after {
-                                s.enhance.pending_trust_name =
-                                    s.enhance.name.trim().to_owned();
-                            }
-                        });
+
+            c::divider(ui, pal);
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(10.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    let msg = if status_msg.is_empty() {
+                        enh("enhance.v4.preview_footer_note")
+                    } else {
+                        status_msg.as_str()
+                    };
+                    ui.text(msg.to_owned())
+                        .text_size(tokens::TEXT_CAPTION)
+                        .text_color(if status_is_err { pal.danger } else { pal.muted });
+                    if !items.is_empty() && !selected_src.is_empty() {
+                        let lbl = if pending_apply {
+                            enh("enhance.ui.status.running")
+                        } else {
+                            enh("enhance.v4.publish_switch")
+                        };
+                        if c::primary_action(ui, lbl, !pending_apply) {
+                            let target = target_profile(&selected_src);
+                            with_state(|s| {
+                                s.enhance.pending_apply = true;
+                                s.enhance.status_msg.clear();
+                                s.enhance.status_is_err = false;
+                            });
+                            send_feature("enhance", "preview_native", target, rev, json!({}));
+                        }
                     }
-                    Err(e) => {
-                        with_state(|s| s.enhance.error = e);
-                    }
-                }
-            };
-            if c::action(ui, enh("enhance.v4.save_draft"), true) {
-                attempt(false);
-            }
-            if c::primary_action(ui, enh("enhance.v4.check_enable"), true) {
-                attempt(true);
-            }
+                });
         });
     }
 
-    fn render_preview(
-        ui: &mut Ui<'_>,
-        app: &mut CpuiApp,
-        pal: &Palette,
-        snap: &Value,
-        revision: u64,
-    ) {
-        let strings = clashlite::i18n::t();
-        let sources = normal_sources(app);
-        let selected = resolve_source_id(app, &with_state(|s| s.enhance.selected_source.clone()));
-        let target_pid = format!("native-{selected}");
-        let preview = snap.get("preview").cloned().unwrap_or(Value::Null);
-        let status = get_str(&preview, "status");
-        let belongs = !preview.is_null()
-            && preview.get("profile_id").and_then(Value::as_str) == Some(target_pid.as_str());
-        let current = preview.get("base_revision").and_then(Value::as_u64) == Some(revision);
-        // Header: back + title + source picker (sends preview on change).
-        ui.row().gap(8.0).items_center().children(|ui| {
-            if c::ghost_action(ui, enh("enhance.v4.back_edit"), true) {
-                with_state(|s| s.enhance.view = EnhanceView::List);
-            }
-            ui.text(enh("enhance.v4.preview_btn").to_owned())
-                .text_size(17.0)
-                .font_weight(crate::ui_cpui::theme::weight_semibold())
-                .text_color(pal.ink);
-            ui.spacer();
-            if !sources.is_empty() {
-                let opts: Vec<(usize, String)> = sources
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, n, _))| (i, n.clone()))
-                    .collect();
-                let mut sel = sources
-                    .iter()
-                    .position(|(id, _, _)| id.to_string() == selected)
-                    .unwrap_or(0);
-                if c::dropdown_w(
-                    ui,
-                    pal,
-                    enh("enhance.v4.preview_source"),
-                    &mut sel,
-                    &opts,
-                    140.0,
-                ) {
-                    let (id, nm, _) = &sources[sel];
-                    with_state(|s| {
-                        s.enhance.selected_source = id.to_string();
-                        s.enhance.publish_confirm = false;
-                    });
-                    send_feature(
-                        "enhance",
-                        "preview_native",
-                        Some(format!("native-{id}")),
-                        revision,
-                        json!({"id": id, "name": nm}),
-                    );
-                }
-            }
-        });
-        // Lifecycle banners.
-        if status == "running" || status == "cancelling" {
-            ui.row().gap(8.0).items_center().children(|ui| {
-                ui.text(enh(&format!("enhance.ui.status.{status}")).to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.accent);
-                if c::action(ui, strings.common.cancel, true) {
-                    send_feature("enhance", "cancel", None, revision, json!({}));
-                }
+    fn render_editor(ui: &mut Ui<'_>, pal: &Palette, snap: &Value, sources: &[(String, String)]) {
+        let rev = rev_of(snap);
+        let (edit_id, is_script, mut scope_idx, mut name, mut code, err, selected_src) =
+            with_state(|s| {
+                let e = &s.enhance;
+                (
+                    e.edit_id.clone(),
+                    e.edit_is_script,
+                    e.scope_idx,
+                    e.name.clone(),
+                    e.code_text.clone(),
+                    e.error.clone(),
+                    e.selected_source.clone(),
+                )
             });
-        }
-        if !preview.is_null() && !current {
-            ui.text(enh("enhance.ui.preview_outdated").to_owned())
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.warn);
-        }
-        for d in get_arr(&preview, "diagnostics") {
-            ui.text(diagnostic_text(d))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.danger);
-        }
-        let diff = preview.get("diff").cloned().unwrap_or(Value::Null);
-        let entries: Vec<Value> = diff
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let added = entries
-            .iter()
-            .filter(|e| get_str(e, "change") == "added")
-            .count();
-        let removed = entries
-            .iter()
-            .filter(|e| get_str(e, "change") == "removed")
-            .count();
-        let changed = entries.len().saturating_sub(added + removed);
-        let mut filter_idx = with_state(|s| s.enhance.preview_filter);
-        let filter_labels = [
-            format!("{} {}", enh("enhance.v4.preview_all"), entries.len()),
-            format!("{} {added}", enh("enhance.v4.preview_added")),
-            format!("{} {changed}", enh("enhance.v4.preview_changed")),
-            format!("{} {removed}", enh("enhance.v4.preview_removed")),
-        ];
-        let filter_refs: Vec<&str> = filter_labels.iter().map(String::as_str).collect();
-        ui.row().gap(8.0).items_center().flex_wrap().children(|ui| {
-            if c::segmented_bar(
-                ui,
-                pal,
-                enh("enhance.v4.preview_btn"),
-                &mut filter_idx,
-                &filter_refs,
-            ) {
-                with_state(|s| s.enhance.preview_filter = filter_idx);
-            }
-            ui.spacer();
-            if c::compact(ui, enh("enhance.v4.exec_order"), true) {
-                with_state(|s| s.enhance.overlay = "exec".into());
-            }
-        });
-        let filtered: Vec<&Value> = entries
-            .iter()
-            .filter(|e| match filter_idx {
-                1 => get_str(e, "change") == "added",
-                2 => !matches!(get_str(e, "change").as_str(), "added" | "removed"),
-                3 => get_str(e, "change") == "removed",
-                _ => true,
-            })
-            .collect();
-        if filtered.is_empty() {
-            ui.container(
-                Style::column()
-                    .w(Sizing::FILL)
-                    .gap(4.0)
-                    .items_center()
-                    .justify_center()
-                    .py(24.0)
-                    .px(16.0),
-            )
-            .children(|ui| {
-                ui.text(enh("enhance.v4.no_changes_title").to_owned())
-                    .text_size(15.0)
-                    .font_weight(crate::ui_cpui::theme::weight_semibold())
-                    .text_color(pal.ink);
-                ui.text(enh("enhance.v4.no_changes_desc").to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.muted);
-            });
-        } else {
-            ui.row().gap(8.0).px(4.0).py(6.0).children(|ui| {
-                ui.container(Style::column().w(72.0)).children(|ui| {
-                    c::muted_caption(ui, pal, enh("enhance.v4.col_type"));
-                });
-                ui.container(Style::column().w(130.0)).children(|ui| {
-                    c::muted_caption(ui, pal, enh("enhance.v4.col_field"));
-                });
-                c::muted_caption(ui, pal, enh("enhance.v4.col_content"));
-            });
-            c::divider(ui, pal);
-            let category_label = |cat: &str| -> &'static str {
-                match cat {
-                    "rule" => enh("enhance.v4.kind_rule"),
-                    "node" => enh("enhance.v4.kind_nodes"),
-                    "group" => enh("enhance.v4.target_group"),
-                    _ => enh("enhance.v4.config_fields"),
-                }
-            };
-            for e in &filtered {
-                let change = get_str(e, "change");
-                let (clabel, color) = match change.as_str() {
-                    "added" => (enh("enhance.v4.preview_added"), pal.accent),
-                    "removed" => (enh("enhance.v4.preview_removed"), pal.danger),
-                    _ => (enh("enhance.v4.preview_changed"), pal.mint),
-                };
-                let before = e.get("before").and_then(Value::as_str);
-                let after = e.get("after").and_then(Value::as_str);
-                let path = get_str(e, "path");
-                let content = match (before, after) {
-                    (Some(b), Some(a)) => format!("{b} → {a}"),
-                    (None, Some(a)) => a.to_owned(),
-                    (Some(b), None) => b.to_owned(),
-                    (None, None) => path.clone(),
-                };
-                ui.row()
-                    .gap(8.0)
-                    .items_center()
-                    .px(4.0)
-                    .py(6.0)
-                    .children(|ui| {
-                        ui.container(Style::column().w(72.0)).children(|ui| {
-                            ui.text(clabel.to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .font_weight(crate::ui_cpui::theme::weight_medium())
-                                .text_color(color);
-                        });
-                        ui.container(Style::column().w(130.0)).children(|ui| {
-                            ui.text(category_label(&get_str(e, "category")).to_owned())
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.ink);
-                        });
-                        ui.container(Style::column().fill()).children(|ui| {
-                            ui.text(content)
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.ink);
-                        });
-                    });
-                c::divider(ui, pal);
-            }
-            if get_bool(&diff, "truncated") {
-                let total =
-                    get_u64(&diff, "added") + get_u64(&diff, "removed") + get_u64(&diff, "changed");
-                ui.text(fmt(
-                    feature_locales::ENHANCE,
-                    "enhance.v4.truncated_note",
-                    &[("total", &total.to_string())],
-                ))
-                .text_size(tokens::TEXT_CAPTION)
-                .text_color(pal.warn);
-            }
-            let structural = get_u64(&diff, "structural_changes");
-            if structural > 0 {
-                c::muted_caption(
-                    ui,
-                    pal,
-                    &fmt(
-                        feature_locales::ENHANCE,
-                        "enhance.v4.structural_note",
-                        &[("count", &structural.to_string())],
-                    ),
-                );
-            }
-        }
-        // Technical details (folded).
-        let tech_open = with_state(|s| s.enhance.tech_open);
-        ui.row().gap(8.0).children(|ui| {
-            if c::compact(ui, enh("enhance.v4.tech_details"), true) {
-                with_state(|s| s.enhance.tech_open = !s.enhance.tech_open);
-            }
-        });
-        if tech_open && belongs {
-            let tech_text = format!(
-                "job: {}\nbase_revision: {}\nchain_digest: {}\ntree_digest: {}\nentries: {}",
-                get_u64(&preview, "job_id"),
-                get_u64(&preview, "base_revision"),
-                clipped(
-                    preview
-                        .get("chain_digest")
-                        .and_then(Value::as_str)
-                        .unwrap_or("—"),
-                    48
-                ),
-                clipped(
-                    preview
-                        .get("tree_digest")
-                        .and_then(Value::as_str)
-                        .unwrap_or("—"),
-                    48
-                ),
-                entries.len(),
-            );
-            c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
-                ui.text(tech_text)
-                    .text_size(tokens::TEXT_CAPTION)
-                    .text_color(pal.muted);
-            });
-        }
-        // Published banner (already-confirmed result for this source).
-        let applied = snap.get("last_applied").cloned().unwrap_or(Value::Null);
-        let applied_belongs = !applied.is_null()
-            && applied
-                .get("enhanced")
-                .and_then(|e| e.get("profile_id"))
-                .and_then(Value::as_str)
-                == Some(target_pid.as_str());
-        if applied_belongs {
-            let digest = get_str(&applied, "tree_digest");
-            let pid = applied
-                .get("enhanced")
-                .and_then(|e| e.get("profile_id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let draft_key = format!("enhanced:{pid}");
-            let published = app.status.library.cards.iter().any(|c| {
-                c.draft
-                    .as_ref()
-                    .is_some_and(|(k, d)| *k == draft_key && *d == digest)
-            });
-            c::card_tinted(ui, pal, pal.surface_alt, pal.edge, |ui| {
-                ui.row()
-                    .gap(12.0)
-                    .items_center()
-                    .justify_between()
-                    .children(|ui| {
-                        ui.container(Style::column().fill()).children(|ui| {
-                            ui.text(
-                                if published {
-                                    enh("enhance.ui.published_hint")
-                                } else {
-                                    enh("enhance.ui.confirmed_hint")
-                                }
-                                .to_owned(),
-                            )
-                            .text_size(tokens::TEXT_CAPTION)
-                            .text_color(pal.muted);
-                        });
-                        if !published
-                            && c::primary_action(ui, enh("enhance.v4.publish_switch"), true)
-                        {
-                            with_state(|s| s.enhance.publish_confirm = true);
+
+        ui.column().w(Sizing::FILL).gap(12.0).children(|ui| {
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        if c::action(ui, clashlite::i18n::t().studio.back, true) {
+                            with_state(|s| s.enhance.view = EnhanceView::List);
                         }
-                    });
-            });
-            let _ = digest;
-        }
-        // Publish confirmation (two-step).
-        if applied_belongs && with_state(|s| s.enhance.publish_confirm) {
-            let digest = get_str(&applied, "tree_digest");
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.publish_modal_title"));
-                ui.text(fmt(
-                    feature_locales::ENHANCE,
-                    "enhance.v4.publish_modal_desc",
-                    &[("name", &source_name_of(app, &selected))],
-                ))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::ghost_action(ui, enh("enhance.v4.publish_later"), true) {
-                        with_state(|s| s.enhance.publish_confirm = false);
-                    }
-                    if c::primary_action(ui, enh("enhance.v4.publish_switch"), true) {
-                        send_feature(
-                            "enhance",
-                            "activate",
-                            None,
-                            revision,
-                            json!({"digest": digest}),
+                        heading(
+                            ui,
+                            pal,
+                            if !edit_id.is_empty() {
+                                enh("enhance.ui.editor")
+                            } else if is_script {
+                                enh("enhance.ui.new_script")
+                            } else {
+                                enh("enhance.ui.new_merge")
+                            },
                         );
-                        with_state(|s| {
-                            s.enhance.publish_confirm = false;
-                            s.enhance.view = EnhanceView::List;
-                        });
-                    }
-                });
-            });
-        }
-        // Footer: note + Back + Confirm (NSH PublishConfirm flow).
-        let can_confirm = belongs && status == "ready" && current && !entries.is_empty();
-        ui.row().gap(8.0).items_center().children(|ui| {
-            c::muted_caption(ui, pal, enh("enhance.v4.preview_footer_note"));
-            ui.spacer();
-            if c::ghost_action(ui, enh("enhance.v4.back_edit"), true) {
-                with_state(|s| s.enhance.view = EnhanceView::List);
-            }
-            if c::primary_action(ui, enh("enhance.v4.confirm_result"), can_confirm) {
-                with_state(|s| s.enhance.publish_confirm = true);
-            }
-        });
-        if with_state(|s| s.enhance.publish_confirm) && !applied_belongs {
-            let digest = get_str(&preview, "tree_digest");
-            c::card(ui, pal, |ui| {
-                c::section_label(ui, pal, enh("enhance.v4.publish_modal_title"));
-                ui.text(fmt(
-                    feature_locales::ENHANCE,
-                    "enhance.v4.publish_modal_desc",
-                    &[("name", &source_name_of(app, &selected))],
-                ))
-                .text_size(tokens::TEXT_SMALL)
-                .text_color(pal.muted);
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::ghost_action(ui, enh("enhance.v4.publish_later"), true) {
-                        with_state(|s| s.enhance.publish_confirm = false);
-                    }
-                    if c::primary_action(ui, enh("enhance.v4.publish_switch"), true) {
-                        send_feature("enhance", "confirm", None, revision, json!({}));
-                        if !digest.is_empty() {
+                    });
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        if is_script && c::action(ui, enh("enhance.v4.script_dry_run"), true) {
+                            let target = target_profile(&selected_src);
                             send_feature(
                                 "enhance",
-                                "activate",
-                                None,
-                                revision,
-                                json!({"digest": digest}),
+                                "dry_run_script",
+                                target,
+                                rev,
+                                json!({"source": code}),
                             );
                         }
-                        with_state(|s| {
-                            s.enhance.publish_confirm = false;
-                            s.enhance.view = EnhanceView::List;
-                        });
+                        if c::primary_action(ui, enh("enhance.ui.save"), true) {
+                            if name.trim().is_empty() {
+                                with_state(|s| {
+                                    s.enhance.error = enh("enhance.ui.need_name").to_owned()
+                                });
+                            } else {
+                                match build_definition(is_script, &code) {
+                                    Ok(def) => {
+                                        let is_global = scope_idx == 0;
+                                        let profile_id = if is_global {
+                                            None
+                                        } else {
+                                            target_profile(&selected_src)
+                                        };
+                                        let mut payload = json!({
+                                            "name": name.trim(),
+                                            "kind": if is_script { "script" } else { "merge" },
+                                            "scope": if is_global { "global" } else { "profile" },
+                                            "definition": def,
+                                            "format_version": 1,
+                                            "trust": true,
+                                            "enabled": true,
+                                        });
+                                        if !edit_id.is_empty() {
+                                            payload["id"] = Value::String(edit_id.clone());
+                                        }
+                                        if let Some(pid) = profile_id.as_deref() {
+                                            payload["profile_id"] = Value::String(pid.to_owned());
+                                        }
+                                        send_feature("enhance", "save", profile_id, rev, payload);
+                                        with_state(|s| {
+                                            s.enhance.error.clear();
+                                            s.enhance.status_is_err = false;
+                                            s.enhance.status_msg =
+                                                enh("enhance.ui.last_ok").to_owned();
+                                            s.enhance.view = EnhanceView::List;
+                                        });
+                                    }
+                                    Err(msg) => with_state(|s| s.enhance.error = msg),
+                                }
+                            }
+                        }
+                    });
+                });
+
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(10.0)
+                .items_center()
+                .children(|ui| {
+                    ui.column().w(Sizing::Grow(1.0)).gap(4.0).children(|ui| {
+                        field_label(ui, pal, enh("enhance.ui.name"));
+                        if c::field(
+                            ui,
+                            pal,
+                            &mut name,
+                            enh("enhance.ui.name_placeholder"),
+                            !err.is_empty(),
+                        ) {
+                            with_state(|s| {
+                                s.enhance.name = name.clone();
+                                s.enhance.error.clear();
+                            });
+                        }
+                    });
+                    if !sources.is_empty() {
+                        let scopes = [
+                            enh("enhance.ui.scope.global"),
+                            enh("enhance.ui.scope.profile"),
+                        ];
+                        if c::segmented_bar(ui, pal, "enh-scope", &mut scope_idx, &scopes) {
+                            with_state(|s| s.enhance.scope_idx = scope_idx);
+                        }
                     }
                 });
-            });
-        }
+
+            field_label(
+                ui,
+                pal,
+                if is_script {
+                    "main.js (JavaScript)"
+                } else {
+                    "override.yaml (YAML)"
+                },
+            );
+            if c::multiline_field(ui, pal, &mut code, "", 14, true) {
+                with_state(|s| {
+                    s.enhance.code_text = code.clone();
+                    s.enhance.error.clear();
+                });
+            }
+
+            if !err.is_empty() {
+                ui.text(err)
+                    .text_size(tokens::TEXT_CAPTION)
+                    .text_color(pal.danger);
+            }
+        });
     }
 }
 
@@ -3502,130 +1146,10 @@ fn seed_network(st: &mut NetworkState, draft: &Value) {
     st.seeded = true;
 }
 
-fn net_field_label(path: &str) -> &'static str {
-    let base = path.split('[').next().unwrap_or(path);
-    match base {
-        "dns.nameserver" => net("field_dns_nameserver"),
-        "dns.fallback" => net("field_dns_fallback"),
-        "dns.policy" => net("field_dns_policy"),
-        "dns.enhanced_mode" => net("field_dns_enhanced_mode"),
-        "dns.fake_ip_range" => net("field_dns_fake_ip_range"),
-        "dns.fake_ip_filter" => net("field_dns_fake_ip_filter"),
-        "dns.default_nameserver" => net("field_dns_default_nameserver"),
-        "dns.proxy_server_nameserver" => net("field_dns_proxy_nameserver"),
-        "dns.direct_nameserver" => net("field_dns_direct_nameserver"),
-        "dns.respect_rules" => net("field_dns_respect_rules"),
-        "dns.fallback_filter" => net("field_dns_fallback_filter"),
-        "dns.ipv6" | "ipv6" => net("field_dns_ipv6"),
-        "tun.stack" => net("field_tun_stack"),
-        "tun.auto_route" => net("field_tun_auto_route"),
-        "tun.auto_detect_interface" => net("field_tun_auto_detect"),
-        "tun.strict_route" => net("field_tun_strict_route"),
-        "tun.dns_hijack" => net("field_tun_dns_hijack"),
-        "tun.route_exclude_address" => net("field_tun_route_exclude"),
-        "tun.mtu" => net("field_tun_mtu"),
-        "tun.interface" => net("field_tun_interface"),
-        "tun.ipv6_route" => net("field_tun_ipv6_route"),
-        "tun.device" => net("field_tun_device"),
-        _ => net("field_other"),
-    }
-}
-
-fn net_diagnostic_hint(code: &str) -> &'static str {
-    match code {
-        "settings.invalid_type" | "settings.unknown_field" => net("diag_settings"),
-        "dns.nameserver_empty" => net("diag_dns_required"),
-        "dns.too_many" => net("diag_dns_too_many"),
-        "dns.server_empty"
-        | "dns.server_scheme"
-        | "dns.server_port"
-        | "dns.server_userinfo"
-        | "dns.server_syntax"
-        | "dns.duplicate_server"
-        | "dns.default_server_not_ip" => net("diag_dns_server"),
-        "dns.bootstrap_cycle" => net("diag_dns_bootstrap"),
-        "dns.policy_pattern" => net("diag_dns_policy_pattern"),
-        "dns.policy_empty" => net("diag_dns_policy_empty"),
-        "dns.policy_duplicate" => net("diag_dns_policy_duplicate"),
-        "dns.enhanced_mode" => net("diag_dns_mode"),
-        "dns.fake_ip_range_invalid" => net("diag_dns_fake_ip_range"),
-        "dns.fake_ip_conflict_route" | "dns.fake_ip_conflict_resolver" => {
-            net("diag_dns_fake_ip_conflict")
-        }
-        "dns.fake_ip_filter_invalid" | "dns.duplicate_pattern" => net("diag_dns_fake_ip_filter"),
-        "dns.fallback_filter_ipcidr"
-        | "dns.fallback_filter_domain"
-        | "dns.fallback_filter_geoip_code" => net("diag_dns_fallback_filter"),
-        "dns.respect_rules_needs_server" => net("diag_dns_respect_rules"),
-        "dns.ipv6_disabled_warning" => net("diag_dns_ipv6_disabled"),
-        "dns.inherit_empty" => net("diag_dns_inherit_empty"),
-        "tun.stack" => net("diag_tun_stack"),
-        "tun.cidr_invalid" => net("diag_tun_cidr_invalid"),
-        "tun.cidr_duplicate" => net("diag_tun_cidr_duplicate"),
-        "tun.cidr_overlap" => net("diag_tun_cidr_overlap"),
-        "tun.excludes_all" => net("diag_tun_excludes_all"),
-        "tun.mtu_invalid" => net("diag_tun_mtu"),
-        "tun.mtu_ipv6" => net("diag_tun_mtu_ipv6"),
-        "tun.dns_hijack" => net("diag_tun_dns_hijack"),
-        "tun.interface_conflict" => net("diag_tun_interface_conflict"),
-        "tun.interface_auto_requires_detection" => net("diag_tun_interface_auto"),
-        "tun.unknown_interface" => net("diag_tun_unknown_interface"),
-        "tun.device" => net("diag_tun_device"),
-        "tun.ipv6_route_disabled" => net("diag_tun_ipv6_route_disabled"),
-        "platform.tun_unavailable" => net("diag_platform_tun"),
-        "platform.fake_ip_unavailable" => net("diag_platform_fake_ip"),
-        "platform.ipv6_unavailable" => net("diag_platform_ipv6"),
-        "validation.failed" => net("diag_validation_failed"),
-        "revision.conflict" | "edit.conflict" | "candidate.stale" | "candidate.conflict" => {
-            net("diag_edit_conflict")
-        }
-        "preview.missing" => net("diag_preview_missing"),
-        "preview.expired" => net("diag_preview_expired"),
-        "preview.stale" | "preview.digest_mismatch" | "preview.digest_missing" => {
-            net("diag_preview_stale")
-        }
-        "compat.authorization_required"
-        | "compat.authorization_expired"
-        | "compat.authorization_invalid"
-        | "compat.authorization_mismatch"
-        | "compat.host_only" => net("diag_authorization"),
-        "compat.adoption_required" => net("diag_adoption"),
-        "host.permission_denied" => net("diag_host_permission"),
-        "host.interface_unavailable" => net("diag_interface_unavailable"),
-        "host.recovery_required" => net("diag_host_recovery"),
-        "host.external_conflict" | "host.external_preserved" => net("diag_external_changed"),
-        "host.partial_failure" | "host.interrupted" => net("diag_partial_failure"),
-        "draft.unsaved" => net("diag_draft_unsaved"),
-        "state.write_failed" => net("diag_state_write_failed"),
-        "profile.mismatch" => net("diag_profile_mismatch"),
-        "invalid_payload" => net("diag_invalid_payload"),
-        "plan.failed" => net("diag_plan_failed"),
-        "retry.nothing" => net("diag_retry_nothing"),
-        "request_id_conflict" => net("diag_request_conflict"),
-        "migration.invalid_yaml" | "migration.invalid_legacy" | "migration.unsupported_shape" => {
-            net("diag_migration")
-        }
-        _ => net("diag_generic"),
-    }
-}
-
-fn net_policy_index_from_path(path: &str) -> Option<usize> {
-    path.strip_prefix("dns.policy[")
-        .and_then(|rest| rest.split(']').next())
-        .and_then(|n| n.parse::<usize>().ok())
-}
-
-fn net_preview_value(v: &Value) -> String {
-    let s = match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    };
-    if s.chars().count() > 140 {
-        format!("{}…", s.chars().take(140).collect::<String>())
-    } else {
-        s
-    }
-}
+use crate::ui_shared::network::{
+    diagnostic_hint as net_diagnostic_hint, field_label as net_field_label,
+    policy_index_from_path as net_policy_index_from_path, preview_value as net_preview_value,
+};
 
 mod network {
     use super::*;
@@ -5273,18 +2797,12 @@ mod tests {
     }
 
     #[test]
-    fn enhance_list_and_new_rule_editor_render() {
+    fn enhance_list_and_new_merge_editor_render() {
         let mut h = harness();
         open_tab(&mut h, 0);
-        // Empty list: the 2x2 kind cards are the entry points (NSH list.rs).
-        h.click(Role::Button, enh("enhance.v4.kind_rule"));
-        assert!(
-            h.find(Role::Button, enh("enhance.v4.check_enable"))
-                .is_some()
-        );
-        // Empty name blocks save with the need-name message.
-        h.scroll_at((600.0, 450.0), 0.0, 600.0);
-        h.click(Role::Button, enh("enhance.v4.check_enable"));
+        h.click(Role::Button, enh("enhance.ui.new_merge"));
+        assert!(h.find(Role::Button, enh("enhance.ui.save")).is_some());
+        h.click(Role::Button, enh("enhance.ui.save"));
         assert!(
             h.all(Role::Label)
                 .iter()
@@ -5411,18 +2929,16 @@ mod tests {
     }
 
     #[test]
-    fn enhance_rule_definition_builds_prepend_op() {
-        let st = EnhanceState {
-            edit_kind: 0,
-            rule_type_idx: 0,
-            rule_value: "example.com".into(),
-            rule_target: "DIRECT".into(),
-            ..EnhanceState::default()
-        };
-        let def = enhance::build_definition(&st).expect("rule definition");
-        assert_eq!(
-            enhance::parse_rule(&def).map(|(line, _, _)| line),
-            Some("DOMAIN-SUFFIX,example.com,DIRECT".into())
-        );
+    fn enhance_merge_and_script_definitions_validate() {
+        let yaml = enhance::build_definition(
+            false,
+            "prepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n",
+        )
+        .expect("yaml merge definition");
+        assert_eq!(yaml["prepend-rules"][0], "DOMAIN-SUFFIX,example.com,DIRECT");
+        let js = enhance::build_definition(true, "function main(c) { return c; }")
+            .expect("js script definition");
+        assert_eq!(js["format"], 1);
+        assert!(enhance::build_definition(false, "not: [valid").is_err());
     }
 }

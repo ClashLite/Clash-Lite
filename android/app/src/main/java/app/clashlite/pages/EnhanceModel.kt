@@ -5,8 +5,7 @@ import app.clashlite.android.*
 import org.json.JSONObject
 
 internal enum class ExtensionKind(val wire: String, val label: Int, val template: String) {
-    Merge("merge", R.string.enhance_merge, "format: 1\nops:\n  - op: merge\n    path: []\n    value: {}"),
-    Nodes("nodes", R.string.enhance_nodes, "format: 1\nop: rename\nrename:\n  Old: New"),
+    Merge("merge", R.string.enhance_merge, "prepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n"),
     Script("script", R.string.enhance_script, "function main(config) {\n  return config;\n}"),
 }
 

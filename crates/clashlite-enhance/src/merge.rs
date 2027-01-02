@@ -1,10 +1,61 @@
 //! Declarative merge operations. Paths are arrays of typed segments: strings
 //! address object keys and non-negative integers address array indices.
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use super::model::{Issue, MAX_TREE_BYTES, canonical_json, issue_code, pointer};
 
 const MAX_OPS: usize = 256;
+
+/// Returns `true` when `object` uses the legacy structured `{format, ops}` merge schema.
+fn is_structured_ops(object: &Map<String, Value>) -> bool {
+    object.contains_key("format") || object.contains_key("ops")
+}
+
+/// Maps Clash Verge Rev / Clash Party direct YAML override keys (`prepend-rules`,
+/// `+rules`, `append-rules`, etc.) into `(op_name, target_key)`.
+fn direct_list_directive(key: &str) -> Option<(&'static str, &'static str)> {
+    match key {
+        "prepend-rules" | "+rules" => Some(("prepend", "rules")),
+        "append-rules" => Some(("append", "rules")),
+        "prepend-proxies" | "+proxies" => Some(("prepend", "proxies")),
+        "append-proxies" => Some(("append", "proxies")),
+        "prepend-proxy-groups" | "+proxy-groups" => Some(("prepend", "proxy-groups")),
+        "append-proxy-groups" => Some(("append", "proxy-groups")),
+        _ => None,
+    }
+}
+
+/// Translates a direct YAML override object into canonical merge ops.
+fn compile_direct_yaml(object: &Map<String, Value>) -> Result<Vec<Value>, Vec<Issue>> {
+    let mut issues = Vec::new();
+    let mut ops = Vec::new();
+    let mut patch = Map::new();
+    for (key, val) in object {
+        if let Some((op_name, target)) = direct_list_directive(key) {
+            if !val.is_array() {
+                issues.push(Issue::new(
+                    issue_code("issue.merge.array_required"),
+                    format!("/definition/{key}"),
+                    format!("`{key}` must be a list."),
+                ));
+            } else {
+                ops.push(json!({"op": op_name, "path": [target], "value": val}));
+            }
+        } else {
+            patch.insert(key.clone(), val.clone());
+        }
+    }
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    if !patch.is_empty() {
+        ops.insert(
+            0,
+            json!({"op": "merge", "path": [], "value": Value::Object(patch)}),
+        );
+    }
+    Ok(ops)
+}
 
 #[derive(Clone, Debug)]
 enum Segment {
@@ -90,6 +141,20 @@ pub(crate) fn validate_definition(definition: &Value, format_version: u32) -> Ve
         ));
         return issues;
     };
+    if !is_structured_ops(object) {
+        if object.is_empty() {
+            issues.push(Issue::new(
+                issue_code("issue.merge.invalid"),
+                "/definition",
+                "The YAML override cannot be empty.",
+            ));
+            return issues;
+        }
+        if let Err(err) = compile_direct_yaml(object) {
+            issues.extend(err);
+        }
+        return issues;
+    }
     match object.get("format").and_then(Value::as_u64) {
         Some(version) if version == u64::from(format_version) => {}
         _ => issues.push(Issue::new(
@@ -434,16 +499,36 @@ fn apply_op(tree: &mut Value, op: &Op) -> Result<(), Issue> {
 /// Applies a validated definition to a cloned tree. The first failing step
 /// returns one stable diagnostic; the caller discards the partially built tree.
 pub(crate) fn apply(tree: &Value, definition: &Value) -> Result<Value, Issue> {
-    let ops = definition
-        .get("ops")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            Issue::new(
-                issue_code("issue.merge.invalid"),
-                "/definition/ops",
-                "The merge definition has no ops array.",
-            )
+    let direct_ops;
+    let ops: &[Value] = if let Some(object) = definition.as_object()
+        && !is_structured_ops(object)
+    {
+        direct_ops = compile_direct_yaml(object).map_err(|mut err| {
+            err.pop().unwrap_or_else(|| {
+                Issue::new(
+                    issue_code("issue.merge.invalid"),
+                    "/definition",
+                    "Invalid YAML override.",
+                )
+            })
         })?;
+        &direct_ops
+    } else {
+        definition
+            .get("ops")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .ok_or_else(|| {
+                Issue::new(
+                    issue_code("issue.merge.invalid"),
+                    "/definition/ops",
+                    "The merge definition has no ops array.",
+                )
+            })?
+    };
+    let is_direct = definition
+        .as_object()
+        .is_some_and(|obj| !is_structured_ops(obj));
     let mut out = tree.clone();
     for (index, raw) in ops.iter().enumerate() {
         let op = parse_op(raw).map_err(|_| {
@@ -453,6 +538,14 @@ pub(crate) fn apply(tree: &Value, definition: &Value) -> Result<Value, Issue> {
                 "A merge operation is malformed.",
             )
         })?;
+        if is_direct
+            && matches!(op.name.as_str(), "prepend" | "append")
+            && let [Segment::Key(key)] = op.path.as_slice()
+            && let Some(root) = out.as_object_mut()
+            && !root.contains_key(key)
+        {
+            root.insert(key.clone(), Value::Array(Vec::new()));
+        }
         let target: &[Value] = if op.path.is_empty() {
             &[]
         } else {

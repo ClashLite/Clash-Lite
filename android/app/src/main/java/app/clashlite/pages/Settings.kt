@@ -54,13 +54,7 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    // 仅在当前设置页面有效。保留「关于」的滚动位置，但不保存解锁状态。
     val list = rememberLazyListState()
-    var preview by remember { mutableStateOf(false) }
-    if (preview) {
-        DebugGallery(bottom) { preview = false }
-        return
-    }
     var dns by remember { mutableStateOf(false) }
     var tunnel by remember { mutableStateOf(false) }
     val report = rememberExport(client)
@@ -138,7 +132,7 @@ internal fun Settings(client: ServiceClient, bottom: Dp, appearance: @Composable
                         }
                     }
                     Section.Engine -> EngineControls(client)
-                    Section.Software -> SoftwareInfo(client) { preview = true }
+                    Section.Software -> SoftwareInfo(client)
                     Section.Links -> ProjectLinks(client)
                 }
             }

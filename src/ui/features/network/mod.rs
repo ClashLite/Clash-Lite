@@ -10,15 +10,11 @@ use crate::ui::components::{
     weight_semibold,
 };
 use crate::ui_shared::tokens::{NETWORK_DIALOG_HEIGHT, NETWORK_DIALOG_WIDTH};
-use clashlite::features::common::{FeatureCommand, RequestEnvelope};
-use clashlite::service::Message;
 use nsh_base::button;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn loc(key: &'static str) -> &'static str {
     clashlite::i18n::feature_tr(clashlite::i18n::feature_locales::NETWORK, key).unwrap_or(key)
@@ -178,16 +174,6 @@ thread_local! {
     static POLICY_FOCUS_REF: Cell<Option<ElementRef>> = const { Cell::new(None) };
 }
 
-fn next_request_id() -> String {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!("network-ui-{now}-{n}")
-}
-
 fn send(ctx: &Ctx, action_name: &str, payload: Value) {
     let fresh = clashlite::features::network::snapshot();
     let same_profile = fresh["profile"]["id"].as_str() == ctx.profile_id.as_deref();
@@ -198,9 +184,14 @@ fn send(ctx: &Ctx, action_name: &str, payload: Value) {
     } else {
         ctx.revision
     };
-    let envelope = RequestEnvelope::new(next_request_id(), ctx.profile_id.clone(), revision);
-    let cmd = FeatureCommand::new("network", action_name, envelope, payload);
-    clashlite::session::send(Message::Feature(cmd));
+    crate::ui_shared::features::send_command(
+        "network",
+        "nsh",
+        action_name,
+        ctx.profile_id.clone(),
+        revision,
+        payload,
+    );
     if let Some(state) = ACTIVE_DIALOG.with(Cell::get) {
         let ticket = state.ticket.get_untracked() + 1;
         state.ticket.set(ticket);
@@ -216,58 +207,23 @@ fn send(ctx: &Ctx, action_name: &str, payload: Value) {
 }
 
 fn get<'a>(v: &'a Value, path: &str) -> &'a Value {
-    let mut cur = v;
-    for p in path.split('.') {
-        let next = match p.parse::<usize>() {
-            Ok(i) => cur.get(i),
-            Err(_) => cur.get(p),
-        };
-        cur = next.unwrap_or(&Value::Null);
-    }
-    cur
+    crate::ui_shared::features::SnapshotView(v).path(path)
 }
 
 fn join_lines(v: &Value) -> String {
-    v.as_array()
-        .map(|a| {
-            a.iter()
-                .map(|x| {
-                    x.as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| x.to_string())
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_else(|| v.as_str().unwrap_or("").to_owned())
+    crate::ui_shared::features::join_lines(v)
 }
 
 fn parse_lines(s: &str) -> Vec<Value> {
-    s.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| Value::String(l.to_owned()))
-        .collect()
+    crate::ui_shared::features::parse_lines_values(s)
 }
 
 fn scalar_text(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
+    crate::ui_shared::features::scalar_text(v)
 }
 
 fn preview_value(v: &Value) -> String {
-    let s = match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    };
-    if s.chars().count() > 140 {
-        format!("{}…", s.chars().take(140).collect::<String>())
-    } else {
-        s
-    }
+    crate::ui_shared::network::preview_value(v)
 }
 
 fn rows_stack(rows: Vec<AnyElement>) -> View {
@@ -592,116 +548,7 @@ fn status_alerts(snap: &Value) -> Vec<AnyElement> {
     body
 }
 
-/// Human names for the structured field paths shown in provenance and
-/// diagnostics. Raw paths remain available in the folded technical details.
-fn field_label(path: &str) -> &'static str {
-    let base = path.split('[').next().unwrap_or(path);
-    match base {
-        "dns.nameserver" => loc("field_dns_nameserver"),
-        "dns.fallback" => loc("field_dns_fallback"),
-        "dns.policy" => loc("field_dns_policy"),
-        "dns.enhanced_mode" => loc("field_dns_enhanced_mode"),
-        "dns.fake_ip_range" => loc("field_dns_fake_ip_range"),
-        "dns.fake_ip_filter" => loc("field_dns_fake_ip_filter"),
-        "dns.default_nameserver" => loc("field_dns_default_nameserver"),
-        "dns.proxy_server_nameserver" => loc("field_dns_proxy_nameserver"),
-        "dns.direct_nameserver" => loc("field_dns_direct_nameserver"),
-        "dns.respect_rules" => loc("field_dns_respect_rules"),
-        "dns.fallback_filter" => loc("field_dns_fallback_filter"),
-        "dns.ipv6" | "ipv6" => loc("field_dns_ipv6"),
-        "tun.stack" => loc("field_tun_stack"),
-        "tun.auto_route" => loc("field_tun_auto_route"),
-        "tun.auto_detect_interface" => loc("field_tun_auto_detect"),
-        "tun.strict_route" => loc("field_tun_strict_route"),
-        "tun.dns_hijack" => loc("field_tun_dns_hijack"),
-        "tun.route_exclude_address" => loc("field_tun_route_exclude"),
-        "tun.mtu" => loc("field_tun_mtu"),
-        "tun.interface" => loc("field_tun_interface"),
-        "tun.ipv6_route" => loc("field_tun_ipv6_route"),
-        "tun.device" => loc("field_tun_device"),
-        _ => loc("field_other"),
-    }
-}
-
-/// Map backend diagnostic codes to a user-facing, localized action hint.
-/// The code and English engine text are kept only in folded technical details.
-fn diagnostic_hint(code: &str) -> &'static str {
-    match code {
-        "settings.invalid_type" | "settings.unknown_field" => loc("diag_settings"),
-        "dns.nameserver_empty" => loc("diag_dns_required"),
-        "dns.too_many" => loc("diag_dns_too_many"),
-        "dns.server_empty"
-        | "dns.server_scheme"
-        | "dns.server_port"
-        | "dns.server_userinfo"
-        | "dns.server_syntax"
-        | "dns.duplicate_server"
-        | "dns.default_server_not_ip" => loc("diag_dns_server"),
-        "dns.bootstrap_cycle" => loc("diag_dns_bootstrap"),
-        "dns.policy_pattern" => loc("diag_dns_policy_pattern"),
-        "dns.policy_empty" => loc("diag_dns_policy_empty"),
-        "dns.policy_duplicate" => loc("diag_dns_policy_duplicate"),
-        "dns.enhanced_mode" => loc("diag_dns_mode"),
-        "dns.fake_ip_range_invalid" => loc("diag_dns_fake_ip_range"),
-        "dns.fake_ip_conflict_route" | "dns.fake_ip_conflict_resolver" => {
-            loc("diag_dns_fake_ip_conflict")
-        }
-        "dns.fake_ip_filter_invalid" | "dns.duplicate_pattern" => loc("diag_dns_fake_ip_filter"),
-        "dns.fallback_filter_ipcidr"
-        | "dns.fallback_filter_domain"
-        | "dns.fallback_filter_geoip_code" => loc("diag_dns_fallback_filter"),
-        "dns.respect_rules_needs_server" => loc("diag_dns_respect_rules"),
-        "dns.ipv6_disabled_warning" => loc("diag_dns_ipv6_disabled"),
-        "dns.inherit_empty" => loc("diag_dns_inherit_empty"),
-        "tun.stack" => loc("diag_tun_stack"),
-        "tun.cidr_invalid" => loc("diag_tun_cidr_invalid"),
-        "tun.cidr_duplicate" => loc("diag_tun_cidr_duplicate"),
-        "tun.cidr_overlap" => loc("diag_tun_cidr_overlap"),
-        "tun.excludes_all" => loc("diag_tun_excludes_all"),
-        "tun.mtu_invalid" => loc("diag_tun_mtu"),
-        "tun.mtu_ipv6" => loc("diag_tun_mtu_ipv6"),
-        "tun.dns_hijack" => loc("diag_tun_dns_hijack"),
-        "tun.interface_conflict" => loc("diag_tun_interface_conflict"),
-        "tun.interface_auto_requires_detection" => loc("diag_tun_interface_auto"),
-        "tun.unknown_interface" => loc("diag_tun_unknown_interface"),
-        "tun.device" => loc("diag_tun_device"),
-        "tun.ipv6_route_disabled" => loc("diag_tun_ipv6_route_disabled"),
-        "platform.tun_unavailable" => loc("diag_platform_tun"),
-        "platform.fake_ip_unavailable" => loc("diag_platform_fake_ip"),
-        "platform.ipv6_unavailable" => loc("diag_platform_ipv6"),
-        "validation.failed" => loc("diag_validation_failed"),
-        "revision.conflict" | "edit.conflict" | "candidate.stale" | "candidate.conflict" => {
-            loc("diag_edit_conflict")
-        }
-        "preview.missing" => loc("diag_preview_missing"),
-        "preview.expired" => loc("diag_preview_expired"),
-        "preview.stale" | "preview.digest_mismatch" | "preview.digest_missing" => {
-            loc("diag_preview_stale")
-        }
-        "compat.authorization_required"
-        | "compat.authorization_expired"
-        | "compat.authorization_invalid"
-        | "compat.authorization_mismatch"
-        | "compat.host_only" => loc("diag_authorization"),
-        "compat.adoption_required" => loc("diag_adoption"),
-        "host.permission_denied" => loc("diag_host_permission"),
-        "host.interface_unavailable" => loc("diag_interface_unavailable"),
-        "host.recovery_required" => loc("diag_host_recovery"),
-        "host.external_conflict" | "host.external_preserved" => loc("diag_external_changed"),
-        "host.partial_failure" | "host.interrupted" => loc("diag_partial_failure"),
-        "draft.unsaved" => loc("diag_draft_unsaved"),
-        "state.write_failed" => loc("diag_state_write_failed"),
-        "profile.mismatch" => loc("diag_profile_mismatch"),
-        "invalid_payload" => loc("diag_invalid_payload"),
-        "plan.failed" => loc("diag_plan_failed"),
-        "retry.nothing" => loc("diag_retry_nothing"),
-        "request_id_conflict" => loc("diag_request_conflict"),
-        "migration.invalid_yaml" | "migration.invalid_legacy" | "migration.unsupported_shape" => {
-            loc("diag_migration")
-        }
-        _ => loc("diag_generic"),
-    }
-}
+use crate::ui_shared::network::{diagnostic_hint, field_label, policy_index_from_path};
 
 fn diagnostics_card(ctx: &Ctx, snap: &Value) -> Option<AnyElement> {
     let focus_path = snap["view"]["focus_path"].as_str().unwrap_or("").to_owned();
@@ -1008,12 +855,6 @@ fn fallback_filter_section(ctx: &Ctx, draft: &Value) -> AnyElement {
         )
         .child(rows_stack(rows))
         .into_element()
-}
-
-fn policy_index_from_path(path: &str) -> Option<usize> {
-    path.strip_prefix("dns.policy[")
-        .and_then(|rest| rest.split(']').next())
-        .and_then(|n| n.parse::<usize>().ok())
 }
 
 fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
@@ -1556,78 +1397,6 @@ fn migrate_section(ctx: &Ctx) -> AnyElement {
     .into_element()
 }
 
-#[cfg(test)]
-fn sim_button(ctx: &Ctx, label: String, enabled: bool, payload: Value) -> AnyElement {
-    let ctx = ctx.clone();
-    action(&label, enabled, move || {
-        send(&ctx, "simulate", payload.clone())
-    })
-    .into_element()
-}
-
-#[cfg(test)]
-fn sim_section(ctx: &Ctx, snap: &Value) -> AnyElement {
-    let mut row = view().flex_row().flex_wrap().items_center().gap_2();
-    for (label, payload) in [
-        (
-            loc("sim_permission").to_owned(),
-            json!({ "kind": "permission_denied" }),
-        ),
-        (
-            loc("sim_partial").to_owned(),
-            json!({ "kind": "partial_failure", "after": 2, "rollback_failure": false }),
-        ),
-        (
-            loc("sim_partial_rollback").to_owned(),
-            json!({ "kind": "partial_failure", "after": 2, "rollback_failure": true }),
-        ),
-        (
-            loc("sim_crash").to_owned(),
-            json!({ "kind": "crash", "after": 1 }),
-        ),
-        (loc("sim_sleep").to_owned(), json!({ "kind": "sleep" })),
-        (loc("sim_resume").to_owned(), json!({ "kind": "resume" })),
-        (
-            loc("sim_advance").to_owned(),
-            json!({ "kind": "advance_time", "ms": 300000 }),
-        ),
-        (
-            loc("sim_external").to_owned(),
-            json!({ "kind": "external_change", "resource": "dns" }),
-        ),
-        (
-            loc("sim_clear").to_owned(),
-            json!({ "kind": "clear_faults" }),
-        ),
-    ] {
-        row = row.child(sim_button(ctx, label, true, payload));
-    }
-    let sim = &snap["sim"];
-    card(
-        view()
-            .gap_2()
-            .child(section_header(
-                loc("sim_title"),
-                Some(loc("sim_hint").to_owned()),
-                None,
-            ))
-            .child(row)
-            .child(
-                text(format!(
-                    "permission_denied={} · failure_after={} · rollback_failure={} · crash_after={} · clock_offset_ms={}",
-                    scalar_text(&sim["permission_denied"]),
-                    scalar_text(&sim["failure_after"]),
-                    scalar_text(&sim["rollback_failure"]),
-                    scalar_text(&sim["crash_after"]),
-                    scalar_text(&sim["clock_offset_ms"]),
-                ))
-                .text_size(px(TEXT_CAPTION))
-                .text_color(muted()),
-            ),
-    )
-    .into_element()
-}
-
 /// Entry point for the advanced DNS & TUN dialog. The dialog is capped at
 /// `NETWORK_DIALOG_WIDTH` x `NETWORK_DIALOG_HEIGHT`, centered by the modal
 /// shell in `features/mod.rs`; header and footer stay fixed while only the
@@ -1727,11 +1496,8 @@ fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyEle
         let ctx = Ctx::from_snapshot(&snap);
         let provenance_open = snap["view"]["provenance_open"].as_bool().unwrap_or(false);
         let migrate_open = snap["view"]["migrate_open"].as_bool().unwrap_or(false);
-        #[cfg(test)]
-        let sim_open = snap["view"]["sim_open"].as_bool().unwrap_or(false);
 
-        #[cfg_attr(not(test), allow(unused_mut))]
-        let mut tools = view()
+        let tools = view()
             .flex_row()
             .flex_wrap()
             .items_center()
@@ -1750,16 +1516,6 @@ fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyEle
                 "migrate_open",
                 "migrate_close",
             ));
-        #[cfg(test)]
-        {
-            tools = tools.child(fold_toggle(
-                &ctx,
-                "sim_open",
-                sim_open,
-                "sim_open",
-                "sim_close",
-            ));
-        }
 
         footer_actions(&ctx, &snap, tools.into_element())
     });
@@ -1865,18 +1621,12 @@ fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyEle
         let ctx = Ctx::from_snapshot(&snap);
         let provenance_open = snap["view"]["provenance_open"] == true;
         let migrate_open = snap["view"]["migrate_open"] == true;
-        #[cfg(test)]
-        let sim_open = snap["view"]["sim_open"] == true;
         let mut bottom = view().w_full().flex_col().gap_3();
         if provenance_open {
             bottom = bottom.child(provenance_card(&ctx, &snap));
         }
         if migrate_open {
             bottom = bottom.child(migrate_section(&ctx));
-        }
-        #[cfg(test)]
-        if sim_open {
-            bottom = bottom.child(sim_section(&ctx, &snap));
         }
         bottom.into_element()
     });
