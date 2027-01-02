@@ -139,7 +139,7 @@ public final class UpdateJobService extends JobService {
                     zh ? "版本更新" : "App updates", NotificationManager.IMPORTANCE_DEFAULT));
             manager.notify(ID, new Notification.Builder(context, CHANNEL)
                     .setSmallIcon(VpnNotice.icon(context))
-                    .setContentTitle(zh ? "发现新版本 ClashLite " + version : "ClashLite " + version + " is available")
+                    .setContentTitle("ClashLite " + version + (zh ? " 可用" : " is available"))
                     .setContentText(zh ? "点击查看更新内容" : "Tap to review the update")
                     .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build());
             return true;

@@ -101,11 +101,11 @@ impl Process {
     }
 }
 
-/// Caps Concord's Tokio worker pool at 2 threads on desktops so per-worker
-/// stacks, work-stealing queues, and allocator magazines do not inflate idle
-/// footprint; 2 async workers still saturate desktop proxy throughput.
+/// Caps Concord's Tokio worker pool at 4 threads on high-core desktops so
+/// per-worker stacks and allocator magazines do not inflate idle footprint
+/// without starving TUN, DNS, and controller streams under concurrent load.
 pub(crate) fn core_worker_threads() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 2))
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
 }
 
 fn command(exe: &Path, dir: &Path) -> Command {
@@ -301,6 +301,65 @@ pub(crate) fn profile_geo_needs(v: &Value) -> (bool, bool) {
         }
         if need_site && need_mmdb {
             break;
+        }
+    }
+    // DNS matchers can load the same databases without any routing rule
+    // mentioning them. Staging is shared, so missing one here makes a valid
+    // profile fail during the engine's DNS setup.
+    if let Some(dns) = v.get("dns") {
+        let geosite = |text: &str| text.trim().to_ascii_lowercase().starts_with("geosite:");
+        if dns
+            .get("fake-ip-filter")
+            .and_then(Value::as_sequence)
+            .is_some_and(|filters| filters.iter().filter_map(Value::as_str).any(geosite))
+        {
+            need_site = true;
+        }
+        for policy in ["nameserver-policy", "proxy-server-nameserver-policy"] {
+            if dns
+                .get(policy)
+                .and_then(Value::as_mapping)
+                .is_some_and(|entries| entries.keys().filter_map(Value::as_str).any(geosite))
+            {
+                need_site = true;
+            }
+        }
+        if dns
+            .get("fake-ip-filter-mode")
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("rule"))
+            && dns
+                .get("fake-ip-filter")
+                .and_then(Value::as_sequence)
+                .is_some_and(|rules| !rules.is_empty())
+        {
+            return (true, true);
+        }
+        let fallback = dns
+            .get("fallback")
+            .and_then(Value::as_sequence)
+            .is_some_and(|servers| !servers.is_empty());
+        if fallback && let Some(filter) = dns.get("fallback-filter") {
+            if filter.get("geoip").and_then(Value::as_bool) == Some(true)
+                && filter
+                    .get("geoip-code")
+                    .and_then(Value::as_str)
+                    .is_some_and(|code| !code.trim().is_empty())
+            {
+                need_mmdb = true;
+            }
+            if filter
+                .get("geosite")
+                .and_then(Value::as_sequence)
+                .is_some_and(|sites| {
+                    sites
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|site| !site.trim().is_empty())
+                })
+            {
+                need_site = true;
+            }
         }
     }
     (need_site, need_mmdb)
@@ -525,20 +584,29 @@ fn parse_scutil_dns(text: &str) -> Vec<String> {
     servers
 }
 #[cfg(target_os = "macos")]
+fn scutil_dns_servers() -> Vec<String> {
+    let Ok(output) = Command::new("/usr/sbin/scutil").arg("--dns").output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_scutil_dns(&String::from_utf8_lossy(&output.stdout))
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn physical_dns_servers() -> Vec<String> {
+    // Only scutil knows the physical interface resolvers. /etc/resolv.conf
+    // is a supplement TUN replaces with its own listener and where Tailscale
+    // publishes MagicDNS; treating it as part of the network would turn
+    // those normal tunnel changes into an endless DNS-reload loop.
+    scutil_dns_servers()
+}
+#[cfg(target_os = "macos")]
 pub(crate) fn system_dns_servers() -> Vec<String> {
     // /etc/resolv.conf only lists the primary resolver, which TUN replaces
     // with its own listener. Scoped resolvers still carry the physical
     // interface DNS, so read those first and resolv.conf as a supplement.
-    let mut servers = Vec::new();
-    if let Ok(output) = Command::new("/usr/sbin/scutil").arg("--dns").output()
-        && output.status.success()
-    {
-        for server in parse_scutil_dns(&String::from_utf8_lossy(&output.stdout)) {
-            if !servers.contains(&server) {
-                servers.push(server);
-            }
-        }
-    }
+    let mut servers = physical_dns_servers();
     let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     for server in parse_resolv_conf(&resolv) {
         if !servers.contains(&server) {
@@ -548,9 +616,29 @@ pub(crate) fn system_dns_servers() -> Vec<String> {
     servers
 }
 #[cfg(target_os = "linux")]
-pub(crate) fn system_dns_servers() -> Vec<String> {
+fn resolv_conf_dns_servers() -> Vec<String> {
     let resolv = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
     parse_resolv_conf(&resolv)
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn system_dns_servers() -> Vec<String> {
+    resolv_conf_dns_servers()
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn physical_dns_servers() -> Vec<String> {
+    // Concord's TUN does not rewrite resolv.conf on Linux. Ignore local
+    // resolver stubs and Tailscale's MagicDNS; hijacking those as upstreams
+    // can feed our own queries back into the TUN and make the DNS snapshot
+    // oscillate on every tunnel change.
+    resolv_conf_dns_servers()
+        .into_iter()
+        .filter(|server| {
+            !matches!(
+                server.as_str(),
+                "127.0.0.53" | "127.0.0.54" | "100.100.100.100" | "fd7a:115c:a1e0::53"
+            )
+        })
+        .collect()
 }
 #[cfg(any(windows, target_os = "android"))]
 pub(crate) fn system_dns_servers() -> Vec<String> {
@@ -701,15 +789,35 @@ fn prepare_tun_dns(v: &mut Value, snapshot: impl FnOnce() -> Vec<String>) {
         v["sniffer"] = default_sniffer();
     }
     v["tun"]["enable"] = false.into();
-    if v["tun"].get("stack").is_none() {
-        v["tun"]["stack"] = "mixed".into();
-    }
     v["tun"]["auto-route"] = true.into();
     v["tun"]["auto-detect-interface"] = true.into();
     if v["tun"].get("strict-route").is_none() {
         v["tun"]["strict-route"] = true.into();
     }
     v["tun"]["dns-hijack"] = Value::Sequence(vec!["any:53".into(), "tcp://any:53".into()]);
+    #[cfg(not(target_os = "android"))]
+    ensure_tun_route_excludes(v);
+}
+
+#[cfg(not(target_os = "android"))]
+fn ensure_tun_route_excludes(v: &mut Value) {
+    let allow_ipv6 = v["ipv6"].as_bool() != Some(false);
+    let mut list = v["tun"]["route-exclude-address"]
+        .as_sequence()
+        .cloned()
+        .unwrap_or_default();
+    for cidr in crate::dns::TAILSCALE_ROUTE_EXCLUDES {
+        if !allow_ipv6 && cidr.contains(':') {
+            continue;
+        }
+        let entry = Value::String(cidr.to_owned());
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
+    }
+    if !list.is_empty() {
+        v["tun"]["route-exclude-address"] = Value::Sequence(list);
+    }
 }
 
 fn apply_listener_settings(v: &mut Value, prefs: &Preferences, mobile: bool) {
@@ -844,6 +952,259 @@ enum Runtime {
 #[cfg(not(all(target_os = "android", not(test))))]
 type Runtime = Process;
 
+const CRASH_LOG_FILE: &str = "core-crash.log";
+const CRASH_LOG_BACKUP: &str = "core-crash.log.1";
+const CRASH_LOG_LIMIT: u64 = 64 * 1024;
+const CRASH_TAIL_MAX_BYTES: usize = 2048;
+
+fn is_crash_secret_key(key: &str) -> bool {
+    is_sensitive_key(key)
+        || matches!(
+            key.to_ascii_lowercase().as_str(),
+            "authorization"
+                | "bearer"
+                | "cookie"
+                | "api-key"
+                | "apikey"
+                | "access_token"
+                | "refresh_token"
+        )
+}
+
+fn mask_ipv4_literals(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.');
+        if !prev_is_ident && bytes[i].is_ascii_digit() {
+            let mut j = i;
+            let mut octets = 0usize;
+            let mut valid = true;
+            loop {
+                let start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let digits = &line[start..j];
+                if digits.is_empty() || digits.len() > 3 || digits.parse::<u8>().is_err() {
+                    valid = false;
+                    break;
+                }
+                octets += 1;
+                if octets == 4 {
+                    break;
+                }
+                if j >= bytes.len() || bytes[j] != b'.' {
+                    valid = false;
+                    break;
+                }
+                j += 1;
+            }
+            let next_is_ident = j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.');
+            if valid && octets == 4 && !next_is_ident {
+                out.push_str("[ip]");
+                i = j;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn mask_urls_in_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(idx) = rest.find("://") {
+        out.push_str(&rest[..idx + 3]);
+        let after = &rest[idx + 3..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}'))
+            .unwrap_or(after.len());
+        out.push_str(REDACTED);
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn mask_secret_pairs_in_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(sep_idx) = rest.find(['=', ':']) {
+        let sep = rest.as_bytes()[sep_idx] as char;
+        let before = &rest[..sep_idx];
+        let key_start = before
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .map_or(0, |i| i + 1);
+        let key = &before[key_start..];
+        out.push_str(&rest[..sep_idx + 1]);
+        let mut after = &rest[sep_idx + 1..];
+        if is_crash_secret_key(key) {
+            let ws = after
+                .find(|c: char| !c.is_whitespace())
+                .unwrap_or(after.len());
+            out.push_str(&after[..ws]);
+            after = &after[ws..];
+            if let Some(q) = after.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                let inner = &after[1..];
+                let end = inner.find(q).map_or(inner.len(), |i| i + 1);
+                out.push(q);
+                out.push_str(REDACTED);
+                if end <= inner.len()
+                    && inner.as_bytes().get(end.saturating_sub(1)) == Some(&(q as u8))
+                {
+                    out.push(q);
+                }
+                rest = &inner[end..];
+            } else {
+                let mut end = after
+                    .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '&' | ')' | ']'))
+                    .unwrap_or(after.len());
+                let scheme = &after[..end];
+                if key.eq_ignore_ascii_case("authorization")
+                    && (scheme.eq_ignore_ascii_case("bearer")
+                        || scheme.eq_ignore_ascii_case("basic"))
+                {
+                    let tail = &after[end..];
+                    let ws_len = tail
+                        .find(|c: char| !c.is_whitespace())
+                        .unwrap_or(tail.len());
+                    let after_ws = &tail[ws_len..];
+                    let tok_len = after_ws
+                        .find(|c: char| {
+                            c.is_whitespace() || matches!(c, ',' | ';' | '&' | ')' | ']')
+                        })
+                        .unwrap_or(after_ws.len());
+                    if tok_len > 0 {
+                        end += ws_len + tok_len;
+                    }
+                }
+                if end > 0 {
+                    out.push_str(REDACTED);
+                }
+                rest = &after[end..];
+            }
+        } else {
+            rest = after;
+        }
+        let _ = sep;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Strips control bytes, masks URLs/IPv4/secret fields, and keeps the last
+/// `CRASH_TAIL_MAX_BYTES` on a UTF-8 boundary.
+pub(crate) fn redact_crash_tail(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(CRASH_TAIL_MAX_BYTES));
+    for line in raw.lines() {
+        let safe: String = line
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\t')
+            .collect();
+        let safe = mask_urls_in_line(&safe);
+        let safe = mask_secret_pairs_in_line(&safe);
+        let safe = mask_ipv4_literals(&safe);
+        if !cleaned.is_empty() {
+            cleaned.push('\n');
+        }
+        cleaned.push_str(safe.trim_end());
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.len() <= CRASH_TAIL_MAX_BYTES {
+        return trimmed.to_owned();
+    }
+    let mut start = trimmed.len() - CRASH_TAIL_MAX_BYTES;
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    trimmed[start..].to_owned()
+}
+
+fn format_exit_status(status: Option<std::process::ExitStatus>) -> String {
+    match status {
+        Some(st) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(sig) = st.signal() {
+                    return format!("signal={sig}");
+                }
+            }
+            st.code()
+                .map_or_else(|| "unknown".to_owned(), |code| format!("code={code}"))
+        }
+        None => "running".to_owned(),
+    }
+}
+
+pub(crate) fn append_crash_log(dir: &Path, entry: &str) {
+    let path = dir.join(CRASH_LOG_FILE);
+    if fs::metadata(&path).is_ok_and(|m| m.len() >= CRASH_LOG_LIMIT) {
+        let backup = dir.join(CRASH_LOG_BACKUP);
+        let _ = fs::rename(&path, backup);
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut file) = options.open(&path) {
+        let _ = file.write_all(entry.as_bytes());
+    }
+}
+
+fn record_runtime_exit(dir: &Path, reason: &str, runtime: &mut Runtime) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    #[cfg(all(target_os = "android", not(test)))]
+    let (pid, status, tail) = match runtime {
+        Runtime::Child(proc) => {
+            let status = if reason == "unresponsive" {
+                proc.child.try_wait().ok().flatten()
+            } else {
+                proc.wait_brief_exit(Duration::from_millis(150))
+            };
+            (proc.child.id(), status, proc.stderr_tail())
+        }
+        Runtime::Embedded(_) => (std::process::id(), None, String::new()),
+    };
+    #[cfg(not(all(target_os = "android", not(test))))]
+    let (pid, status, tail) = {
+        #[cfg(unix)]
+        let status = if reason == "unresponsive" {
+            runtime.child.try_wait().ok().flatten()
+        } else {
+            runtime.wait_brief_exit(Duration::from_millis(150))
+        };
+        #[cfg(windows)]
+        let status = runtime.child.try_wait().ok().flatten();
+        #[cfg(unix)]
+        let tail = runtime.stderr_tail();
+        #[cfg(not(unix))]
+        let tail = String::new();
+        (runtime.child.id(), status, tail)
+    };
+    let redacted = redact_crash_tail(&tail);
+    let body = if redacted.is_empty() {
+        "(empty)"
+    } else {
+        redacted.as_str()
+    };
+    let entry = format!(
+        "=== {now} pid={pid} reason={reason} exit={} ===\n{body}\n",
+        format_exit_status(status)
+    );
+    append_crash_log(dir, &entry);
+}
+
 fn exited(runtime: &mut Runtime) -> Result<bool> {
     #[cfg(all(target_os = "android", not(test)))]
     let runtime = match runtime {
@@ -895,6 +1256,8 @@ pub struct Core {
     pub http_port: Option<u16>,
     /// Actual mapping after subscription, user and platform preparation.
     pub(crate) uses_fake_ip: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) tun_route: Option<(String, String)>,
     #[cfg(target_os = "android")]
     pub(crate) tun_ipv6: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1313,6 +1676,12 @@ impl Core {
         self.process.child.kill().unwrap();
     }
 
+    /// Persists a bounded, redacted snapshot of the core's exit status and
+    /// stderr tail to `<dir>/core-crash.log` when the core fails unexpectedly.
+    pub(crate) fn record_exit(&mut self, dir: &Path, reason: &str) {
+        record_runtime_exit(dir, reason, &mut self.process);
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn proxy_listener(&self) -> Option<(u32, u16)> {
         Some((self.process.child.id(), self.http_port?))
@@ -1422,7 +1791,7 @@ impl Core {
                 let servers = system_dns_servers();
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
-                    tun_dns_snapshot = servers.clone();
+                    tun_dns_snapshot = physical_dns_servers();
                 }
                 servers
             });
@@ -1505,7 +1874,7 @@ impl Core {
                     .arg(config.path());
                 Process::spawn_capable(&mut privileged)?
             }
-            None => Process::spawn(&mut cmd)?,
+            None => Process::spawn_with_stderr_tail(&mut cmd)?,
         };
         #[cfg(all(target_os = "android", not(test)))]
         let mut process = if native_tun {
@@ -1532,6 +1901,7 @@ impl Core {
         let start = Instant::now();
         loop {
             if exited(&mut process)? {
+                record_runtime_exit(dir, "startup_exit", &mut process);
                 return Err(lost());
             }
             if start.elapsed() > Duration::from_secs(10) {
@@ -1579,6 +1949,10 @@ impl Core {
                     })
                     .collect::<Vec<_>>()
                     .join(" · ");
+                #[cfg(target_os = "macos")]
+                let tun_route = v["dns"]["fake-ip-range"]
+                    .as_str()
+                    .and_then(crate::platform::macos_tun::fake_ip_route_target);
                 return Ok(Self {
                     controller: crate::proxy::Controller {
                         address: addr,
@@ -1605,6 +1979,8 @@ impl Core {
                         .map(|p| p as u16),
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
                     tun_dns_snapshot,
+                    #[cfg(target_os = "macos")]
+                    tun_route,
                     #[cfg(target_os = "linux")]
                     privileged,
                 });
@@ -1703,11 +2079,35 @@ mod tests {
         assert_eq!(v["sniffer"]["override-destination"], true);
         assert!(v["dns"].get("listen").is_none());
         assert_eq!(v["tun"]["enable"], false);
-        assert_eq!(v["tun"]["stack"], "mixed");
+        assert!(v["tun"].get("stack").is_none());
         assert_eq!(v["tun"]["strict-route"], true);
         assert_eq!(
             v["tun"]["dns-hijack"],
             serde_yaml::to_value(["any:53", "tcp://any:53"]).unwrap()
+        );
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn tun_excludes_tailscale_domains_and_routes_preserving_user_entries() {
+        let mut v = Value::Mapping(Default::default());
+        v["tun"]["route-exclude-address"] = serde_yaml::to_value(["192.0.2.0/24"]).unwrap();
+        prepare_tun_dns(&mut v, Vec::new);
+        let filter = v["dns"]["fake-ip-filter"].as_sequence().unwrap();
+        for domain in ["+.tailscale.com", "+.tailscale.io", "+.ts.net"] {
+            assert!(filter.contains(&Value::String(domain.into())), "{domain}");
+        }
+        assert_eq!(
+            v["tun"]["route-exclude-address"],
+            serde_yaml::to_value(["192.0.2.0/24", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]).unwrap()
+        );
+
+        let mut v4_only = Value::Mapping(Default::default());
+        v4_only["ipv6"] = false.into();
+        prepare_tun_dns(&mut v4_only, Vec::new);
+        assert_eq!(
+            v4_only["tun"]["route-exclude-address"],
+            serde_yaml::to_value(["100.64.0.0/10"]).unwrap()
         );
     }
 
@@ -1734,6 +2134,79 @@ DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n  if_index : 26 
         assert_eq!(
             parse_scutil_dns(text),
             vec!["192.168.3.1".to_owned(), "2001:db8::53".to_owned()]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_physical_dns_stays_stable_across_tun_and_tailscale() {
+        // Shape of scutil --dns with Tailscale on: utun11 carries MagicDNS,
+        // while en0 still owns the physical network resolver.
+        let scutil = "\
+DNS configuration
+
+resolver #1
+  nameserver[0] : 100.100.100.100
+  nameserver[1] : fd7a:115c:a1e0::53
+  if_index : 32 (utun11)
+  flags    : Supplemental, Request A records, Request AAAA records
+  order    : 102400
+
+resolver #2
+  nameserver[0] : fe80::1c8e:2aff:feed:4064%en0
+  nameserver[1] : 172.20.10.1
+  if_index : 11 (en0)
+  flags    : Request A records, Request AAAA records
+  order    : 200000
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  nameserver[0] : fe80::1c8e:2aff:feed:4064%en0
+  nameserver[1] : 172.20.10.1
+  if_index : 11 (en0)
+  flags    : Scoped, Request A records, Request AAAA records
+
+resolver #2
+  nameserver[0] : 100.100.100.100
+  nameserver[1] : fd7a:115c:a1e0::53
+  if_index : 32 (utun11)
+  flags    : Scoped, Request A records, Request AAAA records
+";
+        // With TUN on, scutil adds Concord's global resolver; the physical
+        // interface resolver and the filtered Tailscale one are unchanged.
+        let with_tun = "\
+DNS configuration
+
+resolver #0
+  nameserver[0] : 198.18.0.2
+  nameserver[1] : fdfe:dcba:9876::2
+  order : 100000
+
+resolver #1
+  nameserver[0] : 100.100.100.100
+  nameserver[1] : fd7a:115c:a1e0::53
+  if_index : 32 (utun11)
+  order : 102400
+
+resolver #2
+  nameserver[0] : fe80::1c8e:2aff:feed:4064%en0
+  nameserver[1] : 172.20.10.1
+  if_index : 11 (en0)
+  order : 200000
+";
+        assert_eq!(parse_scutil_dns(scutil), ["172.20.10.1"]);
+        assert_eq!(parse_scutil_dns(with_tun), parse_scutil_dns(scutil));
+        // The resolv.conf supplement holds Tailscale's primary resolver but
+        // is not the physical-network watch set.
+        assert_eq!(
+            parse_resolv_conf("nameserver 100.100.100.100\nnameserver fd7a:115c:a1e0::53\n"),
+            ["100.100.100.100", "fd7a:115c:a1e0::53"]
+        );
+        let switched_network = scutil.replace("172.20.10.1", "192.168.50.1");
+        assert_ne!(
+            parse_scutil_dns(&switched_network),
+            parse_scutil_dns(scutil)
         );
     }
 
@@ -3724,5 +4197,102 @@ rules: ['RULE-SET,r,REJECT','MATCH,DIRECT']
             )),
             (true, true)
         );
+    }
+
+    #[test]
+    fn profile_geo_needs_includes_dns_matchers_and_fallback_filters() {
+        let parse = |s: &str| serde_yaml::from_str::<Value>(s).unwrap();
+        assert_eq!(
+            profile_geo_needs(&parse("dns:\n  fake-ip-filter:\n    - geosite:cn\n")),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  nameserver-policy:\n    'geosite:cn': 223.5.5.5\n"
+            )),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  proxy-server-nameserver-policy:\n    'GeoSite:ads,cn': 223.5.5.5\n"
+            )),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback: [1.1.1.1]\n  fallback-filter:\n    geoip: true\n    geoip-code: CN\n"
+            )),
+            (false, true)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback: [1.1.1.1]\n  fallback-filter:\n    geoip: true\n"
+            )),
+            (false, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback-filter:\n    geosite: [cn]\n    geoip: true\n    geoip-code: CN\n"
+            )),
+            (false, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fallback: [1.1.1.1]\n  fallback-filter:\n    geosite: [cn]\n"
+            )),
+            (true, false)
+        );
+        assert_eq!(
+            profile_geo_needs(&parse(
+                "dns:\n  fake-ip-filter-mode: rule\n  fake-ip-filter:\n    - 'GEOSITE,cn,real-ip'\n"
+            )),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn redact_crash_tail_masks_secrets_urls_and_ips_and_bounds_utf8() {
+        let raw = "panic: token=abc123 password=\"s3cr3t\" url=https://user:pass@example.com/sub?k=9 ip=192.168.10.25\n\
+                   bind failed: 127.0.0.1:7890 address already in use\n\
+                   authorization: Bearer xyz999\n";
+        let out = redact_crash_tail(raw);
+        for secret in [
+            "abc123",
+            "s3cr3t",
+            "user:pass",
+            "example.com",
+            "192.168.10.25",
+            "127.0.0.1",
+            "xyz999",
+        ] {
+            assert!(!out.contains(secret), "leaked {secret} in: {out}");
+        }
+        assert!(out.contains("panic:"));
+        assert!(out.contains("address already in use"));
+        assert!(out.contains("[ip]:7890"));
+        assert!(out.contains(REDACTED));
+
+        let long = format!("prefix-{}中文尾部", "a".repeat(CRASH_TAIL_MAX_BYTES + 256));
+        let trimmed = redact_crash_tail(&long);
+        assert!(trimmed.len() <= CRASH_TAIL_MAX_BYTES);
+        assert!(trimmed.ends_with("中文尾部"));
+    }
+
+    #[test]
+    fn append_crash_log_rotates_after_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = "x".repeat(CRASH_LOG_LIMIT as usize);
+        append_crash_log(dir.path(), &big);
+        append_crash_log(dir.path(), "second\n");
+        let backup = fs::read_to_string(dir.path().join(CRASH_LOG_BACKUP)).unwrap();
+        let current = fs::read_to_string(dir.path().join(CRASH_LOG_FILE)).unwrap();
+        assert_eq!(backup.len(), CRASH_LOG_LIMIT as usize);
+        assert_eq!(current, "second\n");
+    }
+
+    #[test]
+    fn core_worker_threads_stays_bounded_up_to_four() {
+        let n = core_worker_threads();
+        assert!((1..=4).contains(&n));
     }
 }

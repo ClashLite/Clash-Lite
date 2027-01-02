@@ -99,7 +99,6 @@ pub(crate) fn desktop_widget_registry(
 
 use pages::*;
 use shell::shell;
-use tray::menu;
 type PolicyRows = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
 
 #[derive(Clone, Copy)]
@@ -261,23 +260,22 @@ struct Inputs {
 #[cfg(not(target_os = "macos"))]
 use nsh_core::desktop::TitleBarControls;
 use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
-use nsh_core::element::desktop::{self, MenuItem, set_quit_mode, set_tray, tray, window};
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+use nsh_core::element::desktop::set_tray;
+#[cfg(not(target_os = "android"))]
+use nsh_core::element::desktop::{self, set_quit_mode, window};
+#[cfg(target_os = "macos")]
+use nsh_core::element::desktop::{MenuItem, tray};
 use nsh_core::prelude::*;
-/// The app draws the full-width top bar on every platform.
-const TITLE_BAR_HEIGHT: f32 = 40.;
+/// Window geometry lives in `ui_shared::tokens` (single source of truth).
 #[cfg(target_os = "macos")]
 const MAC_TRAFFIC_LIGHTS_X: f32 = 14.;
 #[cfg(target_os = "macos")]
 const MAC_TRAFFIC_LIGHTS_Y: f32 = 14.;
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 66.;
-const SIDEBAR_WIDTH: f32 = 176.;
-/// Below this window width the sidebar folds to icons so pages keep room for their content.
-const NARROW_WINDOW: f32 = 860.;
-/// Keeps the collapsed sidebar and content pane readable so resizing can never crush the UI
-/// or wrap the home proxy controls onto a second row.
-const MIN_WINDOW_WIDTH: f32 = 740.;
-const MIN_WINDOW_HEIGHT: f32 = 520.;
-const CONTENT_MAX_WIDTH: f32 = 1160.;
+use crate::ui_shared::tokens::{
+    CONTENT_MAX_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, NARROW_WINDOW, SIDEBAR_COLLAPSED_WIDTH,
+    SIDEBAR_WIDTH, TITLE_BAR_HEIGHT,
+};
 /// Sections on the Settings page: general, startup, network, security, DNS, geo,
 /// advanced, folders, update and about. Shared with the persisted open mask.
 pub(super) const SETTINGS_SECTIONS: usize = 10;
@@ -348,7 +346,7 @@ pub fn App() -> impl IntoElement {
                 .locale_rev
                 .set(inputs.locale_rev.get_untracked().wrapping_add(1));
             if !session::is_helper() {
-                set_tray(menu(open, page, show_panel, inputs));
+                tray::sync_tray(open, page, show_panel, inputs);
             }
         }
     });
@@ -422,10 +420,12 @@ pub fn App() -> impl IntoElement {
         if session::is_helper() {
             #[cfg(target_os = "macos")]
             clashlite::mac_lite::client_visible(visible, page.get());
+            #[cfg(any(windows, target_os = "linux"))]
+            clashlite::desktop_agent::client_visible(visible, page.get());
         }
         inputs.on_page_change(page.get(), visible);
         if !session::is_helper() {
-            set_tray(menu(open, page, show_panel, inputs));
+            tray::sync_tray(open, page, show_panel, inputs);
         }
         if visible {
             refresh(page.get());
@@ -442,6 +442,7 @@ pub fn App() -> impl IntoElement {
             icons::clear_native_cache();
             flags::clear_cache();
             region_map::clear_cache();
+            crate::ui_shared::raster::clear_cache();
             session::release_ui_caches();
             // After the closed window finishes tearing down, evict unleased image/SVG caches.
             inputs.owner.run(|| {
@@ -513,6 +514,8 @@ pub fn App() -> impl IntoElement {
                 }
                 show_panel();
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            tray::drain_native_tray(open_task, page_task, show_panel, inputs);
             if session::take_run_checks() {
                 inputs.checks.run_all();
             }
@@ -562,7 +565,7 @@ pub fn App() -> impl IntoElement {
                         let tray = TraySnapshot::from_status(&session::status());
                         if tray != last_tray {
                             last_tray = tray;
-                            set_tray(menu(open_task, page_task, show_panel, inputs));
+                            tray::sync_tray(open_task, page_task, show_panel, inputs);
                         }
                     }
                 }
@@ -804,7 +807,7 @@ pub fn App() -> impl IntoElement {
             if tray != last_tray {
                 last_tray = tray;
                 if !session::is_helper() {
-                    set_tray(menu(open_task, page_task, show_panel, inputs));
+                    tray::sync_tray(open_task, page_task, show_panel, inputs);
                 }
             }
         }
@@ -1118,6 +1121,7 @@ impl SettingsSnapshot {
         if old.language != new.language
             || old.dark != new.dark
             || old.accent != new.accent
+            || old.ui_backend != new.ui_backend
             || old.global_shortcuts != new.global_shortcuts
             || old.shortcuts != new.shortcuts
             || old.keep_in_dock != new.keep_in_dock

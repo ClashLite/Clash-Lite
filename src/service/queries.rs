@@ -13,6 +13,7 @@ type RulesCacheEntry = (
     u64,
     Option<SystemTime>,
     Arc<crate::proxy::Snapshot>,
+    Option<[u8; 32]>,
 );
 
 #[derive(Default)]
@@ -25,6 +26,14 @@ static RULES_CACHE: Mutex<RulesCache> = Mutex::new(RulesCache {
     generation: 0,
     entry: None,
 });
+
+#[cfg(test)]
+pub(crate) static RULES_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Drops the cached parsed rule snapshot when the UI closes or hides to tray.
+pub(crate) fn clear_rules_cache() {
+    invalidate_rules_cache();
+}
 
 pub(crate) fn invalidate_rules_cache() {
     let old = {
@@ -87,7 +96,7 @@ pub(super) fn handle(
         }
         Message::ReadRules => {
             // A queued UI request can outlive the Android Binder client.
-            if !crate::session::mobile_suspended() {
+            if crate::session::rules_surface_visible() {
                 groups(read_rules(files));
             }
             None
@@ -100,15 +109,19 @@ fn read_rules(files: &Files) -> crate::proxy::Reply {
     let meta = std::fs::metadata(&files.yaml).ok();
     let key_len = meta.as_ref().map_or(0, |m| m.len());
     let key_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let key_digest = file_digest(&files.yaml);
     let (generation, cached) = {
         let cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let hit = cache
             .entry
             .as_ref()
-            .filter(|(path, len, mtime, _)| {
-                *path == files.yaml && *len == key_len && *mtime == key_mtime
+            .filter(|(path, len, mtime, _, digest)| {
+                *path == files.yaml
+                    && *len == key_len
+                    && *mtime == key_mtime
+                    && *digest == key_digest
             })
-            .map(|(_, _, _, snap)| Arc::clone(snap));
+            .map(|(_, _, _, snap, _)| Arc::clone(snap));
         (cache.generation, hit)
     };
     if let Some(snap) = cached {
@@ -120,6 +133,7 @@ fn read_rules(files: &Files) -> crate::proxy::Reply {
         key_len,
         key_mtime,
         Arc::new(parsed.clone()),
+        key_digest,
     );
     let mut cache = RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     // Never repopulate the cache if the window closed during parsing.
@@ -129,6 +143,22 @@ fn read_rules(files: &Files) -> crate::proxy::Reply {
         drop(old);
     }
     Ok(parsed)
+}
+
+/// Length and mtime are not content identities: an in-place write of the same
+/// size can preserve both on filesystems with coarse timestamps. Hashing a
+/// capped read makes an unchanged-profile cache hit depend on what was parsed.
+fn file_digest(path: &Path) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(Sha256::digest(&bytes).into())
 }
 
 #[cfg(test)]
@@ -235,6 +265,9 @@ mod tests {
         let _guard = crate::session::RULES_TEST
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _cache_guard = RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let files = Files {
             yaml: dir.path().join("profile.yaml"),
@@ -246,10 +279,7 @@ mod tests {
             let cache = RULES_CACHE.lock().unwrap();
             Arc::downgrade(&cache.entry.as_ref().unwrap().3)
         };
-        #[cfg(target_os = "macos")]
         crate::session::set_remote_visibility(false, None);
-        #[cfg(not(target_os = "macos"))]
-        crate::session::release_ui_caches();
         assert!(cached.upgrade().is_none());
     }
 
@@ -297,6 +327,10 @@ mod tests {
         let _guard = crate::session::RULES_TEST
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        crate::session::VISIBLE.store(true, std::sync::atomic::Ordering::Release);
+        let _cache_guard = RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let yaml = dir.path().join("profile.yaml");
         std::fs::write(&yaml, "mode: rule\nrules:\n  - MATCH,DIRECT\n").unwrap();
@@ -326,5 +360,42 @@ mod tests {
             handle(Message::DismissRemoval(1), &files, dir.path(), &groups),
             Some(Message::DismissRemoval(1))
         ));
+    }
+
+    #[test]
+    fn rules_cache_misses_when_same_size_and_mtime_content_changes() {
+        let _guard = crate::session::RULES_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _cache_guard = RULES_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("profile.yaml");
+        let files = Files {
+            yaml: yaml.clone(),
+            ..Default::default()
+        };
+
+        std::fs::write(&yaml, "rules:\n  - DOMAIN,one.example,DIRECT\n").unwrap();
+        let len = std::fs::metadata(&yaml).unwrap().len();
+        let first = read_rules(&files).unwrap();
+        let mtime = std::fs::metadata(&yaml).unwrap().modified().unwrap();
+
+        std::fs::write(&yaml, "rules:\n  - DOMAIN,two.example,DIRECT\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&yaml)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let second = read_rules(&files).unwrap();
+
+        assert_eq!(std::fs::metadata(&yaml).unwrap().len(), len);
+        assert_ne!(
+            first.rules.unwrap()[0].line,
+            second.rules.unwrap()[0].line,
+            "cache must use content, not only size and mtime"
+        );
     }
 }

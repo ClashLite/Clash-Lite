@@ -102,15 +102,44 @@ pub fn initial_checks() -> bool {
     env_checks()
 }
 
+fn encode_line<T: serde::Serialize, R>(
+    value: &T,
+    f: impl FnOnce(&[u8]) -> R,
+) -> serde_json::Result<R> {
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    BUF.with_borrow_mut(|buf| {
+        buf.clear();
+        let out = match serde_json::to_writer(&mut *buf, value) {
+            Ok(()) => {
+                buf.push(b'\n');
+                Ok(f(buf))
+            }
+            Err(err) => Err(err),
+        };
+        // Snapshots routinely cross 64 KiB on a busy profile. Shrinking on
+        // every such write forces the next one to grow the same buffer again.
+        if buf.capacity() > 1024 * 1024 {
+            buf.clear();
+            buf.shrink_to(16 * 1024);
+        }
+        out
+    })
+}
+
 fn write_line<T: serde::Serialize>(writer: &Writer, value: &T) -> std::io::Result<()> {
-    let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
-    serde_json::to_writer(&mut *stream, value).map_err(std::io::Error::other)?;
-    stream.write_all(b"\n")?;
-    stream.flush()
+    encode_line(value, |bytes| {
+        let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
+        stream.write_all(bytes)?;
+        stream.flush()
+    })
+    .map_err(std::io::Error::other)?
 }
 
 const MALLOC_SPACE_EFFICIENT: &str = "MallocSpaceEfficient";
 pub(crate) const AGENT_MALLOC_MARKER: &str = "CLASH_LITE_AGENT_MALLOC";
+const AGENT_MAX_MAGAZINES_MARKER: &str = "CLASH_LITE_AGENT_MAX_MAGAZINES";
 
 /// Injects space-efficient libmalloc mode for the agent unless the user set
 /// it (including `0`); the marker records that this program injected it.
@@ -145,7 +174,9 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
         // so Apple Silicon 16 KiB pages are not fragmented across per-CPU caches.
         // Override any inherited `MallocMaxMagazines=2` from the app bundle's
         // `LSEnvironment` so the agent stays on a single magazine.
-        command.env("MallocMaxMagazines", "1");
+        command
+            .env("MallocMaxMagazines", "1")
+            .env(AGENT_MAX_MAGAZINES_MARKER, "1");
         inject_agent_malloc(
             &mut command,
             std::env::var_os(MALLOC_SPACE_EFFICIENT).as_deref(),
@@ -155,11 +186,18 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
             &mut command,
             std::env::var_os(AGENT_MALLOC_MARKER).as_deref(),
         );
-        if std::env::var_os("MallocMaxMagazines").is_none() {
+        // The agent overrides the app bundle's two-magazine setting for
+        // itself. Restore two for the UI helper it launches, unless the value
+        // was set outside our agent marker.
+        if helper_needs_two_magazines(
+            std::env::var_os("MallocMaxMagazines").as_deref(),
+            std::env::var_os(AGENT_MAX_MAGAZINES_MARKER).as_deref(),
+        ) {
             // Cap the UI helper to two libmalloc magazines so heap bursts return
             // pages faster without stalling concurrent UI/IPC threads.
             command.env("MallocMaxMagazines", "2");
         }
+        command.env_remove(AGENT_MAX_MAGAZINES_MARKER);
     }
     if let Some(page) = page
         && let Ok(value) = serde_json::to_value(page)
@@ -171,6 +209,10 @@ fn spawn_process(executable: PathBuf, dir: &Path, role: &str, page: Option<Page>
         command.env("CLASH_LITE_CHECKS", "1");
     }
     let _ = command.spawn();
+}
+
+fn helper_needs_two_magazines(inherited: Option<&OsStr>, agent_marker: Option<&OsStr>) -> bool {
+    inherited.is_none() || agent_marker == Some(OsStr::new("1"))
 }
 
 /// Returns the sibling standalone agent executable when packaged beside the UI binary.
@@ -616,11 +658,11 @@ fn client_write<T: serde::Serialize>(value: &T) {
     let Some(client) = CLIENT.get() else {
         return;
     };
-    let mut stream = client.lock().unwrap_or_else(|e| e.into_inner());
-    if serde_json::to_writer(&mut *stream, value).is_ok() {
-        let _ = stream.write_all(b"\n");
+    let _ = encode_line(value, |bytes| {
+        let mut stream = client.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = stream.write_all(bytes);
         let _ = stream.flush();
-    }
+    });
 }
 
 fn next_request() -> u64 {
@@ -903,6 +945,23 @@ mod tests {
                 explicit_env(&command, AGENT_MALLOC_MARKER),
                 expected,
                 "marker={marker:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn helper_restores_two_magazines_after_the_agent_override() {
+        for (inherited, marker, expected) in [
+            (Some("1"), Some("1"), true),
+            (Some("1"), None, false),
+            (Some("3"), Some("1"), true),
+            (None, None, true),
+            (Some("2"), None, false),
+        ] {
+            assert_eq!(
+                helper_needs_two_magazines(inherited.map(OsStr::new), marker.map(OsStr::new)),
+                expected,
+                "inherited={inherited:?} marker={marker:?}"
             );
         }
     }

@@ -155,6 +155,53 @@ struct Asset {
     digest: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct AndroidBuild<'a> {
+    abi: &'a str,
+    code: u32,
+}
+
+impl AndroidBuild<'_> {
+    /// An APK may return from a preview to a lower stable version name, but
+    /// Android still requires a higher versionCode. Never infer it from a tag.
+    fn can_install(self, current: &Version, next: &Version, beta: bool, code: Option<u32>) -> bool {
+        let from_preview = is_preview_version(current);
+        let to_preview = is_preview_version(next);
+        if self.code == 0 || (!beta && to_preview) {
+            return false;
+        }
+        match code {
+            Some(value) if value <= self.code || value > 2_100_000_000 => return false,
+            // Old release feeds have no code. Only allow ordinary same-track updates.
+            None if from_preview != to_preview => return false,
+            _ => {}
+        }
+        (!beta && from_preview && !to_preview) || cmp_version(next, current).is_gt()
+    }
+}
+
+impl Release {
+    // The release job emits this marker before the changelog. No APK download
+    // is needed for the background check when Pages is unavailable.
+    fn android_code(&self) -> Option<u32> {
+        let mut markers = self
+            .body
+            .as_deref()?
+            .lines()
+            .map(str::trim)
+            .filter_map(|line| line.strip_prefix("<!-- clashlite-android-version-code:"));
+        let code = markers
+            .next()?
+            .strip_suffix("-->")
+            .and_then(|n| n.trim().parse().ok());
+        Some(if markers.next().is_some() {
+            0
+        } else {
+            code.unwrap_or(0)
+        })
+    }
+}
+
 fn android_abi(arch: &str) -> Option<&'static str> {
     match arch {
         "aarch64" => Some("arm64-v8a"),
@@ -344,7 +391,16 @@ fn platform_changelog(body: &str, platform: &str) -> String {
 }
 
 fn is_preview_version(version: &Version) -> bool {
-    !version.pre.is_empty() && version.pre.as_str() != "fix"
+    preview_suffix(version.pre.as_str())
+}
+
+fn preview_suffix(pre: &str) -> bool {
+    !matches!(pre, "" | "fix")
+}
+
+/// The selected channel is a preference, not the identity of the installed APK.
+pub fn is_preview_build() -> bool {
+    preview_suffix(env!("CARGO_PKG_VERSION_PRE"))
 }
 
 fn release_rank(version: &Version) -> Option<(u8, u64)> {
@@ -439,6 +495,8 @@ struct ManifestEntry {
     #[serde(default)]
     abis: Vec<String>,
     version: String,
+    #[serde(default)]
+    version_code: Option<u32>,
     url: String,
     sha256: String,
     size: u64,
@@ -455,7 +513,7 @@ fn select_manifest(
     current: &str,
     beta: bool,
     repository: &str,
-    android: Option<&str>,
+    android: Option<AndroidBuild<'_>>,
 ) -> Option<State> {
     let platform = if android.is_some() {
         "android"
@@ -469,7 +527,7 @@ fn select_manifest(
     let mut best: Option<(Version, bool, ManifestEntry)> = None;
     for entry in entries {
         if entry.platform != platform
-            || android.is_some_and(|abi| !entry.abis.iter().any(|a| a == abi))
+            || android.is_some_and(|app| !entry.abis.iter().any(|a| a == app.abi))
             || !entry.version_channel.iter().any(|c| c == channel)
         {
             continue;
@@ -482,8 +540,8 @@ fn select_manifest(
         }
         let normalized = version.to_string();
         let url = |installer: bool| {
-            let name = if let Some(abi) = android {
-                installer.then(|| android_filename(&normalized, abi))
+            let name = if let Some(app) = android {
+                installer.then(|| android_filename(&normalized, app.abi))
             } else {
                 filename(&normalized, installer).ok()
             };
@@ -505,7 +563,11 @@ fn select_manifest(
             continue;
         }
         known = true;
-        if cmp_version(&version, &current) != std::cmp::Ordering::Greater {
+        let eligible = match android {
+            Some(app) => app.can_install(&current, &version, beta, entry.version_code),
+            None => cmp_version(&version, &current).is_gt(),
+        };
+        if !eligible {
             continue;
         }
         let better = best.as_ref().is_none_or(|(v, n, _)| {
@@ -537,7 +599,7 @@ fn list_candidate<'a>(
     releases: &'a [Release],
     current: &Version,
     beta: bool,
-    android: Option<&str>,
+    android: Option<AndroidBuild<'_>>,
 ) -> Option<(&'a Release, Version)> {
     releases
         .iter()
@@ -558,8 +620,8 @@ fn list_candidate<'a>(
                 return None;
             }
             // A newer desktop-only release or a different ABI must not mask an APK.
-            if let Some(abi) = android {
-                let name = android_filename(&v.to_string(), abi);
+            if let Some(app) = android {
+                let name = android_filename(&v.to_string(), app.abi);
                 if r.tag_name != format!("v{v}") || !r.assets.iter().any(|a| a.name == name) {
                     return None;
                 }
@@ -569,9 +631,12 @@ fn list_candidate<'a>(
             Some((r, v))
         })
         .max_by(|(ra, va), (rb, vb)| {
-            // As in the manifest, Android picks the highest version allowed on this channel.
-            if android.is_some() {
-                return cmp_version(va, vb);
+            if let Some(app) = android {
+                // A higher preview name can refer to an older, un-installable APK.
+                return app
+                    .can_install(current, va, beta, ra.android_code())
+                    .cmp(&app.can_install(current, vb, beta, rb.android_code()))
+                    .then_with(|| cmp_version(va, vb));
             }
             // Desktop-only releases can precede an experimental Mac build in the same feed.
             let compatible = |r: &Release, v: &Version| {
@@ -593,16 +658,24 @@ fn select_page(
     body: &[u8],
     current: &str,
     beta: bool,
-    android: Option<&str>,
+    android: Option<AndroidBuild<'_>>,
 ) -> Result<Option<State>> {
     let releases: Vec<Release> =
         serde_json::from_slice(body).map_err(|_| t().updater.invalid_release)?;
     let current = Version::parse(current).map_err(|_| t().updater.invalid_version)?;
     let state = match list_candidate(&releases, &current, beta, android) {
-        Some((_, version)) if cmp_version(&version, &current) != std::cmp::Ordering::Greater => {
+        Some((release, version))
+            if android.is_some_and(|app| {
+                !app.can_install(&current, &version, beta, release.android_code())
+            }) =>
+        {
             State::Current
         }
-        Some((release, version)) => package_from(release.clone(), version.to_string(), android)?,
+        Some((release, version)) => package_from(
+            release.clone(),
+            version.to_string(),
+            android.map(|app| app.abi),
+        )?,
         None if android.is_some() && releases.len() == RELEASES_PER_PAGE => return Ok(None),
         None if android.is_none() && releases.iter().any(|r| !r.draft) => State::Current,
         None => State::Empty,
@@ -642,7 +715,7 @@ pub fn background_version(cache: &Path, beta: bool) -> Option<String> {
         mpsc::channel().0,
         Arc::new(AtomicU8::new(0)),
     );
-    worker.android_abi?;
+    worker.android?;
     match worker.query(cache, worker.github_api()).ok()? {
         State::Available(package) => Some(package.version),
         _ => None,
@@ -652,7 +725,7 @@ pub fn background_version(cache: &Path, beta: bool) -> Option<String> {
 struct Worker {
     port: Option<u16>,
     beta: bool,
-    android_abi: Option<&'static str>,
+    android: Option<AndroidBuild<'static>>,
     mirror: crate::preferences::UpdateMirror,
     manifest: String,
     repository: String,
@@ -673,8 +746,13 @@ impl Worker {
             mirror,
             manifest: MANIFEST.into(),
             repository: env!("CARGO_PKG_REPOSITORY").into(),
-            android_abi: if cfg!(target_os = "android") {
-                android_abi(std::env::consts::ARCH)
+            android: if cfg!(target_os = "android") {
+                android_abi(std::env::consts::ARCH).map(|abi| AndroidBuild {
+                    abi,
+                    code: option_env!("CLASHLITE_ANDROID_VERSION_CODE")
+                        .and_then(|raw| raw.parse().ok())
+                        .unwrap_or_default(),
+                })
             } else {
                 None
             },
@@ -684,7 +762,7 @@ impl Worker {
     }
 
     fn uses_release_list(&self) -> bool {
-        self.beta || self.android_abi.is_some()
+        self.beta || self.android.is_some()
     }
 
     fn github_api(&self) -> &'static str {
@@ -1104,8 +1182,7 @@ impl Worker {
             let Ok(current) = Version::parse(env!("CARGO_PKG_VERSION")) else {
                 return body.to_vec();
             };
-            let Some((release, _)) =
-                list_candidate(&releases, &current, self.beta, self.android_abi)
+            let Some((release, _)) = list_candidate(&releases, &current, self.beta, self.android)
             else {
                 return body.to_vec();
             };
@@ -1210,7 +1287,7 @@ impl Worker {
             env!("CARGO_PKG_VERSION"),
             self.beta,
             &self.repository,
-            self.android_abi,
+            self.android,
         )
     }
 
@@ -1231,7 +1308,7 @@ impl Worker {
         match self.check_github(dir, api) {
             // The newest desktop releases can all lack APKs for this ABI.
             Ok(State::Empty)
-                if self.android_abi.is_some() && matches!(manifest, Some(State::Current)) =>
+                if self.android.is_some() && matches!(manifest, Some(State::Current)) =>
             {
                 Ok(State::Current)
             }
@@ -1275,7 +1352,7 @@ impl Worker {
                 let raw = fs::read(tmp.path()).map_err(|_| IO)?;
                 let interpret = |body: &[u8]| {
                     if self.uses_release_list() {
-                        select_page(body, env!("CARGO_PKG_VERSION"), self.beta, self.android_abi)
+                        select_page(body, env!("CARGO_PKG_VERSION"), self.beta, self.android)
                     } else {
                         select(body, env!("CARGO_PKG_VERSION")).map(Some)
                     }
@@ -1408,6 +1485,11 @@ impl Worker {
 }
 
 impl Package {
+    /// The badge follows the offered version, even when a preview user gets a stable fix.
+    pub fn is_preview(&self) -> bool {
+        Version::parse(&self.version).is_ok_and(|version| is_preview_version(&version))
+    }
+
     /// The foreground Activity owns the installer launch. Derive the file solely
     /// from the verified backend package and check the digest again at hand-off.
     #[cfg(target_os = "android")]

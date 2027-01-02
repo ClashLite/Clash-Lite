@@ -516,6 +516,7 @@
     <string name="upgrade_busy">Verifying</string>
     <string name="mobile_release_version">Version %1$s</string>
     <string name="upgrade_title">New version available</string>
+    <string name="upgrade_switch_stable">Switch to stable</string>
     <string name="upgrade_fetch">Download</string>
     <string name="upgrade_fetching">Downloading</string>
     <string name="upgrade_install">Install now</string>

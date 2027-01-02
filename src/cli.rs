@@ -17,6 +17,13 @@ pub struct Options {
     #[cfg(windows)]
     pub relaunch_wait: Option<u32>,
     pub data_dir: Option<PathBuf>,
+    /// `--page <id>` window to open at launch (agent tray navigation).
+    pub page: Option<crate::preferences::Page>,
+    /// `--ui <nsh|cpui>` override; wins over the saved preference.
+    pub ui_backend: Option<crate::preferences::UiBackend>,
+    /// `--relaunch-wait-pid <pid>`: wait for that pid to exit before
+    /// taking the single-instance lock (frontend switch on Windows/Linux).
+    pub relaunch_wait_pid: Option<u32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,6 +47,9 @@ pub fn usage() -> String {
          --tray                Start minimized to the system tray\n  \
          --local-once          Keep existing network settings for this launch\n  \
          --data-dir=<PATH>     Use a custom data directory\n  \
+         --ui <nsh|cpui>       Renderer frontend for this launch\n  \
+         --page <id>           Page to open at launch\n  \
+         --relaunch-wait-pid <PID>  Wait for PID to exit before starting\n  \
          --proxy-guard         Run internal system-proxy watchdog helper\n",
     );
     if cfg!(debug_assertions) {
@@ -92,6 +102,93 @@ where
             "--reload" if cfg!(debug_assertions) => opts.reload = true,
             // Finder / LaunchServices on macOS may pass a Process Serial Number flag.
             _ if cfg!(target_os = "macos") && s.starts_with("-psn_") => {}
+            "--page" => {
+                let Some(value) = iter.next().map(Into::<OsString>::into) else {
+                    return Outcome::Error(format!("Missing value for --page.\n\n{}", usage()));
+                };
+                let Some(value) = value.to_str() else {
+                    return Outcome::Error(format!("Invalid value for --page.\n\n{}", usage()));
+                };
+                match serde_json::from_value::<crate::preferences::Page>(serde_json::Value::String(
+                    value.to_owned(),
+                )) {
+                    Ok(page) => opts.page = Some(page),
+                    Err(_) => {
+                        return Outcome::Error(format!(
+                            "Unknown --page value: {value}.\n\n{}",
+                            usage()
+                        ));
+                    }
+                }
+            }
+            "--ui" | "--relaunch-wait-pid" => {
+                let flag = s.to_owned();
+                let Some(value) = iter.next().map(Into::<OsString>::into) else {
+                    return Outcome::Error(format!("Missing value for {flag}.\n\n{}", usage()));
+                };
+                let Some(value) = value.to_str() else {
+                    return Outcome::Error(format!("Invalid value for {flag}.\n\n{}", usage()));
+                };
+                if flag == "--ui" {
+                    match crate::preferences::UiBackend::from_id(value) {
+                        Some(backend) => opts.ui_backend = Some(backend),
+                        None => {
+                            return Outcome::Error(format!(
+                                "Unknown --ui value: {value} (expected nsh or cpui).\n\n{}",
+                                usage()
+                            ));
+                        }
+                    }
+                } else {
+                    match value.parse::<u32>() {
+                        Ok(pid) => opts.relaunch_wait_pid = Some(pid),
+                        Err(_) => {
+                            return Outcome::Error(format!(
+                                "Invalid --relaunch-wait-pid value: {value}.\n\n{}",
+                                usage()
+                            ));
+                        }
+                    }
+                }
+            }
+            _ if s.starts_with("--page=") => {
+                let value = &s["--page=".len()..];
+                match serde_json::from_value::<crate::preferences::Page>(serde_json::Value::String(
+                    value.to_owned(),
+                )) {
+                    Ok(page) => opts.page = Some(page),
+                    Err(_) => {
+                        return Outcome::Error(format!(
+                            "Unknown --page value: {value}.\n\n{}",
+                            usage()
+                        ));
+                    }
+                }
+            }
+            _ if s.starts_with("--ui=") => {
+                let value = &s["--ui=".len()..];
+                match crate::preferences::UiBackend::from_id(value) {
+                    Some(backend) => opts.ui_backend = Some(backend),
+                    None => {
+                        return Outcome::Error(format!(
+                            "Unknown --ui value: {value} (expected nsh or cpui).\n\n{}",
+                            usage()
+                        ));
+                    }
+                }
+            }
+            _ if s.starts_with("--relaunch-wait-pid=") => {
+                let value = &s["--relaunch-wait-pid=".len()..];
+                match value.parse::<u32>() {
+                    Ok(pid) => opts.relaunch_wait_pid = Some(pid),
+                    Err(_) => {
+                        return Outcome::Error(format!(
+                            "Invalid --relaunch-wait-pid value: {value}.\n\n{}",
+                            usage()
+                        ));
+                    }
+                }
+            }
             "--data-dir" => match iter.next().map(Into::into) {
                 Some(path) if !path.is_empty() => {
                     opts.data_dir = Some(PathBuf::from(path));

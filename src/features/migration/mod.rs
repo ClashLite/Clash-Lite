@@ -44,7 +44,7 @@ pub(crate) fn init(dir: &Path) {
 }
 
 pub fn snapshot() -> serde_json::Value {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     if let Some(snapshot) = super::remote_snapshot("migration") {
         return snapshot;
     }

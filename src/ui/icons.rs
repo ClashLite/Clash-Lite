@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(any(target_os = "macos", test))]
 use clashlite::service::Status;
 use nsh_core::element::ImageSrc;
 
@@ -6,6 +7,7 @@ pub(in crate::ui) const ICON_CHEVRON: &str = r#"<svg viewBox="0 0 24 24" fill="n
 pub(in crate::ui) const ICON_EXPORT: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7.5 11.5 12 16l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>"#;
 pub(in crate::ui) const ICON_ARROW_UP_RIGHT: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>"#;
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum TrayIcon {
@@ -17,7 +19,7 @@ pub(super) enum TrayIcon {
 
 /// Monochrome cat silhouette derived from `icons/icon.svg` without the colored circle,
 /// used as a template on non-Windows platforms.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), any(target_os = "macos", test)))]
 const TRAY_GLYPH_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="48 64 304 282">
   <path fill="#ffffff" fill-rule="evenodd" d="
     M 82 184
@@ -55,6 +57,7 @@ pub(super) fn app_icon() -> ImageSrc {
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl TrayIcon {
     pub(super) fn for_status(status: &Status) -> Self {
         use clashlite::network::Mode;
@@ -618,6 +621,7 @@ fn tray_tracks_active_takeover_and_reuses_pixels() {
         TrayIcon::Tun,
     ] {
         let pixels = icon.pixels();
+        let _ = icon.image();
         assert!(std::ptr::eq(pixels, icon.pixels()));
         assert_eq!(pixels.dimensions(), (64, 64));
         assert_eq!(pixels.get_pixel(0, 0)[3], 0);

@@ -186,7 +186,13 @@ def engine_environment(source: dict[str, str], upgrade_code: int | None) -> dict
     """The preview cannot inherit a release flag from the parent shell."""
     if upgrade_code is not None and not LAST_RELEASE_CODE < upgrade_code <= 2_100_000_000:
         raise SystemExit("Compose upgrade versionCode must exceed the latest Android release")
-    return {**source, "CLASHLITE_OFFICIAL_RELEASE": "1" if upgrade_code is not None else "0"}
+    env = {**source, "CLASHLITE_OFFICIAL_RELEASE": "1" if upgrade_code is not None else "0"}
+    # Use Gradle's exact versionCode in the resident and cold-job Rust updater.
+    if upgrade_code is None:
+        env.pop("CLASHLITE_ANDROID_VERSION_CODE", None)
+    else:
+        env["CLASHLITE_ANDROID_VERSION_CODE"] = str(upgrade_code)
+    return env
 
 
 def engine_profile(upgrade_code: int | None, *, minified: bool) -> str:

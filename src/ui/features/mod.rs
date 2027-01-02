@@ -21,7 +21,11 @@ pub(super) fn back(selected: Signal<Option<Tab>>) -> bool {
     let Some(tab) = selected.get_untracked() else {
         return false;
     };
-    if tab != Tab::Enhance || !enhance::handle_escape() {
+    // Inner overlays consume Back first: the interface picker menu, then
+    // Enhance's own editor stack. Only then does Back close the dialog.
+    let consumed = (tab == Tab::Enhance && enhance::handle_escape())
+        || (tab == Tab::Network && network::handle_escape());
+    if !consumed {
         selected.set(None);
     }
     true
@@ -38,9 +42,13 @@ pub(super) fn section(
             return view().into_element();
         };
         let close = move || selected.set(None);
-        if tab == Tab::Enhance {
-            // Enhance v4 renders its own fixed header, scrolling body, fixed footer,
-            // and layered Escape handling without a duplicate outer modal chrome.
+        if matches!(tab, Tab::Enhance | Tab::Network) {
+            // These editors provide their own pinned header, footer and Escape handling.
+            let panel = if tab == Tab::Network {
+                network::panel(close)
+            } else {
+                enhance::panel(close)
+            };
             return nsh_core::element::modal()
                 .animation(nsh_core::ModalAnimation::None)
                 .close_on_escape(false)
@@ -64,7 +72,7 @@ pub(super) fn section(
                                     back(selected);
                                 }),
                         )
-                        .child(enhance::panel(close)),
+                        .child(panel),
                 )
                 .into_element();
         }
@@ -77,7 +85,7 @@ pub(super) fn section(
         let body = match tab {
             Tab::Nodes => nodes::panel(),
             Tab::Enhance => view().into_element(),
-            Tab::Network => network::panel(),
+            Tab::Network => view().into_element(),
             Tab::Migration => migration::panel(move |reason| inputs.notify_warn(reason)),
         };
         modal_shell(

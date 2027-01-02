@@ -18,8 +18,7 @@ mod legacy;
 mod lifecycle;
 mod net;
 mod preview;
-mod queries;
-pub(crate) use queries::invalidate_rules_cache;
+pub(crate) mod queries;
 mod repair;
 mod revive;
 mod status;
@@ -714,6 +713,10 @@ fn serve_with_geo(
         #[cfg(windows)]
         let mut proxy_watch = crate::network::ProxyWatch::default();
         let mut proxy_checked = std::time::Instant::now();
+        #[cfg(target_os = "macos")]
+        let mut tun_route_checked = std::time::Instant::now();
+        #[cfg(target_os = "macos")]
+        let mut tun_route_recovered: Option<std::time::Instant> = None;
         let mut pending: Option<mpsc::Receiver<crate::subscriptions::Prepared>> = None;
         let mut feature_worker: Option<mpsc::Sender<crate::features::Work>> = None;
         // Cancel switch of the batch refresh running on the catalog thread, if any.
@@ -890,6 +893,49 @@ fn serve_with_geo(
                     publish(&view, pending.is_some(), &updater);
                 }
             }
+            #[cfg(target_os = "macos")]
+            if session.mode.tun()
+                && tun_route_checked.elapsed() >= Duration::from_secs(10)
+                && let Some(c) = core.as_ref()
+                && c.uses_fake_ip
+                && let Some((probe, address)) = c.tun_route.as_ref()
+            {
+                use crate::platform::macos_tun::{TunRouteCheck, check_fake_ip_route};
+                tun_route_checked = std::time::Instant::now();
+                if let TunRouteCheck::Leaked(iface) = check_fake_ip_route(probe, address) {
+                    let can_recover = tun_route_recovered
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+                    if can_recover {
+                        tun_route_recovered = Some(std::time::Instant::now());
+                        let _ = c.set_tun(false);
+                        let reenabled = c.set_tun(true);
+                        let after = if reenabled.is_ok() {
+                            check_fake_ip_route(probe, address)
+                        } else {
+                            TunRouteCheck::Leaked(iface.clone())
+                        };
+                        match after {
+                            TunRouteCheck::Healthy(_) => tun_route_recovered = None,
+                            TunRouteCheck::Leaked(_) => {
+                                let _ = c.set_tun(false);
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |d| d.as_secs());
+                                let entry = format!(
+                                    "=== {now} reason=tun_route_lost before={iface} after={after:?} ===\n"
+                                );
+                                crate::core::append_crash_log(&dir, &entry);
+                                session.mode = session.mode.with_tun(false);
+                                view.network = session.mode;
+                                view.network_error = Some(t().service.tun_route_lost.into());
+                                tun_route_recovered = None;
+                                publish(&view, pending.is_some(), &updater);
+                            }
+                            TunRouteCheck::Unknown => {}
+                        }
+                    }
+                }
+            }
             let merged_groups = |reply: crate::proxy::Reply| {
                 groups(reply.map(|snap| merge_delay_snapshot(&tasks.delay, tasks.epoch, snap)));
             };
@@ -918,6 +964,19 @@ fn serve_with_geo(
                     manual_update = false;
                     let u = &t().update;
                     view.notice = match &updater.state {
+                        State::Current | State::Empty
+                            if cfg!(target_os = "android")
+                                && updater.beta != crate::updater::is_preview_build() =>
+                        {
+                            Some(
+                                if updater.beta {
+                                    u.no_compatible_preview
+                                } else {
+                                    u.no_compatible_stable
+                                }
+                                .into(),
+                            )
+                        }
                         State::Current => Some(u.latest.into()),
                         State::Empty => Some(u.no_release.into()),
                         State::Failed(err) => Some(err.clone()),
@@ -947,6 +1006,9 @@ fn serve_with_geo(
                             flows(response);
                             if unresponsive {
                                 tasks.retire();
+                                if let Some(c) = core.as_mut() {
+                                    c.record_exit(&dir, "unresponsive");
+                                }
                                 let issue =
                                     session.core_failed(files.prefs.fail_closed, core.as_ref());
                                 core = None;
@@ -1160,7 +1222,7 @@ fn serve_with_geo(
                 && dns_checked_at.elapsed() >= std::time::Duration::from_secs(10)
             {
                 dns_checked_at = std::time::Instant::now();
-                let latest = crate::core::system_dns_servers();
+                let latest = crate::core::physical_dns_servers();
                 if !latest.is_empty() && latest != c.tun_dns_snapshot {
                     // Require two consecutive observations to ignore transient DHCP flips.
                     if dns_pending.as_ref() == Some(&latest) {
@@ -1183,6 +1245,10 @@ fn serve_with_geo(
             let msg = if let Some(value) = completed {
                 pending = None;
                 Message::Prepared(value)
+            } else if granted {
+                Message::Network(session.mode.with_tun(true))
+            } else if proxy_granted {
+                Message::Network(session.mode.with_system(true))
             } else if revived && files.prefs.auto_restart {
                 Message::Run(Action::Startup)
             } else if geo_restart && core.is_some() && pending.is_none() {
@@ -1197,10 +1263,6 @@ fn serve_with_geo(
             } else if let Some(op) = scheduled {
                 automatic = true;
                 Message::Subscription(op)
-            } else if granted {
-                Message::Network(session.mode.with_tun(true))
-            } else if proxy_granted {
-                Message::Network(session.mode.with_system(true))
             } else if files.prefs.geo_days != 0
                 && (!cfg!(target_os = "android") || session.mode.tun())
                 && geo_task.is_none()
@@ -1275,6 +1337,9 @@ fn serve_with_geo(
                             Err(e) => {
                                 history.save(true);
                                 tasks.retire();
+                                if let Some(c) = core.as_mut() {
+                                    c.record_exit(&dir, "poll_lost");
+                                }
                                 let issue =
                                     session.core_failed(files.prefs.fail_closed, core.as_ref());
                                 core = None;
@@ -2726,6 +2791,10 @@ fn serve_with_geo(
                             }
                             next.dns = Default::default();
                         }
+                        // Renderer choice only persists + republishes: it never
+                        // restarts the core or touches system proxy/TUN
+                        // (`restart_reason` ignores it by construction).
+                        Message::Set(Change::UiBackend(v)) => next.prefs.ui_backend = v,
                         Message::Set(change) => next.prefs.apply(change),
                         Message::Dns(settings) => {
                             next.dns = net::dns_change(settings);
@@ -3102,7 +3171,10 @@ fn serve_with_geo(
                             publish(&view, pending.is_some(), &updater);
                             continue;
                         }
-                        if let Err(e) = crate::network::macos::preflight_enable() {
+                        if let Err(e) = crate::network::macos::preflight_enable(
+                            core.as_ref().and_then(|c| c.http_port).unwrap_or(1),
+                            &session.bypass,
+                        ) {
                             view.network_error = Some(e.into());
                             publish(&view, pending.is_some(), &updater);
                             continue;

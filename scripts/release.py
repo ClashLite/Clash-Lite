@@ -23,6 +23,8 @@ def git(*args):
 def next_version(current, bump, channel, suffix=""):
     if suffix not in ("", "fix"):
         raise ValueError(f"Unsupported suffix: {suffix}")
+    if channel not in ("rc", "stable"):
+        raise ValueError("Only rc and stable releases are supported")
     if suffix == "fix" and channel != "stable":
         raise ValueError("The -fix suffix is only supported for stable releases")
     key = version_key(current)
@@ -77,8 +79,8 @@ def plan(ref, platform, mode, bump, channel, resume="", suffix=""):
         version = resume_latest
         items = sections[resume]
     else:
-        # Allow main to keep cutting 0.5.x stable patches while a newer 0.6.0-alpha.x
-        # preview line already exists on another branch. A -fix release likewise
+        # Allow main to keep cutting stable patches while a newer rc preview
+        # line already exists on another branch. A -fix release likewise
         # continues the latest stable line instead of promoting a newer preview.
         if channel == "stable" and (bump != "continue" or suffix == "fix"):
             stable_tags = [t for t in tags if not is_preview(t)]

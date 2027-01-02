@@ -57,18 +57,36 @@ pub(super) fn enable(before: &Services, port: u16, extra: &[String]) -> super::R
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            if row
+                .get("ExceptionsList")
+                .is_some_and(|v| v.is_array() && !list.iter().all(exception_valid))
+                || list.len() > 128
+            {
+                return Err(crate::i18n::t().proxy_settings.macos_exceptions);
+            }
             for host in extra {
                 if !list
                     .iter()
                     .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(host)))
                 {
                     list.push(Value::String(host.clone()));
+                    if list.len() > 128 {
+                        return Err(crate::i18n::t().proxy_settings.macos_exceptions);
+                    }
                 }
             }
             row["ExceptionsList"] = Value::Array(list);
         }
     }
     Ok(result)
+}
+
+fn exception_valid(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        !text.is_empty()
+            && text.len() <= 253
+            && !text.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+    })
 }
 
 // A service may have been renamed, disabled or removed while we ran.
@@ -384,13 +402,13 @@ digest=$(/usr/bin/shasum -a 256 "$dir/proxy")
         ProxyGrant::request().map(|_| ())
     }
 
-    pub(crate) fn preflight_enable() -> Result<()> {
+    pub(crate) fn preflight_enable(port: u16, extra: &[String]) -> Result<()> {
         let current = read()?;
         let rows = current
             .services
             .as_ref()
             .ok_or(crate::i18n::t().proxy_settings.macos_read)?;
-        enable(rows, 1, &[]).map(|_| ())
+        enable(rows, port, extra).map(|_| ())
     }
 
     pub(in crate::network) fn read() -> Result<Settings> {
@@ -726,6 +744,14 @@ mod tests {
         let mut tampered = external.clone();
         tampered.get_mut("wifi").unwrap()["ExceptionsList"] = json!(["*.corp"]);
         assert!(!native::validate_transition_json(&external, &tampered));
+
+        let mut full = before.clone();
+        full.get_mut("wifi").unwrap()["ExceptionsList"] = json!(vec!["*.local"; 128]);
+        assert!(enable(&full, 7891, &["*.extra.example".into()]).is_err());
+
+        let mut long = before.clone();
+        long.get_mut("wifi").unwrap()["ExceptionsList"] = json!(["a".repeat(254)]);
+        assert!(enable(&long, 7891, &["*.extra.example".into()]).is_err());
     }
 
     #[cfg(target_os = "macos")]

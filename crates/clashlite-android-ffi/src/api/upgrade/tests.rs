@@ -41,6 +41,19 @@ fn package_details_stay_out_of_status_and_paths_are_not_ipc_inputs() {
 }
 
 #[test]
+fn channel_switch_is_not_inferred_from_the_target_version_name() {
+    let mut s = Status::default();
+    *s.update = State::Available(package());
+    s.prefs.update_channel = UpdateChannel::Stable;
+    assert_eq!(
+        state(&s)["toStable"],
+        clashlite::updater::is_preview_build()
+    );
+    s.prefs.update_channel = UpdateChannel::Beta;
+    assert_eq!(state(&s)["toStable"], false);
+}
+
+#[test]
 fn download_is_pinned_to_current_offer_and_saved_channels_are_explicit() {
     let mut s = Status::default();
     *s.update = State::Available(package());

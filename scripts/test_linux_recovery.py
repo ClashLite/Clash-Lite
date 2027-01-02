@@ -113,12 +113,17 @@ def exercise(binary, root, protect=False, external=False, tree=False, reused=Fal
                 owner.listen()
             proc = launch()
             try:
-                wait_for(lambda: not backup.exists(), "restart cleanup")
                 if reused:
+                    # A replacement listener now owns the port named by the old
+                    # system proxy. Keep the backup and report the conflict
+                    # instead of forgetting how to restore the original state.
+                    time.sleep(3)
+                    assert backup.exists()
                     assert settings("get", "", "mode") == "'manual'"
                     assert int(settings("get", ".http", "port")) == port
-                    print("preserved replacement listener")
+                    print("preserved replacement listener and retained recovery backup")
                     return
+                wait_for(lambda: not backup.exists(), "restart cleanup")
             finally:
                 stop(proc)
     else:

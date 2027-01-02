@@ -150,6 +150,10 @@ def android_entries(tag, directory, sums, notes="", legacy_apk=None, *, handoff_
         row = android_entry(tag, abi, size, sums.get(name, ""), notes)
         if _apk_digest(path) != row["sha256"]:
             raise ValueError(f"SHA-256 mismatch for {name}")
+        if legacy_apk is None:
+            # Read the verified APK, not a version inferred from the release tag.
+            from android_release import identity
+            row["version_code"] = identity(path, tag[1:], abi)
         if not handoff_only:
             rows.append(row)
         if legacy_apk is not None and abi == "arm64-v8a":
@@ -314,6 +318,10 @@ def validate_unified(items, tag):
     for entry in items:
         if entry.get("version") != version:
             continue
+        if entry.get("platform") == "android" and "version_code" in entry:
+            code = entry["version_code"]
+            if type(code) is not int or not 1 <= code <= 2_100_000_000:
+                raise ValueError(f"Invalid Android versionCode for {tag}")
         fields = entry.get("platform"), entry.get("abis"), entry.get("channels")
         if (expected.pop(entry.get("url"), None) != fields or not isinstance(entry.get("size"), int)
                 or entry["size"] <= 0 or not re.fullmatch(r"[a-f0-9]{64}", entry.get("sha256", ""))

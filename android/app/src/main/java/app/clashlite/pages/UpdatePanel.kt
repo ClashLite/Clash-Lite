@@ -51,6 +51,7 @@ internal fun UpdatePanel(
         failed -> R.string.upgrade_error
         ready -> R.string.upgrade_ready_title
         loading || verifying -> R.string.upgrade_progress_title
+        update.toStable -> R.string.upgrade_switch_stable
         else -> R.string.upgrade_title
     })
     val tone = when {

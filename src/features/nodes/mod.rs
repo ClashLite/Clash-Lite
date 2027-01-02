@@ -47,7 +47,7 @@ pub(crate) fn handle(command: FeatureCommand) -> FeatureReply {
 }
 
 pub fn snapshot() -> serde_json::Value {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     if let Some(snapshot) = super::remote_snapshot("nodes") {
         return snapshot;
     }

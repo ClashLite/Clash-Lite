@@ -3,12 +3,16 @@
 //! intents only; every edit and transition goes through the backend state machine.
 
 use crate::ui::components::{
-    CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, accent, action, card, compact, control,
-    danger_action, danger_color, divider, edge, ink, mint, muted, primary_action, section_header,
-    setting_row, setting_toggle, sliding_segmented, status_badge, surface_alt, warn_color,
+    CONTROL_RADIUS, SegmentSpec, TEXT_CAPTION, TEXT_SMALL, TEXT_TITLE, accent, action, card,
+    compact, control, danger_action, danger_color, divider, edge, hover_fill, ink, mint,
+    modal_close, muted, primary_action, section_header, setting_row, setting_toggle,
+    sliding_segmented, status_badge, surface, surface_alt, toggle_track, warn_color,
+    weight_semibold,
 };
+use crate::ui_shared::tokens::{NETWORK_DIALOG_HEIGHT, NETWORK_DIALOG_WIDTH};
 use clashlite::features::common::{FeatureCommand, RequestEnvelope};
 use clashlite::service::Message;
+use nsh_base::button;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -20,11 +24,129 @@ fn loc(key: &'static str) -> &'static str {
     clashlite::i18n::feature_tr(clashlite::i18n::feature_locales::NETWORK, key).unwrap_or(key)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NetTab {
+    Dns,
+    Tun,
+}
+
+// Only the mounted dialog may consume the shell's Escape event.
+thread_local! {
+    static ACTIVE_DIALOG: Cell<Option<DialogState>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+struct DialogState {
+    owner: Owner,
+    snapshot: Signal<Arc<Value>>,
+    page_revision: Signal<u64>,
+    tab: Signal<NetTab>,
+    picker: Signal<bool>,
+    ticket: Signal<u64>,
+}
+
+impl DialogState {
+    // Poll only briefly after an intent. Keep the focused text input
+    // mounted while the service validates successive edits.
+    fn refresh_after(self, ticket: u64, attempts: u8, reload: bool) {
+        self.owner.run(move || {
+            set_timeout(std::time::Duration::from_millis(80), move || {
+                if !self.owner.is_live() || self.ticket.get_untracked() != ticket {
+                    return;
+                }
+                let next = clashlite::features::network::snapshot();
+                let prev = self.snapshot.get_untracked();
+                if *prev != next {
+                    let focus = &next["view"]["focus_path"];
+                    if focus != &prev["view"]["focus_path"]
+                        && let Some(path) = focus.as_str()
+                    {
+                        if path.starts_with("dns") || path == "ipv6" {
+                            self.tab.set(NetTab::Dns);
+                        } else if path.starts_with("tun") {
+                            self.tab.set(NetTab::Tun);
+                        }
+                    }
+                    let rebuild = [
+                        "/profile/id",
+                        "/view/focus_path",
+                        "/view/policy_search",
+                        "/draft/tun/interface",
+                        "/draft/tun/auto_detect_interface",
+                        "/draft/tun/stack",
+                        "/draft/tun/ipv6_route",
+                        "/draft/tun/strict_route",
+                        "/draft/tun/auto_route",
+                        "/draft/dns/enhanced_mode",
+                        "/draft/dns/respect_rules",
+                        "/draft/dns/fallback_filter/geoip",
+                        "/draft/ipv6",
+                    ]
+                    .iter()
+                    .any(|path| prev.pointer(path) != next.pointer(path))
+                        || prev["draft"]["dns"]["policy"].as_array().map(Vec::len)
+                            != next["draft"]["dns"]["policy"].as_array().map(Vec::len)
+                        || (next["draft"] != prev["draft"]
+                            && (reload || next["source"] != "custom"));
+                    self.snapshot.set(Arc::new(next));
+                    if rebuild {
+                        self.page_revision
+                            .set(self.page_revision.get_untracked() + 1);
+                    }
+                }
+                if attempts > 1 {
+                    self.refresh_after(ticket, attempts - 1, reload);
+                }
+            });
+        });
+    }
+}
+
+pub(crate) fn handle_escape() -> bool {
+    if let Some(state) = ACTIVE_DIALOG.with(Cell::get)
+        && state.picker.get_untracked()
+    {
+        state.picker.set(false);
+        return true;
+    }
+    false
+}
+
+/// TUN fields whose runtime values are fixed by the engine. Older settings
+/// may still carry the retired advanced controls; pin them on edit so a draft
+/// never claims to have applied a stack, route or interface the core ignores.
+fn pin_effective_tun(draft: &mut Value) {
+    let Some(tun) = draft.get_mut("tun").and_then(Value::as_object_mut) else {
+        return;
+    };
+    tun.insert("stack".into(), json!("mixed"));
+    tun.insert("auto_route".into(), json!(true));
+    tun.insert("auto_detect_interface".into(), json!(true));
+    tun.insert("dns_hijack".into(), json!(["any:53"]));
+    tun.insert("interface".into(), json!("auto"));
+    tun.insert("ipv6_route".into(), json!(false));
+    tun.insert("device".into(), json!("ClashLite"));
+}
+
+/// Display label for a raw interface value: localized for automatic
+/// detection, the exact name for known/current values, and the entered
+/// value labelled as such for a hand-typed name.
+#[cfg(test)]
+fn iface_display(raw: &str, known: &[String], current: &str) -> String {
+    if raw.is_empty() || raw == "auto" {
+        loc("interface_auto").to_owned()
+    } else if known.iter().any(|n| n == raw) || raw == current {
+        raw.to_owned()
+    } else {
+        format!("{}「{}」", loc("interface_custom"), raw)
+    }
+}
+
 #[derive(Clone)]
 struct Ctx {
     profile_id: Option<String>,
     revision: u64,
-    base: Arc<Value>,
+    base: std::cell::RefCell<Arc<Value>>,
 }
 
 impl Ctx {
@@ -32,43 +154,24 @@ impl Ctx {
         Self {
             profile_id: s["profile"]["id"].as_str().map(str::to_owned),
             revision: s["profile"]["revision"].as_u64().unwrap_or(0),
-            base: Arc::new(s["draft"].clone()),
+            base: std::cell::RefCell::new(Arc::new(s["draft"].clone())),
         }
     }
     fn edit(&self, draft: Value) {
+        let mut draft = draft;
+        pin_effective_tun(&mut draft);
         let mut patch = Vec::new();
-        diff_leaves(&self.base, &draft, &mut Vec::new(), &mut patch);
+        diff_leaves(&self.base.borrow(), &draft, &mut Vec::new(), &mut patch);
         if !patch.is_empty() {
+            // Each input owns a clone of Ctx. Its next keystroke is based
+            // on the previous value it submitted, even when reverting it.
+            self.base.replace(Arc::new(draft));
             send(self, "edit", json!({ "patch": patch }));
         }
     }
 }
 
-/// Send only leaves this render actually changed. The backend applies the
-/// patch to its latest draft, so fast keystrokes from an older snapshot cannot
-/// overwrite fields edited in another section.
-fn diff_leaves(base: &Value, next: &Value, path: &mut Vec<String>, out: &mut Vec<Value>) {
-    if let (Some(a), Some(b)) = (base.as_object(), next.as_object()) {
-        for (key, old) in a {
-            if let Some(new) = b.get(key) {
-                path.push(key.clone());
-                diff_leaves(old, new, path, out);
-                path.pop();
-            }
-        }
-        for (key, new) in b {
-            if !a.contains_key(key) {
-                path.push(key.clone());
-                out.push(json!({"path": path, "value": new, "base": Value::Null}));
-                path.pop();
-            }
-        }
-    } else if base != next {
-        // The backend compares this value with its latest draft, so a patch
-        // rendered from an older snapshot cannot silently replace newer data.
-        out.push(json!({"path": path, "value": next, "base": base}));
-    }
-}
+use crate::ui_shared::network::diff_leaves;
 
 thread_local! {
     // Kept between rebuilds so post-render reveal targets the row actually committed.
@@ -98,6 +201,18 @@ fn send(ctx: &Ctx, action_name: &str, payload: Value) {
     let envelope = RequestEnvelope::new(next_request_id(), ctx.profile_id.clone(), revision);
     let cmd = FeatureCommand::new("network", action_name, envelope, payload);
     clashlite::session::send(Message::Feature(cmd));
+    if let Some(state) = ACTIVE_DIALOG.with(Cell::get) {
+        let ticket = state.ticket.get_untracked() + 1;
+        state.ticket.set(ticket);
+        state.refresh_after(
+            ticket,
+            6,
+            matches!(
+                action_name,
+                "reset_defaults" | "source" | "discard" | "migrate" | "load_native"
+            ),
+        );
+    }
 }
 
 fn get<'a>(v: &'a Value, path: &str) -> &'a Value {
@@ -272,8 +387,9 @@ fn summary_badge(snap: &Value) -> (&'static str, AdaptiveColor) {
     }
 }
 
-fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyElement {
-    let (badge_label, badge_color) = summary_badge(snap);
+/// Settings-source selector in the scrolling body. It
+/// applies to both dialog pages, so it stays outside the tab bodies.
+fn source_row(ctx: &Ctx, snap: &Value) -> AnyElement {
     let current = snap["source"].as_str().unwrap_or("recommended");
     let source_desc = match current {
         "inherit" => loc("source_desc_inherit"),
@@ -297,37 +413,18 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         .collect(),
     );
 
-    let can = &snap["can"];
-    let enabled = |k: &str| can[k].as_bool().unwrap_or(false);
-    let can_apply = enabled("apply");
-    let digest = snap["preview"]["digest"].as_str().unwrap_or("").to_owned();
-    let load_ctx = ctx.clone();
+    setting_row(
+        loc("source_label"),
+        Some(source_desc.to_owned()),
+        source_bar,
+    )
+    .into_element()
+}
 
-    let mut actions = view().flex_row().flex_wrap().items_center().gap_2().pt_2();
-    actions = actions.child(atomic_button(
-        ctx,
-        "action_save",
-        enabled("save"),
-        "save",
-        Value::Null,
-        enabled("save"),
-    ));
-    actions = actions.child(atomic_button(
-        ctx,
-        "action_preview",
-        enabled("preview"),
-        "preview",
-        Value::Null,
-        !enabled("save") && enabled("preview") && !can_apply,
-    ));
-    actions = actions.child(atomic_button(
-        ctx,
-        "action_apply",
-        can_apply,
-        "apply",
-        json!({ "digest": digest }),
-        can_apply,
-    ));
+fn secondary_actions(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyElement {
+    let mut actions = view().flex_row().flex_wrap().items_center().gap_2();
+    let enabled = |key: &str| snap["can"][key] == true;
+    let load_ctx = ctx.clone();
     if enabled("cancel") {
         actions = actions.child(atomic_button(
             ctx,
@@ -375,30 +472,63 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         Value::Null,
         false,
     ));
+    actions.into_element()
+}
 
-    let mut body = view()
+/// Fixed footer actions: provenance/YAML toggles on the left, the key
+/// draft operations on the right with Apply last. Every action the old
+/// overview card offered stays reachable here.
+fn footer_actions(ctx: &Ctx, snap: &Value, tools: AnyElement) -> AnyElement {
+    let can = &snap["can"];
+    let enabled = |k: &str| can[k].as_bool().unwrap_or(false);
+    let can_apply = enabled("apply");
+    let digest = snap["preview"]["digest"].as_str().unwrap_or("").to_owned();
+
+    let mut actions = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
         .gap_2()
-        .child(section_header(
-            loc("title"),
-            Some(loc("subtitle").to_owned()),
-            Some(status_badge(badge_label.to_owned(), badge_color, true).into_element()),
-        ))
-        .child(divider())
-        .child(setting_row(
-            loc("source_label"),
-            Some(source_desc.to_owned()),
-            source_bar,
-        ))
-        .child(divider())
-        .child(actions);
+        .child(tools);
+    actions = actions.child(view().flex_1());
+    // Key draft flow last, with the confirming Apply action at the right end.
+    actions = actions.child(atomic_button(
+        ctx,
+        "action_save",
+        enabled("save"),
+        "save",
+        Value::Null,
+        enabled("save"),
+    ));
+    actions = actions.child(atomic_button(
+        ctx,
+        "action_preview",
+        enabled("preview"),
+        "preview",
+        Value::Null,
+        !enabled("save") && enabled("preview") && !can_apply,
+    ));
+    actions = actions.child(atomic_button(
+        ctx,
+        "action_apply",
+        can_apply,
+        "apply",
+        json!({ "digest": digest }),
+        can_apply,
+    ));
+    actions.into_element()
+}
 
-    // Only surface active alerts, host errors, or failure messages when present.
+/// Only surface active alerts, host errors, or failure messages when present.
+fn status_alerts(snap: &Value) -> Vec<AnyElement> {
+    let mut body: Vec<AnyElement> = Vec::new();
     let status = clashlite::session::status();
     if status.save_failed {
-        body = body.child(
+        body.push(
             text(clashlite::i18n::t().service.save_failed)
                 .text_size(px(TEXT_CAPTION))
-                .text_color(warn_color()),
+                .text_color(warn_color())
+                .into_element(),
         );
     }
     let technical = snap["view"]["diagnostics_details"]
@@ -406,21 +536,23 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         .unwrap_or(false);
     let host = &snap["host"];
     if host["degraded"].as_str().is_some() {
-        body = body.child(
+        body.push(
             text(format!(
                 "{}: {}",
                 loc("reason_iface_unavailable"),
                 scalar_text(&host["degraded"])
             ))
             .text_size(px(TEXT_CAPTION))
-            .text_color(danger_color()),
+            .text_color(danger_color())
+            .into_element(),
         );
     }
     if host["pending_recovery"].as_bool().unwrap_or(false) {
-        body = body.child(
+        body.push(
             text(loc("reason_host_recovery"))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(warn_color()),
+                .text_color(warn_color())
+                .into_element(),
         );
     }
     if let Some(f) = snap.get("last_failure").filter(|v| v.is_object()) {
@@ -430,7 +562,7 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         } else {
             String::new()
         };
-        body = body.child(
+        body.push(
             text(format!(
                 "{}: {}{} · {}",
                 loc("last_failure"),
@@ -439,7 +571,8 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
                 loc("retry_hint"),
             ))
             .text_color(danger_color())
-            .text_size(px(TEXT_CAPTION)),
+            .text_size(px(TEXT_CAPTION))
+            .into_element(),
         );
     }
     for n in snap["notices"].as_array().into_iter().flatten() {
@@ -449,13 +582,14 @@ fn overview_card(ctx: &Ctx, snap: &Value, current_profile: Option<u64>) -> AnyEl
         } else {
             String::new()
         };
-        body = body.child(
+        body.push(
             text(format!("{}{}", diagnostic_hint(&code), detail))
                 .text_size(px(TEXT_CAPTION))
-                .text_color(warn_color()),
+                .text_color(warn_color())
+                .into_element(),
         );
     }
-    card(body).into_element()
+    body
 }
 
 /// Human names for the structured field paths shown in provenance and
@@ -795,17 +929,16 @@ fn dns_section(ctx: &Ctx, draft: &Value) -> AnyElement {
         rows.push(field_block(label, Some("list_hint"), field));
     }
 
-    card(
-        view()
-            .gap_2()
-            .child(section_header(
-                loc("dns_title"),
-                Some(loc("dns_hint").to_owned()),
-                None,
-            ))
-            .child(rows_stack(rows)),
-    )
-    .into_element()
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .child(
+            text(loc("dns_hint"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        )
+        .child(rows_stack(rows))
+        .into_element()
 }
 
 fn fallback_filter_section(ctx: &Ctx, draft: &Value) -> AnyElement {
@@ -864,13 +997,17 @@ fn fallback_filter_section(ctx: &Ctx, draft: &Value) -> AnyElement {
         rows.push(field_block(label, Some("list_hint"), field));
     }
 
-    card(
-        view()
-            .gap_2()
-            .child(section_header(loc("dns_fallback_filter"), None, None))
-            .child(rows_stack(rows)),
-    )
-    .into_element()
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .child(
+            text(loc("dns_fallback_filter"))
+                .font_weight(weight_semibold())
+                .text_size(px(TEXT_SMALL))
+                .text_color(ink()),
+        )
+        .child(rows_stack(rows))
+        .into_element()
 }
 
 fn policy_index_from_path(path: &str) -> Option<usize> {
@@ -1120,179 +1257,118 @@ fn policy_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
             });
         }
     }
-    card(body).into_element()
+    body.w_full().min_w(px(0.)).into_element()
 }
 
-fn tun_section(ctx: &Ctx, snap: &Value, draft: &Value) -> AnyElement {
-    let mut rows: Vec<AnyElement> = Vec::new();
-    let current_stack = draft["tun"]["stack"].as_str().unwrap_or("");
-    let stack_bar = sliding_segmented(
-        "network-tun-stack",
-        ["system", "gvisor", "mixed"]
-            .into_iter()
-            .map(|stack| {
-                let c2 = ctx.clone();
-                let d2 = draft.clone();
-                let label = match stack {
-                    "system" => loc("stack_system"),
-                    "gvisor" => loc("stack_gvisor"),
-                    _ => loc("stack_mixed"),
-                };
-                SegmentSpec::new(label, current_stack == stack, true, move || {
-                    let mut d = d2.clone();
-                    d["tun"]["stack"] = json!(stack);
-                    c2.edit(d);
-                })
-            })
-            .collect(),
+/// One compact switch chip for the routing group: track + label on a
+/// single press target, sized by content instead of a full settings row.
+fn compact_toggle(label: &'static str, active: bool, press: impl Fn() + 'static) -> AnyElement {
+    let hover = hover_fill();
+    button()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded(px(CONTROL_RADIUS))
+        .cursor_pointer()
+        .accessibility_label(label)
+        .transition()
+        .duration(120.)
+        .hover(move |s| s.bg(hover))
+        .on_press(press)
+        .child(toggle_track(active))
+        .child(text(label).text_size(px(TEXT_SMALL)).text_color(ink()))
+        .into_element()
+}
+
+fn tun_section(ctx: &Ctx, draft: &Value) -> AnyElement {
+    let strict_ctx = ctx.clone();
+    let strict_draft = draft.clone();
+    let strict_route = compact_toggle(
+        loc("tun_strict_route"),
+        draft["tun"]["strict_route"].as_bool().unwrap_or(false),
+        move || {
+            let mut d = strict_draft.clone();
+            let next = !d["tun"]["strict_route"].as_bool().unwrap_or(false);
+            d["tun"]["strict_route"] = json!(next);
+            strict_ctx.edit(d);
+        },
     );
-    rows.push(setting_row(loc("tun_stack"), None, stack_bar).into_element());
-
-    for (label, key) in [
-        ("tun_auto_route", "auto_route"),
-        ("tun_auto_detect", "auto_detect_interface"),
-        ("tun_strict_route", "strict_route"),
-        ("tun_ipv6_route", "ipv6_route"),
-    ] {
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        rows.push(
-            setting_toggle(
-                loc(label),
-                None,
-                draft["tun"][key].as_bool().unwrap_or(false),
-                true,
-                move || {
-                    let mut d = d2.clone();
-                    let next = !d["tun"][key].as_bool().unwrap_or(false);
-                    d["tun"][key] = json!(next);
-                    if key == "auto_detect_interface" && next {
-                        d["tun"]["interface"] = json!("auto");
-                    }
-                    c2.edit(d);
-                },
-            )
-            .into_element(),
-        );
-    }
-
-    {
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        rows.push(
-            setting_row(
-                loc("tun_mtu"),
-                None,
-                inline_input(
-                    scalar_text(&draft["tun"]["mtu"]),
-                    "1500",
-                    160.,
-                    move |text| {
-                        let mut d = d2.clone();
-                        let next = match text.trim().parse::<u64>() {
-                            Ok(n) => json!(n),
-                            Err(_) => Value::String(text),
-                        };
-                        d["tun"]["mtu"] = next;
-                        c2.edit(d);
-                    },
-                ),
-            )
-            .into_element(),
-        );
-    }
-
-    for (label, key) in [("tun_device", "device"), ("tun_interface", "interface")] {
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        rows.push(
-            setting_row(
-                loc(label),
-                None,
-                inline_input(
-                    scalar_text(&draft["tun"][key]),
-                    loc("tun_scalar_hint"),
-                    220.,
-                    move |text| {
-                        let mut d = d2.clone();
-                        d["tun"][key] = Value::String(text);
-                        c2.edit(d);
-                    },
-                ),
-            )
-            .into_element(),
-        );
-    }
-
-    let iface_list = snap["platform"]["known_interfaces"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    if !iface_list.is_empty() {
-        let mut buttons = Vec::new();
-        {
-            let c2 = ctx.clone();
-            let d2 = draft.clone();
-            let active = draft["tun"]["interface"].as_str() == Some("auto");
-            buttons.push(SegmentSpec::new("auto", active, true, move || {
-                let mut d = d2.clone();
-                d["tun"]["interface"] = json!("auto");
-                d["tun"]["auto_detect_interface"] = json!(true);
-                c2.edit(d);
-            }));
-        }
-        for iface in iface_list {
-            let name = scalar_text(&iface);
-            if name.is_empty() {
-                continue;
-            }
-            let c2 = ctx.clone();
-            let d2 = draft.clone();
-            let n2 = name.clone();
-            let active = draft["tun"]["interface"].as_str() == Some(name.as_str());
-            buttons.push(SegmentSpec::new(name, active, true, move || {
-                let mut d = d2.clone();
-                d["tun"]["interface"] = Value::String(n2.clone());
-                d["tun"]["auto_detect_interface"] = json!(false);
-                c2.edit(d);
-            }));
-        }
-        rows.push(
-            setting_row(
-                loc("interfaces_title"),
-                Some(loc("interfaces_hint").to_owned()),
-                sliding_segmented("network-tun-interface", buttons),
-            )
-            .into_element(),
-        );
-    }
-
-    for (label, key) in [
-        ("tun_dns_hijack", "dns_hijack"),
-        ("tun_route_exclude", "route_exclude_address"),
-    ] {
-        let initial = join_lines(&draft["tun"][key]);
-        let c2 = ctx.clone();
-        let d2 = draft.clone();
-        let field = text_field(initial, loc("list_hint"), true, move |text| {
-            let mut d = d2.clone();
-            d["tun"][key] = json!(parse_lines(&text));
-            c2.edit(d);
-        });
-        rows.push(field_block(label, Some("list_hint"), field));
-    }
-
-    card(
-        view()
-            .gap_2()
-            .child(section_header(
-                loc("tun_title"),
-                Some(loc("tun_hint").to_owned()),
-                None,
-            ))
-            .child(rows_stack(rows)),
-    )
-    .into_element()
+    let mtu_ctx = ctx.clone();
+    let mtu_draft = draft.clone();
+    let mtu_field = text_field(
+        scalar_text(&draft["tun"]["mtu"]),
+        "1500",
+        false,
+        move |text| {
+            let mut d = mtu_draft.clone();
+            let next = match text.trim().parse::<u64>() {
+                Ok(n) => json!(n),
+                Err(_) => Value::String(text),
+            };
+            d["tun"]["mtu"] = next;
+            mtu_ctx.edit(d);
+        },
+    );
+    let exclude_ctx = ctx.clone();
+    let exclude_draft = draft.clone();
+    let exclude_field = text_field(
+        join_lines(&draft["tun"]["route_exclude_address"]),
+        loc("list_hint"),
+        true,
+        move |text| {
+            let mut d = exclude_draft.clone();
+            d["tun"]["route_exclude_address"] = json!(parse_lines(&text));
+            exclude_ctx.edit(d);
+        },
+    );
+    view()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .min_w(px(0.))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(text(loc("tun_strict_route")).text_color(ink()))
+                .child(strict_route),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(text(loc("tun_mtu")).text_color(ink()))
+                .child(view().w(px(132.)).flex_shrink(0.).child(mtu_field)),
+        )
+        .child(
+            view()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(text(loc("tun_route_exclude")).text_color(ink()))
+                        .child(
+                            text(loc("list_hint"))
+                                .text_size(px(TEXT_CAPTION))
+                                .text_color(muted()),
+                        ),
+                )
+                .child(exclude_field),
+        )
+        .child(
+            text(loc("tun_hint"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        )
+        .into_element()
 }
 
 fn diff_entries(label: &'static str, entries: Option<&Value>) -> Option<AnyElement> {
@@ -1552,29 +1628,70 @@ fn sim_section(ctx: &Ctx, snap: &Value) -> AnyElement {
     .into_element()
 }
 
-/// Entry point for the DNS & TUN advanced settings tab.
-pub(crate) fn panel() -> AnyElement {
-    let snap = clashlite::features::network::snapshot();
+/// Entry point for the advanced DNS & TUN dialog. The dialog is capped at
+/// `NETWORK_DIALOG_WIDTH` x `NETWORK_DIALOG_HEIGHT`, centered by the modal
+/// shell in `features/mod.rs`; header and footer stay fixed while only the
+/// body scrolls, and the DNS/TUN tabs switch the body page.
+pub(crate) fn panel(close: impl Fn() + Copy + 'static) -> AnyElement {
+    panel_with_snapshot(close, clashlite::features::network::snapshot())
+}
+
+fn panel_with_snapshot(close: impl Fn() + Copy + 'static, snap: Value) -> AnyElement {
     if !snap["initialized"].as_bool().unwrap_or(false) {
-        return card(
-            view()
-                .test_id("network-panel")
-                .gap_2()
-                .child(section_header(
-                    loc("title"),
-                    Some(loc("init_missing").to_owned()),
-                    None,
-                ))
-                .child(
-                    text(loc("refresh_missing"))
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(warn_color()),
-                ),
-        )
-        .into_element();
+        return view()
+            .test_id("network-panel")
+            .flex_col()
+            .w_full()
+            .max_w(px(NETWORK_DIALOG_WIDTH))
+            .h_full()
+            .max_h(px(NETWORK_DIALOG_HEIGHT))
+            .min_h(px(0.))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(edge())
+            .bg(surface())
+            .text_color(ink())
+            .shadow_lg()
+            .overflow_hidden()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_5()
+                    .pt_4()
+                    .pb_3()
+                    .child(
+                        text(clashlite::i18n::t().studio.network)
+                            .font_weight(weight_semibold())
+                            .text_size(px(TEXT_TITLE))
+                            .text_color(ink()),
+                    )
+                    .child(modal_close(close)),
+            )
+            .child(divider())
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex_col()
+                    .gap_2()
+                    .px_5()
+                    .py_3()
+                    .child(
+                        text(loc("init_missing"))
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(ink()),
+                    )
+                    .child(
+                        text(loc("refresh_missing"))
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(warn_color()),
+                    ),
+            )
+            .into_element();
     }
-    let ctx = Ctx::from_snapshot(&snap);
-    let draft = snap["draft"].clone();
     let current = clashlite::session::status()
         .library
         .cards
@@ -1582,68 +1699,220 @@ pub(crate) fn panel() -> AnyElement {
         .find(|c| c.active)
         .map(|c| c.id);
 
-    let provenance_open = snap["view"]["provenance_open"].as_bool().unwrap_or(false);
-    let migrate_open = snap["view"]["migrate_open"].as_bool().unwrap_or(false);
-    #[cfg(test)]
-    let sim_open = snap["view"]["sim_open"].as_bool().unwrap_or(false);
+    let open_sig = signal(false);
+    let tab_sig = signal(
+        if snap["view"]["focus_path"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("dns")
+        {
+            NetTab::Dns
+        } else {
+            NetTab::Tun
+        },
+    );
 
-    #[cfg_attr(not(test), allow(unused_mut))]
-    let mut tools = view()
+    let state = DialogState {
+        owner: Owner::current(),
+        snapshot: signal(Arc::new(snap)),
+        page_revision: signal(0),
+        tab: tab_sig,
+        picker: open_sig,
+        ticket: signal(0),
+    };
+    ACTIVE_DIALOG.with(|slot| slot.set(Some(state)));
+    cleanup(|| ACTIVE_DIALOG.with(|slot| slot.set(None)));
+    let footer = dynamic(move || {
+        let snap = state.snapshot.get();
+        let ctx = Ctx::from_snapshot(&snap);
+        let provenance_open = snap["view"]["provenance_open"].as_bool().unwrap_or(false);
+        let migrate_open = snap["view"]["migrate_open"].as_bool().unwrap_or(false);
+        #[cfg(test)]
+        let sim_open = snap["view"]["sim_open"].as_bool().unwrap_or(false);
+
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut tools = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(fold_toggle(
+                &ctx,
+                "provenance_open",
+                provenance_open,
+                "provenance_open",
+                "provenance_close",
+            ))
+            .child(fold_toggle(
+                &ctx,
+                "migrate_open",
+                migrate_open,
+                "migrate_open",
+                "migrate_close",
+            ));
+        #[cfg(test)]
+        {
+            tools = tools.child(fold_toggle(
+                &ctx,
+                "sim_open",
+                sim_open,
+                "sim_open",
+                "sim_close",
+            ));
+        }
+
+        footer_actions(&ctx, &snap, tools.into_element())
+    });
+    let badge = dynamic(move || {
+        let (label, color) = summary_badge(&state.snapshot.get());
+        status_badge(label.to_owned(), color, true).into_element()
+    });
+    let header = view()
         .flex_row()
-        .flex_wrap()
         .items_center()
-        .gap_2()
-        .child(fold_toggle(
-            &ctx,
-            "provenance_open",
-            provenance_open,
-            "provenance_open",
-            "provenance_close",
-        ))
-        .child(fold_toggle(
-            &ctx,
-            "migrate_open",
-            migrate_open,
-            "migrate_open",
-            "migrate_close",
-        ));
-    #[cfg(test)]
-    {
-        tools = tools.child(fold_toggle(
-            &ctx,
-            "sim_open",
-            sim_open,
-            "sim_open",
-            "sim_close",
-        ));
-    }
+        .justify_between()
+        .gap_3()
+        .px_5()
+        .pt_4()
+        .pb_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .min_w(px(0.))
+                .child(
+                    view().flex_1().min_w(px(0.)).overflow_hidden().child(
+                        text(clashlite::i18n::t().studio.network)
+                            .font_weight(weight_semibold())
+                            .text_size(px(TEXT_TITLE))
+                            .text_color(ink())
+                            .number_of_lines(1),
+                    ),
+                )
+                .child(badge),
+        )
+        .child(modal_close(close));
 
-    let mut root = view()
-        .test_id("network-panel")
-        .flex_col()
+    let tabs = dynamic(move || {
+        let mut tabs = view().flex_row().gap_5().items_center();
+        for (key, target) in [("tab_dns", NetTab::Dns), ("tab_tun", NetTab::Tun)] {
+            let selected = tab_sig.get() == target;
+            tabs = tabs.child(
+                button()
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .cursor_pointer()
+                    .accessibility_label(loc(key))
+                    .on_press(move || {
+                        open_sig.set(false);
+                        tab_sig.set(target);
+                    })
+                    .child(
+                        text(loc(key))
+                            .font_weight(weight_semibold())
+                            .text_color(if selected { accent() } else { muted() }),
+                    )
+                    .child(view().h(px(2.)).w_full().bg(if selected {
+                        accent()
+                    } else {
+                        surface()
+                    })),
+            );
+        }
+        tabs.into_element()
+    });
+
+    let page_body = dynamic(move || {
+        let _ = state.page_revision.get();
+        let page_snap = state.snapshot.get_untracked();
+        let page_draft = &page_snap["draft"];
+        let page_ctx = Ctx::from_snapshot(&page_snap);
+        match tab_sig.get() {
+            NetTab::Dns => view()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .min_w(px(0.))
+                .child(dns_section(&page_ctx, page_draft))
+                .child(fallback_filter_section(&page_ctx, page_draft))
+                .child(policy_section(&page_ctx, &page_snap, page_draft))
+                .into_element(),
+            NetTab::Tun => tun_section(&page_ctx, page_draft),
+        }
+    });
+    let extra = dynamic(move || {
+        let snap = state.snapshot.get();
+        let ctx = Ctx::from_snapshot(&snap);
+        let provenance_open = snap["view"]["provenance_open"] == true;
+        let migrate_open = snap["view"]["migrate_open"] == true;
+        #[cfg(test)]
+        let sim_open = snap["view"]["sim_open"] == true;
+        let mut scroll_body = view().gap_3().child(
+            text(loc("subtitle"))
+                .text_size(px(TEXT_CAPTION))
+                .text_color(muted()),
+        );
+        for alert in status_alerts(&snap) {
+            scroll_body = scroll_body.child(alert);
+        }
+        scroll_body = scroll_body
+            .when_some(diagnostics_card(&ctx, &snap), |v, d| v.child(d))
+            .when_some(diff_section(&snap), |v, d| v.child(d))
+            .child(source_row(&ctx, &snap))
+            .child(secondary_actions(&ctx, &snap, current));
+        if provenance_open {
+            scroll_body = scroll_body.child(provenance_card(&ctx, &snap));
+        }
+        if migrate_open {
+            scroll_body = scroll_body.child(migrate_section(&ctx));
+        }
+        #[cfg(test)]
+        if sim_open {
+            scroll_body = scroll_body.child(sim_section(&ctx, &snap));
+        }
+
+        scroll_body.into_element()
+    });
+    let scroll_body = view()
         .gap_3()
         .w_full()
         .min_w(px(0.))
-        .child(overview_card(&ctx, &snap, current))
-        .when_some(diagnostics_card(&ctx, &snap), |v, d| v.child(d))
-        .when_some(diff_section(&snap), |v, d| v.child(d))
-        .child(dns_section(&ctx, &draft))
-        .child(fallback_filter_section(&ctx, &draft))
-        .child(policy_section(&ctx, &snap, &draft))
-        .child(tun_section(&ctx, &snap, &draft))
-        .child(tools);
+        .px_5()
+        .py_3()
+        .child(page_body)
+        .child(extra);
 
-    if provenance_open {
-        root = root.child(provenance_card(&ctx, &snap));
-    }
-    if migrate_open {
-        root = root.child(migrate_section(&ctx));
-    }
-    #[cfg(test)]
-    if sim_open {
-        root = root.child(sim_section(&ctx, &snap));
-    }
-    root.into_element()
+    view()
+        .test_id("network-panel")
+        .flex_col()
+        .w_full()
+        .max_w(px(NETWORK_DIALOG_WIDTH))
+        .h_full()
+        .max_h(px(NETWORK_DIALOG_HEIGHT))
+        .min_h(px(0.))
+        .rounded(px(16.))
+        .border_1()
+        .border_color(edge())
+        .bg(surface())
+        .text_color(ink())
+        .shadow_lg()
+        .overflow_hidden()
+        .child(header)
+        .child(view().px_5().child(tabs))
+        .child(divider())
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .scrollbar(true)
+                .child(scroll_body),
+        )
+        .child(divider())
+        .child(view().px_4().py_3().child(footer))
+        .into_element()
 }
 
 #[cfg(test)]
@@ -1698,6 +1967,20 @@ mod tests {
     }
 
     #[test]
+    fn ui_iface_display_labels_auto_known_and_custom_names() {
+        let known = vec!["en0".to_owned(), "Wi-Fi 2".to_owned()];
+        assert_eq!(iface_display("auto", &known, "en0"), loc("interface_auto"));
+        assert_eq!(iface_display("", &known, ""), loc("interface_auto"));
+        assert_eq!(iface_display("en0", &known, "en0"), "en0");
+        // A saved name that is no longer detected stays exact.
+        assert_eq!(iface_display("en9", &known, "en9"), "en9");
+        assert_eq!(
+            iface_display("eth7", &known, "en0"),
+            format!("{}「eth7」", loc("interface_custom"))
+        );
+    }
+
+    #[test]
     fn ui_locale_tables_are_parseable_and_have_identical_keys() {
         let table = clashlite::i18n::feature_locales::NETWORK;
         assert!(!table.is_empty());
@@ -1710,5 +1993,57 @@ mod tests {
                 .iter()
                 .all(|(_, en, zh)| !en.is_empty() && !zh.is_empty())
         );
+    }
+}
+
+#[cfg(test)]
+#[component]
+fn NetworkFixture() -> impl IntoElement {
+    let names: Vec<_> = (0..64).map(|i| format!("utun{i}")).collect();
+    let snapshot = json!({
+        "initialized":true,
+        "profile":{"id":"synthetic","revision":1},
+        "draft":{
+            "dns":{"nameserver":["system"],"enhanced_mode":"inherit","policy":[],
+                "fallback_filter":{"geoip":false,"geoip_code":"CN"}},
+            "tun":{"device":"ClashLite","stack":"mixed","mtu":1500,
+                "interface":"auto","auto_detect_interface":true,"auto_route":true,
+                "strict_route":false,"ipv6_route":false,"dns_hijack":["any:53"],
+                "route_exclude_address":[]}
+        },
+        "platform":{"known_interfaces":names},
+        "valid":true,"can":{"save":true}
+    });
+    view()
+        .flex_1()
+        .p_4()
+        .items_center()
+        .justify_center()
+        .child(panel_with_snapshot(|| {}, snapshot))
+}
+
+#[test]
+fn network_window_geometry() {
+    let _s = crate::ui::tests::preview_session();
+    for w in [860., 390.] {
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(w), px(762.)),
+            ui_sets: vec![crate::ui::widget_registry()],
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NetworkFixture>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for(loc("tab_tun")).unwrap();
+        app.wait_for(loc("tun_mtu")).unwrap();
+        assert!(app.wait_for("id:network-interface-trigger").is_err());
+        let panel = app.screen().layout("id:network-panel").unwrap().unwrap();
+        assert_eq!(
+            panel.bounds.size.width.0,
+            (w - 32.).min(NETWORK_DIALOG_WIDTH)
+        );
+        assert_eq!(panel.bounds.size.height.0, NETWORK_DIALOG_HEIGHT);
+        app.press(loc("tab_dns")).unwrap();
+        app.wait_for(loc("dns_nameserver")).unwrap();
+        app.press(loc("tab_tun")).unwrap();
+        app.wait_for(loc("tun_mtu")).unwrap();
     }
 }

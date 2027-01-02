@@ -81,6 +81,7 @@ impl Options {
                             | "policy-error"
                             | "filter-modal"
                             | "network-edit"
+                            | "groups-list"
                     ) =>
                 {
                     options.state = value
@@ -335,6 +336,9 @@ fn PreviewWindow() -> impl IntoElement {
                         .dns_filter_draft
                         .set(clashlite::dns::FAKE_IP_FILTER.join("\n"));
                     inputs.dns_filter_modal.set(true);
+                }
+                "groups-list" => {
+                    inputs.node_list_view.set(true);
                 }
                 "network-edit" => {
                     inputs.bypass.set(format!(
