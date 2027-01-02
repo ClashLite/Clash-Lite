@@ -91,7 +91,7 @@ Android 9 起支持安装（最低 API 28，目标 API 36）。Android 9 可以�
 | --- | --- |
 | Android | 编译 SDK 37.2，Build Tools 36.0.0，NDK 27.2.12479018，JDK 17，`aarch64-linux-android` 工具链。测试与审计另保留 Android 35、36 的 SDK 和 Build Tools 35.0.0 |
 | 构建 | Gradle Wrapper 9.4.1，AGP 9.2.0 内置 Kotlin，Compose 编译插件 2.4.21。设置 `ANDROID_HOME`、`ANDROID_NDK_HOME` 和 `JAVA_HOME`。准备脚本使用 Python 3.11 以上 |
-| 组件 | 使用 [Liquid Glass Compose](https://github.com/ershisiqiaomingyue/liquid-glass-compose) 的固定提交 `54c5507`，与 [Android 工具链](../.github/actions/android-toolchain/action.yml) 一致。Gradle 组合构建使用源码模块，坐标中的 0.2.0 由该模块声明。APK 随附组件库的 LICENSE、NOTICE 和上游 MIT 许可 |
+| 组件 | 使用 [Android 工具链](../.github/actions/android-toolchain/action.yml) 锁定的 [Liquid Glass Compose](https://github.com/ershisiqiaomingyue/liquid-glass-compose) 提交。Gradle 组合构建使用源码模块，坐标中的 0.2.0 由该模块声明。APK 随附组件库的 LICENSE、NOTICE 和上游 MIT 许可 |
 | 组件开发 | 可选用同一提交的 [liquid-glass-compose Skill](https://github.com/ershisiqiaomingyue/liquid-glass-compose/tree/main/skills/liquid-glass-compose)。将源码下的 `skills/liquid-glass-compose` 目录复制到项目的 `.agents/skills/` 即可。编译只依赖组件源码。页面继续调用 [ClashLite 共享控件](../design.md#android-共享组件索引) |
 | 内核 | 使用 [Android checks](../.github/workflows/android.yml) 锁定的 Concord 源码、Android NDK 和两份离线 Geo。编译共享库需要 CMake、Ninja 与 libclang，压缩 Geo 需要 Python Brotli |
 | 范围 | `app.clashlite.android` Dev，ARM64，最低 API 28，目标 API 36。与正式版隔离 |
@@ -125,7 +125,8 @@ python -B android/tests/test_verify_device.py
 - `variant=dev` 使用 R8 测量变体，`variant=debug` 保留调试信息。两者都使用独立 Dev 身份和调试证书，每包附 API 28 审计、SHA-256 与文件大小。压缩 ARM64 Dev 超出 30,000,000 字节时在运行摘要显示警告，不影响上传。内核提交锁定在 [concord-android.lock](../scripts/concord-android.lock)。
 - 环境使用 JDK 17、平台 35 和 36、构建工具 35.0.0、NDK 27.2.12479018、仓库 Rust 工具链和 Python Brotli。[ClashLite/concord](https://github.com/ClashLite/concord) 的 `v0.1.1+5` 对应 `97cb089a9871cfc993ff7aa70e43fe43ef8fdae6`。使用原始源码和空输出目录。
 - 日常调试使用 Cargo 的 `preview` 配置。R8 测量包与正式升级包使用 `release` 编译 Rust 接口库。优化配置和应用身份分开，测量包使用 Dev 包名和调试证书，正式升级仍需核对同一份 Concord 共享库的摘要。
-- 两个构建命令都在临时副本中适配 Concord 的桌面入口。Android 以应用 UID 运行，由系统 VPN 授权提供 TUN，跳过桌面专用的 root 判断。
+- 两个构建命令都在临时副本中适配 Concord 的桌面入口。Android 以应用 UID 运行，由系统 VPN 授权提供 TUN。适配器识别旧版 Unix 别名与新版统一的 `is_privileged` 导入，保持 `privileged: false`。导入缺失、重复或形式未知时停止构建。升级前对照[上游入口复查步骤](v1.0/sync.md#本次同步预演)用候选源码验证。
+- Windows 编译 Concord 时，若 `sccache` 报 `os error 206`，脚本会在同一构建目录重试一次。只在重试子进程中清空 `RUSTC_WRAPPER`，保留原始诊断。其他错误或重试失败时停止打包。
 - CLI 与 JNI 共用同一份 Concord 库，CLI 子进程和 VPN 进程的可写内存仍独立。Geo 根据 `scripts/geodata.lock` 校验后以 CLB1 压缩，展开上限 64 MiB。Compose 不下载或打包最低要求 API 29 的旧版备用转发库。
 - 用 `-PclashLiteSharedCore=.local/shared/libconcord.so :app:assembleDebug` 复核同一套库和压缩 Geo，保留可调试的独立 Dev 身份。
 - 先测独立 Dev 的首次启动、离线 Geo、订阅校验、脚本、VPN、应用分流与双栈 DNS。用同一 ABI、同一最低版本的测量 APK 读取库摘要，正式候选打包前后再次校验。正式包不混用日常 Dev 的生成目录。
@@ -1170,7 +1171,20 @@ python scripts/android_metrics.py frames .local/single.trace --processor PATH_TO
 
 按每条记录的设备、包和用例判断覆盖范围。涉及多个编号的结果按首个编号归类。同一套测试的历次运行不累计，历史记录中的“待真机”表示当时的状态。当前进度见[功能验收](#功能验收)与[发布前验收](#发布前验收)。
 
-[0.6.2 复核](#062-真机与构建复核) · [历次样本](#验证样本与环境) · [设备与包体基线](#dev-真机取证与包体基线) · [首版 Dev](#首版-dev)
+[Concord 打包](#r01-concord-打包复核) · [0.6.2 复核](#062-真机与构建复核) · [历次样本](#验证样本与环境) · [设备与包体基线](#dev-真机取证与包体基线) · [首版 Dev](#首版-dev)
+
+### R01 Concord 打包复核
+
+2027-01-01（UTC），Windows 本地，0.6.3 独立 Dev，ARM64，最低 API 28。输入版本和失败样本见[上游同步预演](v1.0/sync.md#本次同步预演)。候选基于临时合并树，未改动内核仓库或版本锁。未安装、未发布。
+
+| Concord 输入 | 压缩 Dev APK 字节数 | 打包结果 |
+| --- | ---: | --- |
+| 锁定版 `97cb089` | 29,121,033 | 修复前后生成的入口、清单和依赖锁逐字节一致 |
+| `97cb089` 与 `c6d556a` 的合并树 `c400e8e` | 29,123,605 | 新版统一导入通过。sccache 报错 206 后自动重试一次，完成构建 |
+
+- 两包均通过 CLI、JNI、Geo、调试签名、16 KiB 对齐和摘要复核。API 28、29 缺失的必需符号均为 0。逐项比较 398 个归档条目，仅 `lib/arm64-v8a/libconcord_mobile.so` 内容不同，分别与对应输入库逐字节相同。
+- 脚本回归覆盖无关错误直接返回、再次失败保留错误码，以及拒绝缺失、重复或含未知条件的权限导入。
+- ARM64 共享库与 FFI 交叉检查通过。JVM 单测 268 项通过，Lint 无错误，5 条警告。两项 Gradle 检查跳过了内核准备，成品另行验证。
 
 ### 0.6.2 真机与构建复核
 
