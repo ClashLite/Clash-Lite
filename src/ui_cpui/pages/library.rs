@@ -101,8 +101,8 @@ fn submit(op: Operation) {
     clashlite::session::send(Message::Subscription(op));
 }
 
-pub use crate::ui_shared::format::bytes;
 use crate::ui_shared::format::age;
+pub use crate::ui_shared::format::bytes;
 
 fn interval_parse(s: &str) -> Result<Option<u32>, &'static str> {
     if s.trim().is_empty() {
@@ -1167,78 +1167,83 @@ fn render_card(
                 .items_center()
                 .justify_between()
                 .children(|ui| {
-                    ui.row().fill().min_w(0.0).gap(8.0).items_center().children(|ui| {
-                        // NSH title link: name hovers with `hover_fill`.
-                        c::hover_fill_look(
-                            ui.container(
-                                Style::row()
-                                    .items_center()
-                                    .px(4.0)
-                                    .mx(-4.0)
-                                    .rounded(tokens::CONTROL_RADIUS),
-                            ),
-                            pal,
-                        )
+                    ui.row()
+                        .fill()
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .items_center()
                         .children(|ui| {
-                            ui.text(card.name.clone())
-                                .text_size(tokens::TEXT_TITLE)
-                                .text_color(pal.ink)
-                                .font_semibold()
-                                .truncate();
-                            let clicked = c::overlay_response(
-                                ui,
-                                &format!("{} · {}", card.name, f.manage_subscription),
-                                ready,
-                                Some(card.name.clone()),
-                            )
-                            .clicked();
-                            if clicked {
-                                app.drafts.selected_subscription = Some(card.id);
-                                open_manage(card);
-                                app.drafts.open_dialog("library-manage");
-                            }
-                        });
-                        if card.active {
-                            // NSH active mark: a 16px blue circle holding a
-                            // white check, then blue Medium `使用中` text — no
-                            // pill behind the label.
-                            ui.row().gap(4.0).items_center().children(|ui| {
+                            // NSH title link: name hovers with `hover_fill`.
+                            c::hover_fill_look(
                                 ui.container(
                                     Style::row()
-                                        .w(16.0)
-                                        .h(16.0)
-                                        .rounded(tokens::PILL_RADIUS)
-                                        .bg(pal.accent)
                                         .items_center()
-                                        .justify_center(),
+                                        .px(4.0)
+                                        .mx(-4.0)
+                                        .rounded(tokens::CONTROL_RADIUS),
+                                ),
+                                pal,
+                            )
+                            .children(|ui| {
+                                ui.text(card.name.clone())
+                                    .text_size(tokens::TEXT_TITLE)
+                                    .text_color(pal.ink)
+                                    .font_semibold()
+                                    .truncate();
+                                let clicked = c::overlay_response(
+                                    ui,
+                                    &format!("{} · {}", card.name, f.manage_subscription),
+                                    ready,
+                                    Some(card.name.clone()),
                                 )
-                                .children(|ui| {
-                                    match app.assets.bitmap(
-                                        "check",
-                                        include_str!("../../../assets/ui/check.svg"),
-                                        20,
-                                        Some(pal.on_primary),
-                                    ) {
-                                        Some(bitmap) => {
-                                            ui.image(&bitmap)
-                                                .size(10.0, 10.0)
-                                                .alt(f.in_use.to_owned());
-                                        }
-                                        None => {
-                                            ui.text("✓".to_owned())
-                                                .text_size(10.0)
-                                                .text_color(pal.on_primary)
-                                                .font_bold();
-                                        }
-                                    }
-                                });
-                                ui.text(f.in_use.to_owned())
-                                    .text_size(tokens::TEXT_SMALL)
-                                    .text_color(pal.accent)
-                                    .font_medium();
+                                .clicked();
+                                if clicked {
+                                    app.drafts.selected_subscription = Some(card.id);
+                                    open_manage(card);
+                                    app.drafts.open_dialog("library-manage");
+                                }
                             });
-                        }
-                    });
+                            if card.active {
+                                // NSH active mark: a 16px blue circle holding a
+                                // white check, then blue Medium `使用中` text — no
+                                // pill behind the label.
+                                ui.row().gap(4.0).items_center().children(|ui| {
+                                    ui.container(
+                                        Style::row()
+                                            .w(16.0)
+                                            .h(16.0)
+                                            .rounded(tokens::PILL_RADIUS)
+                                            .bg(pal.accent)
+                                            .items_center()
+                                            .justify_center(),
+                                    )
+                                    .children(|ui| {
+                                        match app.assets.bitmap(
+                                            "check",
+                                            include_str!("../../../assets/ui/check.svg"),
+                                            20,
+                                            Some(pal.on_primary),
+                                        ) {
+                                            Some(bitmap) => {
+                                                ui.image(&bitmap)
+                                                    .size(10.0, 10.0)
+                                                    .alt(f.in_use.to_owned());
+                                            }
+                                            None => {
+                                                ui.text("✓".to_owned())
+                                                    .text_size(10.0)
+                                                    .text_color(pal.on_primary)
+                                                    .font_bold();
+                                            }
+                                        }
+                                    });
+                                    ui.text(f.in_use.to_owned())
+                                        .text_size(tokens::TEXT_SMALL)
+                                        .text_color(pal.accent)
+                                        .font_medium();
+                                });
+                            }
+                        });
                     ui.row().gap(4.0).items_center().children(|ui| {
                         // NSH `card_switch_button` on inactive cards: 28px
                         // bordered `control` button, accent Medium label.
@@ -1503,7 +1508,9 @@ fn render_card(
                                                 &mut app.assets,
                                                 pal,
                                                 "arrow-down",
-                                                include_str!("../../../assets/ui/arrow-down-line.svg"),
+                                                include_str!(
+                                                    "../../../assets/ui/arrow-down-line.svg"
+                                                ),
                                                 f.move_down,
                                                 ready,
                                                 false,

@@ -421,11 +421,20 @@ mod tests {
     fn auth_rejects_wrong_token_and_accepts_correct_one() {
         let expected = random_token();
         let good = format!("{}\n", auth_line(&expected));
-        assert!(authenticate(&mut BufReader::new(good.as_bytes()), &expected));
+        assert!(authenticate(
+            &mut BufReader::new(good.as_bytes()),
+            &expected
+        ));
 
         let bad = format!("{}\n", auth_line("00".repeat(32).as_str()));
-        assert!(!authenticate(&mut BufReader::new(bad.as_bytes()), &expected));
-        assert!(!authenticate(&mut BufReader::new(&b"not json\n"[..]), &expected));
+        assert!(!authenticate(
+            &mut BufReader::new(bad.as_bytes()),
+            &expected
+        ));
+        assert!(!authenticate(
+            &mut BufReader::new(&b"not json\n"[..]),
+            &expected
+        ));
         assert!(!authenticate(&mut BufReader::new(&b""[..]), &expected));
     }
 

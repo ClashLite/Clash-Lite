@@ -98,7 +98,10 @@ fn remove_connection(id: u64) {
 }
 
 /// Serves one authenticated connection until EOF or error.
-pub(crate) fn serve_reader(mut reader: BufReader<Box<dyn StreamIo>>, writer_stream: Box<dyn StreamIo>) {
+pub(crate) fn serve_reader(
+    mut reader: BufReader<Box<dyn StreamIo>>,
+    writer_stream: Box<dyn StreamIo>,
+) {
     let id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let writer: Writer = Arc::new(Mutex::new(writer_stream));
     connections()

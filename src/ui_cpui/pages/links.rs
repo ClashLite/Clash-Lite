@@ -25,6 +25,8 @@ struct LinksViewCache {
     rows: Arc<Vec<Arc<Flow>>>,
 }
 
+type IconResult = (String, Option<(u32, u32, Vec<u8>)>);
+
 #[derive(Default)]
 struct LinksState {
     close_all_confirm: bool,
@@ -37,8 +39,8 @@ struct LinksState {
     copied_key: Option<String>,
     app_icons: std::collections::HashMap<String, Option<cpui::Bitmap>>,
     pending_icons: std::collections::HashSet<String>,
-    icon_rx: Option<std::sync::mpsc::Receiver<(String, Option<(u32, u32, Vec<u8>)>)>>,
-    icon_tx: Option<std::sync::mpsc::Sender<(String, Option<(u32, u32, Vec<u8>)>)>>,
+    icon_rx: Option<std::sync::mpsc::Receiver<IconResult>>,
+    icon_tx: Option<std::sync::mpsc::Sender<IconResult>>,
 }
 
 fn poll_app_icons() {
@@ -451,9 +453,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         } else {
             let mut filtered: Vec<Arc<Flow>> = snapshot
                 .iter()
-                .filter(|f| {
-                    matches_route(f, &route) && (q.is_empty() || matches_flow(f, &q))
-                })
+                .filter(|f| matches_route(f, &route) && (q.is_empty() || matches_flow(f, &q)))
                 .cloned()
                 .collect();
             if sort != 0 {
@@ -774,17 +774,14 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     container.children(|ui| {
                         ui.container(Style::row().fill().min_w(0.0).gap(10.0).items_center())
                             .children(|ui| {
-                                let native_bmp = if cfg!(target_os = "macos")
-                                    && !flow.path.is_empty()
-                                {
-                                    get_app_icon(&flow.path, app.waker.clone())
-                                } else {
-                                    None
-                                };
+                                let native_bmp =
+                                    if cfg!(target_os = "macos") && !flow.path.is_empty() {
+                                        get_app_icon(&flow.path, app.waker.clone())
+                                    } else {
+                                        None
+                                    };
                                 if let Some(bmp) = native_bmp {
-                                    ui.image(&bmp)
-                                        .size(26.0, 26.0)
-                                        .alt(host.clone());
+                                    ui.image(&bmp).size(26.0, 26.0).alt(host.clone());
                                 } else {
                                     // Monogram badge fallback when no `.app` bundle icon is available.
                                     let badge_src = if !flow.process.is_empty() {

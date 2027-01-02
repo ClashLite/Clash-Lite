@@ -118,7 +118,9 @@ pub(super) fn network_tab(
     out.into_element()
 }
 
-use crate::ui_shared::settings::{bypass_entry_count, dns_mode_of, policy_entry_count, server_count};
+use crate::ui_shared::settings::{
+    bypass_entry_count, dns_mode_of, policy_entry_count, server_count,
+};
 
 /// Global default User-Agent applied to new imports and subscriptions without
 /// a per-card User-Agent override.

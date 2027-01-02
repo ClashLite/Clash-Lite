@@ -9,8 +9,7 @@
 
 use super::components::{
     CHECK, CONTROL_RADIUS, DISABLED_OPACITY, LOADER, MOTION_FAST, PRESSED_OPACITY, PRESSED_SCALE,
-    TEXT_SMALL, control, edge, ink, mint, on_primary, primary_fill, symbol,
-    tone,
+    TEXT_SMALL, control, edge, ink, mint, on_primary, primary_fill, symbol, tone,
 };
 use super::toast::shake_duration;
 use clashlite::preferences::Page;

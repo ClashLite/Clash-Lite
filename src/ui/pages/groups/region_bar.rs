@@ -3,13 +3,13 @@
 
 use super::*;
 use crate::ui::flags::flag_badge;
+#[cfg(test)]
+use crate::ui::regions::Continent;
+#[cfg(test)]
+pub(super) use crate::ui::regions::estimate_text_width;
 use crate::ui::regions::{
     compute_shortcut_layout, grouped_filtered_regions, region_display_name, region_short_label,
 };
-#[cfg(test)]
-pub(super) use crate::ui::regions::estimate_text_width;
-#[cfg(test)]
-use crate::ui::regions::Continent;
 
 use clashlite::proxy::members::ordered_regions;
 

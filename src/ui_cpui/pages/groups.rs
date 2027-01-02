@@ -18,7 +18,9 @@ use crate::ui_shared::regions::{
 };
 use crate::ui_shared::tokens;
 use clashlite::preferences::{Change, Page};
-use clashlite::proxy::members::{lower_query, matches_query_lowered, ordered_regions, sort_members};
+use clashlite::proxy::members::{
+    lower_query, matches_query_lowered, ordered_regions, sort_members,
+};
 use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
 use clashlite::service::{Message, Phase, Status};
 use cpui::{
@@ -1252,12 +1254,14 @@ fn group_board(
                     } else {
                         ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
                             for n in chunk {
-                                ui.container(Style::column().fill().min_w(0.0)).children(|ui| {
-                                    node_card(ui, app_ref, pal, &ctx, n, running);
-                                });
+                                ui.container(Style::column().fill().min_w(0.0))
+                                    .children(|ui| {
+                                        node_card(ui, app_ref, pal, &ctx, n, running);
+                                    });
                             }
                             for _ in chunk.len()..fit_cols {
-                                ui.container(Style::column().fill().min_w(0.0)).children(|_| {});
+                                ui.container(Style::column().fill().min_w(0.0))
+                                    .children(|_| {});
                             }
                         });
                     }
@@ -1274,12 +1278,14 @@ fn group_board(
                 let chunk = &members[at..(at + fit_cols).min(members.len())];
                 ui.row().w(Sizing::FILL).gap(8.0).pb(8.0).children(|ui| {
                     for n in chunk {
-                        ui.container(Style::column().fill().min_w(0.0)).children(|ui| {
-                            node_card(ui, app, pal, &ctx, n, running);
-                        });
+                        ui.container(Style::column().fill().min_w(0.0))
+                            .children(|ui| {
+                                node_card(ui, app, pal, &ctx, n, running);
+                            });
                     }
                     for _ in chunk.len()..fit_cols {
-                        ui.container(Style::column().fill().min_w(0.0)).children(|_| {});
+                        ui.container(Style::column().fill().min_w(0.0))
+                            .children(|_| {});
                     }
                 });
                 at += fit_cols;
@@ -1323,9 +1329,10 @@ fn group_board(
             let chunk = &members[at..(at + cols).min(members.len().min(page_limit))];
             ui.row().w(Sizing::FILL).gap(8.0).children(|ui| {
                 for n in chunk {
-                    ui.container(Style::column().fill().min_w(0.0)).children(|ui| {
-                        node_card(ui, app, pal, &ctx, n, running);
-                    });
+                    ui.container(Style::column().fill().min_w(0.0))
+                        .children(|ui| {
+                            node_card(ui, app, pal, &ctx, n, running);
+                        });
                 }
                 // Single-row grids fill the width (no trailing empty slots);
                 // multi-row grids keep column alignment with fillers.

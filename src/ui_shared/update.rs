@@ -94,11 +94,11 @@ pub(crate) fn note_icon_kind(module: &str) -> NoteIcon {
         "Subscriptions" | "Subscription extensions" => NoteIcon::Layers,
         "规则" | "分流" | "路由" | "Rules" => NoteIcon::Route, // l10n: data
         "连接" | "网络" | "链式代理" | "Connections" | "Network" => NoteIcon::GitBranch, // l10n: data
-        "设置" | "Settings" => NoteIcon::Sliders,              // l10n: data
-        "脚本" | "开发工具" | "Scripts" => NoteIcon::Code,     // l10n: data
+        "设置" | "Settings" => NoteIcon::Sliders, // l10n: data
+        "脚本" | "开发工具" | "Scripts" => NoteIcon::Code, // l10n: data
         "更新" | "下载" | "Update" | "Updates" => NoteIcon::Download, // l10n: data
         "界面" | "侧栏" | "首页" | "托盘" | "UI" => NoteIcon::AppWindow, // l10n: data
-        "通知" | "Notifications" => NoteIcon::MessageCircle,   // l10n: data
+        "通知" | "Notifications" => NoteIcon::MessageCircle, // l10n: data
         _ => NoteIcon::AlignLeft,
     }
 }

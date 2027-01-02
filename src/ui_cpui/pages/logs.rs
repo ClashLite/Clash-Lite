@@ -161,9 +161,11 @@ fn level_color(pal: &Palette, level: &str) -> Color {
     }
 }
 
+type LogRows = std::rc::Rc<Vec<(u64, String, String)>>;
+
 /// Rows as (time, badge, text). App events keep their stored level label;
 /// core entries use the badge, matching NSH.
-fn collect_rows(app: &CpuiApp) -> (std::rc::Rc<Vec<(u64, String, String)>>, usize) {
+fn collect_rows(app: &CpuiApp) -> (LogRows, usize) {
     let paused = app.drafts.logs_paused;
     let (core, ascending, core_mask, limit_page) =
         with_state(|s| (s.core, s.ascending, s.core_mask, s.page_limit));

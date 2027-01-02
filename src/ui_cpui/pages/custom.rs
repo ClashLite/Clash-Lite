@@ -550,7 +550,10 @@ fn would_create_cycle(
             .or_default()
             .extend(ch.hops.iter().map(|h| rewrite(h)));
     }
-    edges.entry(new_name.to_owned()).or_default().extend(new_edges);
+    edges
+        .entry(new_name.to_owned())
+        .or_default()
+        .extend(new_edges);
     fn dfs(
         node: &str,
         edges: &HashMap<String, Vec<String>>,

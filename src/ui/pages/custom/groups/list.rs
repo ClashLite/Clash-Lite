@@ -38,21 +38,19 @@ pub(super) fn list_view(
             let refs_msg = refs
                 .any()
                 .then(|| ct.group_delete_refs(refs.rules, refs.groups, refs.chains));
-            rows = rows.child(
-                super::super::delete_confirm_row(
-                    "group",
-                    k,
-                    12.,
-                    confirm_msg,
-                    refs_msg,
-                    ready,
-                    move || state.confirm_delete.set(None),
-                    move || {
-                        Lists::delete_confirmed(i, id, version, &plan);
-                        state.confirm_delete.set(None);
-                    },
-                ),
-            );
+            rows = rows.child(super::super::delete_confirm_row(
+                "group",
+                k,
+                12.,
+                confirm_msg,
+                refs_msg,
+                ready,
+                move || state.confirm_delete.set(None),
+                move || {
+                    Lists::delete_confirmed(i, id, version, &plan);
+                    state.confirm_delete.set(None);
+                },
+            ));
             continue;
         }
 

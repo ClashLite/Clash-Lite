@@ -107,8 +107,8 @@ pub(crate) fn latency_color(pal: &Palette, ms: u64) -> Color {
 }
 
 use crate::ui_shared::format::{age, bytes as bytes_fmt};
-use crate::ui_shared::geo::{WORLD_H, WORLD_W, sleeping_cat_svg};
 pub(crate) use crate::ui_shared::geo::WORLD_MASK;
+use crate::ui_shared::geo::{WORLD_H, WORLD_W, sleeping_cat_svg};
 
 fn rate_fmt(value: u64) -> String {
     if value < 1024 {
@@ -792,97 +792,95 @@ fn hero(
 
     ui.container(Style::row().w(Sizing::FILL).items_center().gap(12.0))
         .children(|ui| {
-            ui.container(Style::column().fill().min_h(MAP_H).justify_center().gap(6.0))
-                .children(|ui| {
-                    ui.row().gap(8.0).items_center().children(|ui| {
-                        c::status_dot(ui, hero_color, 8.0);
-                        ui.text(phase.to_owned())
-                            .text_size(tokens::TEXT_SMALL)
-                            .font_semibold()
-                            .text_color(pal.ink);
-                        if proxy_active && s.proxy_started_at != 0 {
-                            let time =
-                                clashlite::subscriptions::now().saturating_sub(s.proxy_started_at);
-                            ui.text(format!(
-                                "{:02}:{:02}:{:02}",
-                                time / 3600,
-                                time / 60 % 60,
-                                time % 60
-                            ))
-                            .text_size(tokens::TEXT_SMALL)
-                            .font_medium()
-                            .text_color(pal.muted);
-                        }
-                    });
-                    match &active_node {
-                        Some((node_name, flag, delay)) => {
-                            let display = without_flag(node_name).to_owned();
-                            let node_testing = s.delay_node.as_deref() == Some(node_name.as_str());
-                            let can_test = running && !s.testing();
-                            c::hover_fill_look(
-                                ui.container(
-                                    Style::row()
-                                        .items_center()
-                                        .gap(8.0)
-                                        .px(4.0)
-                                        .mx(-4.0)
-                                        .rounded(tokens::CONTROL_RADIUS),
-                                ),
-                                pal,
-                            )
-                            .children(|ui| {
-                                if let Some(flag) = flag {
-                                    ui.text(flag.clone()).text_size(20.0);
-                                }
-                                ui.text(display.clone())
-                                    .text_size(tokens::TEXT_PAGE)
-                                    .text_color(pal.ink)
-                                    .font_bold();
-                                if let Some(bitmap) = app.assets.bitmap(
-                                    "chevron-down",
-                                    include_str!("../../../assets/ui/chevron-down.svg"),
-                                    32,
-                                    Some(pal.muted),
-                                ) {
-                                    ui.image(&bitmap).size(16.0, 16.0).alt(display.clone());
-                                }
-                                if c::overlay_click(ui, &display, true) {
-                                    app.navigate(Page::Proxy);
-                                }
-                            });
-                            ui.row().gap(8.0).items_center().children(|ui| {
-                                delay_control(
-                                    ui,
-                                    app,
-                                    pal,
-                                    node_name,
-                                    *delay,
-                                    node_testing,
-                                    can_test,
-                                );
-                                if ui.window_size().0 >= 940.0 {
-                                    ui.container(Style::column().w(1.0).h(12.0).bg(pal.edge))
-                                        .children(|_| {});
-                                }
-                                port_control(ui, pal, app, s.http_port);
-                            });
-                        }
-                        None => {
-                            let hint_text =
-                                if running && (s.http_port.is_some() || s.endpoint.is_empty()) {
-                                    s.mode.label().to_owned()
-                                } else {
-                                    hint.clone()
-                                };
-                            ui.text(hint_text)
-                                .text_size(tokens::TEXT_SMALL)
-                                .text_color(pal.muted);
-                            if running {
-                                port_control(ui, pal, app, s.http_port);
-                            }
-                        }
+            ui.container(
+                Style::column()
+                    .fill()
+                    .min_h(MAP_H)
+                    .justify_center()
+                    .gap(6.0),
+            )
+            .children(|ui| {
+                ui.row().gap(8.0).items_center().children(|ui| {
+                    c::status_dot(ui, hero_color, 8.0);
+                    ui.text(phase.to_owned())
+                        .text_size(tokens::TEXT_SMALL)
+                        .font_semibold()
+                        .text_color(pal.ink);
+                    if proxy_active && s.proxy_started_at != 0 {
+                        let time =
+                            clashlite::subscriptions::now().saturating_sub(s.proxy_started_at);
+                        ui.text(format!(
+                            "{:02}:{:02}:{:02}",
+                            time / 3600,
+                            time / 60 % 60,
+                            time % 60
+                        ))
+                        .text_size(tokens::TEXT_SMALL)
+                        .font_medium()
+                        .text_color(pal.muted);
                     }
                 });
+                match &active_node {
+                    Some((node_name, flag, delay)) => {
+                        let display = without_flag(node_name).to_owned();
+                        let node_testing = s.delay_node.as_deref() == Some(node_name.as_str());
+                        let can_test = running && !s.testing();
+                        c::hover_fill_look(
+                            ui.container(
+                                Style::row()
+                                    .items_center()
+                                    .gap(8.0)
+                                    .px(4.0)
+                                    .mx(-4.0)
+                                    .rounded(tokens::CONTROL_RADIUS),
+                            ),
+                            pal,
+                        )
+                        .children(|ui| {
+                            if let Some(flag) = flag {
+                                ui.text(flag.clone()).text_size(20.0);
+                            }
+                            ui.text(display.clone())
+                                .text_size(tokens::TEXT_PAGE)
+                                .text_color(pal.ink)
+                                .font_bold();
+                            if let Some(bitmap) = app.assets.bitmap(
+                                "chevron-down",
+                                include_str!("../../../assets/ui/chevron-down.svg"),
+                                32,
+                                Some(pal.muted),
+                            ) {
+                                ui.image(&bitmap).size(16.0, 16.0).alt(display.clone());
+                            }
+                            if c::overlay_click(ui, &display, true) {
+                                app.navigate(Page::Proxy);
+                            }
+                        });
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            delay_control(ui, app, pal, node_name, *delay, node_testing, can_test);
+                            if ui.window_size().0 >= 940.0 {
+                                ui.container(Style::column().w(1.0).h(12.0).bg(pal.edge))
+                                    .children(|_| {});
+                            }
+                            port_control(ui, pal, app, s.http_port);
+                        });
+                    }
+                    None => {
+                        let hint_text =
+                            if running && (s.http_port.is_some() || s.endpoint.is_empty()) {
+                                s.mode.label().to_owned()
+                            } else {
+                                hint.clone()
+                            };
+                        ui.text(hint_text)
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.muted);
+                        if running {
+                            port_control(ui, pal, app, s.http_port);
+                        }
+                    }
+                }
+            });
             world_map(ui, pal, pin_code.as_deref());
             if empty && s.phase == Phase::Idle {
                 let r = ui

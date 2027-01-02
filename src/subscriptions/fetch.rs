@@ -84,7 +84,10 @@ impl Meta {
             title: self.title.or(fallback.title),
             update_interval_mins: self.update_interval_mins.or(fallback.update_interval_mins),
             provider: ProviderLinks {
-                web_page_url: self.provider.web_page_url.or(fallback.provider.web_page_url),
+                web_page_url: self
+                    .provider
+                    .web_page_url
+                    .or(fallback.provider.web_page_url),
                 support_url: self.provider.support_url.or(fallback.provider.support_url),
                 moved_to: self.provider.moved_to.or(fallback.provider.moved_to),
             },

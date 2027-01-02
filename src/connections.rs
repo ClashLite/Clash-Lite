@@ -377,9 +377,8 @@ fn convert(raw: RawFlow) -> Flow {
         (false, true) => m.destination_ip,
         (true, false) => m.remote_destination,
         (false, false) => {
-            let mut s = String::with_capacity(
-                m.destination_ip.len() + 1 + m.remote_destination.len(),
-            );
+            let mut s =
+                String::with_capacity(m.destination_ip.len() + 1 + m.remote_destination.len());
             s.push_str(&m.destination_ip);
             s.push(' ');
             s.push_str(&m.remote_destination);

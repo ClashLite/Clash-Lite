@@ -73,7 +73,9 @@ fn set_flag(app: &mut CpuiApp, key: &str, on: bool) {
     set_store(app, key, if on { "1" } else { "0" });
 }
 
-use crate::ui_shared::settings::{SearchEntry, bypass_entry_count, policy_entry_count, server_count};
+use crate::ui_shared::settings::{
+    SearchEntry, bypass_entry_count, policy_entry_count, server_count,
+};
 
 fn dns_mode_of(custom: bool, secure: bool) -> usize {
     crate::ui_shared::settings::dns_mode_of(custom, secure) as usize

@@ -7,8 +7,8 @@
 
 use crate::ui_cpui::theme::{Palette, ease_out_expo};
 use crate::ui_shared::motion::MOTION_TOAST_ENTER_SECS;
-use cpui::{Color, Path, Sizing, StrokeStyle, Style, Ui};
 use crate::ui_shared::motion::half_path_points;
+use cpui::{Color, Path, Sizing, StrokeStyle, Style, Ui};
 use std::time::{Duration, Instant};
 
 /// Toast card height (NSH `TOAST_HEIGHT`).
