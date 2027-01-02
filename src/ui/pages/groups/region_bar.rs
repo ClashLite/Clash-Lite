@@ -4,145 +4,24 @@
 use super::*;
 use crate::ui::flags::flag_badge;
 use crate::ui::regions::{
-    Continent, region_continent, region_display_name, region_matches_query, region_short_label,
+    compute_shortcut_layout, grouped_filtered_regions, region_display_name, region_short_label,
 };
+#[cfg(test)]
+pub(super) use crate::ui::regions::estimate_text_width;
+#[cfg(test)]
+use crate::ui::regions::Continent;
 
 use clashlite::proxy::members::ordered_regions;
 
 const BAR_HEIGHT: f32 = 32.;
 const BTN_HEIGHT: f32 = 28.;
 const BTN_GAP: f32 = 4.;
-const MIN_MORE_GAP: f32 = 10.;
 const ALL_PAD_X: f32 = 10.;
 const REGION_PAD_X: f32 = 8.;
 const FLAG_GAP: f32 = 5.;
-const MORE_CHROME_W: f32 = 8. + 14. + 5. + 4. + 12. + 8.; // pad + globe + gap + gap + chevron + pad
 const POPOVER_MAX_W: f32 = 388.;
 const POPOVER_MIN_W: f32 = 256.;
 const POPOVER_MAX_LIST_H: f32 = 360.;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ShortcutLayout {
-    pub(super) visible: Vec<String>,
-    pub(super) show_more: bool,
-}
-
-/// Estimates rendered label width in DIPs for `TEXT_SMALL` (12.5pt) so the
-/// shortcut bar never clips a button or pushes "More regions" off-screen.
-pub(super) fn estimate_text_width(label: &str, font_size: f32) -> f32 {
-    let mut w = 0.0_f32;
-    for ch in label.chars() {
-        w += if ch > '\u{2E7F}' {
-            font_size * 1.05
-        } else if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
-            font_size * 0.65
-        } else if ch.is_ascii_lowercase() {
-            font_size * 0.56
-        } else {
-            font_size * 0.36
-        };
-    }
-    w
-}
-
-pub(super) fn region_button_width(label: &str) -> f32 {
-    REGION_PAD_X * 2. + crate::ui::flags::FLAG_W + FLAG_GAP + estimate_text_width(label, TEXT_SMALL)
-}
-
-/// Packs shortcut buttons into `available_w` without horizontal scrolling,
-/// wrapping, or truncation. Hides "More regions" when every region fits, and
-/// promotes a selected non-shortcut region into the visible bar by replacing
-/// trailing shortcuts when needed.
-pub(super) fn compute_shortcut_layout(
-    ordered: &[String],
-    selected: Option<&str>,
-    available_w: f32,
-    all_label: &str,
-    more_label: &str,
-    label_fn: impl Fn(&str) -> String,
-) -> ShortcutLayout {
-    if ordered.is_empty() {
-        return ShortcutLayout {
-            visible: Vec::new(),
-            show_more: false,
-        };
-    }
-    let all_w = ALL_PAD_X * 2. + estimate_text_width(all_label, TEXT_SMALL);
-    let widths: Vec<f32> = ordered
-        .iter()
-        .map(|code| region_button_width(&label_fn(code)))
-        .collect();
-    let total_all_fit = all_w + widths.iter().sum::<f32>() + BTN_GAP * (ordered.len() as f32);
-    if available_w > 0. && total_all_fit <= available_w {
-        return ShortcutLayout {
-            visible: ordered.to_vec(),
-            show_more: false,
-        };
-    }
-
-    let more_w = MORE_CHROME_W + estimate_text_width(more_label, TEXT_SMALL);
-    let budget = (available_w - more_w - MIN_MORE_GAP).max(all_w);
-    let mut visible = Vec::new();
-    let mut used = all_w;
-    for (code, &w) in ordered.iter().zip(&widths) {
-        if used + BTN_GAP + w <= budget {
-            used += BTN_GAP + w;
-            visible.push(code.clone());
-        } else {
-            break;
-        }
-    }
-
-    // Ensure a selected non-shortcut region stays visible in the bar.
-    if let Some(sel) = selected
-        && !visible.iter().any(|c| c == sel)
-        && let Some(pos) = ordered.iter().position(|c| c == sel)
-    {
-        let sel_w = widths[pos];
-        while let Some(last) = visible.last() {
-            if used + BTN_GAP + sel_w <= budget {
-                break;
-            }
-            if let Some(last_pos) = ordered.iter().position(|c| c == last) {
-                used -= BTN_GAP + widths[last_pos];
-            }
-            visible.pop();
-        }
-        if used + BTN_GAP + sel_w <= budget
-            || visible.is_empty() && all_w + BTN_GAP + sel_w <= available_w - more_w
-        {
-            visible.push(sel.to_owned());
-        }
-    }
-
-    ShortcutLayout {
-        visible,
-        show_more: true,
-    }
-}
-
-/// Groups matching regions into fixed geographic order, skipping empty groups.
-pub(super) fn grouped_filtered_regions(
-    ordered: &[String],
-    query: &str,
-) -> Vec<(Continent, Vec<String>)> {
-    let query_lower = query.trim().to_lowercase();
-    let mut buckets: Vec<(Continent, Vec<String>)> = Continent::ALL
-        .into_iter()
-        .map(|c| (c, Vec::new()))
-        .collect();
-    for code in ordered {
-        if !region_matches_query(code, &query_lower) {
-            continue;
-        }
-        let cont = region_continent(code);
-        if let Some((_, list)) = buckets.iter_mut().find(|(c, _)| *c == cont) {
-            list.push(code.clone());
-        }
-    }
-    buckets.retain(|(_, list)| !list.is_empty());
-    buckets
-}
 
 fn popover_columns(popover_w: f32) -> usize {
     if popover_w >= 348. {

@@ -12,8 +12,13 @@ use crate::ui_cpui::pages::home::{
 };
 use crate::ui_cpui::theme::Palette;
 use crate::ui_cpui::{CpuiApp, toast::ToastLevel};
+use crate::ui_shared::regions::{
+    compute_shortcut_layout, effective_delay, group_kind_label, grouped_filtered_regions,
+    region_display_name, region_short_label,
+};
 use crate::ui_shared::tokens;
 use clashlite::preferences::{Change, Page};
+use clashlite::proxy::members::{lower_query, matches_query_lowered, ordered_regions, sort_members};
 use clashlite::proxy::{Group, Node, ProxyMode, Request, Snapshot};
 use clashlite::service::{Message, Phase, Status};
 use cpui::{
@@ -75,44 +80,6 @@ fn node_rows(body_height: f32) -> usize {
     ((body_height - CHROME + 8.0) / ROW_PITCH).floor().max(2.0) as usize
 }
 
-fn contains_lowered(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        let h = haystack.as_bytes();
-        let n = needle_lower.as_bytes();
-        n.len() <= h.len()
-            && h.windows(n.len())
-                .any(|w| w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b)))
-    } else {
-        haystack.to_lowercase().contains(needle_lower)
-    }
-}
-
-fn matches_query(name: &str, meta: Option<&Node>, query_lower: &str) -> bool {
-    contains_lowered(name, query_lower)
-        || meta.is_some_and(|v| contains_lowered(&v.kind, query_lower))
-}
-
-fn group_regions(g: &Group, nodes: &BTreeMap<String, Node>) -> Vec<(String, usize)> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for name in &g.members {
-        let kind = nodes.get(name.as_str()).map(|v| v.kind.as_str());
-        if let Some(code) = clashlite::regions::node_region_cow(name, kind) {
-            *counts.entry(code.into_owned()).or_default() += 1;
-        }
-    }
-    let mut regions: Vec<(String, usize)> = counts.into_iter().collect();
-    regions.sort_by(|a, b| {
-        a.0.is_empty()
-            .cmp(&b.0.is_empty())
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    regions
-}
-
 #[allow(clippy::too_many_arguments)]
 fn filtered_members<'a>(
     g: &'a Group,
@@ -123,7 +90,7 @@ fn filtered_members<'a>(
     region: Option<&str>,
     by_delay: bool,
 ) -> Vec<&'a String> {
-    let group_lower = group_q.to_lowercase();
+    let group_lower = lower_query(group_q);
     let mut members: Vec<&String> = Vec::with_capacity(g.members.len());
     for n in &g.members {
         let meta = nodes.get(n.as_str());
@@ -139,18 +106,12 @@ fn filtered_members<'a>(
         {
             continue;
         }
-        if !matches_query(n, meta, &group_lower) {
+        if !group_lower.is_empty() && !matches_query_lowered(n, meta, &group_lower) {
             continue;
         }
         members.push(n);
     }
-    if by_delay {
-        members.sort_by_cached_key(|n| match nodes.get(n.as_str()).and_then(|v| v.delay) {
-            Some(t) if t > 0 => (0, t),
-            Some(_) => (1, 0),
-            None => (2, 0),
-        });
-    }
+    sort_members(&mut members, nodes, by_delay);
     members
 }
 
@@ -207,36 +168,6 @@ fn visible_groups<'a>(
     sources
 }
 
-fn effective_delay(g: &Group, groups: &[Group], nodes: &BTreeMap<String, Node>) -> Option<u64> {
-    let mut current = g.now.as_str();
-    let mut depth = 0;
-    while !current.is_empty() && depth < 8 {
-        if let Some(delay) = nodes.get(current).and_then(|v| v.delay) {
-            return Some(delay);
-        }
-        let Some(sub) = groups.iter().find(|other| other.name == current) else {
-            break;
-        };
-        if sub.now == current {
-            break;
-        }
-        current = sub.now.as_str();
-        depth += 1;
-    }
-    None
-}
-
-fn group_kind_label(kind: &str) -> String {
-    let gt = &clashlite::i18n::t().groups;
-    match kind {
-        "Selector" => gt.kind_selector.to_owned(),
-        "URLTest" => gt.kind_url_test.to_owned(),
-        "Fallback" => gt.kind_fallback.to_owned(),
-        "LoadBalance" => gt.kind_load_balance.to_owned(),
-        other => other.to_owned(),
-    }
-}
-
 fn format_delay(ms: Option<u64>) -> String {
     match ms {
         None => "—".into(),
@@ -273,327 +204,6 @@ fn custom_group_names(s: &Status) -> HashSet<String> {
         .find(|v| v.active)
         .map(|p| p.routes.groups.iter().map(|g| g.name.clone()).collect())
         .unwrap_or_default()
-}
-
-// ---------------------------------------------------------------------------
-// Region helpers (ported from ui/regions.rs + groups/region_bar.rs).
-// ---------------------------------------------------------------------------
-
-const PREFERRED_REGIONS: &[&str] = &["HK", "SG", "JP", "US", "TW", "KR", "GB", "DE", "CA", "AU"];
-const FLAG_W: f32 = 16.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Continent {
-    Asia,
-    Europe,
-    Americas,
-    Oceania,
-    Africa,
-    Other,
-}
-
-impl Continent {
-    const ALL: [Self; 6] = [
-        Self::Asia,
-        Self::Europe,
-        Self::Americas,
-        Self::Oceania,
-        Self::Africa,
-        Self::Other,
-    ];
-
-    fn label(self) -> &'static str {
-        let g = &clashlite::i18n::t().groups;
-        match self {
-            Self::Asia => g.continent_asia,
-            Self::Europe => g.continent_europe,
-            Self::Americas => g.continent_americas,
-            Self::Oceania => g.continent_oceania,
-            Self::Africa => g.continent_africa,
-            Self::Other => g.continent_other,
-        }
-    }
-
-    fn parse(raw: &str) -> Self {
-        match raw {
-            "asia" => Self::Asia,
-            "europe" => Self::Europe,
-            "americas" => Self::Americas,
-            "oceania" => Self::Oceania,
-            "africa" => Self::Africa,
-            _ => Self::Other,
-        }
-    }
-}
-
-struct CountryMeta {
-    continent: Continent,
-    en: String,
-    zh: String,
-}
-
-fn country_meta(code: &str) -> Option<&'static CountryMeta> {
-    static TABLE: std::sync::LazyLock<HashMap<String, CountryMeta>> =
-        std::sync::LazyLock::new(|| {
-            let raw: HashMap<String, [String; 3]> =
-                serde_json::from_str(include_str!("../../../assets/flags/meta.json"))
-                    .unwrap_or_default();
-            raw.into_iter()
-                .map(|(code, [cont, en, zh])| {
-                    (
-                        code.to_ascii_uppercase(),
-                        CountryMeta {
-                            continent: Continent::parse(&cont),
-                            en,
-                            zh,
-                        },
-                    )
-                })
-                .collect()
-        });
-    if code.is_empty() {
-        return None;
-    }
-    TABLE.get(&code.to_ascii_uppercase())
-}
-
-fn region_continent(code: &str) -> Continent {
-    country_meta(code).map_or(Continent::Other, |m| m.continent)
-}
-
-fn is_zh_locale() -> bool {
-    clashlite::i18n::t().language.name.contains("中文") // l10n: data
-}
-
-fn region_display_name(code: &str) -> String {
-    if code.is_empty() {
-        return clashlite::i18n::t().groups.region_labels.other.to_owned();
-    }
-    if let Some(meta) = country_meta(code) {
-        if is_zh_locale() && !meta.zh.is_empty() {
-            return meta.zh.clone();
-        }
-        if !meta.en.is_empty() {
-            return meta.en.clone();
-        }
-    }
-    region_pill_label(code)
-}
-
-fn region_short_label(code: &str) -> String {
-    if code.is_empty() {
-        return clashlite::i18n::t().groups.region_labels.other.to_owned();
-    }
-    if is_zh_locale() {
-        region_display_name(code)
-    } else {
-        region_pill_label(code)
-    }
-}
-
-fn region_matches_query(code: &str, query_lower: &str) -> bool {
-    if query_lower.is_empty() {
-        return true;
-    }
-    if code.is_empty() {
-        return clashlite::i18n::t()
-            .groups
-            .region_labels
-            .other
-            .to_lowercase()
-            .contains(query_lower)
-            || clashlite::i18n::t()
-                .groups
-                .continent_other
-                .to_lowercase()
-                .contains(query_lower)
-            || "other".contains(query_lower);
-    }
-    if code.to_ascii_lowercase().contains(query_lower) {
-        return true;
-    }
-    if region_pill_label(code).to_lowercase().contains(query_lower) {
-        return true;
-    }
-    if let Some(meta) = country_meta(code) {
-        if !meta.en.is_empty() && meta.en.to_lowercase().contains(query_lower) {
-            return true;
-        }
-        if !meta.zh.is_empty() && meta.zh.to_lowercase().contains(query_lower) {
-            return true;
-        }
-    }
-    false
-}
-
-fn region_pill_label(code: &str) -> String {
-    let labels = &clashlite::i18n::t().groups.region_labels;
-    let name = match code {
-        "" => labels.other,
-        "HK" => labels.hk,
-        "TW" => labels.tw,
-        "JP" => labels.jp,
-        "SG" => labels.sg,
-        "US" => labels.us,
-        "KR" => labels.kr,
-        "GB" => labels.gb,
-        "DE" => labels.de,
-        "FR" => labels.fr,
-        "NL" => labels.nl,
-        "AU" => labels.au,
-        "CA" => labels.ca,
-        "IN" => labels.in_,
-        "RU" => labels.ru,
-        "TR" => labels.tr,
-        "AR" => labels.ar,
-        "BR" => labels.br,
-        "MY" => labels.my,
-        "TH" => labels.th,
-        "VN" => labels.vn,
-        "PH" => labels.ph,
-        "ID" => labels.id,
-        "CH" => labels.ch,
-        "SE" => labels.se,
-        "IT" => labels.it,
-        "ES" => labels.es,
-        "PL" => labels.pl,
-        "IE" => labels.ie,
-        "AE" => labels.ae,
-        _ => return code.to_owned(),
-    };
-    name.to_owned()
-}
-
-fn ordered_regions(regions: &[(String, usize)]) -> Vec<String> {
-    let mut out = Vec::with_capacity(regions.len());
-    let mut seen = HashSet::with_capacity(regions.len());
-    for &pref in PREFERRED_REGIONS {
-        if regions.iter().any(|(c, _)| c == pref) && seen.insert(pref) {
-            out.push(pref.to_owned());
-        }
-    }
-    for (code, _) in regions {
-        if seen.insert(code.as_str()) {
-            out.push(code.clone());
-        }
-    }
-    out
-}
-
-fn estimate_text_width(label: &str, font_size: f32) -> f32 {
-    let mut w = 0.0_f32;
-    for ch in label.chars() {
-        w += if ch > '\u{2E7F}' {
-            font_size * 1.05
-        } else if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
-            font_size * 0.65
-        } else if ch.is_ascii_lowercase() {
-            font_size * 0.56
-        } else {
-            font_size * 0.36
-        };
-    }
-    w
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ShortcutLayout {
-    visible: Vec<String>,
-    show_more: bool,
-}
-
-fn compute_shortcut_layout(
-    ordered: &[String],
-    selected: Option<&str>,
-    available_w: f32,
-    all_label: &str,
-    more_label: &str,
-    label_fn: impl Fn(&str) -> String,
-) -> ShortcutLayout {
-    const BTN_GAP: f32 = 4.0;
-    const MIN_MORE_GAP: f32 = 10.0;
-    const ALL_PAD_X: f32 = 10.0;
-    const REGION_PAD_X: f32 = 8.0;
-    const FLAG_GAP: f32 = 5.0;
-    const MORE_CHROME_W: f32 = 8.0 + 14.0 + 5.0 + 4.0 + 12.0 + 8.0;
-    if ordered.is_empty() {
-        return ShortcutLayout {
-            visible: Vec::new(),
-            show_more: false,
-        };
-    }
-    let all_w = ALL_PAD_X * 2.0 + estimate_text_width(all_label, tokens::TEXT_SMALL);
-    let widths: Vec<f32> = ordered
-        .iter()
-        .map(|code| {
-            REGION_PAD_X * 2.0
-                + FLAG_W
-                + FLAG_GAP
-                + estimate_text_width(&label_fn(code), tokens::TEXT_SMALL)
-        })
-        .collect();
-    let total_all_fit = all_w + widths.iter().sum::<f32>() + BTN_GAP * ordered.len() as f32;
-    if available_w > 0.0 && total_all_fit <= available_w {
-        return ShortcutLayout {
-            visible: ordered.to_vec(),
-            show_more: false,
-        };
-    }
-    let more_w = MORE_CHROME_W + estimate_text_width(more_label, tokens::TEXT_SMALL);
-    let budget = (available_w - more_w - MIN_MORE_GAP).max(all_w);
-    let mut visible = Vec::new();
-    let mut used = all_w;
-    for (code, &w) in ordered.iter().zip(&widths) {
-        if used + BTN_GAP + w <= budget {
-            used += BTN_GAP + w;
-            visible.push(code.clone());
-        } else {
-            break;
-        }
-    }
-    if let Some(sel) = selected
-        && !visible.iter().any(|c| c == sel)
-        && let Some(pos) = ordered.iter().position(|c| c == sel)
-    {
-        let sel_w = widths[pos];
-        while let Some(last) = visible.last() {
-            if used + BTN_GAP + sel_w <= budget {
-                break;
-            }
-            if let Some(last_pos) = ordered.iter().position(|c| c == last) {
-                used -= BTN_GAP + widths[last_pos];
-            }
-            visible.pop();
-        }
-        if used + BTN_GAP + sel_w <= budget
-            || visible.is_empty() && all_w + BTN_GAP + sel_w <= available_w - more_w
-        {
-            visible.push(sel.to_owned());
-        }
-    }
-    ShortcutLayout {
-        visible,
-        show_more: true,
-    }
-}
-
-fn grouped_filtered_regions(ordered: &[String], query: &str) -> Vec<(Continent, Vec<String>)> {
-    let query_lower = query.trim().to_lowercase();
-    let mut buckets: Vec<(Continent, Vec<String>)> = Continent::ALL
-        .into_iter()
-        .map(|c| (c, Vec::new()))
-        .collect();
-    for code in ordered {
-        if !region_matches_query(code, &query_lower) {
-            continue;
-        }
-        let cont = region_continent(code);
-        if let Some((_, list)) = buckets.iter_mut().find(|(c, _)| *c == cont) {
-            list.push(code.clone());
-        }
-    }
-    buckets.retain(|(_, list)| !list.is_empty());
-    buckets
 }
 
 // ---------------------------------------------------------------------------
@@ -1539,7 +1149,7 @@ fn group_board(
         });
 
     // --- Body --------------------------------------------------------------
-    let regions = group_regions(group, &snapshot.nodes);
+    let (_, regions) = clashlite::proxy::members::group_regions(group, &snapshot.nodes);
     let region_valid = region_sel
         .clone()
         .filter(|r| regions.iter().any(|(code, _)| code == r));

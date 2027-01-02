@@ -17,6 +17,9 @@ pub mod motion;
 pub mod network;
 #[cfg(feature = "ui-common")]
 pub mod raster;
+#[cfg(feature = "ui-common")]
+#[allow(dead_code)]
+pub mod regions;
 /// Tokens are consumed by both frontends; a frontend not compiled into
 /// this binary leaves some tones unused.
 #[allow(dead_code)]

@@ -210,14 +210,7 @@ pub(crate) fn country_flag(code: &str) -> Option<String> {
     (code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())).then(|| flag_emoji(code))
 }
 
-pub(crate) fn without_flag(name: &str) -> &str {
-    let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
-    let mut chars = name.chars();
-    match (chars.next(), chars.next()) {
-        (Some(a), Some(b)) if flag(a) && flag(b) => chars.as_str().trim_start(),
-        _ => name,
-    }
-}
+pub(crate) use crate::ui_shared::regions::without_flag;
 
 fn mask_ip(ip: std::net::IpAddr) -> String {
     match ip.to_canonical() {

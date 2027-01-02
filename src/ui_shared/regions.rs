@@ -1,15 +1,26 @@
-//! Flags and metadata for proxy nodes, drawn from the shared region matcher.
+//! Shared region metadata, flag helpers, region shortcut layout, and group
+//! model utilities used by both the NSH (`src/ui/`) and CPUI (`src/ui_cpui/`)
+//! desktop frontends.
 
-use std::collections::HashMap;
+use crate::ui_shared::tokens::TEXT_SMALL;
+use clashlite::proxy::{Group, Node};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-pub(super) use clashlite::regions::node_region;
+pub(crate) use clashlite::regions::node_region;
 
-pub(super) const GLOBE: &str = "🌐";
+pub(crate) const GLOBE: &str = "🌐";
+const FLAG_W: f32 = 16.;
+const BTN_GAP: f32 = 4.;
+const MIN_MORE_GAP: f32 = 10.;
+const ALL_PAD_X: f32 = 10.;
+const REGION_PAD_X: f32 = 8.;
+const FLAG_GAP: f32 = 5.;
+const MORE_CHROME_W: f32 = 8. + 14. + 5. + 4. + 12. + 8.;
 
 /// Geographic group order shown inside the Proxy Groups "More regions" popover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Continent {
+pub(crate) enum Continent {
     Asia,
     Europe,
     Americas,
@@ -19,7 +30,7 @@ pub(super) enum Continent {
 }
 
 impl Continent {
-    pub(super) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Asia,
         Self::Europe,
         Self::Americas,
@@ -28,7 +39,7 @@ impl Continent {
         Self::Other,
     ];
 
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         let g = &clashlite::i18n::t().groups;
         match self {
             Self::Asia => g.continent_asia,
@@ -52,10 +63,10 @@ impl Continent {
     }
 }
 
-pub(super) struct CountryMeta {
-    pub(super) continent: Continent,
-    pub(super) en: String,
-    pub(super) zh: String,
+pub(crate) struct CountryMeta {
+    pub(crate) continent: Continent,
+    pub(crate) en: String,
+    pub(crate) zh: String,
 }
 
 fn meta_table() -> &'static HashMap<String, CountryMeta> {
@@ -78,14 +89,14 @@ fn meta_table() -> &'static HashMap<String, CountryMeta> {
     })
 }
 
-pub(super) fn country_meta(code: &str) -> Option<&'static CountryMeta> {
+pub(crate) fn country_meta(code: &str) -> Option<&'static CountryMeta> {
     if code.is_empty() {
         return None;
     }
     meta_table().get(&code.to_ascii_uppercase())
 }
 
-pub(super) fn region_continent(code: &str) -> Continent {
+pub(crate) fn region_continent(code: &str) -> Continent {
     country_meta(code).map_or(Continent::Other, |m| m.continent)
 }
 
@@ -95,7 +106,7 @@ fn is_zh_locale() -> bool {
 
 /// Full display name for a region code used in the "More regions" popover
 /// (localized Chinese in `zh-*` locales, English elsewhere).
-pub(super) fn region_display_name(code: &str) -> String {
+pub(crate) fn region_display_name(code: &str) -> String {
     if code.is_empty() {
         return clashlite::i18n::t().groups.region_labels.other.to_owned();
     }
@@ -113,7 +124,7 @@ pub(super) fn region_display_name(code: &str) -> String {
 /// Label for the compact shortcut bar: Chinese uses full localized names
 /// (covering rare codes too), while non-Chinese locales keep compact ISO codes
 /// from `region_labels`.
-pub(super) fn region_short_label(code: &str) -> String {
+pub(crate) fn region_short_label(code: &str) -> String {
     if code.is_empty() {
         return clashlite::i18n::t().groups.region_labels.other.to_owned();
     }
@@ -126,7 +137,7 @@ pub(super) fn region_short_label(code: &str) -> String {
 
 /// Case-insensitive match against ISO code, Chinese name, English name, and
 /// localized label so users can search `HK`, `Hong Kong`, or `香港` in any UI language.
-pub(super) fn region_matches_query(code: &str, query_lower: &str) -> bool {
+pub(crate) fn region_matches_query(code: &str, query_lower: &str) -> bool {
     if query_lower.is_empty() {
         return true;
     }
@@ -163,12 +174,12 @@ pub(super) fn region_matches_query(code: &str, query_lower: &str) -> bool {
 
 /// The flag for a server named `name`, a globe when its region is unknown, and
 /// `None` for groups and built-ins such as DIRECT.
-pub(super) fn node_flag(name: &str, kind: Option<&str>) -> Option<String> {
+pub(crate) fn node_flag(name: &str, kind: Option<&str>) -> Option<String> {
     node_region(name, kind).map(|code| region_flag(&code))
 }
 
 /// The flag for a code from [`node_region`], a globe for an unknown region.
-pub(super) fn region_flag(code: &str) -> String {
+pub(crate) fn region_flag(code: &str) -> String {
     if code.is_empty() {
         GLOBE.to_owned()
     } else {
@@ -176,10 +187,8 @@ pub(super) fn region_flag(code: &str) -> String {
     }
 }
 
-/// Compact display label for a region filter pill. Each language decides how
-/// much of the name to spell out (`groups.region_labels`): `zh-CN` writes the
-/// region, the others keep the ISO code.
-pub(super) fn region_pill_label(code: &str) -> String {
+/// Compact display label for a region filter pill.
+pub(crate) fn region_pill_label(code: &str) -> String {
     let labels = &clashlite::i18n::t().groups.region_labels;
     let name = match code {
         "" => labels.other,
@@ -218,16 +227,16 @@ pub(super) fn region_pill_label(code: &str) -> String {
 }
 
 /// The flag for an ISO 3166 code such as `US`.
-pub(super) fn country_flag(code: &str) -> Option<String> {
+pub(crate) fn country_flag(code: &str) -> Option<String> {
     (code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())).then(|| flag(code.to_owned()))
 }
 
 /// `name` without a leading flag, which the card draws in the bundled font.
-pub(super) fn without_flag(name: &str) -> &str {
-    let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+pub(crate) fn without_flag(name: &str) -> &str {
+    let is_flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
     let mut chars = name.chars();
     match (chars.next(), chars.next()) {
-        (Some(a), Some(b)) if flag(a) && flag(b) => chars.as_str().trim_start(),
+        (Some(a), Some(b)) if is_flag(a) && is_flag(b) => chars.as_str().trim_start(),
         _ => name,
     }
 }
@@ -236,6 +245,199 @@ fn flag(code: String) -> String {
     code.chars()
         .map(|c| char::from_u32(0x1F1E6 + (c as u32 - 'A' as u32)).unwrap_or(c))
         .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ShortcutLayout {
+    pub(crate) visible: Vec<String>,
+    pub(crate) show_more: bool,
+}
+
+/// Estimates rendered label width in DIPs for `TEXT_SMALL` (12.5pt) so the
+/// shortcut bar never clips a button or pushes "More regions" off-screen.
+pub(crate) fn estimate_text_width(label: &str, font_size: f32) -> f32 {
+    let mut w = 0.0_f32;
+    for ch in label.chars() {
+        w += if ch > '\u{2E7F}' {
+            font_size * 1.05
+        } else if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+            font_size * 0.65
+        } else if ch.is_ascii_lowercase() {
+            font_size * 0.56
+        } else {
+            font_size * 0.36
+        };
+    }
+    w
+}
+
+pub(crate) fn region_button_width(label: &str) -> f32 {
+    REGION_PAD_X * 2. + FLAG_W + FLAG_GAP + estimate_text_width(label, TEXT_SMALL)
+}
+
+/// Packs shortcut buttons into `available_w` without horizontal scrolling,
+/// wrapping, or truncation.
+pub(crate) fn compute_shortcut_layout(
+    ordered: &[String],
+    selected: Option<&str>,
+    available_w: f32,
+    all_label: &str,
+    more_label: &str,
+    label_fn: impl Fn(&str) -> String,
+) -> ShortcutLayout {
+    if ordered.is_empty() {
+        return ShortcutLayout {
+            visible: Vec::new(),
+            show_more: false,
+        };
+    }
+    let all_w = ALL_PAD_X * 2. + estimate_text_width(all_label, TEXT_SMALL);
+    let widths: Vec<f32> = ordered
+        .iter()
+        .map(|code| region_button_width(&label_fn(code)))
+        .collect();
+    let total_all_fit = all_w + widths.iter().sum::<f32>() + BTN_GAP * (ordered.len() as f32);
+    if available_w > 0. && total_all_fit <= available_w {
+        return ShortcutLayout {
+            visible: ordered.to_vec(),
+            show_more: false,
+        };
+    }
+
+    let more_w = MORE_CHROME_W + estimate_text_width(more_label, TEXT_SMALL);
+    let budget = (available_w - more_w - MIN_MORE_GAP).max(all_w);
+    let mut visible = Vec::new();
+    let mut used = all_w;
+    for (code, &w) in ordered.iter().zip(&widths) {
+        if used + BTN_GAP + w <= budget {
+            used += BTN_GAP + w;
+            visible.push(code.clone());
+        } else {
+            break;
+        }
+    }
+
+    if let Some(sel) = selected
+        && !visible.iter().any(|c| c == sel)
+        && let Some(pos) = ordered.iter().position(|c| c == sel)
+    {
+        let sel_w = widths[pos];
+        while let Some(last) = visible.last() {
+            if used + BTN_GAP + sel_w <= budget {
+                break;
+            }
+            if let Some(last_pos) = ordered.iter().position(|c| c == last) {
+                used -= BTN_GAP + widths[last_pos];
+            }
+            visible.pop();
+        }
+        if used + BTN_GAP + sel_w <= budget
+            || visible.is_empty() && all_w + BTN_GAP + sel_w <= available_w - more_w
+        {
+            visible.push(sel.to_owned());
+        }
+    }
+
+    ShortcutLayout {
+        visible,
+        show_more: true,
+    }
+}
+
+/// Groups matching regions into fixed geographic order, skipping empty groups.
+pub(crate) fn grouped_filtered_regions(
+    ordered: &[String],
+    query: &str,
+) -> Vec<(Continent, Vec<String>)> {
+    let query_lower = query.trim().to_lowercase();
+    let mut buckets: Vec<(Continent, Vec<String>)> = Continent::ALL
+        .into_iter()
+        .map(|c| (c, Vec::new()))
+        .collect();
+    for code in ordered {
+        if !region_matches_query(code, &query_lower) {
+            continue;
+        }
+        let cont = region_continent(code);
+        if let Some((_, list)) = buckets.iter_mut().find(|(c, _)| *c == cont) {
+            list.push(code.clone());
+        }
+    }
+    buckets.retain(|(_, list)| !list.is_empty());
+    buckets
+}
+
+/// Name-to-position index for nested-group walks.
+pub(crate) fn group_index(groups: &[Group]) -> HashMap<String, usize> {
+    let mut index = HashMap::with_capacity(groups.len());
+    for (i, g) in groups.iter().enumerate() {
+        index.entry(g.name.clone()).or_insert(i);
+    }
+    index
+}
+
+/// Follows nested proxy groups (e.g. Selector -> URLTest -> leaf node) to surface
+/// the active node's latency on the collapsed group header.
+pub(crate) fn effective_delay(
+    g: &Group,
+    groups: &[Group],
+    nodes: &BTreeMap<String, Node>,
+) -> Option<u64> {
+    if groups.len() <= 16 {
+        effective_delay_follow(g, groups, nodes, None)
+    } else {
+        let index = group_index(groups);
+        effective_delay_follow(g, groups, nodes, Some(&index))
+    }
+}
+
+/// [`effective_delay`] with a prebuilt [`group_index`] reused across headers.
+pub(crate) fn effective_delay_indexed(
+    g: &Group,
+    groups: &[Group],
+    index: &HashMap<String, usize>,
+    nodes: &BTreeMap<String, Node>,
+) -> Option<u64> {
+    effective_delay_follow(g, groups, nodes, Some(index))
+}
+
+fn effective_delay_follow<'a>(
+    g: &'a Group,
+    groups: &'a [Group],
+    nodes: &BTreeMap<String, Node>,
+    index: Option<&HashMap<String, usize>>,
+) -> Option<u64> {
+    let mut current = g.now.as_str();
+    let mut depth = 0;
+    while !current.is_empty() && depth < 8 {
+        if let Some(delay) = nodes.get(current).and_then(|v| v.delay) {
+            return Some(delay);
+        }
+        let sub = match index {
+            Some(index) => index.get(current).map(|&i| &groups[i]),
+            None => groups.iter().find(|other| other.name == current),
+        };
+        let Some(sub) = sub else {
+            break;
+        };
+        if sub.now == current {
+            break;
+        }
+        current = sub.now.as_str();
+        depth += 1;
+    }
+    None
+}
+
+pub(crate) fn group_kind_label(kind: &str) -> String {
+    let gt = &clashlite::i18n::t().groups;
+    match kind {
+        "Selector" => gt.kind_selector.to_owned(),
+        "URLTest" => gt.kind_url_test.to_owned(),
+        "Fallback" => gt.kind_fallback.to_owned(),
+        "LoadBalance" => gt.kind_load_balance.to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -347,6 +549,7 @@ mod tests {
         assert_eq!(without_flag("东京 🇯🇵"), "东京 🇯🇵");
         assert_eq!(without_flag("🌐 Any"), "🌐 Any");
     }
+
     #[test]
     fn every_region_flag_is_in_the_bundled_font() {
         let kept = include_str!("../../assets/emoji/emoji.txt");

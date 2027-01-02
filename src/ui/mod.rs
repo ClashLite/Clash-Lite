@@ -27,7 +27,7 @@ pub(crate) use clashlite::mac_agent_tray as agent_tray;
 mod motion;
 mod platform_io;
 mod region_map;
-pub(crate) mod regions;
+pub(crate) use crate::ui_shared::regions;
 mod shell;
 mod sidebar_status;
 mod site_icons;

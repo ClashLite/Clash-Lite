@@ -186,81 +186,9 @@ fn filtered_members_inner<'a>(
     sort_members(&mut members, nodes, by_delay);
     members
 }
-/// Name-to-position index for nested-group walks. The first group wins on a
-/// duplicate name, matching the previous linear `find` order. Build it once
-/// per render and reuse it for every group header instead of rescanning.
-pub(super) fn group_index(groups: &[Group]) -> HashMap<String, usize> {
-    let mut index = HashMap::with_capacity(groups.len());
-    for (i, g) in groups.iter().enumerate() {
-        index.entry(g.name.clone()).or_insert(i);
-    }
-    index
-}
-
-/// Follows nested proxy groups (e.g. Selector -> URLTest -> leaf node) to surface
-/// the active node's latency on the collapsed group header.
-pub(super) fn effective_delay(
-    g: &Group,
-    groups: &[Group],
-    nodes: &BTreeMap<String, Node>,
-) -> Option<u64> {
-    // A walk crosses at most 8 hops, so for a handful of groups a linear scan
-    // beats hashing every name; larger lists go through a one-off index.
-    if groups.len() <= 16 {
-        effective_delay_follow(g, groups, nodes, None)
-    } else {
-        let index = group_index(groups);
-        effective_delay_follow(g, groups, nodes, Some(&index))
-    }
-}
-
-/// [`effective_delay`] with a prebuilt [`group_index`] reused across headers.
-pub(super) fn effective_delay_indexed(
-    g: &Group,
-    groups: &[Group],
-    index: &HashMap<String, usize>,
-    nodes: &BTreeMap<String, Node>,
-) -> Option<u64> {
-    effective_delay_follow(g, groups, nodes, Some(index))
-}
-
-fn effective_delay_follow<'a>(
-    g: &'a Group,
-    groups: &'a [Group],
-    nodes: &BTreeMap<String, Node>,
-    index: Option<&HashMap<String, usize>>,
-) -> Option<u64> {
-    let mut current = g.now.as_str();
-    let mut depth = 0;
-    while !current.is_empty() && depth < 8 {
-        if let Some(delay) = nodes.get(current).and_then(|v| v.delay) {
-            return Some(delay);
-        }
-        let sub = match index {
-            Some(index) => index.get(current).map(|&i| &groups[i]),
-            None => groups.iter().find(|other| other.name == current),
-        };
-        let Some(sub) = sub else {
-            break;
-        };
-        if sub.now == current {
-            break;
-        }
-        current = sub.now.as_str();
-        depth += 1;
-    }
-    None
-}
-pub(super) fn group_kind_label(kind: &str) -> String {
-    let gt = &t().groups;
-    match kind {
-        "Selector" => gt.kind_selector.to_owned(),
-        "URLTest" => gt.kind_url_test.to_owned(),
-        "Fallback" => gt.kind_fallback.to_owned(),
-        "LoadBalance" => gt.kind_load_balance.to_owned(),
-        other => other.to_owned(),
-    }
-}
+pub(super) use crate::ui_shared::regions::{
+    effective_delay, effective_delay_indexed, group_index, group_kind_label,
+};
 pub(super) fn format_delay(ms: Option<u64>) -> String {
     match ms {
         None => "—".into(),
