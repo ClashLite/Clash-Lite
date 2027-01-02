@@ -39,74 +39,19 @@ pub(super) fn list_view(
                 .any()
                 .then(|| ct.group_delete_refs(refs.rules, refs.groups, refs.chains));
             rows = rows.child(
-                view()
-                    .test_id(&format!("group-delete-confirm-{k}"))
-                    .py_3()
-                    .px_3()
-                    .my_1()
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(danger_soft())
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(2.))
-                            .child(
-                                text(confirm_msg)
-                                    .text_size(px(TEXT_SMALL))
-                                    .font_weight(weight_medium())
-                                    .text_color(ink())
-                                    .number_of_lines(1),
-                            )
-                            .when_some(refs_msg, |v, m| {
-                                v.child(
-                                    text(m)
-                                        .text_size(px(TEXT_CAPTION))
-                                        .text_color(danger_color())
-                                        .number_of_lines(2),
-                                )
-                            }),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .flex_shrink(0.)
-                            .child(action(t().common.cancel, true, move || {
-                                state.confirm_delete.set(None);
-                            }))
-                            .child(
-                                button()
-                                    .test_id(&format!("group-delete-yes-{k}"))
-                                    .disabled(!ready)
-                                    .on_press(move || {
-                                        Lists::delete_confirmed(i, id, version, &plan);
-                                        state.confirm_delete.set(None);
-                                    })
-                                    .h(px(BTN_H))
-                                    .px_3()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(danger_color())
-                                    .text_color(fixed(0xffffff))
-                                    .cursor_pointer()
-                                    .transition()
-                                    .duration(MOTION_FAST)
-                                    .hover(|s| s.opacity(0.9))
-                                    .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
-                                    .child(
-                                        text(t().common.remove)
-                                            .text_size(px(TEXT_SMALL))
-                                            .font_weight(weight_medium()),
-                                    ),
-                            ),
-                    ),
+                super::super::delete_confirm_row(
+                    "group",
+                    k,
+                    12.,
+                    confirm_msg,
+                    refs_msg,
+                    ready,
+                    move || state.confirm_delete.set(None),
+                    move || {
+                        Lists::delete_confirmed(i, id, version, &plan);
+                        state.confirm_delete.set(None);
+                    },
+                ),
             );
             continue;
         }

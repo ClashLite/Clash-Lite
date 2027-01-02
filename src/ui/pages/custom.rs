@@ -623,3 +623,80 @@ pub(super) fn chain_candidates(
         editing_name,
     )
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn delete_confirm_row(
+    prefix: &str,
+    index: usize,
+    px_pad: f32,
+    confirm_msg: String,
+    refs_msg: Option<String>,
+    ready: bool,
+    on_cancel: impl Fn() + 'static,
+    on_confirm: impl Fn() + 'static,
+) -> AnyElement {
+    view()
+        .test_id(&format!("{prefix}-delete-confirm-{index}"))
+        .py_3()
+        .px(px(px_pad))
+        .my_1()
+        .rounded(px(CONTROL_RADIUS))
+        .bg(danger_soft())
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(2.))
+                .child(
+                    text(confirm_msg)
+                        .text_size(px(TEXT_SMALL))
+                        .font_weight(weight_medium())
+                        .text_color(ink())
+                        .number_of_lines(1),
+                )
+                .when_some(refs_msg, |v, m| {
+                    v.child(
+                        text(m)
+                            .text_size(px(TEXT_CAPTION))
+                            .text_color(danger_color())
+                            .number_of_lines(2),
+                    )
+                }),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_shrink(0.)
+                .child(action(t().common.cancel, true, on_cancel))
+                .child(
+                    button()
+                        .test_id(&format!("{prefix}-delete-yes-{index}"))
+                        .disabled(!ready)
+                        .on_press(on_confirm)
+                        .h(px(BTN_H))
+                        .px_3()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(danger_color())
+                        .text_color(fixed(0xffffff))
+                        .cursor_pointer()
+                        .transition()
+                        .duration(MOTION_FAST)
+                        .hover(|s| s.opacity(0.9))
+                        .active(|s| s.opacity(PRESSED_OPACITY).scale(PRESSED_SCALE))
+                        .child(
+                            text(t().common.remove)
+                                .text_size(px(TEXT_SMALL))
+                                .font_weight(weight_medium()),
+                        ),
+                ),
+        )
+        .into_element()
+}

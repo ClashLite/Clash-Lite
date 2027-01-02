@@ -509,13 +509,14 @@ fn group_error_message(e: GroupError) -> &'static str {
     }
 }
 
-fn would_create_group_cycle(
+fn would_create_cycle(
     new_name: &str,
     old_name: Option<&str>,
-    new_members: &[String],
+    new_edges: impl Iterator<Item = String>,
     lists: &Lists,
     snap: &clashlite::proxy::Snapshot,
-    editing: Option<usize>,
+    skip_group: Option<usize>,
+    skip_chain: Option<usize>,
 ) -> bool {
     let mut edges: HashMap<String, Vec<String>> = HashMap::new();
     let rewrite = |n: &str| -> String {
@@ -532,7 +533,7 @@ fn would_create_group_cycle(
             .extend(g.members.iter().map(|m| rewrite(m)));
     }
     for (i, g) in lists.groups.iter().enumerate() {
-        if Some(i) == editing {
+        if Some(i) == skip_group {
             continue;
         }
         edges
@@ -540,16 +541,16 @@ fn would_create_group_cycle(
             .or_default()
             .extend(g.members.iter().map(|m| rewrite(m)));
     }
-    for ch in &lists.chains {
+    for (i, ch) in lists.chains.iter().enumerate() {
+        if Some(i) == skip_chain {
+            continue;
+        }
         edges
             .entry(ch.name.clone())
             .or_default()
             .extend(ch.hops.iter().map(|h| rewrite(h)));
     }
-    edges
-        .entry(new_name.to_owned())
-        .or_default()
-        .extend(new_members.iter().map(|m| rewrite(m)));
+    edges.entry(new_name.to_owned()).or_default().extend(new_edges);
     fn dfs(
         node: &str,
         edges: &HashMap<String, Vec<String>>,
@@ -572,6 +573,24 @@ fn would_create_group_cycle(
         false
     }
     dfs(new_name, &edges, &mut HashMap::new())
+}
+
+fn would_create_group_cycle(
+    new_name: &str,
+    old_name: Option<&str>,
+    new_members: &[String],
+    lists: &Lists,
+    snap: &clashlite::proxy::Snapshot,
+    editing: Option<usize>,
+) -> bool {
+    let edges = new_members.iter().map(|m| {
+        if old_name == Some(m.as_str()) {
+            new_name.to_owned()
+        } else {
+            m.clone()
+        }
+    });
+    would_create_cycle(new_name, old_name, edges, lists, snap, editing, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -700,61 +719,8 @@ fn would_create_chain_cycle(
     snap: &clashlite::proxy::Snapshot,
     editing: Option<usize>,
 ) -> bool {
-    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-    let rewrite = |n: &str| -> String {
-        if old_name == Some(n) {
-            new_name.to_owned()
-        } else {
-            n.to_owned()
-        }
-    };
-    for g in &snap.groups {
-        edges
-            .entry(g.name.clone())
-            .or_default()
-            .extend(g.members.iter().map(|m| rewrite(m)));
-    }
-    for g in &lists.groups {
-        edges
-            .entry(g.name.clone())
-            .or_default()
-            .extend(g.members.iter().map(|m| rewrite(m)));
-    }
-    for (i, ch) in lists.chains.iter().enumerate() {
-        if Some(i) == editing {
-            continue;
-        }
-        edges
-            .entry(ch.name.clone())
-            .or_default()
-            .extend(ch.hops.iter().map(|h| rewrite(h)));
-    }
-    edges
-        .entry(new_name.to_owned())
-        .or_default()
-        .extend(new_hops.iter().map(|h| h.trim().to_owned()));
-    fn dfs(
-        node: &str,
-        edges: &HashMap<String, Vec<String>>,
-        state: &mut HashMap<String, u8>,
-    ) -> bool {
-        match state.get(node).copied().unwrap_or(0) {
-            1 => return true,
-            2 => return false,
-            _ => {}
-        }
-        state.insert(node.to_owned(), 1);
-        if let Some(nexts) = edges.get(node) {
-            for next in nexts.clone() {
-                if dfs(&next, edges, state) {
-                    return true;
-                }
-            }
-        }
-        state.insert(node.to_owned(), 2);
-        false
-    }
-    dfs(new_name, &edges, &mut HashMap::new())
+    let edges = new_hops.iter().map(|h| h.trim().to_owned());
+    would_create_cycle(new_name, old_name, edges, lists, snap, None, editing)
 }
 
 fn validate_chain(
