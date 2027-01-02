@@ -39,7 +39,8 @@ pub fn render_dialogs(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
         update::render(ui, app, pal);
     }
     if app.drafts.dialog_open("custom") {
-        crate::ui_cpui::components::overlay_panel(ui, pal, 760.0, |ui| {
+        let width = custom::dialog_width();
+        crate::ui_cpui::components::overlay_panel(ui, pal, width, |ui| {
             custom::render(ui, app, pal);
         });
     }

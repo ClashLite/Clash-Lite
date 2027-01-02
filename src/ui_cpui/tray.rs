@@ -107,6 +107,10 @@ mod imp {
             self.native.is_some()
         }
 
+        pub fn set_main_visible(&mut self, visible: bool) {
+            self.host.main_visible = visible;
+        }
+
         pub fn take_page(&mut self) -> Option<Page> {
             self.host.page.take()
         }
@@ -182,6 +186,7 @@ impl TrayState {
     pub fn is_some(&self) -> bool {
         false
     }
+    pub fn set_main_visible(&mut self, _visible: bool) {}
     pub fn take_page(&mut self) -> Option<Page> {
         None
     }
@@ -197,6 +202,7 @@ impl TrayState {
 #[cfg(not(target_os = "macos"))]
 fn show_main(app: &mut cpui::AppControl<'_>, status: &Status) {
     if app.windows().contains(&cpui::Window::MAIN) {
+        app.show_window(cpui::Window::MAIN);
         app.focus_window(cpui::Window::MAIN);
     } else {
         app.open_window(cpui::Window::MAIN, main_options(status));

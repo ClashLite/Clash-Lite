@@ -1166,6 +1166,20 @@ fn centered_panel(ui: &mut Ui<'_>, width: f32, content: impl FnOnce(&mut Ui<'_>)
     });
 }
 
+/// Dialog width matching NSH: 584 (groups list/empty), 794 (groups editor)
+/// and 576 (chains).
+pub(crate) fn dialog_width() -> f32 {
+    with_state(|st| {
+        if st.editing_group {
+            794.0
+        } else if st.editing_chain || st.tab == 1 {
+            576.0
+        } else {
+            584.0
+        }
+    })
+}
+
 pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let strings = clashlite::i18n::t();
     let ct = &strings.custom;
@@ -1173,11 +1187,8 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let lists = Lists::active(app).unwrap_or_default();
     let ready = !app.status.library.busy && app.status.library.cards.iter().any(|card| card.active);
     let snap = snapshot(app);
-    // The CPUI shell panel (`components::overlay_panel` in `pages/mod.rs`,
-    // outside this file's edit scope) caps the dialog at 760px with 20px
-    // padding; NSH widths are 584 (groups list/empty), 794 (groups
-    // editor) and 576 (chains). Clamp to what the shell actually offers.
-    let panel_inner = (ui.window_size().0 - 48.0).clamp(240.0, 760.0) - 40.0;
+    let target_w = dialog_width();
+    let panel_inner = (ui.window_size().0 - 48.0).clamp(240.0, target_w) - 40.0;
 
     // Editors are full views (own header + footer, no tab switcher and no
     // bottom Close, matching the NSH editor modals).

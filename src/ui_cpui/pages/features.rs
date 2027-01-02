@@ -1018,71 +1018,75 @@ mod enhance {
         let selected = resolve_source_id(app, &with_state(|s| s.enhance.selected_source.clone()));
         // More-tools menu.
         if overlay == "menu" {
-            c::card(ui, pal, |ui| {
-                if c::action(ui, enh("enhance.v4.exec_order"), true) {
-                    with_state(|s| s.enhance.overlay = "exec".into());
-                }
-                if c::action(ui, enh("enhance.v4.manual_json"), true) {
-                    with_state(|s| s.enhance.overlay = "manual".into());
-                }
-                if c::action(ui, enh("enhance.v4.precheck_all"), true) {
-                    send_feature("enhance", "precheck_all_native", None, revision, json!({}));
-                    with_state(|s| s.enhance.overlay = "precheck".into());
-                }
-                if c::action(ui, enh("enhance.v4.script_library"), true) {
-                    with_state(|s| s.enhance.overlay = "library".into());
-                }
-                if c::action(ui, enh("enhance.v4.rule_batch_btn"), true) {
-                    with_state(|s| s.enhance.overlay = "batch".into());
-                }
-                if c::compact(ui, enh("enhance.v4.close"), true) {
-                    overlay_close();
-                }
+            ui.container(Style::column().max_w(260.0)).children(|ui| {
+                c::card(ui, pal, |ui| {
+                    if c::action(ui, enh("enhance.v4.exec_order"), true) {
+                        with_state(|s| s.enhance.overlay = "exec".into());
+                    }
+                    if c::action(ui, enh("enhance.v4.manual_json"), true) {
+                        with_state(|s| s.enhance.overlay = "manual".into());
+                    }
+                    if c::action(ui, enh("enhance.v4.precheck_all"), true) {
+                        send_feature("enhance", "precheck_all_native", None, revision, json!({}));
+                        with_state(|s| s.enhance.overlay = "precheck".into());
+                    }
+                    if c::action(ui, enh("enhance.v4.script_library"), true) {
+                        with_state(|s| s.enhance.overlay = "library".into());
+                    }
+                    if c::action(ui, enh("enhance.v4.rule_batch_btn"), true) {
+                        with_state(|s| s.enhance.overlay = "batch".into());
+                    }
+                    if c::compact(ui, enh("enhance.v4.close"), true) {
+                        overlay_close();
+                    }
+                });
             });
         }
         // New-extension menu (scope preserved from the invoking button).
         if overlay == "new" {
             let global = with_state(|s| s.enhance.new_global);
-            c::card(ui, pal, |ui| {
-                for (kind, title_key, sub_key) in [
-                    (0usize, "enhance.v4.kind_rule", "enhance.v4.kind_rule_sub"),
-                    (3, "enhance.v4.kind_nodes", "enhance.v4.kind_nodes_sub"),
-                    (1, "enhance.v4.kind_config", "enhance.v4.kind_config_sub"),
-                    (2, "enhance.v4.kind_script", "enhance.v4.kind_script_sub"),
-                ] {
-                    ui.row().gap(8.0).items_center().children(|ui| {
-                        if c::compact(ui, enh(title_key), true) {
-                            with_state(|s| {
-                                open_new(&mut s.enhance, kind, !global);
-                                if !global {
-                                    s.enhance.profile_id = format!("native-{selected}");
-                                    s.enhance.scope_idx = 1;
-                                    let sig = draft_sig(&s.enhance);
-                                    s.enhance.opened_sig = sig;
-                                }
+            ui.container(Style::column().max_w(420.0)).children(|ui| {
+                c::card(ui, pal, |ui| {
+                    for (kind, title_key, sub_key) in [
+                        (0usize, "enhance.v4.kind_rule", "enhance.v4.kind_rule_sub"),
+                        (3, "enhance.v4.kind_nodes", "enhance.v4.kind_nodes_sub"),
+                        (1, "enhance.v4.kind_config", "enhance.v4.kind_config_sub"),
+                        (2, "enhance.v4.kind_script", "enhance.v4.kind_script_sub"),
+                    ] {
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            if c::compact(ui, enh(title_key), true) {
+                                with_state(|s| {
+                                    open_new(&mut s.enhance, kind, !global);
+                                    if !global {
+                                        s.enhance.profile_id = format!("native-{selected}");
+                                        s.enhance.scope_idx = 1;
+                                        let sig = draft_sig(&s.enhance);
+                                        s.enhance.opened_sig = sig;
+                                    }
+                                });
+                            }
+                            ui.column().gap(2.0).children(|ui| {
+                                hint(ui, pal, enh(sub_key));
                             });
-                        }
-                        ui.column().gap(2.0).children(|ui| {
-                            hint(ui, pal, enh(sub_key));
+                            ui.spacer();
+                            if c::compact(ui, "+", true) {
+                                with_state(|s| {
+                                    open_new(&mut s.enhance, kind, !global);
+                                    if !global {
+                                        s.enhance.profile_id = format!("native-{selected}");
+                                        s.enhance.scope_idx = 1;
+                                        let sig = draft_sig(&s.enhance);
+                                        s.enhance.opened_sig = sig;
+                                    }
+                                });
+                            }
                         });
-                        ui.spacer();
-                        if c::compact(ui, "+", true) {
-                            with_state(|s| {
-                                open_new(&mut s.enhance, kind, !global);
-                                if !global {
-                                    s.enhance.profile_id = format!("native-{selected}");
-                                    s.enhance.scope_idx = 1;
-                                    let sig = draft_sig(&s.enhance);
-                                    s.enhance.opened_sig = sig;
-                                }
-                            });
+                    }
+                    ui.row().gap(8.0).justify_end().children(|ui| {
+                        if c::compact(ui, enh("enhance.v4.close"), true) {
+                            overlay_close();
                         }
                     });
-                }
-                ui.row().gap(8.0).justify_end().children(|ui| {
-                    if c::compact(ui, enh("enhance.v4.close"), true) {
-                        overlay_close();
-                    }
                 });
             });
         }

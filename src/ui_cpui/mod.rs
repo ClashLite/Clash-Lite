@@ -273,6 +273,7 @@ pub(crate) fn toggle_command(key: &str, status: &Status) {
 
 fn show_main_window(app: &mut AppControl<'_>, status: &Status) {
     if app.windows().contains(&Window::MAIN) {
+        app.show_window(Window::MAIN);
         app.focus_window(Window::MAIN);
     } else {
         app.open_window(
@@ -395,6 +396,7 @@ impl App for CpuiApp {
             return true;
         }
         if self.tray.is_some() {
+            self.tray.set_main_visible(false);
             self.hide_requested = true;
             false
         } else {

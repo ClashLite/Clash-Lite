@@ -2075,30 +2075,36 @@ fn node_card(
                 .gap(4.0),
         )
         .children(|ui| {
-            // Top: check / flag / name (the select target).
-            ui.row().gap(4.0).items_center().children(|ui| {
-                if selected {
-                    selected_mark(ui, app, pal, ctx.group_fixed);
-                }
-                if let Some(flag) = &flag {
-                    ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
-                }
-                ui.text(shown.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink)
-                    .font_bold();
-                let resp = c::overlay_response(ui, shown, enabled, None);
-                if resp.clicked() && enabled {
-                    clashlite::session::send(Message::Proxy(Request::Select(
-                        ctx.group_name.clone(),
-                        n.to_owned(),
-                    )));
-                }
-                name_response = Some(resp);
-            });
+            // Top: check / flag / name (select target) + star pinned top-right.
+            ui.row()
+                .w(Sizing::FILL)
+                .gap(6.0)
+                .items_center()
+                .children(|ui| {
+                    ui.row().fill().gap(4.0).items_center().children(|ui| {
+                        if selected {
+                            selected_mark(ui, app, pal, ctx.group_fixed);
+                        }
+                        if let Some(flag) = &flag {
+                            ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
+                        }
+                        ui.text(shown.to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.ink)
+                            .font_bold();
+                        let resp = c::overlay_response(ui, shown, enabled, None);
+                        if resp.clicked() && enabled {
+                            clashlite::session::send(Message::Proxy(Request::Select(
+                                ctx.group_name.clone(),
+                                n.to_owned(),
+                            )));
+                        }
+                        name_response = Some(resp);
+                    });
+                    fav_button(ui, app, pal, ctx, n);
+                });
             // Bottom (NSH node card): meta row with 6px gaps flexes against
-            // favorite + delay badge in an 8px-gap outer row, so the star
-            // and badge keep the same column as list rows.
+            // delay badge, leaving full width for protocol tags.
             ui.row()
                 .w(Sizing::FILL)
                 .gap(8.0)
@@ -2122,7 +2128,6 @@ fn node_card(
                         }
                     });
                     ui.spacer();
-                    fav_button(ui, app, pal, ctx, n);
                     delay_badge(ui, pal, ctx, n, running);
                 });
         });
@@ -2484,19 +2489,15 @@ fn detail_dialog(
     let any_testing = s.delay_group.is_some() || s.delay_node.is_some();
     let can_test = running && !any_testing;
 
-    c::modal_shell(
-        ui,
-        pal,
-        &shown,
-        |ui| {
-            c::b4_info_row(ui, pal, gt.detail_group, &group_name);
-            c::b4_info_row(ui, pal, gt.detail_protocol, &protocol);
-            c::b4_info_row(ui, pal, gt.detail_udp, &udp);
-            c::b4_info_row(ui, pal, gt.detail_region, &region_code);
-            c::b4_info_row(ui, pal, gt.detail_delay, &delay);
-            c::b4_info_row(ui, pal, gt.detail_selected, state_text);
-        },
-        |ui| {
+    c::overlay_panel(ui, pal, 440.0, |ui| {
+        c::card_title(ui, pal, &shown);
+        c::b4_info_row(ui, pal, gt.detail_group, &group_name);
+        c::b4_info_row(ui, pal, gt.detail_protocol, &protocol);
+        c::b4_info_row(ui, pal, gt.detail_udp, &udp);
+        c::b4_info_row(ui, pal, gt.detail_region, &region_code);
+        c::b4_info_row(ui, pal, gt.detail_delay, &delay);
+        c::b4_info_row(ui, pal, gt.detail_selected, state_text);
+        c::dialog_footer(ui, pal, |ui| {
             if c::compact(ui, gt.copy_node_name, true) {
                 ui.copy_text(node_name.clone());
                 app.notify(ToastLevel::Info, gt.copied.to_owned());
@@ -2507,8 +2508,8 @@ fn detail_dialog(
             if c::primary_action(ui, clashlite::i18n::t().common.close, true) {
                 with_groups(|state| state.detail = None);
             }
-        },
-    );
+        });
+    });
 }
 
 #[cfg(test)]

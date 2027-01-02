@@ -902,7 +902,7 @@ fn hero(
 
     ui.container(Style::row().w(Sizing::FILL).items_center().gap(12.0))
         .children(|ui| {
-            ui.container(Style::column().fill().gap(6.0))
+            ui.container(Style::column().fill().min_h(MAP_H).justify_center().gap(6.0))
                 .children(|ui| {
                     ui.row().gap(8.0).items_center().children(|ui| {
                         c::status_dot(ui, hero_color, 8.0);
@@ -1235,30 +1235,37 @@ fn world_map(ui: &mut Ui<'_>, pal: &Palette, pin_code: Option<&str>) {
             });
         return;
     }
-    // No pin: plain whole-world dot view (NSH `world_view`, 168×84).
+    // No pin: plain whole-world dot view (NSH `world_view`, 168×84) centered
+    // inside the fixed MAP_W×MAP_H slot so toggling status never jumps the hero.
     let dot = pal.muted.alpha(0.55);
-    ui.container(Style::default().w(168.0).h(84.0))
-        .children(|ui| {
-            ui.canvas(168.0, 84.0).paint(move |p| {
-                let (w, h) = p.size();
-                if w <= 0.0 || h <= 0.0 {
-                    return;
-                }
-                let step_x = w / WORLD_W as f32;
-                let step_y = h / WORLD_H as f32;
-                for (row, line) in WORLD_MASK.iter().enumerate() {
-                    for (col, ch) in line.chars().enumerate() {
-                        if ch != '#' {
-                            continue;
-                        }
-                        let cx = (col as f32 + 0.5) * step_x;
-                        let cy = (row as f32 + 0.5) * step_y;
-                        let r = step_x.min(step_y) * 0.32;
-                        p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, dot);
+    ui.container(
+        Style::column()
+            .w(MAP_W)
+            .h(MAP_H)
+            .items_center()
+            .justify_center(),
+    )
+    .children(|ui| {
+        ui.canvas(168.0, 84.0).paint(move |p| {
+            let (w, h) = p.size();
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let step_x = w / WORLD_W as f32;
+            let step_y = h / WORLD_H as f32;
+            for (row, line) in WORLD_MASK.iter().enumerate() {
+                for (col, ch) in line.chars().enumerate() {
+                    if ch != '#' {
+                        continue;
                     }
+                    let cx = (col as f32 + 0.5) * step_x;
+                    let cy = (row as f32 + 0.5) * step_y;
+                    let r = step_x.min(step_y) * 0.32;
+                    p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, dot);
                 }
-            });
+            }
         });
+    });
 }
 
 fn mode_bar(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette, s: &Status, running: bool) {
@@ -1550,6 +1557,7 @@ fn proxy_switch(
         ProxySwitchStyle::Detailed => {
             let container = ui.container(
                 Style::row()
+                    .min_w(136.0)
                     .min_h(44.0)
                     .px(10.0)
                     .py(6.0)
