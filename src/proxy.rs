@@ -748,6 +748,7 @@ impl Controller {
                     count,
                 )
             })?;
+        let _ = socket.set_nodelay(true);
         socket.set_read_timeout(Some(timeout)).map_err(|_| {
             format_diag(
                 crate::i18n::t().proxy.diag_write,
@@ -770,14 +771,16 @@ impl Controller {
                     count,
                 )
             })?;
-        write!(
-            socket,
+        use std::fmt::Write as _;
+        let mut req = String::with_capacity(192 + path.len() + self.secret.len() + body.len());
+        let _ = write!(
+            req,
             "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             self.address,
             self.secret,
             body.len()
-        )
-        .map_err(|_| {
+        );
+        socket.write_all(req.as_bytes()).map_err(|_| {
             format_diag(
                 crate::i18n::t().proxy.diag_write,
                 op,
@@ -787,7 +790,7 @@ impl Controller {
                 count,
             )
         })?;
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(8192);
         socket
             .take(16 * 1024 * 1024)
             .read_to_end(&mut bytes)

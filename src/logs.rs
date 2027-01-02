@@ -26,7 +26,7 @@ pub fn matching_rows<'a>(
         .into_iter()
         .filter(move |(_, entry_level, message)| {
             level.is_none_or(|level| level == *entry_level)
-                && (query.is_empty() || message.to_lowercase().contains(query))
+                && (query.is_empty() || clashlite_common::contains_lowered(message, query))
         })
 }
 

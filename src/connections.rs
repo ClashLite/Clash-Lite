@@ -1,6 +1,5 @@
 use crate::proxy::Controller;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::sync::Arc;
 
 pub type Response = (u64, Result<Vec<Flow>, String>);
@@ -43,10 +42,26 @@ struct RawFlow {
     rule: String,
     #[serde(rename = "rulePayload")]
     rule_payload: String,
-    chains: Vec<Value>,
+    chains: Vec<RawChainHop>,
     download: u64,
     upload: u64,
     metadata: RawMetadata,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawChainHop {
+    Str(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl RawChainHop {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            Self::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -128,7 +143,7 @@ pub fn select_flows(
 pub fn matches_flow(flow: &Flow, q: &str) -> bool {
     [&flow.process, &flow.host, &flow.ip, &flow.chain, &flow.rule]
         .iter()
-        .any(|v| v.to_lowercase().contains(q))
+        .any(|v| clashlite_common::contains_lowered(v, q))
 }
 /// The chain's last hop is the exit the core actually used (`PROXY → Group → Node`).
 pub fn exit_node(chain: &str) -> &str {
@@ -300,14 +315,19 @@ fn convert(raw: RawFlow) -> Flow {
     .into_iter()
     .find(|s| !s.is_empty())
     .unwrap_or("—");
-    let port = match &m.destination_port {
-        RawPort::Num(p) => p.to_string(),
-        RawPort::Str(s) => s.clone(),
-    };
-    let host = match port.as_str() {
-        "" => host.to_owned(),
-        port if host.contains(':') && !host.starts_with('[') => format!("[{host}]:{port}"),
-        port => format!("{host}:{port}"),
+    let host = match &m.destination_port {
+        RawPort::Num(p) => {
+            if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]:{p}")
+            } else {
+                format!("{host}:{p}")
+            }
+        }
+        RawPort::Str(s) if s.is_empty() => host.to_owned(),
+        RawPort::Str(port) if host.contains(':') && !host.starts_with('[') => {
+            format!("[{host}]:{port}")
+        }
+        RawPort::Str(port) => format!("{host}:{port}"),
     };
     let path = m.process_path;
     let process = if m.process.is_empty() {
@@ -325,25 +345,47 @@ fn convert(raw: RawFlow) -> Flow {
         (ip, port) => format!("{ip}:{port}"),
     };
     // RFC 3339 in the core's local time; the seconds are precise enough to tell connections apart.
-    let start: String = raw
-        .start
-        .chars()
-        .take(19)
-        .map(|c| if c == 'T' { ' ' } else { c })
-        .collect();
+    let start: String = if raw.start.is_ascii() {
+        let len = raw.start.len().min(19);
+        let mut s = raw.start[..len].to_owned();
+        // SAFETY: replacing ASCII 'T' with ASCII ' ' preserves UTF-8 validity.
+        for b in unsafe { s.as_bytes_mut() } {
+            if *b == b'T' {
+                *b = b' ';
+            }
+        }
+        s
+    } else {
+        raw.start
+            .chars()
+            .take(19)
+            .map(|c| if c == 'T' { ' ' } else { c })
+            .collect()
+    };
     // Concord returns the final outbound first.
-    let chain = raw
-        .chains
-        .iter()
-        .rev()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(" → ");
-    let ip = [m.destination_ip.as_str(), m.remote_destination.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut chain = String::new();
+    let mut first_hop = true;
+    for hop in raw.chains.iter().rev().filter_map(RawChainHop::as_str) {
+        if !first_hop {
+            chain.push_str(" → ");
+        }
+        first_hop = false;
+        chain.push_str(hop);
+    }
+    let ip = match (m.destination_ip.is_empty(), m.remote_destination.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => m.destination_ip,
+        (true, false) => m.remote_destination,
+        (false, false) => {
+            let mut s = String::with_capacity(
+                m.destination_ip.len() + 1 + m.remote_destination.len(),
+            );
+            s.push_str(&m.destination_ip);
+            s.push(' ');
+            s.push_str(&m.remote_destination);
+            s
+        }
+    };
     Flow {
         id: raw.id,
         host,

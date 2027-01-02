@@ -153,12 +153,17 @@ fn file_digest(path: &Path) -> Option<[u8; 32]> {
     use std::io::Read;
 
     let mut file = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    file.by_ref()
-        .take(8 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(Sha256::digest(&bytes).into())
+    let mut reader = file.by_ref().take(8 * 1024 * 1024 + 1);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
 }
 
 #[cfg(test)]

@@ -192,6 +192,45 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(&Sha256::digest(bytes))
 }
 
+/// Case-insensitive substring check where `needle_lower` is already lowercased.
+/// Zero-allocation fast path for ASCII strings; exact Unicode fallback otherwise.
+#[inline]
+pub fn contains_lowered(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        let first = n[0];
+        let rest = &n[1..];
+        let end = h.len() - n.len();
+        let mut i = 0;
+        while i <= end {
+            if h[i].to_ascii_lowercase() == first {
+                let mut matched = true;
+                let mut j = 0;
+                while j < rest.len() {
+                    if h[i + 1 + j].to_ascii_lowercase() != rest[j] {
+                        matched = false;
+                        break;
+                    }
+                    j += 1;
+                }
+                if matched {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        return false;
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 pub fn crc32(data: &[u8]) -> u32 {
     crc32fast::hash(data)
 }
