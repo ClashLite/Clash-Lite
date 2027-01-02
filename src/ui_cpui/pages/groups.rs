@@ -2070,6 +2070,7 @@ fn node_card(
         ui.container(
             Style::column()
                 .fill()
+                .min_w(0.0)
                 .h(Sizing::FILL)
                 .justify_center()
                 .px(12.0)
@@ -2079,29 +2080,37 @@ fn node_card(
             // Top: check / flag / name (select target) + star pinned top-right.
             ui.row()
                 .w(Sizing::FILL)
+                .min_w(0.0)
                 .gap(6.0)
                 .items_center()
                 .children(|ui| {
-                    ui.row().fill().gap(4.0).items_center().children(|ui| {
-                        if selected {
-                            selected_mark(ui, app, pal, ctx.group_fixed);
-                        }
-                        if let Some(flag) = &flag {
-                            ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
-                        }
-                        ui.text(shown.to_owned())
-                            .text_size(tokens::TEXT_SMALL)
-                            .text_color(pal.ink)
-                            .font_bold();
-                        let resp = c::overlay_response(ui, shown, enabled, None);
-                        if resp.clicked() && enabled {
-                            clashlite::session::send(Message::Proxy(Request::Select(
-                                ctx.group_name.clone(),
-                                n.to_owned(),
-                            )));
-                        }
-                        name_response = Some(resp);
-                    });
+                    ui.row()
+                        .fill()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .items_center()
+                        .overflow_hidden()
+                        .children(|ui| {
+                            if selected {
+                                selected_mark(ui, app, pal, ctx.group_fixed);
+                            }
+                            if let Some(flag) = &flag {
+                                ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
+                            }
+                            ui.text(shown.to_owned())
+                                .text_size(tokens::TEXT_SMALL)
+                                .text_color(pal.ink)
+                                .font_bold()
+                                .truncate();
+                            let resp = c::overlay_response(ui, shown, enabled, None);
+                            if resp.clicked() && enabled {
+                                clashlite::session::send(Message::Proxy(Request::Select(
+                                    ctx.group_name.clone(),
+                                    n.to_owned(),
+                                )));
+                            }
+                            name_response = Some(resp);
+                        });
                     fav_button(ui, app, pal, ctx, n);
                 });
             // Bottom (NSH node card): meta row with 6px gaps flexes against
@@ -2173,11 +2182,13 @@ fn node_row(
     let container = ui.container(
         Style::row()
             .w(Sizing::FILL)
+            .min_w(0.0)
             .h(42.0)
             .rounded(tokens::CONTROL_RADIUS)
             .bg(bg)
             .border(1.0, border)
-            .items_center(),
+            .items_center()
+            .overflow_hidden(),
     );
     let container = if enabled {
         if selected {
@@ -2203,29 +2214,38 @@ fn node_row(
         }
         ui.row()
             .fill()
+            .min_w(0.0)
             .items_center()
             .px(12.0)
             .gap(10.0)
             .children(|ui| {
-                if selected {
-                    selected_mark(ui, app, pal, ctx.group_fixed);
-                }
-                if let Some(flag) = &flag {
-                    ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
-                }
-                ui.text(shown.to_owned())
-                    .text_size(tokens::TEXT_SMALL)
-                    .text_color(pal.ink)
-                    .font_bold();
-                let resp = c::overlay_response(ui, shown, enabled, None);
-                if resp.clicked() && enabled {
-                    clashlite::session::send(Message::Proxy(Request::Select(
-                        ctx.group_name.clone(),
-                        n.to_owned(),
-                    )));
-                }
-                name_response = Some(resp);
-                ui.spacer();
+                ui.row()
+                    .fill()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_center()
+                    .overflow_hidden()
+                    .children(|ui| {
+                        if selected {
+                            selected_mark(ui, app, pal, ctx.group_fixed);
+                        }
+                        if let Some(flag) = &flag {
+                            ui.text(flag.clone()).text_size(tokens::TEXT_BODY);
+                        }
+                        ui.text(shown.to_owned())
+                            .text_size(tokens::TEXT_SMALL)
+                            .text_color(pal.ink)
+                            .font_bold()
+                            .truncate();
+                        let resp = c::overlay_response(ui, shown, enabled, None);
+                        if resp.clicked() && enabled {
+                            clashlite::session::send(Message::Proxy(Request::Select(
+                                ctx.group_name.clone(),
+                                n.to_owned(),
+                            )));
+                        }
+                        name_response = Some(resp);
+                    });
                 // NSH list row meta group: 8px gaps inside the group, the
                 // outer row's 10px gaps separate it from favorite/badge.
                 ui.row().gap(8.0).items_center().children(|ui| {
