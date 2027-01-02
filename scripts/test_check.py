@@ -1516,7 +1516,7 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn("contents: write", final)
         self.assertNotIn("merge-multiple: true", final)
         self.assertEqual(final.count("update_manifest.py --unified"), 3)
-        self.assertIn("<!-- clashlite-android-version-code: $ANDROID_CODE -->", final)
+        self.assertIn("python3 scripts/release.py notes", final)
         publish = final.index("python scripts/publish.py")
         for gate in ("--from-jobs release-jobs", "android_release.py verify",
                      "android_release.py baseline", "--merge clashlite-web/update.json", "Check website sync token"):
@@ -1599,6 +1599,37 @@ class WorkflowGuardTests(unittest.TestCase):
             self.assertEqual(item["fetch_depth"], 0 if item["platform"] == "linux" else 1)
         self.assertIn("python3 scripts/desktop_ci.py plan", desktop)
         self.assertIn("fetch-depth: ${{ matrix.fetch_depth }}", desktop)
+
+    def test_release_description_renders_marker_table_and_rc_heading(self):
+        import release
+        stable = release.render_description("v0.7.1", "0.7.1", "12", "ClashLite/Clash-Lite", "1. **修复**：说明\n")
+        self.assertIn("## 下载 Clash Lite v0.7.1\n", stable)
+        self.assertNotIn("RC 候选版", stable)
+        self.assertIn("<!-- clashlite-android-version-code: 12 -->", stable)
+        self.assertIn("ClashLite-0.7.1", stable)
+        self.assertIn("1. **修复**：说明", stable)
+        self.assertIn("## 安装与升级", stable)
+        rc = release.render_description("v0.8.0-rc.1", "0.8.0-rc.1", "13", "ClashLite/Clash-Lite", "1. **预览**：说明\n")
+        self.assertIn("## 下载 Clash Lite v0.8.0-rc.1（RC 候选版）\n", rc)
+
+    def test_workflows_share_setup_action_and_unified_action_versions(self):
+        root = Path(__file__).resolve().parent.parent / ".github"
+        files = sorted((root / "workflows").glob("*.yml")) + sorted((root / "actions").glob("*/action.yml"))
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=path.relative_to(root).as_posix()):
+                self.assertNotRegex(text, r"actions/checkout@v[1-6]\b")
+                self.assertNotRegex(text, r"actions/setup-python@v[1-6]\b")
+                self.assertNotRegex(text, r"actions/upload-artifact@v[1-6]\b")
+        for name in ("desktop.yml", "integration-acceptance.yml"):
+            self.assertIn("uses: ./.github/actions/desktop-setup", (root / "workflows" / name).read_text(encoding="utf-8"))
+        release = (root / "workflows/release.yml").read_text(encoding="utf-8")
+        self.assertEqual(release.count("mode: verify"), 3)
+        android = (root / "workflows/android.yml").read_text(encoding="utf-8")
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'push' }}", android)
+        acceptance = (root / "workflows/integration-acceptance.yml").read_text(encoding="utf-8")
+        collect = acceptance.split("\n  collect:", 1)[1]
+        self.assertIn("timeout-minutes:", collect)
 
 
 if __name__ == "__main__":

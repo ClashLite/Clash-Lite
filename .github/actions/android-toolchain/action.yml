@@ -1,9 +1,15 @@
 name: Android toolchain
 description: Prepare the shared Java, Python, Android SDK and NDK build tools
+inputs:
+  mode:
+    description: full installs SDK/NDK and Compose sources; verify installs only signing/verification tools
+    required: false
+    default: full
 runs:
   using: composite
   steps:
     - uses: actions/checkout@v7
+      if: inputs.mode == 'full'
       with:
         repository: ershisiqiaomingyue/liquid-glass-compose
         ref: a8b88ab046905afc5b9a8e0d99f4a2016e5549ee # Liquid Glass Compose, swipe dismissal and field focus
@@ -16,7 +22,18 @@ runs:
       with:
         distribution: temurin
         java-version: '17'
+    - name: Install Android signing and verification tools
+      if: inputs.mode == 'verify'
+      shell: bash
+      run: |
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        test -x "$sdkmanager"
+        "$sdkmanager" --install 'build-tools;35.0.0'
+        for tool in apksigner aapt zipalign; do
+          test -x "$ANDROID_HOME/build-tools/35.0.0/$tool"
+        done
     - name: Install toolchain and Geo encoder
+      if: inputs.mode == 'full'
       shell: bash
       env:
         NDK: '27.2.12479018'

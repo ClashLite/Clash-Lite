@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from changelog import VERSION, archive, changes, is_preview, read_log, render_release, validate_notes, version_key
-from release_matrix import ANDROID_ABIS, matrix
+from release_matrix import ANDROID_ABIS, download_table, matrix
 from verify_release import (
     check_workspace_versions,
     replace_section_version,
@@ -124,9 +124,42 @@ def prepare(version):
     check_workspace_versions(root)
 
 
+def render_description(tag, version, android_code, repo, changes_text):
+    base = f"https://github.com/{repo}/releases/download/{tag}/ClashLite-{version}"
+    table = download_table(base)
+    heading = f"## 下载 Clash Lite {tag}"
+    if "-rc." in tag:
+        heading += "（RC 候选版）"
+    body = changes_text.rstrip("\n")
+    return "\n".join([
+        heading,
+        f"<!-- clashlite-android-version-code: {android_code} -->",
+        "",
+        table,
+        "",
+        "所有版本均内置 Concord 和地理规则数据。Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。Windows 和 macOS 支持 TUN，Linux 的 TUN 为实验性功能。",
+        "",
+        "## 本版更新",
+        body,
+        "",
+        "## 安装与升级",
+        "",
+        "- **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。",
+        "- **macOS**　打开 DMG 将左侧的 Clash Lite 拖到右侧的 Applications。应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。",
+        "- **Linux**　DEB 用于 Debian 系，RPM 用于 Fedora、RHEL 和 openSUSE。AppImage 与 TAR.GZ 不绑定发行版，解压 TAR.GZ 后运行 `./clashlite`（可选运行 `./install-desktop.sh` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。x64 与 ARM64 的文件名不同，请按本机架构选择。",
+        "- **Android**　支持 Android 9 及以上的 ARM64 设备（arm64-v8a）。升级时请直接覆盖安装以保留数据。",
+        "- **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。macOS 更新器下载 DMG，打开后将新版拖入 Applications 替换。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。",
+        "",
+        f"[使用手册](https://github.com/{repo}/blob/{tag}/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt)",
+        "",
+    ])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("plan", "prepare", "archive"))
+    parser.add_argument("command", choices=("plan", "prepare", "archive", "notes"))
+    parser.add_argument("--changes", type=Path, default=Path("changes.md"))
+    parser.add_argument("--output", type=Path, default=Path("notes.md"))
     args = parser.parse_args()
     env = os.environ
     if args.command == "plan":
@@ -147,6 +180,15 @@ if __name__ == "__main__":
             elif env["MODE"] == "build" and env.get("INCLUDE_ANDROID") == "true":
                 print("\nAndroid · arm64-v8a · Dev", file=summary)
             print(f"\n{data['entries']} 条更新\n\n{notes}", file=summary)
+    elif args.command == "notes":
+        description = render_description(
+            env["TAG"],
+            env["VERSION"],
+            env["ANDROID_CODE"],
+            env["GH_REPO"],
+            args.changes.read_text(encoding="utf-8"),
+        )
+        args.output.write_text(description, encoding="utf-8")
     else:
         prepare(env["VERSION"])
         if args.command == "archive" and not env["RESUME"]:

@@ -77,11 +77,11 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python scripts/check.py --scripts-only
@@ -121,6 +121,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/android-toolchain
+        with:
+          mode: verify
       - id: plan
         run: python3 scripts/android_ci.py plan --abi arm64-v8a >> "$GITHUB_OUTPUT"
       - id: baseline
@@ -195,6 +197,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/android-toolchain
+        with:
+          mode: verify
       - uses: actions/download-artifact@v7
         with:
           # A single download extracts directly into path. Keep the ABI directory for signing_inputs.
@@ -240,12 +244,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.source }}
           fetch-depth: ${{ matrix.fetch_depth }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python scripts/release.py prepare
@@ -274,11 +278,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.source }}
           fetch-depth: 0
       - uses: ./.github/actions/android-toolchain
+        with:
+          mode: verify
       - run: python scripts/release.py archive
       - name: Download all platform packages
         uses: actions/download-artifact@v7
@@ -305,7 +311,7 @@ jobs:
           python scripts/changelog.py notes --tag "$TAG" > changes.md
           python scripts/update_manifest.py --unified --tag "$TAG" --dir artifacts --notes changes.md --output update.json
       - name: Upload combined release bundle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ needs.validate.outputs.tag }}-${{ github.run_attempt }}-all
           path: |
@@ -318,44 +324,7 @@ jobs:
       - name: Assemble release description
         env:
           GH_REPO: ${{ github.repository }}
-        run: |
-          base="https://github.com/$GH_REPO/releases/download/$TAG/ClashLite-$VERSION"
-          export BASE="$base"
-          table=$(python3 - <<'PY'
-          import os
-          import sys
-          sys.path.insert(0, "scripts")
-          import release_matrix
-          print(release_matrix.download_table(os.environ["BASE"]))
-          PY
-          )
-          heading="## 下载 Clash Lite $TAG"
-          if [[ "$TAG" == *-rc.* ]]; then
-            heading="$heading（RC 候选版）"
-          fi
-          cat > notes.md <<EOF
-          $heading
-          <!-- clashlite-android-version-code: $ANDROID_CODE -->
-
-          $table
-
-          所有版本均内置 Concord 和地理规则数据。Windows、macOS 和 Linux（GNOME、KDE）支持系统代理。Windows 和 macOS 支持 TUN，Linux 的 TUN 为实验性功能。
-
-          ## 本版更新
-          EOF
-          cat changes.md >> notes.md
-          cat >> notes.md <<EOF
-
-          ## 安装与升级
-
-          - **Windows**　先从托盘退出旧版。确认安装后，安装向导会自动卸载旧版并保留独立的数据目录。完成页默认勾选「创建桌面快捷方式」和「安装完成后启动 Clash Lite」，均可取消。便携版完整解压后运行 clashlite.exe。首次启动默认尝试启用系统代理。
-          - **macOS**　打开 DMG 将左侧的 Clash Lite 拖到右侧的 Applications。应用为临时签名，未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中允许。
-          - **Linux**　DEB 用于 Debian 系，RPM 用于 Fedora、RHEL 和 openSUSE。AppImage 与 TAR.GZ 不绑定发行版，解压 TAR.GZ 后运行 \`./clashlite\`（可选运行 \`./install-desktop.sh\` 添加菜单图标）。需要 GTK 4.14 或更高版本和 glibc 2.38 或更高版本。x64 与 ARM64 的文件名不同，请按本机架构选择。
-          - **Android**　支持 Android 9 及以上的 ARM64 设备（arm64-v8a）。升级时请直接覆盖安装以保留数据。
-          - **升级**　Windows 新版更新器优先下载 EXE，校验后点击「安装新版」。旧版若只下载 ZIP，可直接使用上方 EXE。macOS 更新器下载 DMG，打开后将新版拖入 Applications 替换。如果已使用其他代理客户端，请先取消自动启动，避免同时接管系统代理。
-
-          [使用手册](https://github.com/$GH_REPO/blob/$TAG/docs/GUIDE.md) · [SHA-256 文件校验](https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS.txt)
-          EOF
+        run: python3 scripts/release.py notes
 
       - name: Check website sync token
         if: inputs.mode == 'publish'
@@ -368,7 +337,7 @@ jobs:
           fi
       - name: Checkout ClashLite-web
         if: inputs.mode == 'publish'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ClashLite/ClashLite-web
           ref: main

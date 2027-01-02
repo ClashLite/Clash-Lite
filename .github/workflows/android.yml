@@ -35,6 +35,10 @@ on:
         options: [dev, debug]
         default: dev
 
+concurrency:
+  group: android-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 permissions:
   contents: read
 
@@ -88,7 +92,7 @@ jobs:
           done
 
   package-apk:
-    name: ${{ inputs.variant }} · ${{ matrix.abi }}
+    name: ${{ inputs.variant || 'dev' }} · ${{ matrix.abi }}
     needs: check
     if: inputs.mode == 'build'
     runs-on: ubuntu-24.04
