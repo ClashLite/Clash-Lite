@@ -863,6 +863,7 @@ version = "0.7.0"
 dependencies = [
  "clashlite-common",
  "clashlite-regions",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",

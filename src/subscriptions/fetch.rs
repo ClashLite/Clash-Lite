@@ -101,33 +101,23 @@ pub(super) struct Fetched {
 }
 
 pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    use base64::{Engine as _, engine::general_purpose};
     let text = text.trim();
-    let digits = text.trim_end_matches('=');
-    let padding = text.len() - digits.len();
+    let padding = text.len() - text.trim_end_matches('=').len();
     if padding > 2 || (padding != 0 && !text.len().is_multiple_of(4)) {
         return None;
     }
-    let mut out = Vec::with_capacity(digits.len() / 4 * 3);
-    let (mut acc, mut bits) = (0u32, 0);
-    for c in digits.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
+    let body = text.trim_end_matches('=');
+    let has_url_chars = body.contains('-') || body.contains('_');
+    let has_std_chars = body.contains('+') || body.contains('/');
+    if has_url_chars && has_std_chars {
+        return None;
     }
-    // Unpadded feeds are common. A dangling sextet or non-zero unused bits
-    // would silently discard data at the end of a partial response.
-    (bits < 6 && acc & ((1 << bits) - 1) == 0).then_some(out)
+    if has_url_chars {
+        general_purpose::URL_SAFE_NO_PAD.decode(body).ok()
+    } else {
+        general_purpose::STANDARD_NO_PAD.decode(body).ok()
+    }
 }
 
 fn clean_title(raw: &str) -> Option<String> {
@@ -138,23 +128,21 @@ fn clean_title(raw: &str) -> Option<String> {
 
 pub(super) fn percent_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
                 return None;
             }
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
             i += 3;
         } else {
-            out.push(bytes[i]);
             i += 1;
         }
     }
-    Some(out)
+    Some(percent_encoding::percent_decode_str(text).collect())
 }
 
 fn split_disposition_params(header: &str) -> Vec<&str> {

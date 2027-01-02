@@ -132,7 +132,7 @@ flowchart TD
 
 | 模块 | 规模 | 自研内容 | 对应开源库 | 决策与理由 |
 | --- | ---: | --- | --- | --- |
-| `crates/clashlite-nodes/src/regexlite.rs` | ~785 行 | 轻量正则引擎 | `regex-lite` / `regex` | **优先评估替换**：依赖树已包含 `regex`，官方 `regex-lite` 体积小且天然防 ReDoS，核对完语法边界后可替换。 |
+| `crates/clashlite-nodes/src/regexlite.rs` | ~220 行（含单测） | 有界正则子集封装 | `regex` | **已替换**：底层编译与线性时间匹配已改由官方 `regex` crate 驱动，保留原有长度/复杂度/语法边界诊断契约，净减 ~550 行自研 NFA 代码。 |
 | `crates/clashlite-yaml/src/` | ~2,728 行 | 带行列号与重复键诊断的 YAML 前端 | `saphyr-parser` / `yaml-rust2` | **可观望**：`serde_yaml` 不保留行列号与容错诊断；当前已独立成 crate 且运行稳定，如后续维护成本上升再评估换 `saphyr-parser`。 |
 | `crates/clashlite-js/src/` | ~5,337 行 | JS 子集词法/语法/AST/解释器 | `boa_engine` / `rquickjs` | **保留**：`boa_engine` 显著增大二进制体积（+5–10 MB）与编译时间；`rquickjs` 引入 C 工具链且增加 ARM64 跨端复杂度；自研版自带步数与内存预算沙箱且体积仅数百 KB。 |
 | `crates/clashlite-migration/src/sqlite.rs` | ~848 行 | 只读 SQLite B-Tree 解析器 | `rusqlite` (`bundled`) | **保留**：仅用于迁移导入只读外部客户端库；引入 `rusqlite` 会打包整套 C 版 SQLite3（+1.5 MB、编译变慢）。 |
