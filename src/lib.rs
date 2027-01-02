@@ -20,6 +20,9 @@ pub const BUILD_TIME: &str = env!("CLASHLITE_BUILD_TIME");
 pub const DISPLAY_VERSION: &str = env!("CLASHLITE_DISPLAY_VERSION");
 pub const CONCORD_VERSION: &str = env!("CONCORD_VERSION");
 
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+pub(crate) mod agent_ipc;
 pub mod backup;
 pub mod bandwidth;
 pub mod cli;
