@@ -731,17 +731,47 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                         c::hover_fill_look(container, pal)
                     };
                     container.children(|ui| {
-                        ui.container(Style::row().fill()).children(|ui| {
-                            ui.column().gap(1.0).children(|ui| {
-                                ui.text(host.clone())
-                                    .text_size(tokens::TEXT_BODY)
-                                    .text_color(pal.ink)
-                                    .font_medium();
-                                ui.text(second)
-                                    .text_size(tokens::TEXT_CAPTION)
-                                    .text_color(pal.muted);
+                        ui.container(Style::row().fill().min_w(0.0).gap(10.0).items_center())
+                            .children(|ui| {
+                                // Monogram badge matching NSH connection mark footprint.
+                                let badge_src = if !flow.process.is_empty() {
+                                    flow.process.as_str()
+                                } else {
+                                    host.as_str()
+                                };
+                                let glyph: String = badge_src
+                                    .chars()
+                                    .find(|ch| ch.is_alphanumeric())
+                                    .map(|ch| ch.to_ascii_uppercase().to_string())
+                                    .unwrap_or_else(|| "·".to_owned());
+                                ui.container(
+                                    Style::row()
+                                        .w(28.0)
+                                        .h(28.0)
+                                        .rounded(tokens::CHIP_RADIUS)
+                                        .bg(pal.surface_alt)
+                                        .border(1.0, pal.edge)
+                                        .items_center()
+                                        .justify_center(),
+                                )
+                                .children(|ui| {
+                                    ui.text(glyph)
+                                        .text_size(tokens::TEXT_CAPTION)
+                                        .font_semibold()
+                                        .text_color(pal.muted);
+                                });
+                                ui.column().fill().min_w(0.0).gap(1.0).children(|ui| {
+                                    ui.text(host.clone())
+                                        .text_size(tokens::TEXT_BODY)
+                                        .text_color(pal.ink)
+                                        .font_medium()
+                                        .truncate();
+                                    ui.text(second)
+                                        .text_size(tokens::TEXT_CAPTION)
+                                        .text_color(pal.muted)
+                                        .truncate();
+                                });
                             });
-                        });
                         if !extreme {
                             ui.container(Style::row().fill()).children(|ui| {
                                 ui.column().gap(1.0).children(|ui| {

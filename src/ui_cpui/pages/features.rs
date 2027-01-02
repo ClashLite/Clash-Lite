@@ -3752,14 +3752,20 @@ mod network {
         clicked
     }
 
-    /// Compact label + toggle pair for the TUN checks row.
+    /// Full-width label + trailing toggle row matching NSH settings rhythm.
     fn compact_toggle(ui: &mut Ui<'_>, pal: &Palette, label: &str, on: &mut bool) {
-        ui.row().gap(8.0).items_center().children(|ui| {
-            ui.text(label.to_owned())
-                .text_size(tokens::TEXT_BODY)
-                .text_color(pal.ink);
-            c::toggle(ui, pal, label, on, true);
-        });
+        ui.row()
+            .w(Sizing::FILL)
+            .min_h(36.0)
+            .gap(12.0)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                ui.text(label.to_owned())
+                    .text_size(tokens::TEXT_BODY)
+                    .text_color(pal.ink);
+                c::toggle(ui, pal, label, on, true);
+            });
     }
 
     #[allow(dead_code)]
@@ -4762,7 +4768,6 @@ mod network {
                 ui.row()
                     .w(Sizing::FILL)
                     .gap(8.0)
-                    .flex_wrap()
                     .items_center()
                     .children(|ui| {
                         if c::compact(

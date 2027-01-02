@@ -377,7 +377,7 @@ mod tests {
             dark.accent,
             Color::hex(tokens::primary_fill_rgb(true, Some(0x00bcdf)))
         );
-        let palette = Palette::from_theme(&light, Some(0x00bcdf));
+        let palette = Palette::from_prefs(&light, None, Some(0x00bcdf));
         assert!(!palette.dark);
         assert_eq!(palette.mint, Color::hex(tokens::MINT.light));
     }
