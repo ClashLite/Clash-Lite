@@ -15,6 +15,20 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+struct LogsCache {
+    core: bool,
+    core_src: Option<std::sync::Weak<VecDeque<Entry>>>,
+    events_src: Option<std::sync::Weak<VecDeque<(u64, String, String)>>>,
+    src_len: usize,
+    ascending: bool,
+    core_mask: u8,
+    level_idx: usize,
+    query: String,
+    limit: usize,
+    rows: std::rc::Rc<Vec<(u64, String, String)>>,
+    total: usize,
+}
+
 struct LogsState {
     core: bool,
     ascending: bool,
@@ -27,6 +41,7 @@ struct LogsState {
     /// Core level checklist mask (NSH `log_core_levels`): bits for
     /// DEBUG/INFO/WARN/ERROR, defaulting to INFO|WARN|ERROR.
     core_mask: u8,
+    cache: Option<LogsCache>,
 }
 
 const CORE_LEVELS: [&str; 4] = ["DEBUG", "INFO", "WARN", "ERROR"];
@@ -42,6 +57,7 @@ impl Default for LogsState {
             page_limit: 0,
             expanded: None,
             core_mask: 0b1110,
+            cache: None,
         }
     }
 }
@@ -147,12 +163,13 @@ fn level_color(pal: &Palette, level: &str) -> Color {
 
 /// Rows as (time, badge, text). App events keep their stored level label;
 /// core entries use the badge, matching NSH.
-fn collect_rows(app: &CpuiApp) -> (Vec<(u64, String, String)>, usize) {
+fn collect_rows(app: &CpuiApp) -> (std::rc::Rc<Vec<(u64, String, String)>>, usize) {
     let paused = app.drafts.logs_paused;
-    let (core, ascending, core_mask) = with_state(|s| (s.core, s.ascending, s.core_mask));
+    let (core, ascending, core_mask, limit_page) =
+        with_state(|s| (s.core, s.ascending, s.core_mask, s.page_limit));
     let level_idx = app.drafts.logs_level;
     let q = app.drafts.logs_search.trim().to_lowercase();
-    let limit = LOG_PAGE * (with_state(|s| s.page_limit) + 1);
+    let limit = LOG_PAGE * (limit_page + 1);
     // Core logs filter by the level checklist mask; app events keep the
     // single-select level (NSH splits the two exactly this way).
     let wanted: Option<&'static str> = match (core, level_idx) {
@@ -161,70 +178,124 @@ fn collect_rows(app: &CpuiApp) -> (Vec<(u64, String, String)>, usize) {
         (false, 3) | (false, 4) => Some("ERROR"),
         _ => None,
     };
-    let mut total = 0usize;
-    let mut rows: Vec<(u64, String, String)> = Vec::new();
-    let push = |time: u64,
-                badge: String,
-                text: &str,
-                total: &mut usize,
-                rows: &mut Vec<(u64, String, String)>| {
-        if core {
-            if core_mask & core_level_bit(&badge) == 0 {
-                return;
-            }
-        } else if wanted.is_some_and(|w| w != badge) {
-            return;
-        }
-        if !q.is_empty() && !text.to_lowercase().contains(&q) {
-            return;
-        }
-        *total += 1;
-        if rows.len() < limit {
-            rows.push((time, badge, text.to_owned()));
-        }
-    };
+
     if core {
         let mut entries: Arc<VecDeque<Entry>> = if paused {
             with_state(|s| s.frozen_core.clone()).unwrap_or_else(clashlite::session::core_logs)
         } else {
             clashlite::session::core_logs()
         };
-        // The NSH preview seeds demo core logs into the session
-        // (`ui/preview.rs`); the CPUI preview fixture does not, so mirror
-        // the same 32 synthetic entries here when the session is empty.
         if entries.is_empty() && app.preview {
             entries = Arc::new(preview_core_logs());
         }
-        let iter: Vec<&Entry> = if ascending {
-            entries.iter().rev().collect()
-        } else {
-            entries.iter().collect()
-        };
-        for e in iter {
-            push(
-                e.time,
-                e.level.badge().to_owned(),
-                &e.text,
-                &mut total,
-                &mut rows,
-            );
+        let hit = with_state(|s| {
+            let c = s.cache.as_ref()?;
+            let weak = c.core_src.as_ref()?;
+            (c.core
+                && weak.strong_count() > 0
+                && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(&entries))
+                && c.src_len == entries.len()
+                && c.ascending == ascending
+                && c.core_mask == core_mask
+                && c.level_idx == level_idx
+                && c.query == q
+                && c.limit == limit)
+                .then(|| (std::rc::Rc::clone(&c.rows), c.total))
+        });
+        if let Some(cached) = hit {
+            return cached;
         }
+        let mut total = 0usize;
+        let mut rows: Vec<(u64, String, String)> = Vec::with_capacity(limit.min(entries.len()));
+        let len = entries.len();
+        for i in 0..len {
+            let e = &entries[if ascending { len - 1 - i } else { i }];
+            let badge = e.level.badge();
+            if core_mask & core_level_bit(badge) == 0 {
+                continue;
+            }
+            if !q.is_empty() && !clashlite_common::contains_lowered(&e.text, &q) {
+                continue;
+            }
+            total += 1;
+            if rows.len() < limit {
+                rows.push((e.time, badge.to_owned(), e.text.clone()));
+            }
+        }
+        let rows = std::rc::Rc::new(rows);
+        with_state(|s| {
+            s.cache = Some(LogsCache {
+                core: true,
+                core_src: Some(Arc::downgrade(&entries)),
+                events_src: None,
+                src_len: len,
+                ascending,
+                core_mask,
+                level_idx,
+                query: q,
+                limit,
+                rows: std::rc::Rc::clone(&rows),
+                total,
+            });
+        });
+        (rows, total)
     } else {
         let entries: Arc<VecDeque<(u64, String, String)>> = if paused {
             with_state(|s| s.frozen_events.clone()).unwrap_or_else(clashlite::session::events)
         } else {
             clashlite::session::events()
         };
-        let iter: Vec<&(u64, String, String)> = if ascending {
-            entries.iter().rev().collect()
-        } else {
-            entries.iter().collect()
-        };
-        for (time, level, msg) in iter {
-            push(*time, level.clone(), msg, &mut total, &mut rows);
+        let hit = with_state(|s| {
+            let c = s.cache.as_ref()?;
+            let weak = c.events_src.as_ref()?;
+            (!c.core
+                && weak.strong_count() > 0
+                && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(&entries))
+                && c.src_len == entries.len()
+                && c.ascending == ascending
+                && c.core_mask == core_mask
+                && c.level_idx == level_idx
+                && c.query == q
+                && c.limit == limit)
+                .then(|| (std::rc::Rc::clone(&c.rows), c.total))
+        });
+        if let Some(cached) = hit {
+            return cached;
         }
+        let mut total = 0usize;
+        let mut rows: Vec<(u64, String, String)> = Vec::with_capacity(limit.min(entries.len()));
+        let len = entries.len();
+        for i in 0..len {
+            let (time, level, msg) = &entries[if ascending { len - 1 - i } else { i }];
+            if wanted.is_some_and(|w| w != level) {
+                continue;
+            }
+            if !q.is_empty() && !clashlite_common::contains_lowered(msg, &q) {
+                continue;
+            }
+            total += 1;
+            if rows.len() < limit {
+                rows.push((*time, level.clone(), msg.clone()));
+            }
+        }
+        let rows = std::rc::Rc::new(rows);
+        with_state(|s| {
+            s.cache = Some(LogsCache {
+                core: false,
+                core_src: None,
+                events_src: Some(Arc::downgrade(&entries)),
+                src_len: len,
+                ascending,
+                core_mask,
+                level_idx,
+                query: q,
+                limit,
+                rows: std::rc::Rc::clone(&rows),
+                total,
+            });
+        });
+        (rows, total)
     }
-    (rows, total)
 }
 
 /// Synthetic core logs mirroring the NSH preview fixture (`ui/preview.rs`).

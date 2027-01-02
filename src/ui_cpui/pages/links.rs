@@ -16,10 +16,20 @@ use cpui::{
 use std::cell::RefCell;
 use std::sync::Arc;
 
+struct LinksViewCache {
+    snapshot: std::sync::Weak<Vec<Arc<Flow>>>,
+    query: String,
+    route: String,
+    sort: usize,
+    desc: bool,
+    rows: Arc<Vec<Arc<Flow>>>,
+}
+
 #[derive(Default)]
 struct LinksState {
     close_all_confirm: bool,
-    frozen: Option<Vec<Flow>>,
+    frozen: Option<Arc<Vec<Arc<Flow>>>>,
+    view_cache: Option<LinksViewCache>,
     sort: usize, // 0 default, 1 down, 2 up, 3 down-rate, 4 up-rate
     desc: bool,
     detail_for: Option<String>,
@@ -118,7 +128,7 @@ fn matches_flow(flow: &Flow, q: &str) -> bool {
         flow.rule.as_str(),
     ]
     .iter()
-    .any(|v| v.to_lowercase().contains(q))
+    .any(|v| clashlite_common::contains_lowered(v, q))
 }
 
 fn matches_route(flow: &Flow, route: &str) -> bool {
@@ -457,29 +467,56 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
     let speed_width = if wide || extreme { metric_width } else { 98.0 };
     let trailing_width = 32.0;
 
-    // Snapshot (frozen while paused).
+    // Snapshot (frozen while paused). Read session::flows() once per frame.
+    let (live_flows, flow_error) = clashlite::session::flows();
     let snapshot: Arc<Vec<Arc<Flow>>> = if app.drafts.flows_paused {
-        let frozen = with_state(|s| s.frozen.clone());
-        match frozen {
-            Some(fl) => Arc::new(fl.into_iter().map(Arc::new).collect()),
-            None => clashlite::session::flows().0,
-        }
+        with_state(|s| s.frozen.clone()).unwrap_or_else(|| Arc::clone(&live_flows))
     } else {
-        clashlite::session::flows().0
+        live_flows
     };
-    let (.., flow_error) = clashlite::session::flows();
     let total = snapshot.len();
     let q = app.drafts.links_search.trim().to_lowercase();
     let route = app.drafts.links_protocol.clone();
     let (sort, desc) = with_state(|s| (s.sort, s.desc));
-    let mut flows: Vec<Flow> = snapshot.iter().map(|f| (**f).clone()).collect();
-    flows.retain(|f| (q.is_empty() || matches_flow(f, &q)) && matches_route(f, &route));
-    if sort != 0 {
-        flows.sort_by_key(|f| metric(f, sort));
-        if desc {
-            flows.reverse();
+    let flows: Arc<Vec<Arc<Flow>>> = with_state(|s| {
+        if let Some(cache) = &s.view_cache
+            && cache.snapshot.strong_count() > 0
+            && std::ptr::eq(cache.snapshot.as_ptr(), Arc::as_ptr(&snapshot))
+            && cache.query == q
+            && cache.route == route
+            && cache.sort == sort
+            && cache.desc == desc
+        {
+            return Arc::clone(&cache.rows);
         }
-    }
+        let rows = if q.is_empty() && route.is_empty() && sort == 0 {
+            Arc::clone(&snapshot)
+        } else {
+            let mut filtered: Vec<Arc<Flow>> = snapshot
+                .iter()
+                .filter(|f| {
+                    matches_route(f, &route) && (q.is_empty() || matches_flow(f, &q))
+                })
+                .cloned()
+                .collect();
+            if sort != 0 {
+                filtered.sort_by_key(|f| metric(f, sort));
+                if desc {
+                    filtered.reverse();
+                }
+            }
+            Arc::new(filtered)
+        };
+        s.view_cache = Some(LinksViewCache {
+            snapshot: Arc::downgrade(&snapshot),
+            query: q.clone(),
+            route: route.clone(),
+            sort,
+            desc,
+            rows: Arc::clone(&rows),
+        });
+        rows
+    });
     let shown = flows.len();
 
     // Header: page title + count subtitle (left), pause / close-all (right).
@@ -505,7 +542,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 app.drafts.flows_paused = !paused;
                 if app.drafts.flows_paused {
                     let cur = clashlite::session::flows().0;
-                    with_state(|s| s.frozen = Some(cur.iter().map(|f| (**f).clone()).collect()));
+                    with_state(|s| s.frozen = Some(cur));
                 } else {
                     with_state(|s| s.frozen = None);
                 }
@@ -717,8 +754,10 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     .text_color(pal.muted);
             });
         } else {
-            let flows = std::rc::Rc::new(flows);
-            let row_flows = flows.clone();
+            if cfg!(target_os = "macos") {
+                poll_app_icons();
+            }
+            let row_flows = Arc::clone(&flows);
             let selected_id = app.drafts.selected_flow.clone();
             ui.list(flows.len())
                 .row_height(if extreme { 52.0 } else { 56.0 })
@@ -727,7 +766,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                     let Some(flow) = row_flows.get(row) else {
                         return;
                     };
-                    let flow = flow.clone();
+                    let flow = Arc::clone(flow);
                     let direct = is_direct(&flow.chain);
                     let exit = exit_node(&flow.chain).to_owned();
                     let exit_label = if direct {
@@ -781,7 +820,6 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                                 let native_bmp = if cfg!(target_os = "macos")
                                     && !flow.path.is_empty()
                                 {
-                                    poll_app_icons();
                                     get_app_icon(&flow.path, app.waker.clone())
                                 } else {
                                     None

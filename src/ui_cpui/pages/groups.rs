@@ -786,6 +786,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut CpuiApp, pal: &Palette) {
                 idx == active_idx,
                 &snapshot,
                 &s,
+                &custom_groups,
                 running,
                 fixed_caps,
             );
@@ -1186,6 +1187,7 @@ fn group_keycap(
     chosen: bool,
     snapshot: &Arc<Snapshot>,
     s: &Arc<Status>,
+    custom_groups: &HashSet<String>,
     running: bool,
     fixed_w: bool,
 ) {
@@ -1280,7 +1282,7 @@ fn group_keycap(
     }
     let _ = idx;
     // Context menu: test / unpin / copy current / custom entries.
-    let is_custom = custom_group_names(s).contains(&g.name);
+    let is_custom = custom_groups.contains(&g.name);
     let can_custom = !s.library.busy;
     let test_id = g.name.clone();
     let unpin_id = g.name.clone();
@@ -1603,10 +1605,15 @@ fn group_board(
         // into a cramped inner box. Render directly into this column;
         // only huge groups (>120 rows) fall back to a virtualized list,
         // and then in a generous box taller than the collapsed page.
+        let group_selectable = snapshot
+            .groups
+            .iter()
+            .any(|g| g.name == g_name && g.selectable());
         let ctx = NodeCtx {
             group_name: g_name.clone(),
             group_now: group.now.clone(),
             group_fixed: group.fixed,
+            group_selectable,
             snapshot: snapshot.clone(),
             status: s.clone(),
             chains: chains.clone(),
@@ -1669,11 +1676,16 @@ fn group_board(
             }
         }
     } else if list_view {
+        let group_selectable = snapshot
+            .groups
+            .iter()
+            .any(|g| g.name == g_name && g.selectable());
         ui.column().w(Sizing::FILL).gap(6.0).children(|ui| {
             let ctx = NodeCtx {
                 group_name: g_name.clone(),
                 group_now: group.now.clone(),
                 group_fixed: group.fixed,
+                group_selectable,
                 snapshot: snapshot.clone(),
                 status: s.clone(),
                 chains: chains.clone(),
@@ -1683,10 +1695,15 @@ fn group_board(
             }
         });
     } else {
+        let group_selectable = snapshot
+            .groups
+            .iter()
+            .any(|g| g.name == g_name && g.selectable());
         let ctx = NodeCtx {
             group_name: g_name.clone(),
             group_now: group.now.clone(),
             group_fixed: group.fixed,
+            group_selectable,
             snapshot: snapshot.clone(),
             status: s.clone(),
             chains: chains.clone(),
@@ -1990,6 +2007,7 @@ struct NodeCtx {
     group_name: String,
     group_now: String,
     group_fixed: bool,
+    group_selectable: bool,
     snapshot: Arc<Snapshot>,
     status: Arc<Status>,
     chains: Arc<HashSet<String>>,
@@ -2012,12 +2030,7 @@ fn node_card(
 ) {
     let (_, kind, udp) = node_meta(ctx, n);
     let selected = ctx.group_now == n;
-    let selectable = ctx
-        .snapshot
-        .groups
-        .iter()
-        .any(|g| g.name == ctx.group_name && g.selectable());
-    let enabled = running && selectable;
+    let enabled = running && ctx.group_selectable;
     let flag = node_flag(n, ctx.snapshot.nodes.get(n).map(|v| v.kind.as_str()));
     let shown = if flag.is_some() { without_flag(n) } else { n };
     let is_chain = ctx.chains.contains(n);
@@ -2157,12 +2170,7 @@ fn node_row(
 ) {
     let (_, kind, udp) = node_meta(ctx, n);
     let selected = ctx.group_now == n;
-    let selectable = ctx
-        .snapshot
-        .groups
-        .iter()
-        .any(|g| g.name == ctx.group_name && g.selectable());
-    let enabled = running && selectable;
+    let enabled = running && ctx.group_selectable;
     let flag = node_flag(n, ctx.snapshot.nodes.get(n).map(|v| v.kind.as_str()));
     let shown = if flag.is_some() { without_flag(n) } else { n };
     let is_chain = ctx.chains.contains(n);
